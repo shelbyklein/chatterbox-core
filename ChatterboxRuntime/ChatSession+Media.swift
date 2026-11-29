@@ -3,14 +3,14 @@ import CryptoKit
 
 extension ChatSession {
     /// GIFs, videos, and Lottie files a reply points to that exist, to play under it.
-    static func referencedMedia(in text: String, folder: String?) -> [URL] {
+    nonisolated static func referencedMedia(in text: String, folder: String?) -> [URL] {
         PathLinks.referencedFiles(in: text, folder: folder).map { URL(fileURLWithPath: $0) }
             .filter { MediaKind.of($0) != nil }
     }
 
     /// Screenshots, renders, and proofs a reply points to, to show under it: image files it
     /// names, and the images in a folder it names for review ("Review Screenshots/"). At most 8.
-    static func referencedImages(in text: String, folder: String?) -> [URL] {
+    nonisolated static func referencedImages(in text: String, folder: String?) -> [URL] {
         let fm = FileManager.default
         var images: [URL] = []
         for path in PathLinks.referencedFiles(in: text, folder: folder) {
@@ -251,7 +251,7 @@ extension ChatSession {
 
     /// A reply's made files that still exist and it doesn't already name: images, playable
     /// media and documents, to show under it.
-    static func madeFiles(_ item: DisplayItem, folder: String?) -> (images: [URL], media: [URL], documents: [URL]) {
+    nonisolated static func madeFiles(_ item: DisplayItem, folder: String?) -> (images: [URL], media: [URL], documents: [URL]) {
         guard let made = item.made, !made.isEmpty else { return ([], [], []) }
         let named = Set(PathLinks.referencedFiles(in: item.text, folder: folder).map(TurnOutputs.normal))
         let fm = FileManager.default

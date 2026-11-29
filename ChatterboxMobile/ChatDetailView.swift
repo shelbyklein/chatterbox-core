@@ -1371,6 +1371,8 @@ private struct RemoteImage: View {
     private var app: MobileAppState { .shared }
     @State private var image: UIImage?
     @State private var original: UIImage?
+    @State private var aspect: CGFloat?
+    @State private var releaseTask: Task<Void, Never>?
     @State private var viewing = false
     @State private var commenting: MobileReviewRequest?
     @State private var failed = false
@@ -1397,8 +1399,8 @@ private struct RemoteImage: View {
         /// home address is dead away from home), a load still waiting on the old one restarts.
         let host: String?
     }
-    /// 320 points wide on a 3x screen, with room to zoom a little.
-    static let displayPixels = 1200
+    /// 320 points wide on a 3x screen.
+    static let displayPixels = 960
 
     /// The original, fetched the first time it's needed; the shown copy until then.
     private func full() async -> UIImage? {
@@ -1415,9 +1417,16 @@ private struct RemoteImage: View {
                     .accessibilityIdentifier("chat-image-\(file.id.uuidString.lowercased())")
                     .onTapGesture { viewing = true }
             } else {
-                RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
-                    .frame(height: 160)
-                    .overlay {
+                Group {
+                    if let aspect {
+                        RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
+                            .aspectRatio(aspect, contentMode: .fit)
+                    } else {
+                        RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
+                            .frame(height: 160)
+                    }
+                }
+                .overlay {
                         if failed {
                             Button("Couldn't load \(file.name). Tap to retry.") { tapped("retry") }
                                 .font(.caption).foregroundStyle(.secondary).padding(8)
@@ -1473,14 +1482,29 @@ private struct RemoteImage: View {
                 Button { Task { if let full = await full() { UIPasteboard.general.image = full } } } label: { Label("Copy", systemImage: "doc.on.doc") }
             }
         }
-        // The viewer opens on the shown copy and sharpens to the original when it arrives.
-        .onChange(of: viewing) { _, open in if open { Task { _ = await full() } } }
+        // The viewer opens on the shown copy and sharpens to the original when it arrives;
+        // once closed, release the full-resolution bitmap so heavy chats don't pin it in RAM.
+        .onChange(of: viewing) { _, open in
+            if open { Task { _ = await full() } } else { original = nil }
+        }
+        .onChange(of: commenting == nil) { _, closed in
+            if closed { original = nil }
+        }
         .modifier(ImageVisibility(report: { now in
             if now != visible {
                 MobileImageTrace.note(file.name, now ? "in view" : "out of view")
                 skipAutomatic = false
             }
             visible = now
+            if now {
+                releaseTask?.cancel()
+                releaseTask = nil
+                if image == nil, loadedKey == imageKey, let cached = MobileImageCache.shared.memoryImage(imageKey) {
+                    image = cached
+                }
+            } else {
+                scheduleOffscreenRelease()
+            }
         }))
         // Automatic: while in view and the app is in front, unless a tapped download has it.
         .task(id: LoadRequest(key: imageKey, eligible: loadsAutomatically, retry: retry, host: store.connection?.hosts.first)) {
@@ -1494,7 +1518,24 @@ private struct RemoteImage: View {
         .onChange(of: app.isActive) { _, active in if active { resumeManual("active") } }
         .onChange(of: store.connection?.hosts.first) { resumeManual("address changed", restart: true) }
         .onAppear { MobileImageTrace.note(file.name, "appeared (\(image == nil ? "no picture" : "showing"))") }
-        .onDisappear { MobileImageTrace.note(file.name, "disappeared") }
+        .onDisappear {
+            releaseTask?.cancel()
+            releaseTask = nil
+            MobileImageTrace.note(file.name, "disappeared")
+        }
+    }
+
+    /// After an image stays scrolled out of view for a few seconds, drop its @State bitmaps
+    /// (keeping its aspect ratio and disk/RAM cache) so long image-heavy chats stay light.
+    private func scheduleOffscreenRelease() {
+        releaseTask?.cancel()
+        guard image != nil || original != nil else { return }
+        releaseTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, !visible, !viewing, commenting == nil, !requested else { return }
+            image = nil
+            original = nil
+        }
     }
 
     /// Download, Restart Download and Tap to retry: starts at once, whatever the viewport or
@@ -1546,6 +1587,12 @@ private struct RemoteImage: View {
         }
         if skipAutomatic { skipAutomatic = false; return }
         guard image == nil else { return }
+        if let cached = await MobileImageCache.shared.loadImage(imageKey) {
+            if cached.size.height > 0 { aspect = cached.size.width / cached.size.height }
+            image = cached
+            MobileImageTrace.note(file.name, "loaded (cache)")
+            return
+        }
         await fetch(manual: false)
     }
 
@@ -1581,6 +1628,7 @@ private struct RemoteImage: View {
                 }
                 try Task.checkCancellation()
                 if let fetched {
+                    if fetched.size.height > 0 { aspect = fetched.size.width / fetched.size.height }
                     image = fetched
                     if manual { requested = false }
                     MobileImageTrace.note(file.name, "loaded")

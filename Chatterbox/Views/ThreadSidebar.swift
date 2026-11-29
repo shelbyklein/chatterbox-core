@@ -92,10 +92,17 @@ struct ThreadSidebar: View {
         .background(ColumnProbe(role: "threadSidebar"))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("About this thread")
-        // The transcript loaded so far: the Library loads the rest when you open it.
+        // The transcript loaded so far: collected off the main thread so scanning hundreds of
+        // messages and checking FileManager doesn't stall scrolling or typing.
         .task(id: "\(session.id)|\(session.isRunning ? -1 : session.items.count)") {
-            outputs = ThreadOutputs.collect(session)
-            skills = ThreadSkillUse.collect(session.items)
+            let items = Array(session.items.suffix(400))
+            let folder = session.workingFolder
+            let collected = await Task.detached(priority: .utility) {
+                (ThreadOutputs.collect(items: items, folder: folder), ThreadSkillUse.collect(items))
+            }.value
+            guard !Task.isCancelled else { return }
+            outputs = collected.0
+            skills = collected.1
         }
         .task(id: session.record.projectFolder) {
             guard let folder = session.record.projectFolder else { automations = []; return }
@@ -374,7 +381,7 @@ struct ThreadSidebar: View {
 
     private func thumbnail(_ output: ThreadOutput, size: CGFloat) -> some View {
         Button { open(output) } label: {
-            GalleryThumbnail(url: output.url!)
+            GalleryThumbnail(url: output.url!, maxPixels: max(120, Int(size * 2.5)))
                 .frame(width: size, height: size)
                 .background(Color.primary.opacity(0.05))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -901,8 +908,11 @@ struct ThreadSkillUse: Identifiable, Equatable {
 enum ThreadOutputs {
     /// Newest first, from the transcript loaded so far (its last few hundred messages).
     @MainActor static func collect(_ session: ChatSession, scanning: Int = 400, limit: Int = 40) -> [ThreadOutput] {
+        collect(items: Array(session.items.suffix(scanning)), folder: session.workingFolder, limit: limit)
+    }
+
+    nonisolated static func collect(items: [DisplayItem], folder: String?, limit: Int = 40) -> [ThreadOutput] {
         let fm = FileManager.default
-        let folder = session.workingFolder
         var seen = Set<String>()
         var found: [ThreadOutput] = []
         func addFile(_ url: URL) {
@@ -911,7 +921,7 @@ enum ThreadOutputs {
             let image = MediaKind.isStillImage(url.path) || url.pathExtension.lowercased() == "gif"
             found.append(.init(id: url.path, kind: image ? .image : .file, title: url.lastPathComponent, url: url))
         }
-        for item in session.items.suffix(scanning).reversed() {
+        for item in items.reversed() {
             guard found.count < limit else { break }
             item.attachments?.forEach { addFile($0.url) }
             guard item.kind == .assistant, item.phase == .final else { continue }

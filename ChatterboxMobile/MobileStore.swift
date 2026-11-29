@@ -463,9 +463,17 @@ final class MobileStore {
     /// A chat's newest image, small, for its card (kept on this phone: MobileImageCache).
     func thumbnail(_ file: Companion.File, in chat: UUID) async throws -> UIImage? {
         let key = MobileImageCache.key(chat: chat, file: file, size: "thumb")
-        if let image = MobileImageCache.shared.image(key) { return image }
-        let data = try await raw("/v1/chats/\(chat.uuidString)/thumbnail/\(file.id.uuidString)")
-        return MobileImageCache.shared.store(data, as: key)
+        if let image = await MobileImageCache.shared.loadImage(key) { return image }
+        try await MobileImageGate.shared.acquire()
+        let data: Data
+        do {
+            data = try await raw("/v1/chats/\(chat.uuidString)/thumbnail/\(file.id.uuidString)")
+        } catch {
+            await MobileImageGate.shared.release()
+            throw error
+        }
+        await MobileImageGate.shared.release()
+        return await MobileImageCache.shared.store(data, as: key)
     }
 
     /// An image in a chat: at most `maxPixels` on its longer side for showing in the chat
@@ -474,12 +482,23 @@ final class MobileStore {
     func image(_ file: Companion.File, in chat: UUID, maxPixels: Int? = nil,
                progress: (@MainActor @Sendable (_ received: Int64, _ expected: Int64) -> Void)? = nil) async throws -> UIImage? {
         let key = MobileImageCache.key(chat: chat, file: file, size: maxPixels.map(String.init) ?? "full")
-        if let image = MobileImageCache.shared.image(key) { return image }
-        // The original, if it's already here, serves any smaller size too.
-        if maxPixels != nil, let original = MobileImageCache.shared.image(MobileImageCache.key(chat: chat, file: file, size: "full")) { return original }
-        let query = maxPixels.map { "?max=\($0)" } ?? ""
-        let data = try await raw("/v1/chats/\(chat.uuidString)/files/\(file.id.uuidString)" + query, progress: progress)
-        return MobileImageCache.shared.store(data, as: key)
+        if let image = await MobileImageCache.shared.loadImage(key) { return image }
+        // The original, if it's already here, serves any smaller size too (downsampled off the main thread).
+        if let maxPixels,
+           let original = await MobileImageCache.shared.loadImage(MobileImageCache.key(chat: chat, file: file, size: "full"), maxPixels: maxPixels) {
+            return original
+        }
+        try await MobileImageGate.shared.acquire()
+        let data: Data
+        do {
+            let query = maxPixels.map { "?max=\($0)" } ?? ""
+            data = try await raw("/v1/chats/\(chat.uuidString)/files/\(file.id.uuidString)" + query, progress: progress)
+        } catch {
+            await MobileImageGate.shared.release()
+            throw error
+        }
+        await MobileImageGate.shared.release()
+        return await MobileImageCache.shared.store(data, as: key)
     }
 
     // MARK: Project issue boards (plans/project-issues.md, I3)
@@ -499,9 +518,9 @@ final class MobileStore {
     /// An issue's attached picture, from the Mac.
     func issueImage(_ attachment: Companion.IssueAttachment) async throws -> UIImage? {
         let key = "issue|" + attachment.path
-        if let image = MobileImageCache.shared.image(key) { return image }
+        if let image = await MobileImageCache.shared.loadImage(key) { return image }
         let path = attachment.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+"))) ?? attachment.path
-        return MobileImageCache.shared.store(try await raw("/v1/issues/attachment?path=" + path), as: key)
+        return await MobileImageCache.shared.store(try await raw("/v1/issues/attachment?path=" + path), as: key)
     }
 
     func file(_ file: Companion.File, in chat: UUID) async throws -> Data {

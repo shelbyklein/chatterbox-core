@@ -1,17 +1,66 @@
 import CryptoKit
+import ImageIO
 import UIKit
+
+/// Caps simultaneous image downloads/decodes on the phone so scrolling an image-heavy chat
+/// doesn't flood network connections, CPU, or RAM.
+actor MobileImageGate {
+    static let shared = MobileImageGate(limit: 4)
+    private let limit: Int
+    private var active = 0
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+
+    init(limit: Int) { self.limit = max(1, limit) }
+
+    func acquire() async throws {
+        if Task.isCancelled { throw CancellationError() }
+        if active < limit {
+            active += 1
+            return
+        }
+        let token = UUID()
+        let ok = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else {
+                    waiters.append((token, continuation))
+                }
+            }
+        } onCancel: {
+            Task { await self.cancelWaiter(token) }
+        }
+        if !ok || Task.isCancelled { throw CancellationError() }
+    }
+
+    private func cancelWaiter(_ token: UUID) {
+        guard let idx = waiters.firstIndex(where: { $0.id == token }) else { return }
+        let waiter = waiters.remove(at: idx)
+        waiter.continuation.resume(returning: false)
+    }
+
+    func release() {
+        while !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.continuation.resume(returning: true)
+            return
+        }
+        active = max(0, active - 1)
+    }
+}
 
 /// Images from the Mac, kept on this phone: in memory while the app runs, and on disk in
 /// Caches (which iOS may clear when space is short), so an image seen once shows at once
 /// afterwards, after relaunching too, and while the Mac can't be reached. Keyed by chat, file,
 /// its revision and the size asked for, so a changed file or a bigger copy is fetched anew.
+/// All disk reads/writes and image decoding run off the main thread.
 @MainActor
 final class MobileImageCache {
     static let shared = MobileImageCache()
     private let memory = NSCache<NSString, UIImage>()
     private let folder: URL
     /// Disk use is kept under this; the least recently used images go first.
-    static let diskLimit: Int64 = 400 * 1024 * 1024
+    nonisolated static let diskLimit: Int64 = 400 * 1024 * 1024
 
     init(folder: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Images", isDirectory: true)) {
         self.folder = folder
@@ -25,36 +74,73 @@ final class MobileImageCache {
         "\(chat.uuidString)|\(file.id.uuidString)|\(file.revision ?? "")|\(size)"
     }
 
-    func image(_ key: String) -> UIImage? {
-        if let image = memory.object(forKey: key as NSString) { return image }
-        let url = path(key)
-        guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return nil }
-        // Touch it, so pruning keeps what's in use.
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
-        remember(image, key)
-        return image
+    /// Fast, non-blocking RAM cache check (never touches disk).
+    func memoryImage(_ key: String) -> UIImage? {
+        memory.object(forKey: key as NSString)
     }
 
-    func store(_ data: Data, as key: String) -> UIImage? {
-        guard let image = UIImage(data: data) else { return nil }
-        try? data.write(to: path(key), options: .atomic)
-        remember(image, key)
-        return image
+    /// Reads from RAM, or decodes from the on-disk cache off the main thread.
+    /// When `maxPixels` is given, downsamples directly via ImageIO so a cached original never
+    /// inflates to full resolution just for an inline display slot.
+    func loadImage(_ key: String, maxPixels: Int? = nil) async -> UIImage? {
+        let memKey = maxPixels.map { "\(key)|fit:\($0)" } ?? key
+        if let image = memory.object(forKey: memKey as NSString) { return image }
+        let url = Self.path(for: key, in: folder)
+        let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            // Touch it off the main thread so pruning keeps what's in use.
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+            return Self.decode(data, maxPixels: maxPixels)
+        }.value
+        guard let decoded else { return nil }
+        remember(decoded, memKey)
+        return decoded
+    }
+
+    /// Decodes and writes `data` to the on-disk cache off the main thread, then stores in RAM.
+    func store(_ data: Data, as key: String, maxPixels: Int? = nil) async -> UIImage? {
+        let url = Self.path(for: key, in: folder)
+        let decoded = await Task.detached(priority: .utility) { () -> UIImage? in
+            guard let image = Self.decode(data, maxPixels: maxPixels) else { return nil }
+            try? data.write(to: url, options: .atomic)
+            return image
+        }.value
+        guard let decoded else { return nil }
+        remember(decoded, key)
+        return decoded
     }
 
     func clear() {
         memory.removeAllObjects()
-        try? FileManager.default.removeItem(at: folder)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let dir = folder
+        Task.detached(priority: .utility) {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
     }
 
     private func remember(_ image: UIImage, _ key: String) {
         let pixels = Int(image.size.width * image.scale * image.size.height * image.scale)
-        memory.setObject(image, forKey: key as NSString, cost: pixels * 4)
+        memory.setObject(image, forKey: key as NSString, cost: max(pixels * 4, 1))
     }
 
-    private func path(_ key: String) -> URL {
+    nonisolated private static func path(for key: String, in folder: URL) -> URL {
         folder.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined())
+    }
+
+    nonisolated private static func decode(_ data: Data, maxPixels: Int?) -> UIImage? {
+        if let maxPixels,
+           let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+               kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+           ] as CFDictionary) {
+            let image = UIImage(cgImage: cg)
+            return image.preparingForDisplay() ?? image
+        }
+        guard let image = UIImage(data: data) else { return nil }
+        return image.preparingForDisplay() ?? image
     }
 
     /// Drops the least recently used images once the folder is over the limit.

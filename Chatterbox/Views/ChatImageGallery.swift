@@ -191,28 +191,29 @@ extension ChatImageGallery {
     }
 }
 
-/// A downsized thumbnail, loaded off the main thread.
+/// A downsized thumbnail, loaded off the main thread and cached across renders.
 struct GalleryThumbnail: View {
     let url: URL
+    var maxPixels: Int = 600
     @State private var image: NSImage?
+
+    init(url: URL, maxPixels: Int = 600) {
+        self.url = url
+        self.maxPixels = maxPixels
+        _image = State(initialValue: TranscriptImages.cachedThumbnail(url, maxPixels: maxPixels))
+    }
 
     var body: some View {
         Group {
             if let image {
-                Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
             } else {
                 ProgressView().controlSize(.small)
             }
         }
-        .task(id: url) {
-            image = await Task.detached(priority: .utility) { () -> NSImage? in
-                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                                                              kCGImageSourceThumbnailMaxPixelSize: 600,
-                                                                              kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary)
-                else { return nil }
-                return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-            }.value
+        .task(id: "\(maxPixels)|\(url.path)") {
+            guard image == nil else { return }
+            image = await TranscriptImages.thumbnail(url, maxPixels: maxPixels)
         }
     }
 }

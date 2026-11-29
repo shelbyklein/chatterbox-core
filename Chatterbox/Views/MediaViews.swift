@@ -145,19 +145,19 @@ struct ReplyImages: View {
 
     var body: some View {
         if urls.count == 1, let url = urls.first {
-            thumbnail(url, maxHeight: 520).frame(maxWidth: 640, alignment: .leading)
+            thumbnail(url, maxHeight: 520, maxPixels: 1200).frame(maxWidth: 640, alignment: .leading)
         } else if urls.count > 1 {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 180, maximum: 320), spacing: 8, alignment: .top)], alignment: .leading, spacing: 8) {
-                ForEach(urls, id: \.self) { thumbnail($0, maxHeight: 260) }
+                ForEach(urls, id: \.self) { thumbnail($0, maxHeight: 260, maxPixels: 640) }
             }
             .frame(maxWidth: 680, alignment: .leading)
         }
     }
 
-    private func thumbnail(_ url: URL, maxHeight: CGFloat) -> some View {
+    private func thumbnail(_ url: URL, maxHeight: CGFloat, maxPixels: Int) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Button { review.open(Attachment(name: url.lastPathComponent, path: url.path, mediaType: "image/" + url.pathExtension.lowercased(), kind: .image)) } label: {
-                AsyncLocalImage(url: url)
+                AsyncLocalImage(url: url, maxPixels: maxPixels)
                     .frame(maxHeight: maxHeight)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary))
@@ -190,28 +190,30 @@ struct ReplyImages: View {
 /// is held from the file's metadata while it loads.
 private struct AsyncLocalImage: View {
     let url: URL
+    let maxPixels: Int
     @State private var image: NSImage?
     @State private var aspect: CGFloat?
 
-    init(url: URL) {
+    init(url: URL, maxPixels: Int = 1200) {
         self.url = url
-        _image = State(initialValue: TranscriptImages.cachedThumbnail(url, maxPixels: 1400))
+        self.maxPixels = maxPixels
+        _image = State(initialValue: TranscriptImages.cachedThumbnail(url, maxPixels: maxPixels))
     }
 
     var body: some View {
         Group {
             if let image {
-                Image(nsImage: image).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
             } else if let aspect {
                 RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.5)).aspectRatio(aspect, contentMode: .fit)
             } else {
                 RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(0.5)).frame(height: 120)
             }
         }
-        .task(id: url) {
+        .task(id: "\(maxPixels)|\(url.path)") {
             guard image == nil else { return }
             if let size = await TranscriptImages.loadSize(of: url), size.height > 0 { aspect = size.width / size.height }
-            image = await TranscriptImages.thumbnail(url, maxPixels: 1400, pointsPerPixel: 0.5)
+            image = await TranscriptImages.thumbnail(url, maxPixels: maxPixels, pointsPerPixel: 0.5)
         }
     }
 }

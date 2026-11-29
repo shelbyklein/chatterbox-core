@@ -120,14 +120,14 @@ struct ItemView: View {
                     .environment(\.replyActions, ReplyActions.containsInteractiveBlock(item.text) ? replyActionResolver?.context(for: item.id) : nil)
                 // Animations the reply points to (made with a command, say), playing.
                 if item.phase == .final {
-                    ForEach(ChatSession.referencedMedia(in: item.text, folder: chatFolder), id: \.self) { url in
+                    let resolved = TranscriptImages.resolvedReplyMedia(for: item, folder: chatFolder)
+                    ForEach(resolved.referencedMedia, id: \.self) { url in
                         if let kind = MediaKind.of(url) { MediaPreview(url: url, kind: kind).frame(maxWidth: 640, alignment: .leading) }
                     }
-                    ReplyImages(urls: ChatSession.referencedImages(in: item.text, folder: chatFolder))
+                    ReplyImages(urls: resolved.referencedImages)
                     // What the turn made that the reply didn't name (TurnOutputs).
-                    let made = ChatSession.madeFiles(item, folder: chatFolder)
-                    if !made.images.isEmpty || !made.media.isEmpty || !made.documents.isEmpty {
-                        MadeThisTurn(images: made.images, media: made.media, documents: made.documents)
+                    if !resolved.madeImages.isEmpty || !resolved.madeMedia.isEmpty || !resolved.madeDocuments.isEmpty {
+                        MadeThisTurn(images: resolved.madeImages, media: resolved.madeMedia, documents: resolved.madeDocuments)
                     }
                 }
                 if item.phase == .final {
