@@ -16,6 +16,7 @@ struct ReaderStyle: Equatable {
     /// Each agent's color: your message bubbles, the message box, and the model line.
     var claudeColor: Color = ReaderStyle.bubbleColor(ReaderStyle.claudeDefault)
     var codexColor: Color = ReaderStyle.bubbleColor(ReaderStyle.codexDefault)
+    var geminiColor: Color = ReaderStyle.bubbleColor(ReaderStyle.geminiDefault)
     var bubbleStrength: Double = 0.18
     /// Tighter spacing for step rows, notes, and thinking.
     var compactSteps = false
@@ -24,8 +25,6 @@ struct ReaderStyle: Equatable {
     static let defaults = ReaderStyle()
     static let claudeDefault = "#D97757"
     static let codexDefault = "#10A37F"
-
-    var geminiColor: Color = ReaderStyle.bubbleColor(ReaderStyle.geminiDefault)
     static let geminiDefault = "#4C8DF6"
     func color(for backend: Backend) -> Color {
         switch backend {
@@ -61,6 +60,7 @@ struct ReaderStyle: Equatable {
 
     static let bubbleColors: [(id: String, label: String, color: Color)] = [
         (claudeDefault, "Clay", bubbleColor(claudeDefault)), (codexDefault, "Green", bubbleColor(codexDefault)),
+        (geminiDefault, "Cobalt", bubbleColor(geminiDefault)),
         ("accent", "Accent", .accentColor), ("blue", "Blue", .blue), ("purple", "Purple", .purple),
         ("pink", "Pink", .pink), ("orange", "Orange", .orange),
         ("teal", "Teal", .teal), ("gray", "Gray", .gray),
@@ -118,6 +118,7 @@ struct ReaderStyleSettings: DynamicProperty {
     @AppStorage("readerFontDesign") var design = "default"
     @AppStorage("readerClaudeColor") var claudeColor = ReaderStyle.claudeDefault
     @AppStorage("readerCodexColor") var codexColor = ReaderStyle.codexDefault
+    @AppStorage("readerGeminiColor") var geminiColor = ReaderStyle.geminiDefault
     @AppStorage("readerBubbleStrength") var bubbleStrength = ReaderStyle.defaults.bubbleStrength
     @AppStorage("readerCompactSteps") var compactSteps = false
     @AppStorage("readerShowThinking") var showThinking = true
@@ -126,6 +127,7 @@ struct ReaderStyleSettings: DynamicProperty {
         ReaderStyle(textSize: textSize, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing,
                     codeSize: codeSize, contentWidth: contentWidth, design: ReaderStyle.design(design),
                     claudeColor: ReaderStyle.bubbleColor(claudeColor), codexColor: ReaderStyle.bubbleColor(codexColor),
+                    geminiColor: ReaderStyle.bubbleColor(geminiColor),
                     bubbleStrength: bubbleStrength,
                     compactSteps: compactSteps, showThinking: showThinking)
     }
@@ -140,6 +142,7 @@ struct ReaderStyleSettings: DynamicProperty {
         design = "default"
         claudeColor = ReaderStyle.claudeDefault
         codexColor = ReaderStyle.codexDefault
+        geminiColor = ReaderStyle.geminiDefault
         bubbleStrength = d.bubbleStrength
         compactSteps = false
         showThinking = true

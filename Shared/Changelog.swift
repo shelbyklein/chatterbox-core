@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-11-30", changes: [
+            "Gemini now has its own customizable color under Settings → Appearance on both Mac and phone, with its Cobalt swatch and a Gemini preview bubble on the Mac.",
+        ]),
         Day(id: "2026-11-29", changes: [
             "Image-heavy sessions stay much smoother on Mac and phone: image caching and decoding run off the main thread, multi-image grids and sidebar previews decode at the size they actually draw, and off-screen phone images free memory until you scroll back.",
         ]),

@@ -6,15 +6,19 @@ enum MobileAppearance {
     static let schemeKey = "mobileThemeScheme"          // system | light | dark
     static let claudeKey = "readerClaudeColor"
     static let codexKey = "readerCodexColor"
+    static let geminiKey = "readerGeminiColor"
 
     static var claudeColor: String { AppPreferences.defaults.string(forKey: claudeKey) ?? ReaderStyle.claudeDefault }
     static var codexColor: String { AppPreferences.defaults.string(forKey: codexKey) ?? ReaderStyle.codexDefault }
+    static var geminiColor: String { AppPreferences.defaults.string(forKey: geminiKey) ?? ReaderStyle.geminiDefault }
 
     /// The color you picked for an agent, or nil for its built-in one.
     static func chosen(for backend: String) -> Color? {
-        guard backend != "gemini" else { return nil }
-        let id = backend == "codex" ? codexColor : claudeColor
-        let builtIn = backend == "codex" ? ReaderStyle.codexDefault : ReaderStyle.claudeDefault
+        let (id, builtIn): (String, String) = switch backend {
+        case "codex": (codexColor, ReaderStyle.codexDefault)
+        case "gemini": (geminiColor, ReaderStyle.geminiDefault)
+        default: (claudeColor, ReaderStyle.claudeDefault)
+        }
         return id == builtIn ? nil : ReaderStyle.bubbleColor(id)
     }
 
@@ -27,6 +31,7 @@ struct MobileAppearanceSettings: View {
     @State private var scheme = AppPreferences.defaults.string(forKey: MobileAppearance.schemeKey) ?? "system"
     @State private var claude = MobileAppearance.claudeColor
     @State private var codex = MobileAppearance.codexColor
+    @State private var gemini = MobileAppearance.geminiColor
     /// Pushed inside Settings: no stack or Cancel/Done of its own; each choice is kept as made.
     var embedded = false
 
@@ -36,6 +41,7 @@ struct MobileAppearanceSettings: View {
                 .onChange(of: scheme) { save() }
                 .onChange(of: claude) { save() }
                 .onChange(of: codex) { save() }
+                .onChange(of: gemini) { save() }
         } else {
             NavigationStack {
                 form
@@ -60,9 +66,13 @@ struct MobileAppearanceSettings: View {
                 }
                 Section("Claude") { swatches($claude, icon: "AgentClaude") }
                 Section("Codex") { swatches($codex, icon: "AgentCodex") }
+                Section("Gemini") { swatches($gemini, icon: "AgentGemini") }
                 Section {
                     Button("Restore Defaults") {
-                        scheme = "system"; claude = ReaderStyle.claudeDefault; codex = ReaderStyle.codexDefault
+                        scheme = "system"
+                        claude = ReaderStyle.claudeDefault
+                        codex = ReaderStyle.codexDefault
+                        gemini = ReaderStyle.geminiDefault
                     }
                 } footer: {
                     Text("Agent colors mark each agent's messages, icons and presets. These settings are kept on this \(UIDevice.current.model).")
@@ -99,5 +109,6 @@ struct MobileAppearanceSettings: View {
         defaults.set(scheme, forKey: MobileAppearance.schemeKey)
         defaults.set(claude, forKey: MobileAppearance.claudeKey)
         defaults.set(codex, forKey: MobileAppearance.codexKey)
+        defaults.set(gemini, forKey: MobileAppearance.geminiKey)
     }
 }
