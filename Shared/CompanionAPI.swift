@@ -870,6 +870,7 @@ enum Companion {
 
     /// Socket action "origin" (agents may), POST /v1/desk/origin: what a task's source says now.
     /// `ref` names it ("clickup:<id or url>", "email:<message id>"), or `task` the task's id.
+    /// When `resume` is true and the task is On hold, clears the hold so it returns to Review / To do.
     struct DeskOriginReport: Codable {
         var ref: String? = nil
         var task: UUID? = nil
@@ -877,6 +878,7 @@ enum Companion {
         var title: String? = nil
         var url: String? = nil
         var replyFrom: String? = nil
+        var resume: Bool? = nil
     }
 
     /// POST /v1/desk/complete (socket: action "complete"): archives the session, completing the

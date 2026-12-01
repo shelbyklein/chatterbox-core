@@ -621,20 +621,39 @@ final class DeskStore {
             let matches = body.task.map { $0 == tasks[index].id }
                 ?? (wanted.map { w in tasks[index].origin.map { $0.kind == w.kind && $0.id.lowercased() == w.id.lowercased() } ?? false } ?? false)
             guard matches else { continue }
-            var origin = tasks[index].origin ?? wanted ?? Companion.DeskOrigin(kind: "clickup", id: "")
-            guard !origin.id.isEmpty else { continue }
-            let newReply = origin.kind == "email" && status.lowercased() == "new reply"
-            origin.status = String(status.prefix(60))
-            origin.checkedAt = now
-            if let title = Self.clean(body.title) { origin.title = String(title.prefix(200)) }
-            if let sourceURL { origin.url = sourceURL }
-            if newReply {
-                origin.replyFrom = Self.clean(body.replyFrom) ?? origin.replyFrom
-                origin.replyAt = now
-            } else if origin.kind == "email" {
-                origin.replyFrom = nil; origin.replyAt = nil
+            var didUpdate = false
+            if var origin = tasks[index].origin ?? wanted, !origin.id.isEmpty {
+                let newReply = origin.kind == "email" && status.lowercased() == "new reply"
+                origin.status = String(status.prefix(60))
+                origin.checkedAt = now
+                if let title = Self.clean(body.title) { origin.title = String(title.prefix(200)) }
+                if let sourceURL { origin.url = sourceURL }
+                if newReply {
+                    origin.replyFrom = Self.clean(body.replyFrom) ?? origin.replyFrom
+                    origin.replyAt = now
+                } else if origin.kind == "email" {
+                    origin.replyFrom = nil; origin.replyAt = nil
+                }
+                tasks[index].origin = origin
+                didUpdate = true
+            } else if body.resume == true, tasks[index].heldAt != nil, tasks[index].isOpen {
+                // Held cards without a verified ClickUp/email ID (e.g. resolved by a sent email in Outlook)
+                // still carry the short resolution reason on their note when taken off hold.
+                let line = String(status.prefix(140))
+                if let existing = Self.clean(tasks[index].note), !existing.contains(line) {
+                    tasks[index].note = String("\(line) \u{00B7} \(existing)".prefix(300))
+                } else {
+                    tasks[index].note = line
+                }
+                didUpdate = true
             }
-            tasks[index].origin = origin
+            guard didUpdate else { continue }
+            if body.resume == true, tasks[index].heldAt != nil, tasks[index].isOpen {
+                tasks[index].heldAt = nil
+                tasks[index].heldReason = nil
+                // Unlinked cards returning to To do wait for Shelby rather than auto-starting.
+                if tasks[index].chatID == nil { tasks[index].suggested = true }
+            }
             count += 1
         }
         guard count > 0 else { throw Failure(status: 404, message: "No task on the Desk has that source.") }

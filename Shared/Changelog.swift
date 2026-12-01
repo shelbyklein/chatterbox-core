@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-01", changes: [
+            "When the USAA automation checks ClickUp and Outlook (including Sent Items), it now checks every card in On hold and moves resolved ones back to Review or To do with their updated status.",
+        ]),
         Day(id: "2026-11-30", changes: [
             "Gemini now has its own customizable color under Settings → Appearance on both Mac and phone, with its Cobalt swatch and a Gemini preview bubble on the Mac.",
         ]),

@@ -280,11 +280,12 @@ final class MailWatcher {
         guard let slot = dueSlot(now), points.mailSweepSlot != slot.key else { return 0 }
         let since = points.lastChecked["mail"].map { "since " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "since the start of yesterday"
         let event = DeskEvent(source: "mail", sourceEventID: "sweep:\(slot.key)", kind: "email.check",
-            title: "Check the USA Archery Outlook Inbox",
+            title: "Check the USA Archery Outlook Inbox and Sent Items",
             detail: """
-                Scheduled Outlook check (\(slot.hour > 12 ? slot.hour - 12 : slot.hour) \(slot.hour < 12 ? "a.m." : "p.m.")): read mail received \(since) in sklein@\(domain()), Focused and Other.
+                Scheduled Outlook check (\(slot.hour > 12 ? slot.hour - 12 : slot.hour) \(slot.hour < 12 ? "a.m." : "p.m.")): read mail received \(since) in sklein@\(domain()), Focused and Other, and check Sent Items for replies Shelby sent \(since).
                 Use computer use with native Outlook, read-only, as your standing rules say (don't send, move, flag or mark anything). Go back to Outlook's Inbox when done.
-                Put each actionable request on the Desk as its own card (they're Suggested and wait for Shelby); update the source of cards you already have. Skip newsletters, notifications and Shelby's own replies.
+                Put each actionable request on the Desk as its own card (they're Suggested and wait for Shelby); update the source of cards you already have.
+                Check every card currently in On hold (`onHold` in `desk list --json`, both Waiting for response and general On hold): if a received reply or a message Shelby sent in Sent Items resolves one, include it in `updates` with `"resume": true` and a short status (e.g. "Sent reply Dec 1" or "Mary replied") so it moves back to Review / To do. Skip newsletters, notifications, and don't add new cards from Shelby's own replies.
                 """)
         points.mailSweepSlot = slot.key
         points.lastChecked["mail"] = now
