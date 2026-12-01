@@ -572,24 +572,37 @@ struct ChatDetailView: View {
         .accessibilityIdentifier("chat-title")
     }
 
-    /// The model and effort, as the Mac's chip says them: tap for the model panel (Session
-    /// Settings; Shelby, 2026-11-20). Wide, a pill at the bar's right end.
+    private var agentIconName: String { (Backend(rawValue: summary.backend) ?? .claude).iconName }
+
+    /// The agent's logo: tap for Session Settings (Shelby, 2026-12-01; was the model/effort text
+    /// pill). On plain iPhones, the compact text line stays under the centered title.
     private func modelButton(pill: Bool) -> some View {
         Button { if detail?.options != nil { showingSettings = true } } label: {
-            HStack(spacing: 4) {
-                if let line = ChatSettingsLabels.chip(detail?.options) ?? detail?.settings { Text(line).lineLimit(1) }
-                MobileWorkingPill(count: workingCount)
+            if pill {
+                HStack(spacing: 4) {
+                    Image(agentIconName)
+                        .resizable().scaledToFit()
+                        .frame(width: 17, height: 17)
+                    MobileWorkingPill(count: workingCount)
+                }
+                .foregroundStyle(agentAccent)
+                .padding(.horizontal, workingCount > 0 ? 10 : 0)
+                .frame(minWidth: 34, minHeight: 34)
+                .background(Capsule().fill(agentAccent.opacity(0.1)))
+                .overlay(Capsule().strokeBorder(agentAccent, lineWidth: 1))
+                .contentShape(Capsule())
+            } else {
+                HStack(spacing: 4) {
+                    if let line = ChatSettingsLabels.chip(detail?.options) ?? detail?.settings { Text(line).lineLimit(1) }
+                    MobileWorkingPill(count: workingCount)
+                }
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .contentShape(Capsule())
             }
-            .font(pill ? .footnote.weight(.medium) : .caption2)
-            // The pill in the agent's color (Appearance), text and border.
-            .foregroundStyle(pill ? agentAccent : .secondary)
-            .padding(.horizontal, pill ? 12 : 0).padding(.vertical, pill ? 6 : 0)
-            .background { if pill { Capsule().fill(agentAccent.opacity(0.1)) } }
-            .overlay { if pill { Capsule().strokeBorder(agentAccent, lineWidth: 1) } }
-            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Model: " + (ChatSettingsLabels.chip(detail?.options) ?? detail?.settings ?? ""))
+        .accessibilityLabel("Model: " + (ChatSettingsLabels.chip(detail?.options) ?? detail?.settings ?? Backend.label(summary.backend)))
         .accessibilityHint("Opens Session Settings")
         .accessibilityIdentifier("chat-model-line")
     }
