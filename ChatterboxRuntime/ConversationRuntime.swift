@@ -197,6 +197,7 @@ struct CommandReceipt: Codable {
                 for codex in CodexAppServer.all { codex.resume(survey.processes) }
             } else { waiting += 1 }
         }
+        splitSharedGeminiSessions()
         try? flush()
         guard waiting > 0 else {
             if resumeRetry > 0 { RuntimeHooks.note("Background host answered; every chat is reattached") }
@@ -214,6 +215,31 @@ struct CommandReceipt: Codable {
                 guard let self else { return }
                 self.resumeRetryScheduled = false
                 self.reattach(await HostClient.shared.survey())
+            }
+        }
+    }
+
+    /// Earlier forks kept the original chat's Gemini session ID, so both threads wrote into
+    /// the same agy session. Detach every idle chat sharing a session ID so each starts its
+    /// own clean Gemini session caught up on only its own transcript.
+    func splitSharedGeminiSessions() {
+        var bySession: [String: [ChatSession]] = [:]
+        for session in sessions {
+            guard let sid = session.record.gemini?.sessionId, !sid.isEmpty else { continue }
+            bySession[sid, default: []].append(session)
+        }
+        for (sid, group) in bySession where group.count > 1 {
+            guard group.allSatisfy({ !$0.awaitingHostResume }) else { continue }
+            var split: [String] = []
+            for session in group where !session.isRunning {
+                session.releaseGeminiProcess()
+                session.record.gemini?.sessionId = nil
+                session.record.geminiSeenThrough = nil
+                changed(session, streamed: false)
+                split.append(session.title)
+            }
+            if !split.isEmpty {
+                RuntimeHooks.note("Split shared Gemini session \(sid) across \(split.joined(separator: ", ")); each will start its own session on the next message")
             }
         }
     }

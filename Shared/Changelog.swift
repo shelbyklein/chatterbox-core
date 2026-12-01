@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-01", changes: [
+            "Forking a Gemini chat now gives the fork its own separate Gemini session instead of sharing the original thread's memory, and previously shared threads are separated automatically.",
             "When the USAA automation checks ClickUp and Outlook (including Sent Items), it now checks every card in On hold and moves resolved ones back to Review or To do with their updated status.",
         ]),
         Day(id: "2026-11-30", changes: [

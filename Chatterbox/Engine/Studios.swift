@@ -215,11 +215,15 @@ extension AppModel {
         record.backgroundTasks = nil
         record.claudeHost = nil
         record.codexHost = nil
+        record.geminiHost = nil
         record.claudeForkPending = record.claudeSessionID != nil ? true : nil
         if let thread = record.codex?.threadId {
             record.codex?.forkFrom = thread
             record.codex?.threadId = nil
         }
+        // agy has no session/fork: a forked chat starts a new session caught up on its transcript.
+        record.gemini?.sessionId = nil
+        record.geminiSeenThrough = nil
         for index in record.items.indices {
             record.items[index].queued = nil
             if record.items[index].approvalState == .pending { record.items[index].approvalState = .expired }
