@@ -594,6 +594,7 @@ final class ChatSession: Identifiable {
             record.codex?.effort = defaults.string(forKey: "codexDefaultEffort").flatMap { $0.isEmpty ? nil : $0 }
         }
         if backend == .gemini, record.gemini == nil { record.gemini = GeminiSettings.newChat() }
+        if backend != .claude { record.bedrockModel = nil }
         record.activeBackend = backend
         // The incoming agent may not have seen the current tone.
         record.sentPersonality = nil
@@ -604,6 +605,11 @@ final class ChatSession: Identifiable {
     /// The agent, model, and effort in words, e.g. "Claude · Opus 5.5 · Medium effort".
     var settingsDescription: String {
         let place = runMachine.map { " \u{00B7} on \($0.name)" } ?? ""
+        if let bedrock = record.bedrockModel {
+            let name = BedrockModels.shared.displayName(for: bedrock)
+            let effort = BedrockModels.isClaudeModel(bedrock) && !record.effort.isEmpty ? " \u{00B7} \(RuntimePaths.effortLabel(record.effort)) effort" : ""
+            return "Bedrock \u{00B7} \(name)\(effort)" + place
+        }
         if let open = record.openModel { return "\(record.backend.label) \u{00B7} \(open) (open model)" + place }
         return agentSettingsDescription + place
     }
@@ -841,11 +847,13 @@ final class ChatSession: Identifiable {
 
     func setModel(_ model: String) {
         if let remoteCommand {remoteCommand("settings",["model":.string(model)]);return}
-        guard model != record.model else { return }
+        let wasBedrock = record.bedrockModel != nil
+        guard model != record.model || wasBedrock else { return }
+        record.bedrockModel = nil
         record.model = model
         let efforts = ClaudeModels.shared.info(model).efforts
         if !record.effort.isEmpty, !efforts.contains(record.effort) { record.effort = "" }
-        if record.claudeFastMode == true { restartClaudeForNewTools() } else { claudeApplyModel() }
+        if wasBedrock || record.claudeFastMode == true { restartClaudeForNewTools() } else { claudeApplyModel() }
         if record.backend == .claude { noteSettingsChange() }
         onChange?(self)
     }

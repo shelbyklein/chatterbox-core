@@ -41,6 +41,7 @@ extension ChatSession {
     func setOpenModel(_ model: String?) {
         if let remoteCommand { remoteCommand("settings", ["openModel": model.map(JSON.string) ?? .null]); return }
         guard model != record.openModel else { return }
+        if model != nil { record.bedrockModel = nil }
         record.openModel = model
         if record.backend == .claude { restartClaudeForNewTools() }
         noteSettingsChange()

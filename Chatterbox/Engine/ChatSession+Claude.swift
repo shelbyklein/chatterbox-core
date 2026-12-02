@@ -36,6 +36,20 @@ extension ChatSession {
             }
             return
         }
+        // A non-Claude Bedrock model needs the local ConverseStream bridge before Claude launches.
+        if usesBedrockBridge, runMachine == nil {
+            Task {
+                do {
+                    try await prepareBedrockModel()
+                } catch {
+                    notice(error.localizedDescription)
+                    onChange?(self)
+                    return
+                }
+                claudeDeliver(message, steered: steered, earlierItems: earlierItems)
+            }
+            return
+        }
         claudeDeliver(message, steered: steered, earlierItems: earlierItems)
     }
 
@@ -163,14 +177,19 @@ extension ChatSession {
         // On the PC, Mac paths (attachments, tool files, plugins) mean nothing. An open model
         // gets no extra tool servers either: their schemas would fill its small context.
         let machine = runMachine
-        let local = machine == nil && record.openModel == nil
+        let nonClaudeBedrock = usesBedrockBridge
+        let local = machine == nil && record.openModel == nil && !nonClaudeBedrock
         let cwd = machine.map(pcWorkspace(on:)) ?? claudeWorkingFolder
         if record.openModel != nil, machine == nil { PCModels.shared.startTunnel() }
+        let claudeEffort: String = {
+            if record.openModel != nil || nonClaudeBedrock { return "" }
+            return record.effort
+        }()
         // A fresh id per process: a relaunch only ever reattaches to the one this chat recorded.
         try process.start(ClaudeCodeProcess.Config(
             cwd: cwd,
-            model: record.openModel ?? record.model,
-            effort: record.openModel == nil ? record.effort : "",
+            model: record.bedrockModel ?? record.openModel ?? record.model,
+            effort: claudeEffort,
             permissionMode: claudePermissionMode,
             appendSystemPrompt: Prompts.fullInstructions(record.personality, backend: .claude, projectFolder: machine == nil ? record.boundFolder : nil,
                                                          studio: studio, brief: record.brief, workThreads: record.isInProject)
@@ -181,9 +200,9 @@ extension ChatSession {
             toolsMCPConfig: local ? claudeToolsMCPConfigFile(tools) : nil,
             disallowedTools: Self.claudeDisallowedTools(tools),
             pluginDirs: local ? claudeToolsPluginDir(tools).map { [$0] } ?? [] : [],
-            strictMCPConfig: record.openModel != nil,
+            strictMCPConfig: record.openModel != nil || nonClaudeBedrock,
             environment: claudeLaunchEnvironment,
-            fastMode: record.openModel == nil && record.claudeFastMode == true && supportsClaudeFastMode
+            fastMode: record.openModel == nil && record.bedrockModel == nil && record.claudeFastMode == true && supportsClaudeFastMode
         ), id: "claude-\(id.uuidString)-\(UUID().uuidString.prefix(8))", on: machine, forwards: claudeProxyForwards)
         // A fresh session gets the current tone and instructions in its system prompt.
         if !resuming {
@@ -685,7 +704,7 @@ extension ChatSession {
     /// switched back on; the proxy passes deferred tool loading through.
     /// On the PC it's reached through a tunnel on the agent's own SSH connection.
     var claudeProxyEnvironment: [String: String] {
-        guard let mac = EasyCLIProxy.shared.active(for: .claude) else { return [:] }
+        guard record.bedrockModel == nil, let mac = EasyCLIProxy.shared.active(for: .claude) else { return [:] }
         let proxy = runMachine == nil ? mac : mac.onPC(port: EasyCLIProxy.pcClaudePort(for: id))
         return ["ANTHROPIC_BASE_URL": proxy.base, "ANTHROPIC_AUTH_TOKEN": proxy.key, "ANTHROPIC_API_KEY": "",
                 "ENABLE_TOOL_SEARCH": "true"]
@@ -693,17 +712,18 @@ extension ChatSession {
 
     /// The tunnel a PC launch needs for `claudeProxyEnvironment`.
     var claudeProxyForwards: [RemoteLaunch.Forward] {
-        guard runMachine != nil, record.openModel == nil, let mac = EasyCLIProxy.shared.active(for: .claude) else { return [] }
+        guard runMachine != nil, record.openModel == nil, record.bedrockModel == nil, let mac = EasyCLIProxy.shared.active(for: .claude) else { return [] }
         return [mac.forward(fromPC: EasyCLIProxy.pcClaudePort(for: id))]
     }
 
     /// What this chat's Claude Code gets on top of the app's environment: the proxy (on the
-    /// PC too, through a tunnel), Secrets in scope, and the chat's id. An open model replaces
-    /// the proxy.
+    /// PC too, through a tunnel), Secrets in scope, and the chat's id. An open or Bedrock
+    /// model replaces the proxy.
     var claudeLaunchEnvironment: [String: String] {
         claudeProxyEnvironment.merging(SecretVault.shared.environment(for: self)) { $1 }
             .merging(["CHATTERBOX_CHAT_ID": id.uuidString]) { $1 }
             .merging(openModelClaudeEnvironment) { $1 }
+            .merging(bedrockClaudeEnvironment) { $1 }
     }
 
     /// Whether this chat's Claude Code loads MCP tools on demand (tool search), from the

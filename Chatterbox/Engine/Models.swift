@@ -169,6 +169,9 @@ struct ConversationRecord: Codable {
     var remoteFolder: String?
     /// An open-weight model from the PC's Ollama, used instead of the agent's own models.
     var openModel: String?
+    /// An Amazon Bedrock model ID (Claude natively via `CLAUDE_CODE_USE_BEDROCK=1`, or any
+    /// other Bedrock model through `BedrockBridge`). Optional so older records decode cleanly.
+    var bedrockModel: String?
     /// The Studio's instructions as last given to this chat's agent.
     var sentStudioInstructions: String?
     /// The session's Brief: its assignment, the tools to use, the key files. Both agents get

@@ -4,10 +4,13 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var detectedCodex: String?
     @State private var detectedAgy: String?
+    @State private var detectedAWS: String?
     @AppStorage("agyPath") private var agyPath = ""
     @AppStorage("geminiDefaultModel") private var geminiDefaultModel = ""
     @AppStorage("geminiDefaultEffort") private var geminiDefaultEffort = ""
     @AppStorage("geminiDefaultMode") private var geminiDefaultMode = PermissionModes.defaultGemini
+    @AppStorage(BedrockModels.profileKey) private var bedrockProfile = ""
+    @AppStorage(BedrockModels.regionKey) private var bedrockRegion = ""
     @State private var detectedClaude: String?
 
     @AppStorage("defaultBackend") private var defaultBackend = Backend.claude
@@ -310,11 +313,44 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+
+            Section {
+                Toggle("Show Bedrock in model picker", isOn: Binding(
+                    get: { BedrockModels.enabled },
+                    set: { AppPreferences.defaults.set($0, forKey: BedrockModels.enabledKey) }
+                ))
+                TextField("AWS profile", text: $bedrockProfile, prompt: Text(BedrockModels.defaultProfile))
+                TextField("AWS region", text: $bedrockRegion, prompt: Text(BedrockModels.region))
+                LabeledContent("Models") {
+                    HStack(spacing: 8) {
+                        if BedrockModels.shared.refreshing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text(BedrockModels.shared.loadedLive ? "\(BedrockModels.shared.models.count) active in \(BedrockModels.region)" : "Not refreshed yet")
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("Refresh") { Task { await BedrockModels.shared.refresh(force: true) } }
+                            .controlSize(.small)
+                    }
+                }
+            } header: {
+                Text("Amazon Bedrock")
+            } footer: {
+                Text(detectedAWS == nil
+                     ? "Couldn't find the `aws` command. Install AWS CLI v2 and run `aws login --profile \(BedrockModels.profile)`."
+                     : "Claude models run natively via Claude Code (`CLAUDE_CODE_USE_BEDROCK=1`); Amazon Nova, Llama, DeepSeek and other Bedrock models run through Chatterbox's local Converse bridge using your AWS CLI profile.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(WideFormStyle())
         .frame(maxWidth: .infinity)
         .task(id: codexPath) { detectedCodex = CodexAppServer.locateBinary() }
         .task(id: agyPath) { detectedAgy = GeminiACPProcess.locateBinary() }
+        .task {
+            detectedAWS = BedrockModels.locateAWSBinary()
+            await BedrockModels.shared.refresh()
+        }
         .task(id: claudePath) {
             detectedClaude = ClaudeCodeProcess.locateBinary()
             await ClaudeModels.shared.refresh(force: !claudePath.isEmpty)

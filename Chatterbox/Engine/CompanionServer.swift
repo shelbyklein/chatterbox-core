@@ -596,7 +596,8 @@ final class CompanionServer {
                                                   effort: request.query["effort"], mode: request.query["mode"],
                                                   preset: request.query["preset"].flatMap(UUID.init(uuidString:)),
                                                   fastMode: request.query["fastMode"].map { $0 == "true" },
-                                                  openModel: request.query["openModel"])
+                                                  openModel: request.query["openModel"],
+                                                  bedrockModel: request.query["bedrockModel"])
             // A project's: as its new Sidechat would start.
             let project = request.query["project"].flatMap(UUID.init(uuidString:)).flatMap { id in
                 model.sessions.first { $0.id == id && $0.record.archivedAt == nil && $0.record.projectFolder != nil }
@@ -1334,6 +1335,15 @@ enum CompanionMapper {
             Companion.ModelOption(id: $0.id, name: $0.name, detail: $0.id == GeminiModels.shared.defaultModel ? "Gemini's default" : "",
                                   efforts: GeminiModels.shared.efforts, defaultEffort: GeminiModels.shared.defaultEffort)
         }
+        let bedrock = BedrockModels.shared.models.map {
+            Companion.ModelOption(
+                id: $0.id,
+                name: $0.name,
+                detail: $0.isClaude ? "\($0.provider) · native Bedrock" : "\($0.provider) · Bedrock Converse",
+                efforts: $0.isClaude ? ["low", "medium", "high"] : [],
+                defaultEffort: $0.isClaude ? "medium" : nil
+            )
+        }
         let modes = PermissionModes.modes(for: session.record.backend).map {
             Companion.ModeOption(id: $0.id, title: $0.title, detail: $0.detail, systemImage: $0.systemImage, isUnrestricted: $0.isUnrestricted)
         }
@@ -1347,9 +1357,11 @@ enum CompanionMapper {
                      effort: isCodex ? (session.record.codex?.effort ?? "")
                         : session.record.backend == .gemini ? (session.record.gemini?.effort ?? "") : session.record.effort,
                      claudeModels: claude, codexModels: codex, modes: modes, mode: session.mode.id, presets: presets,
-                     fastMode: session.supportsFastMode ? session.fastMode : nil,
+                     fastMode: session.supportsFastMode && session.record.bedrockModel == nil ? session.fastMode : nil,
                      openModels: PCModels.enabled ? open : nil, openModel: session.record.openModel,
-                     geminiModels: gemini)
+                     geminiModels: gemini,
+                     bedrockModels: (BedrockModels.enabled || session.record.bedrockModel != nil) ? bedrock : nil,
+                     bedrockModel: session.record.bedrockModel)
     }
 
     /// A chat that's never saved, set up as a new one would be, then with `picks` applied:
@@ -1421,6 +1433,11 @@ enum CompanionMapper {
             session.setOpenModel(open.isEmpty ? nil : open)
         } else if change.model != nil, session.record.openModel != nil {
             session.setOpenModel(nil)
+        }
+        if let bedrock = change.bedrockModel {
+            session.setBedrockModel(bedrock.isEmpty ? nil : bedrock)
+        } else if change.model != nil, session.record.bedrockModel != nil {
+            session.setBedrockModel(nil)
         }
         switch session.record.backend {
         case .codex:

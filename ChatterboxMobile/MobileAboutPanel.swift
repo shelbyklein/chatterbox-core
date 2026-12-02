@@ -268,9 +268,11 @@ struct MobileAboutPanel: View {
     }
 
     private func settingsLine(_ options: Companion.ChatOptions) -> String {
-        let models = options.models(for: options.backend)
-        let model = models.first { $0.id == options.model }
+        let model = options.currentModel
         var parts: [String] = []
+        if let bedrock = options.bedrockModel {
+            parts.append("Bedrock \u{00B7} \(model?.name ?? bedrock)")
+        }
         if options.openModel == nil, let model, !model.efforts.isEmpty {
             let effort = options.effort.isEmpty ? model.defaultEffort ?? "" : options.effort
             if !effort.isEmpty { parts.append(ChatSettingsLabels.effort(effort) + " effort") }

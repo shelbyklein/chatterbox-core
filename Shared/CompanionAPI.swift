@@ -363,6 +363,10 @@ enum Companion {
         var openModel: String? = nil
         /// Gemini's models (Antigravity CLI); nil from a Mac without Gemini.
         var geminiModels: [ModelOption]? = nil
+        /// Amazon Bedrock models (Claude + non-Claude); nil when Bedrock isn't configured/enabled.
+        var bedrockModels: [ModelOption]? = nil
+        /// The Amazon Bedrock model ID in use; nil: the agent's own.
+        var bedrockModel: String? = nil
     }
 
     struct ModelOption: Codable, Hashable, Identifiable {
@@ -410,6 +414,9 @@ enum Companion {
         /// An open model on the PC; empty: back to the agent's own. Picking a model without
         /// this also leaves the open model.
         var openModel: String? = nil
+        /// An Amazon Bedrock model ID; empty: back to the agent's own. Picking a model without
+        /// this also leaves Bedrock.
+        var bedrockModel: String? = nil
     }
 
     /// A new chat, in a Studio or on its own.
@@ -1212,9 +1219,11 @@ extension Companion.SettingsRequest {
             // Another agent's model: that agent, with the model picked.
             self = .init(backend: picked, model: change.model)
         } else if let open = change.openModel {
-            openModel = open; effort = nil
+            openModel = open; bedrockModel = nil; effort = nil
+        } else if let bedrock = change.bedrockModel {
+            bedrockModel = bedrock; openModel = nil; effort = nil
         } else {
-            if let model = change.model { self.model = model; effort = nil; openModel = nil }
+            if let model = change.model { self.model = model; effort = nil; openModel = nil; bedrockModel = nil }
             if let effort = change.effort { self.effort = effort }
             if let mode = change.mode { self.mode = mode }
             if let fast = change.fastMode { fastMode = fast }
@@ -1222,13 +1231,14 @@ extension Companion.SettingsRequest {
     }
 
     /// Nothing chosen yet.
-    var isEmpty: Bool { backend == nil && model == nil && effort == nil && mode == nil && preset == nil && fastMode == nil && openModel == nil }
+    var isEmpty: Bool { backend == nil && model == nil && effort == nil && mode == nil && preset == nil && fastMode == nil && openModel == nil && bedrockModel == nil }
 }
 
 extension Companion.ChatOptions {
-    /// The model in use: an open model, or the agent's, among its models.
+    /// The model in use: an open model, Bedrock model, or the agent's own.
     var currentModel: Companion.ModelOption? {
-        openModel == nil ? models(for: backend).first { $0.id == model } : nil
+        if let bedrock = bedrockModel { return bedrockModels?.first { $0.id == bedrock } }
+        return openModel == nil ? models(for: backend).first { $0.id == model } : nil
     }
 
     /// One agent's model list.
@@ -1236,13 +1246,14 @@ extension Companion.ChatOptions {
         switch backend {
         case "codex": codexModels
         case "gemini": geminiModels ?? []
+        case "bedrock": bedrockModels ?? []
         default: claudeModels
         }
     }
 
     /// Runs on the same agent, model and effort.
     func sameModel(as other: Companion.ChatOptions) -> Bool {
-        backend == other.backend && model == other.model && effort == other.effort && openModel == other.openModel
+        backend == other.backend && model == other.model && effort == other.effort && openModel == other.openModel && bedrockModel == other.bedrockModel
     }
 }
 

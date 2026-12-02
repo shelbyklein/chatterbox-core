@@ -342,7 +342,7 @@ final class MobileStore {
         var query = URLComponents()
         query.queryItems = [("backend", picks.backend), ("model", picks.model), ("effort", picks.effort), ("mode", picks.mode),
                             ("preset", picks.preset?.uuidString), ("fastMode", picks.fastMode.map { $0 ? "true" : "false" }),
-                            ("openModel", picks.openModel), ("studio", studio?.uuidString), ("project", project?.uuidString),
+                            ("openModel", picks.openModel), ("bedrockModel", picks.bedrockModel), ("studio", studio?.uuidString), ("project", project?.uuidString),
                             ("chat", chat?.uuidString)]
             .compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
         return try await call("/v1/new-chat-options" + (query.percentEncodedQuery.map { "?" + $0 } ?? ""))

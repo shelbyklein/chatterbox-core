@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-02", changes: [
+            "Amazon Bedrock is now a provider tab in the model picker on both Mac and phone, supporting Claude models natively and Amazon Nova, Llama, DeepSeek, and other Bedrock models through Chatterbox's local Bedrock bridge using your AWS CLI login.",
+        ]),
         Day(id: "2026-12-01", changes: [
             "On the phone, the chat header's Session Settings button now shows just the model's logo instead of the full model and effort text, leaving more room for the chat title.",
             "Forking a Gemini chat now gives the fork its own separate Gemini session instead of sharing the original thread's memory, and previously shared threads are separated automatically.",

@@ -21,13 +21,15 @@ struct ModelPicker: View {
         Group {
             if selectionPill {
                 HStack(spacing: 6) {
-                    // Drag for effort here, or click the model for the list. Open models
-                    // have no effort setting (they run at medium).
-                    if !isOpen, session.record.openModel == nil { ComposerEffortSlider(session: session, color: color).transition(.opacity) }
+                    // Drag for effort here, or click the model for the list. Open models and
+                    // non-Claude Bedrock models have no effort setting.
+                    if !isOpen, session.record.openModel == nil, !session.usesBedrockBridge { ComposerEffortSlider(session: session, color: color).transition(.opacity) }
                     Button { isOpen.toggle() } label: {
                         HStack(spacing: 5) {
-                            // An open model runs on the PC: say so before the name.
-                            if session.record.openModel != nil {
+                            // An open model runs on the PC; a Bedrock model runs on AWS.
+                            if session.record.bedrockModel != nil {
+                                Image(systemName: "cloud.fill").font(.system(size: 11)).foregroundStyle(color)
+                            } else if session.record.openModel != nil {
                                 Image(systemName: "desktopcomputer").font(.system(size: 11)).foregroundStyle(color)
                             } else {
                                 Image(session.record.provider.iconName).resizable().scaledToFit().frame(width: 12, height: 12)
@@ -89,12 +91,13 @@ struct ModelPopover: View {
     @State private var showHidden = false
     @FocusState private var focused: Bool
 
-    enum ModelProvider: String, CaseIterable { case claude, codex, gemini, open }
+    enum ModelProvider: String, CaseIterable { case claude, codex, gemini, bedrock, open }
 
     init(session: ChatSession, close: @escaping () -> Void) {
         self.session = session
         self.close = close
-        _provider = State(initialValue: session.record.openModel != nil ? .open
+        _provider = State(initialValue: session.record.bedrockModel != nil ? .bedrock
+                          : session.record.openModel != nil ? .open
                           : ModelProvider(rawValue: session.record.backend.rawValue) ?? .claude)
     }
 
@@ -122,6 +125,7 @@ struct ModelPopover: View {
                         Text("Claude").tag(ModelProvider.claude)
                         Text("Codex").tag(ModelProvider.codex)
                         Text("Gemini").tag(ModelProvider.gemini)
+                        if BedrockModels.enabled || session.record.bedrockModel != nil { Text("Bedrock").tag(ModelProvider.bedrock) }
                         if PCModels.enabled { Text("Open models").tag(ModelProvider.open) }
                     }
                     .pickerStyle(.segmented)
@@ -131,6 +135,7 @@ struct ModelPopover: View {
                     case .claude: claudeRows
                     case .codex: codexRows
                     case .gemini: geminiRows
+                    case .bedrock: bedrockRows
                     case .open: openModelRows
                     }
                 }
@@ -142,17 +147,20 @@ struct ModelPopover: View {
             if session.record.openModel != nil {
                 Text("Open models run on \(RemoteMachine.pc.name)'s graphics card at medium effort.")
                     .font(.callout).foregroundStyle(.secondary)
+            } else if session.usesBedrockBridge {
+                Text("Runs on Amazon Bedrock (\(BedrockModels.region)) via Converse API.")
+                    .font(.callout).foregroundStyle(.secondary)
             } else {
                 effortSection
             }
-            if session.supportsFastMode, session.record.openModel == nil {
+            if session.supportsFastMode, session.record.openModel == nil, session.record.bedrockModel == nil {
                 Toggle("Fast mode", isOn: Binding(get: { session.fastMode }, set: { session.setFastMode($0) }))
                     .toggleStyle(.switch)
                 Text(session.fastModeNote)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if active == .codex, session.record.openModel == nil { connectionSection }
+            if active == .codex, session.record.openModel == nil, session.record.bedrockModel == nil { connectionSection }
             Divider()
             HStack {
                 Text("Applies from your next message.").font(.caption).foregroundStyle(.secondary)
@@ -161,6 +169,7 @@ struct ModelPopover: View {
                     Task {
                         await catalog.refresh(force: true)
                         try? await CodexAppServer.shared.refreshModels()
+                        await BedrockModels.shared.refresh(force: true)
                     }
                 }
                 .buttonStyle(.link).font(.caption)
@@ -175,6 +184,7 @@ struct ModelPopover: View {
         .onAppear { focused = true }
         .onKeyPress(.return) { close(); return .handled }
         .task { await PCModels.shared.refresh() }
+        .task { await BedrockModels.shared.refresh() }
     }
 
     private func heading(_ title: String) -> some View {
@@ -188,6 +198,7 @@ struct ModelPopover: View {
     private func pick(_ choice: ModelChoice) {
         guard !locked(choice) else { return }
         if session.record.openModel != nil { session.setOpenModel(nil) }
+        if session.record.bedrockModel != nil { session.setBedrockModel(nil) }
         selection.choose(choice, for: session)
     }
 
@@ -245,7 +256,7 @@ struct ModelPopover: View {
 
     /// A model: click to pick it.
     private func row(_ choice: ModelChoice, detail: String?) -> some View {
-        let selected = choice == current && session.record.openModel == nil
+        let selected = choice == current && session.record.openModel == nil && session.record.bedrockModel == nil
         let other = choice.backend != active
         let note = other ? "switches to \(choice.backend.label)" : detail
         return HStack(spacing: 6) {
@@ -271,6 +282,70 @@ struct ModelPopover: View {
         .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.highlight.opacity(0.12) : .clear))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(ModelSelection.name(choice) + (selected ? ", current" : ""))
+    }
+
+    // MARK: - Amazon Bedrock
+
+    @ViewBuilder
+    private var bedrockRows: some View {
+        let catalog = BedrockModels.shared
+        Text("Amazon Bedrock (\(BedrockModels.region) · profile \(BedrockModels.profile)).")
+            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8).padding(.bottom, 2)
+        if let err = catalog.lastError, !catalog.loadedLive {
+            Text(err).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 8).padding(.bottom, 2)
+        }
+        let chosen = session.record.bedrockModel
+        let featured = catalog.models.filter { $0.recommended || $0.id == chosen }
+        let claudeModels = featured.filter(\.isClaude)
+        let otherModels = featured.filter { !$0.isClaude }
+        if !claudeModels.isEmpty {
+            heading("Claude on Bedrock")
+            ForEach(claudeModels) { model in bedrockRow(model) }
+        }
+        if !otherModels.isEmpty {
+            heading("Amazon, Meta & other Bedrock models").padding(.top, 4)
+            ForEach(otherModels) { model in bedrockRow(model) }
+        }
+        let more = catalog.models.filter { m in !featured.contains(where: { $0.id == m.id }) }
+        if !more.isEmpty {
+            DisclosureGroup("More Bedrock models (\(more.count))", isExpanded: $showHidden) {
+                ForEach(more) { model in bedrockRow(model) }
+            }
+            .font(.callout).padding(.horizontal, 8).padding(.top, 4)
+        }
+    }
+
+    private func bedrockRow(_ model: BedrockModel) -> some View {
+        let selected = session.record.bedrockModel == model.id
+        let locked = session.isRunning && active != .claude
+        return Button {
+            guard !locked else { return }
+            session.setBedrockModel(model.id)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "checkmark").font(.caption.weight(.bold))
+                    .foregroundStyle(Color.highlight).opacity(selected ? 1 : 0)
+                if model.isClaude {
+                    Image(Backend.claude.iconName).resizable().scaledToFit().frame(width: 12, height: 12)
+                } else {
+                    Image(systemName: "cloud.fill").font(.caption).frame(width: 12, height: 12)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.name)
+                    Text(model.isClaude ? "\(model.provider) · native Claude Code" : "\(model.provider) · Converse API")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(locked)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.highlight.opacity(0.12) : .clear))
+        .accessibilityLabel(model.name + (selected ? ", current" : ""))
     }
 
     // MARK: - Shelby-PC

@@ -1263,7 +1263,8 @@ struct ChatView: View {
         ModelPicker(session: session, selectionPill: true,
                     summary: modelSummary.full,
                     color: appearance.style.color(for: session),
-                    details: session.record.openModel.map { "Open model \($0) on \(RemoteMachine.pc.name)'s graphics card, run by \(session.record.backend == .claude ? "Claude Code" : "Codex")" }
+                    details: session.record.bedrockModel.map { "Amazon Bedrock model \(BedrockModels.shared.displayName(for: $0)) (\(BedrockModels.region))" }
+                        ?? session.record.openModel.map { "Open model \($0) on \(RemoteMachine.pc.name)'s graphics card, run by \(session.record.backend == .claude ? "Claude Code" : "Codex")" }
                         ?? modelSummary.full + (session.record.provider != session.record.backend ? " · Claude model via Codex" : ""),
                     openRequest: commands.modelPopoverRequests,
                     handlesKeyboardRequest: { handlesKeyboard })
@@ -1302,6 +1303,11 @@ struct ChatView: View {
     /// A chat on the PC says so, and an open model replaces the agent's own.
     private var modelSummary: (full: String, short: String) {
         let place = session.runMachine.map { " \u{00B7} \($0.name)" } ?? ""
+        if let bedrock = session.record.bedrockModel {
+            let name = BedrockModels.shared.displayName(for: bedrock)
+            let label = "Bedrock \u{00B7} \(name)"
+            return (label, name)
+        }
         if let open = session.record.openModel {
             // Always on the PC's graphics card, wherever the agent itself runs.
             let pc = " \u{00B7} \(RemoteMachine.pc.name)"

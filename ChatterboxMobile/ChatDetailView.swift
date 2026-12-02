@@ -580,9 +580,14 @@ struct ChatDetailView: View {
         Button { if detail?.options != nil { showingSettings = true } } label: {
             if pill {
                 HStack(spacing: 4) {
-                    Image(agentIconName)
-                        .resizable().scaledToFit()
-                        .frame(width: 17, height: 17)
+                    if detail?.options?.bedrockModel != nil {
+                        Image(systemName: "cloud.fill")
+                            .font(.system(size: 15, weight: .medium))
+                    } else {
+                        Image(agentIconName)
+                            .resizable().scaledToFit()
+                            .frame(width: 17, height: 17)
+                    }
                     MobileWorkingPill(count: workingCount)
                 }
                 .foregroundStyle(agentAccent)

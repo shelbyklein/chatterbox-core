@@ -27,8 +27,8 @@ struct ChatSettingsForm<Leading: View>: View {
     /// Which provider's models the model menu lists ("claude", "codex" or "open").
     @State private var browsing: String?
     private var isCodex: Bool { options.backend == "codex" }
-    /// The model in use among its agent's (Gemini's too), for its effort levels.
-    private var currentModel: Companion.ModelOption? { options.models(for: options.backend).first { $0.id == options.model } }
+    /// The model in use among its agent's (Gemini's and Bedrock's too), for its effort levels.
+    private var currentModel: Companion.ModelOption? { options.currentModel }
 
     var body: some View {
             Form {
@@ -38,6 +38,8 @@ struct ChatSettingsForm<Leading: View>: View {
                 } footer: {
                     if CompactModelPicker.shownProvider(options, browsing) == "open" {
                         Text("Run by \(isCodex ? "Codex" : "Claude Code") on the PC's graphics card, at medium effort.")
+                    } else if CompactModelPicker.shownProvider(options, browsing) == "bedrock" {
+                        Text("Runs on Amazon Bedrock using your Mac's AWS CLI credentials.")
                     }
                 }
                 if options.openModel == nil, let efforts = currentModel?.efforts, !efforts.isEmpty {
@@ -86,12 +88,16 @@ struct CompactModelPicker: View {
     @Binding var browsing: String?
     let apply: (Companion.SettingsRequest) -> Void
 
-    /// The provider in use: an open model's, or the agent's.
-    static func provider(_ options: Companion.ChatOptions) -> String { options.openModel != nil ? "open" : options.backend }
+    /// The provider in use: Bedrock, an open model, or the agent's.
+    static func provider(_ options: Companion.ChatOptions) -> String {
+        if options.bedrockModel != nil { return "bedrock" }
+        return options.openModel != nil ? "open" : options.backend
+    }
     static func shownProvider(_ options: Companion.ChatOptions, _ browsing: String?) -> String { browsing ?? provider(options) }
     static func providerName(_ provider: String) -> String {
         switch provider {
         case "open": "Open models"
+        case "bedrock": "Bedrock"
         case "codex": "Codex"
         case "gemini": "Gemini"
         default: "Claude"
@@ -100,10 +106,11 @@ struct CompactModelPicker: View {
 
     private var provider: String { Self.provider(options) }
     private var shownProvider: String { Self.shownProvider(options, browsing) }
-    private var currentID: String { options.openModel ?? options.model }
+    private var currentID: String { options.bedrockModel ?? options.openModel ?? options.model }
     private var shownModels: [Companion.ModelOption] {
         switch shownProvider {
         case "open": options.openModels ?? []
+        case "bedrock": options.bedrockModels ?? []
         default: options.models(for: shownProvider)
         }
     }
@@ -116,6 +123,7 @@ struct CompactModelPicker: View {
     private var emptyNote: String {
         switch shownProvider {
         case "open": "No open models: the PC is off or still being checked."
+        case "bedrock": "Set up AWS CLI (`aws login --profile bedrock`) on the Mac to use Bedrock."
         case "codex": "Models load once Codex starts on the Mac."
         case "gemini": options.geminiModels == nil ? "Update Chatterbox on the Mac to use Gemini." : "Install Antigravity CLI (agy) on the Mac to use Gemini."
         default: "Models load once Claude Code starts on the Mac."
@@ -125,13 +133,14 @@ struct CompactModelPicker: View {
     private func change(picking model: Companion.ModelOption) -> Companion.SettingsRequest {
         switch shownProvider {
         case "open": .init(openModel: model.id)
+        case "bedrock": .init(bedrockModel: model.id)
         case options.backend: .init(model: model.id)
         default: .init(backend: shownProvider, model: model.id)
         }
     }
 
     private func detail(for model: Companion.ModelOption) -> String {
-        shownProvider == "open" || shownProvider == options.backend ? model.detail
+        shownProvider == "open" || shownProvider == "bedrock" || shownProvider == options.backend ? model.detail
             : "switches to \(Backend.label(shownProvider))"
     }
 
@@ -144,6 +153,7 @@ struct CompactModelPicker: View {
                 Text("Claude").tag("claude")
                 Text("Codex").tag("codex")
                 if options.geminiModels != nil { Text("Gemini").tag("gemini") }
+                if options.bedrockModels != nil { Text("Bedrock").tag("bedrock") }
                 if options.openModels != nil { Text("Open models").tag("open") }
             }
             .pickerStyle(.segmented)
@@ -212,6 +222,10 @@ enum ChatSettingsLabels {
     /// older Mac): its settings line instead.
     static func chip(_ options: Companion.ChatOptions?) -> String? {
         guard let options else { return nil }
+        if let bedrock = options.bedrockModel {
+            let name = options.bedrockModels?.first(where: { $0.id == bedrock })?.name ?? bedrock
+            return "Bedrock \u{00B7} \(name)"
+        }
         if let open = options.openModel { return "\(open) \u{00B7} PC" }
         let models = options.models(for: options.backend)
         guard let model = models.first(where: { $0.id == options.model }) else { return nil }
