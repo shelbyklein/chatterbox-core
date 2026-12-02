@@ -1213,7 +1213,7 @@ enum CompanionMapper {
                      turnsToday: activity.day, turnsThisWeek: activity.week, turnsPerDay: activity.perDay,
                      thumbnail: thumbnail(session), turnStartedAt: session.isRunning ? session.record.turnStartedAt : nil,
                      canPromote: ChatPromotion.eligible(session), brief: session.record.brief,
-                     workOf: session.record.workOf)
+                     workOf: session.record.workOf, bedrockModel: session.record.bedrockModel)
     }
 
     private static func thumbnail(_ session: ChatSession) -> Companion.File? {

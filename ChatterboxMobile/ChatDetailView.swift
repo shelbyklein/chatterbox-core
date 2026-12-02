@@ -138,7 +138,8 @@ struct ChatDetailView: View {
     #else
     private static let settingsDetents: Set<PresentationDetent> = [.medium, .large]
     #endif
-    private var colorBackend: String { detail?.options?.bedrockModel != nil ? "bedrock" : summary.backend }
+    private var isBedrock: Bool { (detail?.options?.bedrockModel ?? summary.bedrockModel) != nil }
+    private var colorBackend: String { isBedrock ? "bedrock" : summary.backend }
     private var agentAccent: Color { MobileConversationStyle.accent(for: colorBackend) }
 
     private var chatNavigationTitle: String { summary.project ?? summary.title }
@@ -581,7 +582,7 @@ struct ChatDetailView: View {
         Button { if detail?.options != nil { showingSettings = true } } label: {
             if pill {
                 HStack(spacing: 4) {
-                    if detail?.options?.bedrockModel != nil {
+                    if isBedrock {
                         Image(systemName: "cloud.fill")
                             .font(.system(size: 15, weight: .medium))
                     } else {

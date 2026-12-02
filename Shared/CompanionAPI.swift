@@ -249,6 +249,11 @@ enum Companion {
         var pinnedRank: Int? = nil
         /// A work thread (plans/work-threads.md): the front thread it reports to. Older Macs omit it.
         var workOf: UUID? = nil
+        /// Amazon Bedrock model ID when this session runs on Bedrock. Older Macs omit it.
+        var bedrockModel: String? = nil
+
+        /// Effective provider identity for colors and icons ("bedrock" when on Bedrock).
+        var displayBackend: String { bedrockModel != nil ? "bedrock" : backend }
     }
 
     /// One chat, with its recent transcript.

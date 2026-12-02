@@ -1193,6 +1193,10 @@ struct ChatRow: View {
                     Group {
                         if chat.worktreeBranch != nil {
                             Image(systemName: "arrow.triangle.branch").frame(width: 16, height: 16)
+                        } else if chat.bedrockModel != nil {
+                            Image(systemName: "cloud.fill")
+                                .resizable().scaledToFit().frame(width: 16, height: 16)
+                                .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
                         } else {
                             Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
                                 .resizable().scaledToFit().frame(width: 16, height: 16)
@@ -1200,7 +1204,7 @@ struct ChatRow: View {
                         }
                     }
                     .foregroundStyle(.secondary)
-                    .accessibilityLabel(Backend.label(chat.backend))
+                    .accessibilityLabel(chat.bedrockModel != nil ? "Bedrock" : Backend.label(chat.backend))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(chat.worktreeBranch ?? chat.project ?? chat.title).lineLimit(1)
                         if let subtitle = chat.subtitle ?? (chat.project != nil ? chat.title : nil) {
@@ -1331,6 +1335,10 @@ struct ChatCard: View {
                         }
                         if chat.worktreeBranch != nil {
                             Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(.secondary)
+                        } else if chat.bedrockModel != nil {
+                            Image(systemName: "cloud.fill")
+                                .resizable().scaledToFit().frame(width: 14, height: 14)
+                                .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
                         } else {
                             Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
                                 .resizable().scaledToFit().frame(width: 13, height: 13)
@@ -1387,6 +1395,11 @@ struct ChatCard: View {
                 if let thumbnail {
                     Image(uiImage: thumbnail).resizable().scaledToFit()
                         .accessibilityLabel("Latest image in " + chat.title)
+                } else if chat.bedrockModel != nil {
+                    Image(systemName: "cloud.fill")
+                        .resizable().scaledToFit().frame(width: 32, height: 32)
+                        .foregroundStyle(MobileConversationStyle.accent(for: "bedrock").opacity(0.4))
+                        .accessibilityHidden(true)
                 } else {
                     Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
                         .resizable().scaledToFit().frame(width: 32, height: 32)
@@ -1399,9 +1412,15 @@ struct ChatCard: View {
             .clipped()
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 6) {
-                    Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
-                        .resizable().scaledToFit().frame(width: 12, height: 12).padding(.top, 3)
-                        .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
+                    if chat.bedrockModel != nil {
+                        Image(systemName: "cloud.fill")
+                            .resizable().scaledToFit().frame(width: 12, height: 12).padding(.top, 3)
+                            .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
+                    } else {
+                        Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
+                            .resizable().scaledToFit().frame(width: 12, height: 12).padding(.top, 3)
+                            .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
+                    }
                     Text(chat.title).font(.subheadline.weight(.semibold)).lineLimit(2)
                         .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
                 }
@@ -1412,8 +1431,8 @@ struct ChatCard: View {
                         Circle().fill(.orange).frame(width: 6, height: 6)
                         Text("Needs you").foregroundStyle(.orange)
                     } else if chat.isRunning {
-                        MobileWorkingMark(size: .mini, tint: MobileConversationStyle.accent(for: chat.backend))
-                        Text(store.isStale ? "Last seen working" : "Working").foregroundStyle(store.isStale ? Color.metadata : MobileConversationStyle.accent(for: chat.backend))
+                        MobileWorkingMark(size: .mini, tint: MobileConversationStyle.accent(for: chat.displayBackend))
+                        Text(store.isStale ? "Last seen working" : "Working").foregroundStyle(store.isStale ? Color.metadata : MobileConversationStyle.accent(for: chat.displayBackend))
                     } else if isNew {
                         Circle().fill(.blue).frame(width: 6, height: 6)
                         Text("New reply").foregroundStyle(.blue)

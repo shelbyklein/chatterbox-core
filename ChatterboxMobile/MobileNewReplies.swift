@@ -558,7 +558,7 @@ private struct MobileActivityEntry: Identifiable, Equatable {
     }
     var subtitle: String? { needsYouIn != nil ? chat.subtitle : chat.isSidequest ? chat.sidequestTask ?? chat.subtitle : chat.subtitle }
     var id: String { reply.map { "reply:\($0.id)" } ?? (needsYouIn != nil ? "needs:\(chat.id)" : "working:\(chat.id)") }
-    var backend: String { reply?.backend ?? chat.backend }
+    var backend: String { chat.bedrockModel != nil ? "bedrock" : (reply?.backend ?? chat.backend) }
 }
 
 /// A non-scrolling native table keeps swipe gestures consistent inside both SwiftUI List
@@ -759,7 +759,7 @@ private final class MobileActivityCell: UITableViewCell {
         sidequest.isHidden = !chat.isSidequest
         subtitle.text = entry.subtitle
         let accent = UIColor(MobileConversationStyle.accent(for: entry.backend))
-        provider.image = UIImage(named: (Backend(rawValue: entry.backend) ?? .claude).iconName)?.withRenderingMode(.alwaysTemplate)
+        provider.image = (entry.backend == "bedrock" ? UIImage(systemName: "cloud.fill") : UIImage(named: (Backend(rawValue: entry.backend) ?? .claude).iconName))?.withRenderingMode(.alwaysTemplate)
         provider.tintColor = accent; spinner.color = accent
         // New reply: blue. A work thread waiting on you: the attention color.
         dot.isHidden = entry.reply == nil && !needsYou

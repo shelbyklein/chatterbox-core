@@ -1055,11 +1055,19 @@ struct SidebarRow: View {
                     .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 4 }
                     .accessibilityHidden(true)
             }
-            Image(session.record.provider.iconName)
-                .resizable().scaledToFit().frame(width: 11, height: 11)
-                .accessibilityLabel(session.record.provider.label)
-                .foregroundStyle(.secondary)
-                .help(session.record.provider == session.record.backend ? session.record.provider.label : "Claude model via Codex")
+            if session.record.bedrockModel != nil {
+                Image(systemName: "cloud.fill")
+                    .resizable().scaledToFit().frame(width: 11, height: 11)
+                    .accessibilityLabel("Bedrock")
+                    .foregroundStyle(.secondary)
+                    .help("Amazon Bedrock")
+            } else {
+                Image(session.record.provider.iconName)
+                    .resizable().scaledToFit().frame(width: 11, height: 11)
+                    .accessibilityLabel(session.record.provider.label)
+                    .foregroundStyle(.secondary)
+                    .help(session.record.provider == session.record.backend ? session.record.provider.label : "Claude model via Codex")
+            }
             if session.record.projectFolder != nil {
                 VStack(alignment: .leading, spacing: lineSpacing) {
                     HStack(spacing: 4) {
