@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-02", changes: [
+            "Bedrock's model picker now hides Legacy and end-of-life models automatically, adds active on-demand models (like DeepSeek V3.2, Qwen3 Coder, Kimi K2.5, and Mistral Large 3), and gracefully strips unsupported image blocks so text-only Bedrock models like Amazon Ergo don't error when reading images.",
             "Bedrock now has its own customizable color under Settings → Appearance on both Mac and phone (defaulting to Amber), tinting Bedrock message bubbles, composer borders, and the header cloud icon.",
             "Amazon Bedrock is now a provider tab in the model picker on both Mac and phone, supporting Claude models natively and Amazon Nova, Llama, DeepSeek, and other Bedrock models through Chatterbox's local Bedrock bridge using your AWS CLI login.",
         ]),

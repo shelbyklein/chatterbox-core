@@ -10,6 +10,7 @@ struct BedrockModel: Identifiable, Codable, Equatable, Sendable {
     var provider: String
     var isClaude: Bool
     var recommended: Bool
+    var supportsImages: Bool = true
 }
 
 /// Discovers and tracks Amazon Bedrock models for the user's configured AWS CLI profile and region.
@@ -122,14 +123,21 @@ final class BedrockModels {
             return
         }
         do {
-            let out = try await Self.runAWS(aws, arguments: [
+            async let profilesData = Self.runAWS(aws, arguments: [
                 "bedrock", "list-inference-profiles",
                 "--region", region, "--profile", profile,
                 "--output", "json"
             ])
-            let parsed = Self.parseInferenceProfiles(out)
+            async let foundationData = try? Self.runAWS(aws, arguments: [
+                "bedrock", "list-foundation-models",
+                "--region", region, "--profile", profile,
+                "--output", "json"
+            ])
+            let (profiles, foundations) = (try await profilesData, await foundationData)
+            let parsed = Self.parseCatalog(inferenceProfiles: profiles, foundationModels: foundations)
             if !parsed.isEmpty {
                 models = parsed
+                Self.updateImageSupportCache(parsed)
                 loadedLive = true
                 lastError = nil
             } else {
@@ -140,50 +148,113 @@ final class BedrockModels {
         }
     }
 
+    // Thread-safe lookup of image modality support for BedrockBridge.
+    private nonisolated static let imageSupportLock = NSLock()
+    private nonisolated(unsafe) static var imageSupportByID: [String: Bool] = Dictionary(
+        uniqueKeysWithValues: fallbackModels.map { ($0.id, $0.supportsImages) }
+    )
+
+    nonisolated static func updateImageSupportCache(_ models: [BedrockModel]) {
+        imageSupportLock.withLock {
+            for m in models { imageSupportByID[m.id] = m.supportsImages }
+        }
+    }
+
+    nonisolated static func supportsImages(for modelID: String) -> Bool {
+        if let known = imageSupportLock.withLock({ imageSupportByID[modelID] }) { return known }
+        let lower = modelID.lowercased()
+        // Known text-only Bedrock model families when catalog hasn't refreshed yet.
+        if ["ergo-", "nova-micro", "deepseek.", "qwen3-coder", "qwen3-235b", "qwen3-32b", "qwen3-next", "minimax.", "devstral", "gpt-oss", "glm-"].contains(where: { lower.contains($0) }) {
+            return false
+        }
+        return true
+    }
+
     // MARK: - Catalog parsing & curation
 
     nonisolated static let fallbackModels: [BedrockModel] = [
-        BedrockModel(id: "us.anthropic.claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "Anthropic", isClaude: true, recommended: true),
-        BedrockModel(id: "us.anthropic.claude-opus-4-6-v1", name: "Claude Opus 4.6", provider: "Anthropic", isClaude: true, recommended: true),
-        BedrockModel(id: "us.anthropic.claude-haiku-4-5-20251001-v1:0", name: "Claude Haiku 4.5", provider: "Anthropic", isClaude: true, recommended: true),
-        BedrockModel(id: "us.amazon.nova-2-lite-v1:0", name: "Nova 2 Lite", provider: "Amazon", isClaude: false, recommended: true),
-        BedrockModel(id: "us.amazon.nova-premier-v1:0", name: "Nova Premier", provider: "Amazon", isClaude: false, recommended: true),
-        BedrockModel(id: "us.amazon.nova-pro-v1:0", name: "Nova Pro", provider: "Amazon", isClaude: false, recommended: true),
-        BedrockModel(id: "us.meta.llama4-maverick-17b-instruct-v1:0", name: "Llama 4 Maverick 17B", provider: "Meta", isClaude: false, recommended: true),
-        BedrockModel(id: "us.meta.llama3-3-70b-instruct-v1:0", name: "Llama 3.3 70B", provider: "Meta", isClaude: false, recommended: true),
-        BedrockModel(id: "us.deepseek.r1-v1:0", name: "DeepSeek-R1", provider: "DeepSeek", isClaude: false, recommended: true),
+        BedrockModel(id: "us.anthropic.claude-sonnet-4-6", name: "Claude Sonnet 4.6", provider: "Anthropic", isClaude: true, recommended: true, supportsImages: true),
+        BedrockModel(id: "us.anthropic.claude-opus-4-6-v1", name: "Claude Opus 4.6", provider: "Anthropic", isClaude: true, recommended: true, supportsImages: true),
+        BedrockModel(id: "us.anthropic.claude-haiku-4-5-20251001-v1:0", name: "Claude Haiku 4.5", provider: "Anthropic", isClaude: true, recommended: true, supportsImages: true),
+        BedrockModel(id: "us.amazon.ergo-1.0", name: "Amazon Ergo 1.0", provider: "Amazon", isClaude: false, recommended: true, supportsImages: false),
+        BedrockModel(id: "us.amazon.nova-2-lite-v1:0", name: "Nova 2 Lite", provider: "Amazon", isClaude: false, recommended: true, supportsImages: true),
+        BedrockModel(id: "us.amazon.nova-pro-v1:0", name: "Nova Pro", provider: "Amazon", isClaude: false, recommended: true, supportsImages: true),
+        BedrockModel(id: "deepseek.v3.2", name: "DeepSeek V3.2", provider: "DeepSeek", isClaude: false, recommended: true, supportsImages: false),
+        BedrockModel(id: "qwen.qwen3-coder-480b-a35b-v1:0", name: "Qwen3 Coder 480B", provider: "Qwen", isClaude: false, recommended: true, supportsImages: false),
+        BedrockModel(id: "moonshotai.kimi-k2.5", name: "Kimi K2.5", provider: "Moonshot", isClaude: false, recommended: true, supportsImages: true),
+        BedrockModel(id: "mistral.mistral-large-3-675b-instruct", name: "Mistral Large 3", provider: "Mistral", isClaude: false, recommended: true, supportsImages: true),
     ]
 
     private nonisolated static let excludedFragments = [
-        ".stability.", ".embed", "embed-", ".pegasus", ".rerank",
+        ".stability.", ".embed", "embed-", ".pegasus", ".rerank", "voxtral", "safeguard",
         "nova-canvas", "nova-reel", "nova-sonic", "titan-embed", "titan-image", "marengo",
+        "nova-premier", "claude-3-haiku", "deepseek.r1", "llama4-maverick", "llama4-scout",
+        "llama3-1-", "llama3-2-", "llama3-3-", "palmyra-x4", "palmyra-x5",
     ]
 
     private nonisolated static let recommendedIDs: [String] = [
         "us.anthropic.claude-sonnet-4-6",
         "us.anthropic.claude-opus-4-6-v1",
         "us.anthropic.claude-haiku-4-5-20251001-v1:0",
-        "us.anthropic.claude-opus-5-5",
-        "us.anthropic.claude-sonnet-5-5",
-        "us.amazon.nova-2-lite-v1:0",
-        "us.amazon.nova-premier-v1:0",
-        "us.amazon.nova-pro-v1:0",
         "us.amazon.ergo-1.0",
-        "us.meta.llama4-maverick-17b-instruct-v1:0",
-        "us.meta.llama3-3-70b-instruct-v1:0",
-        "us.deepseek.r1-v1:0",
-        "us.openai.gpt-6.2-astra",
-        "us.xai.grok-4.7",
+        "us.amazon.nova-2-lite-v1:0",
+        "us.amazon.nova-pro-v1:0",
+        "deepseek.v3.2",
+        "qwen.qwen3-coder-480b-a35b-v1:0",
+        "moonshotai.kimi-k2.5",
         "us.moonshotai.kimi-k3.1",
-        "us.mistral.pixtral-large-2502-v1:0",
+        "mistral.mistral-large-3-675b-instruct",
+        "minimax.minimax-m2.5",
     ]
 
-    /// Parses the JSON output of `aws bedrock list-inference-profiles`.
+    private struct FoundationInfo {
+        var id: String
+        var name: String
+        var isActive: Bool
+        var supportsText: Bool
+        var supportsImages: Bool
+        var onDemand: Bool
+    }
+
+    private nonisolated static func parseFoundationModels(_ data: Data?) -> [String: FoundationInfo] {
+        guard let data,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["modelSummaries"] as? [[String: Any]] else { return [:] }
+        var map: [String: FoundationInfo] = [:]
+        for entry in list {
+            guard let id = entry["modelId"] as? String else { continue }
+            let lifecycle = (entry["modelLifecycle"] as? [String: Any])?["status"] as? String ?? "ACTIVE"
+            let inputs = (entry["inputModalities"] as? [String]) ?? []
+            let outputs = (entry["outputModalities"] as? [String]) ?? []
+            let types = (entry["inferenceTypesSupported"] as? [String]) ?? []
+            let name = (entry["modelName"] as? String) ?? id
+            map[id] = FoundationInfo(
+                id: id,
+                name: name,
+                isActive: lifecycle == "ACTIVE",
+                supportsText: inputs.contains("TEXT") && outputs.contains("TEXT"),
+                supportsImages: inputs.contains("IMAGE"),
+                onDemand: types.contains("ON_DEMAND")
+            )
+        }
+        return map
+    }
+
+    /// Parses `list-inference-profiles` output, cross-referencing `list-foundation-models` when
+    /// available to exclude Legacy/EOL models, attach image modality info, and include active
+    /// on-demand foundation models (e.g. DeepSeek V3.2, Qwen3 Coder, Kimi K2.5, Mistral Large 3).
     nonisolated static func parseInferenceProfiles(_ data: Data) -> [BedrockModel] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        parseCatalog(inferenceProfiles: data, foundationModels: nil)
+    }
+
+    nonisolated static func parseCatalog(inferenceProfiles: Data, foundationModels: Data?) -> [BedrockModel] {
+        guard let root = try? JSONSerialization.jsonObject(with: inferenceProfiles) as? [String: Any],
               let list = root["inferenceProfileSummaries"] as? [[String: Any]] else { return [] }
+        let foundations = parseFoundationModels(foundationModels)
+        let hasFoundationCatalog = !foundations.isEmpty
+
         // Deduplicate us.* vs global.*, preferring us.* when both exist.
-        var bySuffix: [String: (id: String, rawName: String, isUS: Bool)] = [:]
+        var bySuffix: [String: (id: String, rawName: String, isUS: Bool, supportsImages: Bool)] = [:]
         for entry in list {
             guard (entry["status"] as? String) == "ACTIVE",
                   let id = entry["inferenceProfileId"] as? String else { continue }
@@ -191,11 +262,30 @@ final class BedrockModels {
             guard lower.hasPrefix("us.") || lower.hasPrefix("global.") else { continue }
             if excludedFragments.contains(where: { lower.contains($0) }) { continue }
             let suffix = String(id.drop(while: { $0 != "." }).dropFirst())
+            var supportsImg = supportsImages(for: id)
+            if hasFoundationCatalog {
+                // Drop EOL models missing from foundation catalog and LEGACY models.
+                guard let info = foundations[suffix], info.isActive, info.supportsText else { continue }
+                supportsImg = info.supportsImages
+            }
             let isUS = lower.hasPrefix("us.")
             let rawName = (entry["inferenceProfileName"] as? String) ?? id
             if let existing = bySuffix[suffix], existing.isUS, !isUS { continue }
-            bySuffix[suffix] = (id, rawName, isUS)
+            bySuffix[suffix] = (id, rawName, isUS, supportsImg)
         }
+
+        // Also include active on-demand foundation models that don't have a us.*/global.* profile.
+        if hasFoundationCatalog {
+            for info in foundations.values where info.isActive && info.supportsText && info.onDemand {
+                guard bySuffix[info.id] == nil else { continue }
+                let lower = info.id.lowercased()
+                if excludedFragments.contains(where: { lower.contains($0) }) { continue }
+                // Skip throughput/context-variant suffixes like ":128k".
+                if info.id.components(separatedBy: ":").count > 2 { continue }
+                bySuffix[info.id] = (info.id, info.name, true, info.supportsImages)
+            }
+        }
+
         let recRank = Dictionary(uniqueKeysWithValues: recommendedIDs.enumerated().map { ($0.element, $0.offset) })
         let models: [BedrockModel] = bySuffix.values.map { item in
             let cleaned = cleanName(fromID: item.id, rawName: item.rawName)
@@ -205,7 +295,8 @@ final class BedrockModels {
                 name: cleaned.name,
                 provider: cleaned.provider,
                 isClaude: claude,
-                recommended: recRank[item.id] != nil
+                recommended: recRank[item.id] != nil,
+                supportsImages: item.supportsImages
             )
         }
         return models.sorted { a, b in
@@ -225,9 +316,13 @@ final class BedrockModels {
         else if lower.contains(".meta.") || lower.hasPrefix("meta.") { provider = "Meta" }
         else if lower.contains(".openai.") || lower.hasPrefix("openai.") { provider = "OpenAI" }
         else if lower.contains(".deepseek.") || lower.hasPrefix("deepseek.") { provider = "DeepSeek" }
+        else if lower.contains(".qwen.") || lower.hasPrefix("qwen.") { provider = "Qwen" }
+        else if lower.contains(".minimax.") || lower.hasPrefix("minimax.") { provider = "MiniMax" }
+        else if lower.contains(".google.") || lower.hasPrefix("google.") { provider = "Google" }
+        else if lower.contains(".nvidia.") || lower.hasPrefix("nvidia.") { provider = "NVIDIA" }
         else if lower.contains(".xai.") || lower.hasPrefix("xai.") { provider = "xAI" }
         else if lower.contains(".mistral.") || lower.hasPrefix("mistral.") { provider = "Mistral" }
-        else if lower.contains(".moonshotai.") || lower.hasPrefix("moonshotai.") { provider = "Moonshot" }
+        else if lower.contains(".moonshotai.") || lower.hasPrefix("moonshotai.") || lower.hasPrefix("moonshot.") { provider = "Moonshot" }
         else if lower.contains(".zai.") || lower.hasPrefix("zai.") { provider = "Z.AI" }
         else if lower.contains(".writer.") || lower.hasPrefix("writer.") { provider = "Writer" }
         else { provider = "Bedrock" }
@@ -420,9 +515,12 @@ enum BedrockSigV4 {
 
 enum BedrockConverseCodec {
     /// Translates an Anthropic `/v1/messages` request JSON object into a Bedrock Converse / ConverseStream payload.
-    static func toConverseRequest(from anthropic: [String: Any], fallbackModel: String) -> (modelID: String, payload: [String: Any], stream: Bool) {
+    /// When `supportsImages` is false, image blocks (in user messages or tool results) are replaced with a text
+    /// placeholder so text-only models like Amazon Ergo don't fail with HTTP 400 when reading images.
+    static func toConverseRequest(from anthropic: [String: Any], fallbackModel: String, supportsImages: Bool = true) -> (modelID: String, payload: [String: Any], stream: Bool, hasImages: Bool) {
         let modelID = (anthropic["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackModel
         let stream = (anthropic["stream"] as? Bool) ?? false
+        var hasImages = false
 
         var body: [String: Any] = [:]
 
@@ -458,13 +556,18 @@ enum BedrockConverseCodec {
                         if let source = block["source"] as? [String: Any],
                            (source["type"] as? String) == "base64",
                            let base64 = source["data"] as? String, !base64.isEmpty {
-                            let mediaType = (source["media_type"] as? String ?? "image/png").lowercased()
-                            let format: String
-                            if mediaType.contains("jpeg") || mediaType.contains("jpg") { format = "jpeg" }
-                            else if mediaType.contains("gif") { format = "gif" }
-                            else if mediaType.contains("webp") { format = "webp" }
-                            else { format = "png" }
-                            converted.append(["image": ["format": format, "source": ["bytes": base64]]])
+                            if supportsImages {
+                                hasImages = true
+                                let mediaType = (source["media_type"] as? String ?? "image/png").lowercased()
+                                let format: String
+                                if mediaType.contains("jpeg") || mediaType.contains("jpg") { format = "jpeg" }
+                                else if mediaType.contains("gif") { format = "gif" }
+                                else if mediaType.contains("webp") { format = "webp" }
+                                else { format = "png" }
+                                converted.append(["image": ["format": format, "source": ["bytes": base64]]])
+                            } else {
+                                converted.append(["text": "[Image omitted: \(modelID) does not support image input]"])
+                            }
                         }
                     case "tool_use":
                         if let id = block["id"] as? String, let name = block["name"] as? String {
@@ -483,11 +586,16 @@ enum BedrockConverseCodec {
                                     } else if (item["type"] as? String) == "image",
                                               let source = item["source"] as? [String: Any],
                                               let base64 = source["data"] as? String, !base64.isEmpty {
-                                        let mediaType = (source["media_type"] as? String ?? "image/png").lowercased()
-                                        let format = mediaType.contains("jpeg") || mediaType.contains("jpg") ? "jpeg"
-                                            : mediaType.contains("webp") ? "webp"
-                                            : mediaType.contains("gif") ? "gif" : "png"
-                                        resultContent.append(["image": ["format": format, "source": ["bytes": base64]]])
+                                        if supportsImages {
+                                            hasImages = true
+                                            let mediaType = (source["media_type"] as? String ?? "image/png").lowercased()
+                                            let format = mediaType.contains("jpeg") || mediaType.contains("jpg") ? "jpeg"
+                                                : mediaType.contains("webp") ? "webp"
+                                                : mediaType.contains("gif") ? "gif" : "png"
+                                            resultContent.append(["image": ["format": format, "source": ["bytes": base64]]])
+                                        } else {
+                                            resultContent.append(["text": "[Image omitted: \(modelID) does not support image input]"])
+                                        }
                                     }
                                 }
                             }
@@ -553,7 +661,7 @@ enum BedrockConverseCodec {
                 body["toolConfig"] = toolConfig
             }
         }
-        return (modelID, body, stream)
+        return (modelID, body, stream, hasImages)
     }
 
     /// Translates a non-streaming Bedrock `/converse` JSON response into an Anthropic Message object.
@@ -937,7 +1045,13 @@ final class BedrockBridge: @unchecked Sendable {
         }
         let region = BedrockModels.region
         let profile = BedrockModels.profile
-        let (modelID, conversePayload, stream) = BedrockConverseCodec.toConverseRequest(from: anthropic, fallbackModel: "us.amazon.nova-2-lite-v1:0")
+        let requestedModel = (anthropic["model"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "us.amazon.nova-2-lite-v1:0"
+        let allowImages = BedrockModels.supportsImages(for: requestedModel)
+        await sendToBedrock(anthropic: anthropic, fallbackModel: requestedModel, region: region, profile: profile, allowImages: allowImages, on: connection)
+    }
+
+    private func sendToBedrock(anthropic: [String: Any], fallbackModel: String, region: String, profile: String, allowImages: Bool, on connection: NWConnection) async {
+        let (modelID, conversePayload, stream, hasImages) = BedrockConverseCodec.toConverseRequest(from: anthropic, fallbackModel: fallbackModel, supportsImages: allowImages)
         guard let converseData = try? JSONSerialization.data(withJSONObject: conversePayload) else {
             sendJSON(connection, status: 500, object: ["type": "error", "error": ["type": "api_error", "message": "Failed to encode Bedrock Converse request"]])
             return
@@ -955,6 +1069,10 @@ final class BedrockBridge: @unchecked Sendable {
                 if http.statusCode != 200 {
                     var errData = Data()
                     for try await b in bytes { errData.append(b) }
+                    if allowImages && hasImages && http.statusCode == 400 && Self.isUnsupportedImageError(errData) {
+                        await sendToBedrock(anthropic: anthropic, fallbackModel: fallbackModel, region: region, profile: profile, allowImages: false, on: connection)
+                        return
+                    }
                     sendBedrockError(connection, status: http.statusCode, data: errData)
                     return
                 }
@@ -977,6 +1095,10 @@ final class BedrockBridge: @unchecked Sendable {
                     return
                 }
                 if http.statusCode != 200 {
+                    if allowImages && hasImages && http.statusCode == 400 && Self.isUnsupportedImageError(data) {
+                        await sendToBedrock(anthropic: anthropic, fallbackModel: fallbackModel, region: region, profile: profile, allowImages: false, on: connection)
+                        return
+                    }
                     sendBedrockError(connection, status: http.statusCode, data: data)
                     return
                 }
@@ -989,6 +1111,11 @@ final class BedrockBridge: @unchecked Sendable {
         } catch {
             sendJSON(connection, status: 502, object: ["type": "error", "error": ["type": "api_error", "message": error.localizedDescription]])
         }
+    }
+
+    private static func isUnsupportedImageError(_ data: Data) -> Bool {
+        let lower = String(decoding: data, as: UTF8.self).lowercased()
+        return lower.contains("image") && (lower.contains("doesn't support") || lower.contains("not support") || lower.contains("unsupported"))
     }
 
     private func sendBedrockError(_ connection: NWConnection, status: Int, data: Data) {

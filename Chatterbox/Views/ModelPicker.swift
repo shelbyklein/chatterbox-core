@@ -334,7 +334,8 @@ struct ModelPopover: View {
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(model.name)
-                    Text(model.isClaude ? "\(model.provider) · native Claude Code" : "\(model.provider) · Converse API")
+                    Text(model.isClaude ? "\(model.provider) · native Claude Code"
+                         : model.supportsImages ? "\(model.provider) · Converse API" : "\(model.provider) · Converse API · text-only")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)

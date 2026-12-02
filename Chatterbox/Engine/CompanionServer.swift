@@ -1339,7 +1339,8 @@ enum CompanionMapper {
             Companion.ModelOption(
                 id: $0.id,
                 name: $0.name,
-                detail: $0.isClaude ? "\($0.provider) · native Bedrock" : "\($0.provider) · Bedrock Converse",
+                detail: $0.isClaude ? "\($0.provider) · native Bedrock"
+                    : $0.supportsImages ? "\($0.provider) · Bedrock Converse" : "\($0.provider) · Bedrock Converse · text-only",
                 efforts: $0.isClaude ? ["low", "medium", "high"] : [],
                 defaultEffort: $0.isClaude ? "medium" : nil
             )
