@@ -635,6 +635,13 @@ final class MobileStore {
         return try await call("/v1/desk/\(task.uuidString)/writeback", method: "POST", body: Data("{}".utf8))
     }
 
+    /// Sync: the Mac asks an agent to check email and ClickUp just for this task. Answers the session.
+    func syncDeskTask(_ id: UUID) async throws -> Companion.ChatDetail {
+        deskChanges += 1
+        defer { deskChanges += 1 }
+        return try await call("/v1/desk/\(id.uuidString)/sync", method: "POST", body: Data("{}".utf8))
+    }
+
     /// Mark complete: the Mac archives the session and lists it in Done.
     @discardableResult
     func completeDesk(_ chat: UUID) async throws -> Companion.Desk {

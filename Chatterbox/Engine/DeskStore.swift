@@ -702,6 +702,80 @@ final class DeskStore {
         """
     }
 
+    /// Per-task sync (Shelby, 2026-12-02): asks an agent to check email (Outlook Inbox, filed mail,
+    /// and Sent Items) and ClickUp ONLY for this specific task, update its Desk source status if
+    /// anything changed, and report back concisely. Accepts a task ID or a linked/followed chat ID.
+    /// Goes into the task's active thread when it has one, else a new session in its proposed place.
+    func syncTask(_ id: UUID) throws -> ChatSession {
+        let task = tasks.first(where: { $0.id == id })
+            ?? model?.sessions.first(where: { $0.id == id }).flatMap { openTask(for: $0.id) }
+        let targetID = task?.chatID ?? id
+        let linkedSession = model?.sessions.first(where: { $0.id == targetID && $0.record.archivedAt == nil })
+        guard task != nil || linkedSession != nil else {
+            throw Failure(status: 404, message: "That task is gone.")
+        }
+        if let session = linkedSession {
+            guard !session.isRunning else {
+                throw Failure(status: 409, message: "That session is already working. Sync it once it finishes.")
+            }
+            let title = task?.text ?? CompanionMapper.heading(session).title
+            let text = Self.syncMessage(title: title, note: task?.note, origin: task?.origin,
+                                        taskID: task?.id, heldReason: task?.heldReason, isHeld: task?.heldAt != nil)
+            sendFirstMessage(session, text)
+            return session
+        }
+        guard let task else { throw Failure(status: 404, message: "That task is gone.") }
+        let text = Self.syncMessage(title: task.text, note: task.note, origin: task.origin,
+                                    taskID: task.id, heldReason: task.heldReason, isHeld: task.heldAt != nil)
+        let server = CompanionServer.shared
+        let studio = task.proposed?.kind == "studio" ? task.proposed?.id : nil
+        let project = task.proposed?.kind == "project" ? task.proposed?.id : nil
+        let session = try server.newSession(project: project, studio: studio, backend: nil)
+        session.setTitle(Self.title("Sync: \(task.text)"))
+        sendFirstMessage(session, text)
+        return session
+    }
+
+    /// Focused, read-only prompt to check email and ClickUp only for one Desk task.
+    static func syncMessage(title: String, note: String? = nil, origin: Companion.DeskOrigin? = nil,
+                            taskID: UUID? = nil, heldReason: String? = nil, isHeld: Bool = false) -> String {
+        var lines: [String] = [
+            "Sync updates from my email and ClickUp just for this task: \u{201C}\(title)\u{201D}."
+        ]
+        if let note = clean(note) {
+            lines.append("Desk note: \(note)")
+        }
+        if let origin {
+            let ref = "\(origin.kind):\(origin.id)"
+            let named = origin.title.map { " (\u{201C}\($0)\u{201D})" } ?? ""
+            let link = origin.url.map { " \u{2014} \($0)" } ?? ""
+            let lastStatus = origin.status.map { "; last recorded status: \($0)" } ?? ""
+            lines.append("Linked source: \(ref)\(named)\(link)\(lastStatus).")
+        }
+        if isHeld {
+            let reason = heldReason == "response" ? "Waiting for response" : "On hold"
+            lines.append("Current Desk status: \(reason).")
+        }
+        lines.append("""
+        Check ONLY this task (do not sweep unrelated inbox or ClickUp items):
+        1. ClickUp: check the task's current status, assignees, due date, and recent comments/replies (if you have a task ID, fetch it directly even if closed/complete; otherwise search ClickUp by this task's name or keywords).
+        2. Email (Outlook): search Inbox, filed/archived folders, and Sent Items for recent threads, replies, approvals, or deliverables already sent about this task.
+        3. Read-only: do NOT send or draft email, do NOT post ClickUp comments or modify ClickUp tasks, and do NOT complete or archive this Desk card.
+        """)
+        if let taskID {
+            let refHint = origin.map { "\($0.kind):\($0.id) " } ?? ""
+            if isHeld {
+                lines.append("4. Desk status: if you find a status change or new reply, update it with `desk source \(refHint)--task \(taskID.uuidString) --status \"<short status>\"` (add `--from \"<name>\"` for `--status \"new reply\"`, and add `--resume` if this held task is now resolved or unblocked by a reply, ClickUp completion, or Sent Item).")
+            } else {
+                lines.append("4. Desk status: if you find a status change, verified ClickUp/email link, or new reply, update it with `desk source \(refHint)--task \(taskID.uuidString) --status \"<short status>\"` (add `--url \"<verified link>\"` if newly verified, or `--from \"<name>\"` for `--status \"new reply\"`).")
+            }
+            lines.append("5. Summarize concisely what changed (who wrote what and when, any new feedback, approvals, or deadlines) \u{2014} or say clearly if there are no new updates in email or ClickUp.")
+        } else {
+            lines.append("4. Summarize concisely what changed (who wrote what and when, any new feedback, approvals, or deadlines) \u{2014} or say clearly if there are no new updates in email or ClickUp.")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// Mark done: a task to do that was done outside Chatterbox (no thread) goes straight to Done.
     func markDone(_ id: UUID) throws {
         guard let index = tasks.firstIndex(where: { $0.id == id && isToDo($0) }) else { throw Failure(status: 404, message: "That request is gone.") }
@@ -1077,6 +1151,11 @@ final class DeskStore {
             return try .value(snapshot())
         case "writeBack":
             let session = try writeBack(try Self.requestID(body))
+            guard let model else { throw Failure(status: 503, message: "Chatterbox is starting.") }
+            return try .value(CompanionMapper.detail(session, model: model))
+        case "sync":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can sync a task.") }
+            let session = try syncTask(try Self.requestID(body))
             guard let model else { throw Failure(status: 503, message: "Chatterbox is starting.") }
             return try .value(CompanionMapper.detail(session, model: model))
         case "ignore":

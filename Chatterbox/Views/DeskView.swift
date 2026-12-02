@@ -693,6 +693,18 @@ final class DeskModel {
         } catch { note(error, "ask for that change") }
     }
 
+    /// Sync (Shelby, 2026-12-02): asks an agent to check email and ClickUp just for this task;
+    /// the session it went to opens.
+    func syncTask(_ id: UUID, in model: AppModel) async {
+        guard busy.insert(id).inserted else { return }
+        defer { busy.remove(id) }
+        do {
+            let detail = try await send(["action": "sync", "id": .string(id.uuidString)]).decode(Companion.ChatDetail.self)
+            problem = nil
+            open(detail.summary.id, in: model)
+        } catch { note(error, "sync updates for it") }
+    }
+
     /// Move to match: the source is finished, so the thread is marked complete (archived, into Done).
     func completeChat(_ chatID: UUID) async {
         guard canSilence, completing.insert(chatID).inserted else { return }
@@ -1159,10 +1171,17 @@ private struct DeskNeedRow: View {
                 Text(context).font(.headline).lineLimit(2)
                 Text(waiting.text).font(.callout).lineLimit(4)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Open") { desk.open(waiting.chatID, in: model) }
-                    .help(waiting.kind == "questions" ? "Answer in the session" : "Reply in the session")
-                    .padding(.top, 4)
-                    .deskFrame("open:\(need.id)")
+                HStack(spacing: 8) {
+                    Button("Open") { desk.open(waiting.chatID, in: model) }
+                        .help(waiting.kind == "questions" ? "Answer in the session" : "Reply in the session")
+                        .deskFrame("open:\(need.id)")
+                    let syncID = waiting.task ?? waiting.chatID
+                    Button { Task { await desk.syncTask(syncID, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                        .disabled(desk.busy.contains(syncID))
+                        .help("Check email and ClickUp for updates just for this task")
+                        .deskFrame("waitingSync:\(need.id)")
+                }
+                .padding(.top, 4)
             }
             DeskTaskLine(chatID: waiting.chatID, task: waiting.task, text: waiting.taskText, desk: desk)
             if waiting.autoStarted == true { DeskAutoStartedTag().deskFrame("auto:\(need.id)") }
@@ -1186,6 +1205,7 @@ private struct DeskNeedRow: View {
         .onHover { hovered = $0 }
         .contextMenu {
             Button("Open Session") { desk.open(waiting.chatID, in: model) }
+            Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath") { Task { await desk.syncTask(waiting.task ?? waiting.chatID, in: model) } }
             DeskTaskMenuItems(chatID: waiting.chatID, task: waiting.task, desk: desk)
             if desk.canSilence {
                 Divider()
@@ -1329,6 +1349,10 @@ private struct DeskRequestRow: View {
                         }
                         .deskFrame("link:\(request.id)")
                 }
+                Button { Task { await desk.syncTask(request.id, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                    .disabled(busy)
+                    .help("Check email and ClickUp for updates just for this task")
+                    .deskFrame("requestSync:\(request.id)")
                 Spacer(minLength: 0)
                 Button("Mark done") { Task { await desk.markDone(request) } }
                     .buttonStyle(.borderless)
@@ -2009,6 +2033,11 @@ private struct DeskReadyRow: View {
             HStack(spacing: 8) {
                 Button("Open") { desk.open(item.id, in: model) }
                     .deskFrame("readyOpen:\(item.id)")
+                let syncID = item.task ?? item.id
+                Button { Task { await desk.syncTask(syncID, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                    .disabled(desk.busy.contains(syncID))
+                    .help("Check email and ClickUp for updates just for this task")
+                    .deskFrame("readySync:\(item.id)")
                 // Waiting on someone's reply: off Review until resumed (Shelby, 2026-11-10).
                 if desk.canHold, let task = item.task {
                     // A click holds it; the arrow says why (waiting for someone's response).
@@ -2039,6 +2068,7 @@ private struct DeskReadyRow: View {
         .deskCard()
         .contextMenu {
             Button("Open Session") { desk.open(item.id, in: model) }
+            Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath") { Task { await desk.syncTask(item.task ?? item.id, in: model) } }
             if desk.canSilence {
                 Button("Mark Complete", systemImage: "checkmark.circle") { Task { await desk.complete(item) } }
                 DeskTaskMenuItems(chatID: item.id, task: item.task, desk: desk)
@@ -2293,7 +2323,7 @@ private struct DeskHeldRow: View {
             Text("Held " + DeskText.ago(item.heldAt)).font(.caption).foregroundStyle(Color.metadata)
             if let note = item.note { Text(note).font(.callout).foregroundStyle(Color.metadata).lineLimit(3) }
             }
-            HStack {
+            HStack(spacing: 8) {
                 // One button: Open brings it back from On hold and opens its session
                 // (Shelby, 2026-11-23: "resume should just be open").
                 Button("Open") {
@@ -2304,10 +2334,14 @@ private struct DeskHeldRow: View {
                 }
                 .help("Take it off hold and open its session")
                 .deskFrame("resume:\(item.id)")
+                Button { Task { await desk.syncTask(item.id, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                    .help("Check email and ClickUp for updates just for this task")
+                    .deskFrame("heldSync:\(item.id)")
             }
         }
         .deskCard()
         .contextMenu {
+            Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath") { Task { await desk.syncTask(item.id, in: model) } }
             Button("Resume Without Opening", systemImage: "play.circle") { Task { await desk.hold(item.id, resume: true) } }
             if item.isWaitingForResponse {
                 Button("Just On Hold", systemImage: "pause.circle") { Task { await desk.hold(item.id) } }

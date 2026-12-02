@@ -514,6 +514,19 @@ enum BedrockSigV4 {
 // MARK: - Anthropic Messages <-> Bedrock Converse Codec
 
 enum BedrockConverseCodec {
+    /// Output token cap per Bedrock model family. Nova v1 models max out at 5,120 and Llama 3
+    /// models at 8,192; Ergo, Nova 2, DeepSeek, Qwen, Kimi, and Mistral Large 3 handle 16,384+.
+    static func maxOutputTokens(for modelID: String) -> Int {
+        let lower = modelID.lowercased()
+        if lower.contains("nova-micro") || lower.contains("nova-lite") || lower.contains("nova-pro") {
+            return 5120
+        }
+        if lower.contains("llama3") {
+            return 8192
+        }
+        return 16384
+    }
+
     /// Translates an Anthropic `/v1/messages` request JSON object into a Bedrock Converse / ConverseStream payload.
     /// When `supportsImages` is false, image blocks (in user messages or tool results) are replaced with a text
     /// placeholder so text-only models like Amazon Ergo don't fail with HTTP 400 when reading images.
@@ -624,8 +637,9 @@ enum BedrockConverseCodec {
 
         // Inference config (always set maxTokens explicitly per AWS Bedrock quota best practices)
         var inferenceConfig: [String: Any] = [:]
-        let requestedMax = (anthropic["max_tokens"] as? Int) ?? 4096
-        inferenceConfig["maxTokens"] = min(max(requestedMax, 1), 4096)
+        let cap = maxOutputTokens(for: modelID)
+        let requestedMax = (anthropic["max_tokens"] as? Int) ?? cap
+        inferenceConfig["maxTokens"] = min(max(requestedMax, 1), cap)
         if let temp = anthropic["temperature"] as? Double { inferenceConfig["temperature"] = temp }
         if let topP = anthropic["top_p"] as? Double { inferenceConfig["topP"] = topP }
         if let stops = anthropic["stop_sequences"] as? [String], !stops.isEmpty { inferenceConfig["stopSequences"] = stops }
