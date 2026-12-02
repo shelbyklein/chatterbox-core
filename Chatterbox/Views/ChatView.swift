@@ -587,7 +587,7 @@ struct ChatView: View {
                     .padding(.top, compact ? 12 : 20)
                     .frame(maxWidth: appearance.style.contentWidth)
                     .environment(\.readerStyle, appearance.style)
-                    .environment(\.bubbleTint, session.usesPC ? ReaderStyle.pcColor : nil)
+                    .environment(\.bubbleTint, session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : nil)
                     .environment(\.reviewImage, ImageReviewAction { reviewing = $0 })
                     .environment(\.replyActionResolver, ReplyActionResolver(items: session.items, send: { [weak session] in session?.send($0) }, tint: appearance.style.agentColor(for: session)))
                     .environment(\.pinMessage, PinMessageAction(chat: showsPins ? session.record.id : nil))

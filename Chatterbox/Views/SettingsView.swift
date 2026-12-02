@@ -584,6 +584,7 @@ private struct AppearanceSettingsView: View {
                     colorRow("Claude", selection: settings.$claudeColor)
                     colorRow("Codex", selection: settings.$codexColor)
                     colorRow("Gemini", selection: settings.$geminiColor)
+                    colorRow("Bedrock", selection: settings.$bedrockColor)
                     slider("Bubble strength", value: Binding(get: { settings.bubbleStrength * 100 }, set: { settings.bubbleStrength = $0 / 100 }),
                            range: 5...60, step: 1, unit: "%")
                 } header: {
@@ -622,6 +623,9 @@ private struct AppearanceSettingsView: View {
                     ItemView(item: DisplayItem(kind: .user, text: "Codex, check the build too."), agent: .codex)
                         .padding(.vertical, settings.style.paragraphSpacing / 2)
                     ItemView(item: DisplayItem(kind: .user, text: "Gemini, sketch a quick layout."), agent: .gemini)
+                        .padding(.vertical, settings.style.paragraphSpacing / 2)
+                    ItemView(item: DisplayItem(kind: .user, text: "Bedrock, summarize these notes."), agent: .claude)
+                        .environment(\.bubbleTint, settings.style.bedrockColor)
                         .padding(.vertical, settings.style.paragraphSpacing / 2)
                     ItemView(item: DisplayItem(kind: .tool, text: "Reading MarkdownText.swift", toolState: .done))
                         .padding(.vertical, settings.compactSteps ? 1 : settings.style.paragraphSpacing / 2)

@@ -138,7 +138,8 @@ struct ChatDetailView: View {
     #else
     private static let settingsDetents: Set<PresentationDetent> = [.medium, .large]
     #endif
-    private var agentAccent: Color { MobileConversationStyle.accent(for: summary.backend) }
+    private var colorBackend: String { detail?.options?.bedrockModel != nil ? "bedrock" : summary.backend }
+    private var agentAccent: Color { MobileConversationStyle.accent(for: colorBackend) }
 
     private var chatNavigationTitle: String { summary.project ?? summary.title }
 
@@ -306,7 +307,7 @@ struct ChatDetailView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity)
                         }
-                        MobileTranscriptRows(items: detail.items, chat: chat.id, backend: summary.backend, actions: actions)
+                        MobileTranscriptRows(items: detail.items, chat: chat.id, backend: colorBackend, actions: actions)
                         if let offer = detail.rateLimitRetry, !summary.isRunning {
                             rateLimitRetry(offer)
                         }
@@ -919,7 +920,7 @@ struct ChatDetailView: View {
     private func registerRail() {
         guard aboutColumn != nil, !railTab.isEmpty else { MobileRail.shared.hide(chat.id, in: railTab); return }
         MobileRail.shared.show(.init(chat: chat.id, back: closeChat, settings: { showingSettings = true }, about: { toggleAbout() },
-                                     backend: summary.backend, menu: AnyView(chatMenuItems.environment(store))), in: railTab)
+                                     backend: colorBackend, menu: AnyView(chatMenuItems.environment(store))), in: railTab)
     }
 
     /// The first part of the latest reply (what follows the last message you sent).

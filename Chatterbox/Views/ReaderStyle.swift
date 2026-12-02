@@ -17,6 +17,7 @@ struct ReaderStyle: Equatable {
     var claudeColor: Color = ReaderStyle.bubbleColor(ReaderStyle.claudeDefault)
     var codexColor: Color = ReaderStyle.bubbleColor(ReaderStyle.codexDefault)
     var geminiColor: Color = ReaderStyle.bubbleColor(ReaderStyle.geminiDefault)
+    var bedrockColor: Color = ReaderStyle.bubbleColor(ReaderStyle.bedrockDefault)
     var bubbleStrength: Double = 0.18
     /// Tighter spacing for step rows, notes, and thinking.
     var compactSteps = false
@@ -26,6 +27,7 @@ struct ReaderStyle: Equatable {
     static let claudeDefault = "#D97757"
     static let codexDefault = "#10A37F"
     static let geminiDefault = "#4C8DF6"
+    static let bedrockDefault = "#FF9900"
     func color(for backend: Backend) -> Color {
         switch backend {
         case .claude: claudeColor
@@ -60,7 +62,7 @@ struct ReaderStyle: Equatable {
 
     static let bubbleColors: [(id: String, label: String, color: Color)] = [
         (claudeDefault, "Clay", bubbleColor(claudeDefault)), (codexDefault, "Green", bubbleColor(codexDefault)),
-        (geminiDefault, "Cobalt", bubbleColor(geminiDefault)),
+        (geminiDefault, "Cobalt", bubbleColor(geminiDefault)), (bedrockDefault, "Amber", bubbleColor(bedrockDefault)),
         ("accent", "Accent", .accentColor), ("blue", "Blue", .blue), ("purple", "Purple", .purple),
         ("pink", "Pink", .pink), ("orange", "Orange", .orange),
         ("teal", "Teal", .teal), ("gray", "Gray", .gray),
@@ -119,6 +121,7 @@ struct ReaderStyleSettings: DynamicProperty {
     @AppStorage("readerClaudeColor") var claudeColor = ReaderStyle.claudeDefault
     @AppStorage("readerCodexColor") var codexColor = ReaderStyle.codexDefault
     @AppStorage("readerGeminiColor") var geminiColor = ReaderStyle.geminiDefault
+    @AppStorage("readerBedrockColor") var bedrockColor = ReaderStyle.bedrockDefault
     @AppStorage("readerBubbleStrength") var bubbleStrength = ReaderStyle.defaults.bubbleStrength
     @AppStorage("readerCompactSteps") var compactSteps = false
     @AppStorage("readerShowThinking") var showThinking = true
@@ -127,7 +130,7 @@ struct ReaderStyleSettings: DynamicProperty {
         ReaderStyle(textSize: textSize, lineSpacing: lineSpacing, paragraphSpacing: paragraphSpacing,
                     codeSize: codeSize, contentWidth: contentWidth, design: ReaderStyle.design(design),
                     claudeColor: ReaderStyle.bubbleColor(claudeColor), codexColor: ReaderStyle.bubbleColor(codexColor),
-                    geminiColor: ReaderStyle.bubbleColor(geminiColor),
+                    geminiColor: ReaderStyle.bubbleColor(geminiColor), bedrockColor: ReaderStyle.bubbleColor(bedrockColor),
                     bubbleStrength: bubbleStrength,
                     compactSteps: compactSteps, showThinking: showThinking)
     }
@@ -143,6 +146,7 @@ struct ReaderStyleSettings: DynamicProperty {
         claudeColor = ReaderStyle.claudeDefault
         codexColor = ReaderStyle.codexDefault
         geminiColor = ReaderStyle.geminiDefault
+        bedrockColor = ReaderStyle.bedrockDefault
         bubbleStrength = d.bubbleStrength
         compactSteps = false
         showThinking = true
@@ -276,14 +280,18 @@ extension Color {
 
 #if os(macOS)
 extension ReaderStyle {
-    /// A session's color: its model maker's (Claude via Codex is Claude's), grey on the PC.
+    /// A session's color: its model maker's (Claude via Codex is Claude's), Bedrock's on AWS, grey on the PC.
     @MainActor func color(for session: ChatSession) -> Color {
-        session.usesPC ? Self.pcColor : color(for: session.record.provider)
+        if session.usesPC { return Self.pcColor }
+        if session.record.bedrockModel != nil { return bedrockColor }
+        return color(for: session.record.provider)
     }
 
-    /// The color of the agent running the session (the message box, usage), grey on the PC.
+    /// The color of the agent running the session (the message box, usage), Bedrock's on AWS, grey on the PC.
     @MainActor func agentColor(for session: ChatSession) -> Color {
-        session.usesPC ? Self.pcColor : color(for: session.record.backend)
+        if session.usesPC { return Self.pcColor }
+        if session.record.bedrockModel != nil { return bedrockColor }
+        return color(for: session.record.backend)
     }
 }
 #endif
