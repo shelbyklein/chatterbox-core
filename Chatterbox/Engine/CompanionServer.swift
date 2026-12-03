@@ -652,6 +652,13 @@ final class CompanionServer {
             // How hard the Mac is working, and what's held back (PressureMonitor); 404 where nothing monitors.
             guard let pressure = PressureHooks.snapshot() else { return .error(404, "Nothing is watching the Mac's load here.") }
             return .json(pressure)
+        case ("GET", 2) where parts[1] == "secrets":
+            try? SecretVault.shared.reload()
+            return secretsResponse(model: model)
+        case ("POST", 2) where parts[1] == "secrets":
+            return saveSecret(request, model: model)
+        case ("DELETE", 3) where parts[1] == "secrets":
+            return deleteSecret(parts[2], model: model)
         case ("POST", 5) where parts[1] == "chats" && parts[3] == "work" && parts[4] == "start-now":
             // A work thread waiting while the Mac is under pressure: start it anyway.
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
@@ -833,6 +840,85 @@ final class CompanionServer {
                                      claudeAccount: primaryEmail, claudePlan: ClaudeModels.shared.plan,
                                      proxyEnabled: proxyOn, proxyClaude: EasyCLIProxy.shared.claudeOn, proxyCodex: EasyCLIProxy.shared.codexOn,
                                      proxyAccounts: accounts, proxyProblem: configured ? proxy.problem : nil, proxyChecked: configured ? proxy.lastRefresh : nil))
+    }
+
+    /// Secrets metadata for the phone: names, variables, scopes, and whether the service can read
+    /// each value. Secret values are never sent over the wire.
+    private func secretsResponse(model: AppModel) -> HTTPResponse {
+        let vault = SecretVault.shared
+        let items = vault.entries.map { entry in
+            Companion.SecretItem(id: entry.id, name: entry.name, variable: entry.variable, note: entry.note,
+                                 username: entry.username, projects: entry.projects, studios: entry.studios,
+                                 hasValue: vault.hasValue(entry), created: entry.created)
+        }
+        var seenFolders: Set<String> = []
+        let projects = model.sidebarProjects.compactMap { session -> Companion.SecretsResponse.ProjectOption? in
+            guard let folder = session.record.projectFolder, seenFolders.insert(folder).inserted else { return nil }
+            return .init(name: session.projectName, folder: folder)
+        }
+        let studios = model.activeStudios
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .map { Companion.SecretsResponse.StudioOption(id: $0.id, name: $0.name) }
+        return .json(Companion.SecretsResponse(secrets: items, projects: projects, studios: studios))
+    }
+
+    private func saveSecret(_ request: HTTPRequest, model: AppModel) -> HTTPResponse {
+        guard let body = try? Companion.decoder.decode(Companion.SecretSaveRequest.self, from: request.body) else {
+            return .error(400, "Bad secret request.")
+        }
+        let vault = SecretVault.shared
+        try? vault.reload()
+        let name = body.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let variable = body.variable.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let note = body.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let username = body.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = body.value?.isEmpty == true ? nil : body.value
+        guard !name.isEmpty else { return .error(400, "Enter a name for this secret.") }
+        guard SecretEntry.isValidVariable(variable) else {
+            return .error(400, "Variable names use uppercase letters, digits, and underscores, starting with a letter.")
+        }
+        if vault.entries.contains(where: { $0.id != body.id && $0.variable.caseInsensitiveCompare(variable) == .orderedSame }) {
+            return .error(409, "A secret named $\(variable) already exists.")
+        }
+        var seenProjects: Set<String> = []
+        let projects = body.projects.filter { !$0.isEmpty && seenProjects.insert($0).inserted }
+        var seenStudios: Set<UUID> = []
+        let studios = body.studios.filter { seenStudios.insert($0).inserted }
+        let entry: SecretEntry
+        if let id = body.id {
+            guard let existing = vault.entries.first(where: { $0.id == id }) else {
+                return .error(404, "That secret is gone.")
+            }
+            entry = SecretEntry(id: existing.id, name: name, variable: variable, note: note,
+                                username: username, projects: projects, studios: studios, created: existing.created)
+        } else {
+            guard value != nil else { return .error(400, "Enter a value for this secret.") }
+            entry = SecretEntry(name: name, variable: variable, note: note,
+                                username: username, projects: projects, studios: studios)
+        }
+        do {
+            try vault.save(entry, value: value)
+        } catch {
+            return .error(500, error.localizedDescription)
+        }
+        for session in model.sessions where session.record.backend == .claude {
+            session.restartClaudeForNewTools()
+        }
+        return secretsResponse(model: model)
+    }
+
+    private func deleteSecret(_ rawID: String, model: AppModel) -> HTTPResponse {
+        let vault = SecretVault.shared
+        try? vault.reload()
+        guard let id = UUID(uuidString: rawID),
+              let entry = vault.entries.first(where: { $0.id == id }) else {
+            return .error(404, "That secret is gone.")
+        }
+        vault.remove(entry)
+        for session in model.sessions where session.record.backend == .claude {
+            session.restartClaudeForNewTools()
+        }
+        return secretsResponse(model: model)
     }
 
     private func session(_ id: String) -> ChatSession? {

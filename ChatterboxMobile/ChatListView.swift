@@ -1677,6 +1677,8 @@ struct MobileSettingsSheet: View {
                 Section {
                     NavigationLink { MobileNotificationSettings().environment(store) } label: { Label("Notifications", systemImage: "bell") }
                     NavigationLink { MobileAppearanceSettings(embedded: true) } label: { Label("Appearance", systemImage: "paintbrush") }
+                    NavigationLink { MobileSecretsView().environment(store) } label: { Label("Secrets", systemImage: "key") }
+                        .accessibilityIdentifier("settings-secrets")
                 }
                 Section {
                     NavigationLink {

@@ -1099,6 +1099,62 @@ enum Companion {
         var codex: Bool? = nil
     }
 
+    /// Saved secret metadata (values stay in the Mac's Keychain and are never sent to the phone).
+    struct SecretItem: Codable, Identifiable, Hashable {
+        var id: UUID
+        var name: String
+        var variable: String
+        var note: String
+        var username: String
+        var projects: [String]
+        var studios: [UUID]
+        var hasValue: Bool
+        var created: Date
+
+        var isAccount: Bool { !username.isEmpty }
+        var isEverywhere: Bool { projects.isEmpty && studios.isEmpty }
+
+        /// Letters, digits, and underscores, starting with a letter.
+        static func variableName(from text: String) -> String {
+            let cleaned = text.uppercased()
+                .replacingOccurrences(of: "[^A-Z0-9]+", with: "_", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+            return cleaned.first?.isLetter == true ? cleaned : (cleaned.isEmpty ? "" : "SECRET_" + cleaned)
+        }
+
+        static func isValidVariable(_ text: String) -> Bool {
+            text.range(of: "^[A-Z][A-Z0-9_]*$", options: .regularExpression) != nil
+        }
+    }
+
+    /// GET /v1/secrets (and the reply after saving/removing): metadata plus available scope targets.
+    struct SecretsResponse: Codable {
+        struct ProjectOption: Codable, Identifiable, Hashable {
+            var name: String
+            var folder: String
+            var id: String { folder }
+        }
+        struct StudioOption: Codable, Identifiable, Hashable {
+            var id: UUID
+            var name: String
+        }
+        var secrets: [SecretItem]
+        var projects: [ProjectOption]
+        var studios: [StudioOption]
+    }
+
+    /// POST /v1/secrets: adds a secret (id == nil) or edits one (nil/empty value keeps the saved one).
+    struct SecretSaveRequest: Codable {
+        var id: UUID? = nil
+        var name: String
+        var variable: String
+        var note: String = ""
+        var username: String = ""
+        var value: String? = nil
+        var projects: [String] = []
+        var studios: [UUID] = []
+    }
+
     /// Sets the session's Brief; empty clears it.
     struct BriefRequest: Codable {
         var brief: String

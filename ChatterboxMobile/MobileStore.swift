@@ -388,6 +388,21 @@ final class MobileStore {
         return result
     }
 
+    /// Saved secrets metadata from the Mac (values stay in Keychain and are never returned).
+    func secrets() async throws -> Companion.SecretsResponse {
+        try await call("/v1/secrets")
+    }
+
+    /// Creates or updates a secret on the Mac's Keychain via the background service.
+    func saveSecret(_ request: Companion.SecretSaveRequest) async throws -> Companion.SecretsResponse {
+        try await call("/v1/secrets", method: "POST", body: try Companion.encoder.encode(request))
+    }
+
+    /// Removes a secret from the Mac's Keychain.
+    func deleteSecret(_ id: UUID) async throws -> Companion.SecretsResponse {
+        try await call("/v1/secrets/\(id.uuidString)", method: "DELETE")
+    }
+
     private func refreshWidgetUsage() {
         guard Flavor.current.appGroup != nil, widgetUsageTask == nil,
               Date().timeIntervalSince(widgetUsageChecked) >= 60 else { return }

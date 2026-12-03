@@ -1133,9 +1133,10 @@ struct SecretsSection: View {
                     .foregroundStyle(.secondary)
             }
             ForEach(vault.entries) { entry in
+                let hasAnyValue = vault.hasValue(entry) || serviceAvailability?[entry.id.uuidString] == true
                 HStack(spacing: 10) {
                     Image(systemName: entry.isAccount ? "person.badge.key" : "key")
-                        .foregroundStyle(vault.hasValue(entry) ? Color.secondary : Color.orange)
+                        .foregroundStyle(hasAnyValue ? Color.secondary : Color.orange)
                         .frame(width: 18)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(entry.name)
@@ -1143,7 +1144,7 @@ struct SecretsSection: View {
                             .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
-                    if !vault.hasValue(entry) { Text("No value").font(.caption).foregroundStyle(.orange) }
+                    if !hasAnyValue { Text("No value").font(.caption).foregroundStyle(.orange) }
                     if RuntimeClient.usesDaemon, let available = serviceAvailability?[entry.id.uuidString] {
                         if available {
                             Text("Available to sessions").font(.caption).foregroundStyle(.secondary)
@@ -1222,6 +1223,7 @@ struct SecretsSection: View {
 
     /// Status contains only entry IDs and booleans. Secret values never cross this socket.
     private func refreshServiceSecrets() async {
+        try? vault.reload()
         guard RuntimeClient.usesDaemon, authorizing == nil else { return }
         do {
             let reply = try await RuntimeClient.shared.request("refreshSecrets")

@@ -257,11 +257,17 @@ final class SecretVault {
         if let fixtureDirectory { try value.write(to: testFile(id, directory: fixtureDirectory), atomically: true, encoding: .utf8); return }
         let query = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: id.uuidString] as CFDictionary
         let data = Data(value.utf8)
-        var status = SecItemUpdate(query, [kSecValueData: data] as CFDictionary)
+        let addAttributes = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: id.uuidString,
+                             kSecAttrLabel: "Chatterbox secret", kSecValueData: data,
+                             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary
+        var status = KeychainQuietly.run { SecItemUpdate(query, [kSecValueData: data] as CFDictionary) } ?? errSecInteractionNotAllowed
         if status == errSecItemNotFound {
-            status = SecItemAdd([kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: id.uuidString,
-                                 kSecAttrLabel: "Chatterbox secret", kSecValueData: data,
-                                 kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary, nil)
+            status = SecItemAdd(addAttributes, nil)
+        } else if status != errSecSuccess {
+            // Updating an item owned by the other process (Mac app vs chatterboxd) can fail
+            // non-interactively; replacing it cleanly hands ownership to the writer.
+            SecItemDelete(query)
+            status = SecItemAdd(addAttributes, nil)
         }
         guard status == errSecSuccess else {
             throw NSError(domain: "Chatterbox", code: Int(status), userInfo: [NSLocalizedDescriptionKey: "Couldn't save it in Keychain (\(status))."])
