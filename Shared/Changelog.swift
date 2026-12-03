@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-03", changes: [
+            "Account Usage on Mac and phone now labels your active Primary Claude account (email and plan) directly, adds a master Enable EasyCLIProxy toggle (hiding rollover pool accounts when off and syncing cleanly between Mac, service, and phone), and adds a Switch Account button in Mac Settings → Claude Code & Codex that refreshes your login and restarts idle Claude sessions.",
             "Interactive A2UI cards now render reliably when a reply mixes multi-line and single-line JSON blocks, and recover from truncated `explicitList` typos inside `children` instead of falling back to raw JSON.",
         ]),
         Day(id: "2026-12-02", changes: [

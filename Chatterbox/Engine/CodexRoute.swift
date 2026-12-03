@@ -50,15 +50,18 @@ extension ChatSession {
         case .direct where signedIn:
             return (["model_provider": "openai"], "route:direct", true, "Direct through your ChatGPT sign-in, with hosted tools like image generation.")
         case .proxy:
-            if let appProxy { return (EasyCLIProxy.shared.codexConfig(appProxy), "route:proxy:" + appProxy.base, false, "Through EasyCLIProxy. Hosted tools such as image generation may be missing.") }
-            if globalProvider != "openai" {
+            if let appProxy = EasyCLIProxy.shared.available() { return (EasyCLIProxy.shared.codexConfig(appProxy), "route:proxy:" + appProxy.base, false, "Through EasyCLIProxy. Hosted tools such as image generation may be missing.") }
+            if EasyCLIProxy.shared.isEnabled, globalProvider != "openai" {
                 return (["model_provider": .string(globalProvider)], "route:proxy:" + globalProvider, false, "Through \(globalProvider) (your Codex default). Hosted tools such as image generation may be missing.")
             }
             fallthrough
         default:
-            let suffix = codexRoute == .direct ? " Direct needs a ChatGPT sign-in (run codex login)." : codexRoute == .proxy ? " EasyCLIProxy isn't available." : ""
+            let suffix = codexRoute == .direct ? " Direct needs a ChatGPT sign-in (run codex login)." : codexRoute == .proxy ? (EasyCLIProxy.shared.isEnabled ? " EasyCLIProxy isn't available." : " EasyCLIProxy is turned off in Settings.") : ""
             if let appProxy {
                 return (EasyCLIProxy.shared.codexConfig(appProxy), "proxy:" + appProxy.base, false, "Default: through EasyCLIProxy (on in Settings)." + suffix)
+            }
+            if !EasyCLIProxy.shared.isEnabled && signedIn {
+                return (["model_provider": "openai"], "direct", true, "Default: direct through your ChatGPT sign-in." + suffix)
             }
             let direct = globalProvider == "openai"
             return (["model_provider": .string(globalProvider)], "direct", direct,

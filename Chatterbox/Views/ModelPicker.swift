@@ -160,7 +160,8 @@ struct ModelPopover: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if active == .codex, session.record.openModel == nil, session.record.bedrockModel == nil { connectionSection }
+            if active == .codex, session.record.openModel == nil, session.record.bedrockModel == nil,
+               EasyCLIProxy.shared.isEnabled || session.codexRoute != nil { connectionSection }
             Divider()
             HStack {
                 Text("Applies from your next message.").font(.caption).foregroundStyle(.secondary)

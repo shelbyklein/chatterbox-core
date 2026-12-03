@@ -1073,14 +1073,30 @@ enum Companion {
             var status: String
             var windows: [Window]
             var problem: String?
+            /// True when this proxy account matches the active direct primary sign-in.
+            var isPrimary: Bool? = nil
         }
         var claude: [Window]
         var codex: [Window]
         /// Gemini's limits (agy); nil from a Mac without Gemini.
         var gemini: [Window]? = nil
+        /// Active signed-in direct Claude account email and plan (e.g. "Max 20x").
+        var claudeAccount: String? = nil
+        var claudePlan: String? = nil
+        /// EasyCLIProxy master switch and per-agent rollover toggles (nil from older Macs).
+        var proxyEnabled: Bool? = nil
+        var proxyClaude: Bool? = nil
+        var proxyCodex: Bool? = nil
         var proxyAccounts: [Account]?
         var proxyProblem: String?
         var proxyChecked: Date?
+    }
+
+    /// Toggles EasyCLIProxy multi-account rollover from the phone Usage screen.
+    struct ProxySettingsRequest: Codable {
+        var enabled: Bool
+        var claude: Bool? = nil
+        var codex: Bool? = nil
     }
 
     /// Sets the session's Brief; empty clears it.

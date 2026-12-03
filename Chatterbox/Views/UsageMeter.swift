@@ -106,7 +106,10 @@ struct UsageMeter: View {
         let claude = (try? reply["claude"]?.decode([UsageWindow].self)) ?? []
         let codex = (try? reply["codex"]?.decode([UsageWindow].self)) ?? []
         let gemini = (try? reply["gemini"]?.decode([UsageWindow].self)) ?? []
-        UsageLimits.shared.show(claude: claude, codex: codex, gemini: gemini)
+        let claudeAccount = reply["claudeAccount"]?.string
+        let claudePlan = reply["claudePlan"]?.string
+        UsageLimits.shared.show(claude: claude, codex: codex, gemini: gemini,
+                                claudeAccount: claudeAccount, claudePlan: claudePlan)
     }
 
     /// "Using 12% an hour · runs out around 3:40 PM, before it resets".

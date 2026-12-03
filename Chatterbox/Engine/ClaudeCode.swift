@@ -265,14 +265,61 @@ struct ClaudeCodeInfo {
                               plan: response["account"]?["subscriptionType"]?.string)
     }
 
+    /// What `claude auth status` says: signed-in flag, email, and friendly plan label (e.g. "Max 20x").
+    struct AuthStatus: Sendable {
+        var loggedIn: Bool
+        var email: String?
+        var plan: String?
+    }
+
+    /// Reads `claude auth status` quickly (<1s) without starting a full Claude session.
+    @MainActor
+    static func readAuthStatus() async -> AuthStatus? {
+        guard let binary = ClaudeCodeProcess.locateBinary() else { return nil }
+        let output = await Git.run(binary, ["auth", "status"])
+        guard let status = try? JSONSerialization.jsonObject(with: Data(output.out.utf8)) as? [String: Any],
+              let loggedIn = status["loggedIn"] as? Bool else { return nil }
+        let email = (status["email"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let plan = formatPlan(tier: status["planTier"] as? String, subscription: status["subscriptionType"] as? String)
+        return AuthStatus(loggedIn: loggedIn, email: email, plan: plan)
+    }
+
+    static func formatPlan(tier: String?, subscription: String?) -> String? {
+        let raw = (tier?.isEmpty == false ? tier : subscription) ?? ""
+        guard !raw.isEmpty else { return nil }
+        switch raw.lowercased() {
+        case "max_20x": return "Max 20x"
+        case "max_5x": return "Max 5x"
+        case "max": return "Max"
+        case "pro": return "Pro"
+        case "team": return "Team"
+        case "enterprise": return "Enterprise"
+        default: return raw.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
     /// What `claude auth status` says. Counts any sign-in, including a long-lived token.
     /// Assumes signed in when the answer can't be read, so a hiccup doesn't raise a false alarm.
     @MainActor
     static func isLoggedIn() async -> Bool {
-        guard let binary = ClaudeCodeProcess.locateBinary() else { return false }
-        let output = await Git.run(binary, ["auth", "status"])
-        guard let status = try? JSONSerialization.jsonObject(with: Data(output.out.utf8)) as? [String: Any],
-              let loggedIn = status["loggedIn"] as? Bool else { return true }
-        return loggedIn
+        guard let status = await readAuthStatus() else {
+            return ClaudeCodeProcess.locateBinary() != nil
+        }
+        return status.loggedIn
+    }
+
+    /// Launches the official `claude auth login --claudeai` browser OAuth flow and waits for it to finish.
+    @MainActor
+    static func runAuthLogin(email: String? = nil) async -> (ok: Bool, detail: String?) {
+        guard let binary = ClaudeCodeProcess.locateBinary() else {
+            return (false, "Couldn't find the `claude` command.")
+        }
+        var args = ["auth", "login", "--claudeai"]
+        if let email = email?.trimmingCharacters(in: .whitespacesAndNewlines), !email.isEmpty {
+            args += ["--email", email]
+        }
+        let result = await Git.run(binary, args)
+        let combined = (result.out + "\n" + result.err).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (result.status == 0, combined.isEmpty ? nil : combined)
     }
 }

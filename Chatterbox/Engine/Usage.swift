@@ -84,6 +84,9 @@ final class UsageLimits {
     private(set) var claude: [UsageWindow] = []
     private(set) var codex: [UsageWindow] = []
     private(set) var gemini: [UsageWindow] = []
+    /// Active signed-in direct Claude account and plan (synced from the service on Mac).
+    private(set) var claudeAccount: String?
+    private(set) var claudePlan: String?
 
     /// Called when a limit falls to 50%, 20% or 5% left (the service posts it to the Mac and
     /// the phone). Once per level per window, kept across restarts.
@@ -102,12 +105,22 @@ final class UsageLimits {
         }
     }
 
+    /// Clears cached Claude limit windows when switching accounts so the previous account's
+    /// numbers don't linger until the new account's first reply arrives.
+    func clearClaude() {
+        claude = []
+        readings = readings.filter { !$0.key.hasPrefix("claude.") }
+    }
+
     /// The Mac app with the background service: the service's numbers, as they are (the
     /// service keeps the readings and warns; the app only shows them).
-    func show(claude: [UsageWindow], codex: [UsageWindow], gemini: [UsageWindow] = []) {
+    func show(claude: [UsageWindow], codex: [UsageWindow], gemini: [UsageWindow] = [],
+              claudeAccount: String? = nil, claudePlan: String? = nil) {
         if claude != self.claude { self.claude = claude }
         if codex != self.codex { self.codex = codex }
         if gemini != self.gemini { self.gemini = gemini }
+        if let claudeAccount, claudeAccount != self.claudeAccount { self.claudeAccount = claudeAccount }
+        if let claudePlan, claudePlan != self.claudePlan { self.claudePlan = claudePlan }
     }
 
     /// `agy -p /usage --output-format json`: `command.data.groups`, each with `buckets` of a

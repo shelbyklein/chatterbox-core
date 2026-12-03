@@ -272,10 +272,40 @@ struct SettingsView: View {
         Form {
             Section {
                 LabeledContent("Signed in") {
-                    if let email = ClaudeModels.shared.accountEmail {
-                        Text(email + (ClaudeModels.shared.plan.map { " (\($0))" } ?? ""))
-                    } else {
-                        Text(ClaudeModels.shared.statusMessage ?? "Checking\u{2026}").foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        if ClaudeModels.shared.switchingAccount {
+                            ProgressView().controlSize(.small)
+                            Text("Waiting for browser sign-in\u{2026}").foregroundStyle(.secondary)
+                        } else if let email = ClaudeModels.shared.accountEmail {
+                            Text(email + (ClaudeModels.shared.plan.map { " (\($0))" } ?? ""))
+                                .textSelection(.enabled)
+                            Text("Primary")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                                .foregroundStyle(Color.accentColor)
+                        } else {
+                            Text(ClaudeModels.shared.statusMessage ?? "Checking\u{2026}").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                LabeledContent("Account") {
+                    HStack(spacing: 8) {
+                        Button(ClaudeModels.shared.switchingAccount ? "Signing in\u{2026}" : "Switch Account\u{2026}") {
+                            Task {
+                                if await ClaudeModels.shared.switchAccount() {
+                                    await applyClaudeAccountChange()
+                                }
+                            }
+                        }
+                        .disabled(ClaudeModels.shared.switchingAccount)
+                        Button("Refresh") {
+                            Task {
+                                let changed = await ClaudeModels.shared.refreshAccount(force: true)
+                                if changed { await applyClaudeAccountChange() }
+                            }
+                        }
+                        .disabled(ClaudeModels.shared.refreshingAccount || ClaudeModels.shared.switchingAccount)
                     }
                 }
                 TextField("claude path", text: $claudePath, prompt: Text(detectedClaude ?? "Auto-detect"))
@@ -284,10 +314,11 @@ struct SettingsView: View {
             } footer: {
                 Text(detectedClaude == nil
                      ? "Couldn't find the `claude` command. Install Claude Code, or enter its full path."
-                     : "Uses your installed Claude Code, its settings, and your Claude subscription. The mode under the message box decides what Claude may do without asking.")
+                     : "Uses your installed Claude Code, its settings, and your primary Claude subscription. Switching accounts opens Claude in your browser and restarts idle Claude sessions automatically.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .task { _ = await ClaudeModels.shared.refreshAccount() }
 
 
             Section {
@@ -354,6 +385,20 @@ struct SettingsView: View {
         .task(id: claudePath) {
             detectedClaude = ClaudeCodeProcess.locateBinary()
             await ClaudeModels.shared.refresh(force: !claudePath.isEmpty)
+        }
+    }
+
+    /// Tells the background service (or local sessions) that the signed-in Claude account changed:
+    /// clears stale usage numbers and restarts idle Claude processes so they pick up the new login.
+    private func applyClaudeAccountChange() async {
+        UsageLimits.shared.clearClaude()
+        if RuntimeClient.usesDaemon {
+            _ = try? await RuntimeClient.shared.request("restartClaudeAccount", timeout: .seconds(15))
+            await UsageMeter.fetchFromService()
+        } else {
+            for session in model.sessions where session.record.backend == .claude {
+                session.restartClaudeForNewTools()
+            }
         }
     }
 
@@ -988,40 +1033,67 @@ private struct DiagnosticsSection: View {
     }
 }
 
-/// EasyCLIProxyAPI: send Claude and Codex chats through the local proxy that pools your
-/// accounts.
+/// EasyCLIProxyAPI: master switch plus per-agent routing for multi-account rollover.
 private struct ProxySection: View {
+    @AppStorage(EasyCLIProxy.enabledKey) private var enabledPref = false
     @AppStorage(EasyCLIProxy.claudeKey) private var claude = false
     @AppStorage(EasyCLIProxy.codexKey) private var codex = false
     @Environment(AppModel.self) private var model
     private let proxy = EasyCLIProxy.shared
 
-    var body: some View {
-        Section {
-            LabeledContent("Status") {
-                HStack(spacing: 6) {
-                    Circle().fill(proxy.isRunning ? Color.green : Color.secondary.opacity(0.5)).frame(width: 7, height: 7)
-                    if proxy.isRunning, let endpoint = proxy.endpoint {
-                        Text("Running at \(endpoint.host):\(endpoint.port) \u{00B7} \(proxy.modelCount) models").foregroundStyle(.secondary)
-                    } else if proxy.endpoint == nil {
-                        Text("Not installed (no CLIProxyAPI config found)").foregroundStyle(.secondary)
-                    } else {
-                        Text("Not running. Open EasyCLIProxyAPI.").foregroundStyle(.secondary)
-                    }
-                    Button("Check") { Task { await proxy.refresh() } }.controlSize(.small)
+    private var enabledBinding: Binding<Bool> {
+        Binding(
+            get: {
+                if let explicit = AppPreferences.defaults.object(forKey: EasyCLIProxy.enabledKey) as? Bool { return explicit }
+                return enabledPref || claude || codex
+            },
+            set: { next in
+                enabledPref = next
+                AppPreferences.defaults.set(next, forKey: EasyCLIProxy.enabledKey)
+                if next && !claude && !codex {
+                    claude = true
                 }
             }
-            Toggle("Send Claude sessions through it", isOn: $claude)
-            Toggle("Send Codex sessions through it", isOn: $codex)
+        )
+    }
+
+    private var isEnabled: Bool { enabledBinding.wrappedValue }
+
+    var body: some View {
+        Section {
+            Toggle("Enable EasyCLIProxy", isOn: enabledBinding)
+            if isEnabled {
+                LabeledContent("Status") {
+                    HStack(spacing: 6) {
+                        Circle().fill(proxy.isRunning ? Color.green : Color.secondary.opacity(0.5)).frame(width: 7, height: 7)
+                        if proxy.isRunning, let endpoint = proxy.endpoint {
+                            Text("Running at \(endpoint.host):\(endpoint.port) \u{00B7} \(proxy.modelCount) models").foregroundStyle(.secondary)
+                        } else if proxy.endpoint == nil {
+                            Text("Not installed (no CLIProxyAPI config found)").foregroundStyle(.secondary)
+                        } else {
+                            Text("Not running. Open EasyCLIProxyAPI.").foregroundStyle(.secondary)
+                        }
+                        Button("Check") { Task { await proxy.refresh() } }.controlSize(.small)
+                    }
+                }
+                Toggle("Send Claude sessions through it", isOn: $claude)
+                Toggle("Send Codex sessions through it", isOn: $codex)
+            }
         } header: {
             Text("EasyCLIProxyAPI")
         } footer: {
-            Text("Spreads sessions across the accounts you've signed in to EasyCLIProxyAPI. Through it, Claude can't use your claude.ai connectors and Codex can't use ChatGPT apps like Gmail. Claude's MCP tools still load on demand (tool search stays on). Takes effect with each session's next message; if the proxy stops answering, sessions connect directly.")
+            Text(isEnabled
+                 ? "Spreads sessions across the accounts you've signed in to EasyCLIProxyAPI for multi-account rollover. Through it, Claude can't use your claude.ai connectors and Codex can't use ChatGPT apps like Gmail. Takes effect with each session's next message; if the proxy stops answering, sessions connect directly."
+                 : "Direct mode: Claude and Codex use your primary signed-in accounts directly, and EasyCLIProxy accounts are hidden from Account Usage. Turn this on if you want multi-account rollover.")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .task { await proxy.refresh() }
+        .task { if isEnabled { await proxy.refresh() } }
+        .onChange(of: enabledPref) {
+            if !RuntimeClient.usesDaemon { restartClaudeChats() }
+            else { Task { await proxy.refresh() } }
+        }
         .onChange(of: claude) { if !RuntimeClient.usesDaemon { restartClaudeChats() } }
-        .onChange(of: codex) { Task { await proxy.refresh() } }
+        .onChange(of: codex) { if isEnabled { Task { await proxy.refresh() } } }
     }
 
     /// Claude Code reads its address at launch: idle chats restart into the new route.

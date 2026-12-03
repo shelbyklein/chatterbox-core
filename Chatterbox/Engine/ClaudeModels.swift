@@ -46,8 +46,11 @@ final class ClaudeModels {
     private(set) var plan: String?
     /// Set when Claude Code is missing or couldn't start.
     private(set) var statusMessage: String?
+    private(set) var refreshingAccount = false
+    private(set) var switchingAccount = false
     @ObservationIgnored private var loading = false
     @ObservationIgnored private var loadedAt = Date.distantPast
+    @ObservationIgnored private var accountCheckedAt = Date.distantPast
 
     /// The model for a `--model` value, matching aliases and full ids alike. A full id
     /// ("claude-opus-5-5") names its own model (Opus 5.5) before "Default", which may point
@@ -98,14 +101,56 @@ final class ClaudeModels {
             loadedAt = Date()
             commands = info.commands
             accountEmail = info.accountEmail
-            plan = info.plan
-            // A token sign-in (CLAUDE_CODE_OAUTH_TOKEN) reports no account, so ask Claude Code directly.
-            let signedIn = info.accountEmail != nil ? true : await ClaudeCodeInfo.isLoggedIn()
-            statusMessage = signedIn ? nil : "Claude Code isn't signed in. Run `claude` in Terminal and log in."
+            plan = ClaudeCodeInfo.formatPlan(tier: nil, subscription: info.plan) ?? info.plan
+            // Enrich with `claude auth status` so plan tiers like "Max 20x" and token logins show accurately.
+            if let auth = await ClaudeCodeInfo.readAuthStatus() {
+                accountCheckedAt = Date()
+                if let email = auth.email { accountEmail = email }
+                if let tier = auth.plan { plan = tier }
+                statusMessage = auth.loggedIn ? nil : "Claude Code isn't signed in. Use Switch Account or run `claude` in Terminal."
+            } else {
+                let signedIn = info.accountEmail != nil ? true : await ClaudeCodeInfo.isLoggedIn()
+                statusMessage = signedIn ? nil : "Claude Code isn't signed in. Use Switch Account or run `claude` in Terminal."
+            }
         } catch is CancellationError {
             // A refresh cut short (a newer one, or the app quitting) says nothing about Claude Code.
         } catch {
             statusMessage = error.localizedDescription
         }
+    }
+
+    /// Lightweight refresh of the signed-in Claude account via `claude auth status` (<1s).
+    /// Returns true if the account email changed.
+    @discardableResult
+    func refreshAccount(force: Bool = false) async -> Bool {
+        guard !refreshingAccount, force || accountEmail == nil || Date().timeIntervalSince(accountCheckedAt) > 60 else { return false }
+        refreshingAccount = true
+        defer { refreshingAccount = false }
+        let previous = accountEmail
+        guard let auth = await ClaudeCodeInfo.readAuthStatus() else { return false }
+        accountCheckedAt = Date()
+        accountEmail = auth.email
+        plan = auth.plan
+        statusMessage = auth.loggedIn ? nil : "Claude Code isn't signed in. Use Switch Account or run `claude` in Terminal."
+        return previous != accountEmail
+    }
+
+    /// Runs `claude auth login --claudeai` (opening the browser to choose/authorize an account),
+    /// then refreshes the signed-in account metadata. Returns true if sign-in succeeded.
+    @discardableResult
+    func switchAccount(email: String? = nil) async -> Bool {
+        guard !switchingAccount else { return false }
+        switchingAccount = true
+        defer { switchingAccount = false }
+        let outcome = await ClaudeCodeInfo.runAuthLogin(email: email)
+        if outcome.ok {
+            _ = await refreshAccount(force: true)
+            await refresh(force: true)
+            return true
+        }
+        if let detail = outcome.detail, !detail.isEmpty {
+            statusMessage = detail
+        }
+        return false
     }
 }

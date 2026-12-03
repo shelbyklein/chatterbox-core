@@ -379,6 +379,15 @@ final class MobileStore {
         return result
     }
 
+    /// Toggles EasyCLIProxy multi-account rollover on the Mac and returns the refreshed usage snapshot.
+    func setProxySettings(enabled: Bool, claude: Bool? = nil, codex: Bool? = nil) async throws -> Companion.Usage {
+        let body = try JSONEncoder().encode(Companion.ProxySettingsRequest(enabled: enabled, claude: claude, codex: codex))
+        let result: Companion.Usage = try await call("/v1/usage/proxy", method: "POST", body: body)
+        widgetUsageChecked = Date()
+        MobileWidgetSync.updateUsage(result, at: widgetUsageChecked)
+        return result
+    }
+
     private func refreshWidgetUsage() {
         guard Flavor.current.appGroup != nil, widgetUsageTask == nil,
               Date().timeIntervalSince(widgetUsageChecked) >= 60 else { return }

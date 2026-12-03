@@ -7,23 +7,29 @@ struct MobileUsageView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var usage: Companion.Usage?
     @State private var problem: String?
+    @State private var updatingProxy = false
 
     var body: some View {
         NavigationStack {
             List {
                 if let problem { Section { Label(problem, systemImage: "wifi.exclamationmark").foregroundStyle(.orange) } }
                 if let usage {
-                    limits("Claude", usage.claude)
+                    claudeSection(usage)
                     limits("Codex", usage.codex)
                     if let gemini = usage.gemini, !gemini.isEmpty { limits("Gemini", gemini) }
-                    if let accounts = usage.proxyAccounts {
+                    if usage.proxyEnabled != false, let accounts = usage.proxyAccounts {
                         Section {
                             if let note = usage.proxyProblem { Text(note).font(.footnote).foregroundStyle(.orange) }
                             if accounts.isEmpty { Text("No accounts yet").foregroundStyle(.secondary) }
                             ForEach(accounts, id: \.self) { account in
                                 VStack(alignment: .leading, spacing: 8) {
-                                    HStack {
+                                    HStack(spacing: 6) {
                                         Text(account.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        Text(account.isPrimary == true ? "Primary" : "Rollover")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(account.isPrimary == true ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08), in: Capsule())
+                                            .foregroundStyle(account.isPrimary == true ? Color.accentColor : .secondary)
                                         Spacer()
                                         Text(account.status).font(.caption).foregroundStyle(account.status == "Available" ? Color.secondary : Color.orange)
                                     }
@@ -32,8 +38,33 @@ struct MobileUsageView: View {
                                 }
                                 .padding(.vertical, 4)
                             }
-                        } header: { Text("Proxy accounts") } footer: {
+                        } header: { Text("EasyCLIProxy rollover pool") } footer: {
                             if let checked = usage.proxyChecked { Text("Checked \(checked.formatted(.relative(presentation: .named)))") }
+                        }
+                    }
+                    if let proxyEnabled = usage.proxyEnabled {
+                        Section {
+                            Toggle("Enable EasyCLIProxy", isOn: Binding(
+                                get: { proxyEnabled },
+                                set: { next in updateProxy(enabled: next, claude: next ? (usage.proxyClaude ?? true) : nil, codex: nil) }
+                            ))
+                            .disabled(updatingProxy)
+                            if proxyEnabled {
+                                Toggle("Send Claude through proxy", isOn: Binding(
+                                    get: { usage.proxyClaude ?? false },
+                                    set: { next in updateProxy(enabled: true, claude: next, codex: nil) }
+                                ))
+                                .disabled(updatingProxy)
+                                Toggle("Send Codex through proxy", isOn: Binding(
+                                    get: { usage.proxyCodex ?? false },
+                                    set: { next in updateProxy(enabled: true, claude: nil, codex: next) }
+                                ))
+                                .disabled(updatingProxy)
+                            }
+                        } header: { Text("Multi-account rollover") } footer: {
+                            Text(proxyEnabled
+                                 ? "Pools multiple subscriptions through EasyCLIProxyAPI on your Mac. Turn off to connect directly using your primary account only."
+                                 : "Direct mode: using your primary signed-in accounts only. Turn on EasyCLIProxy if you want multi-account rollover.")
                         }
                     }
                 } else if problem == nil {
@@ -44,6 +75,47 @@ struct MobileUsageView: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
             .refreshable { await load(refresh: true) }
             .task { await load(refresh: false) }
+        }
+    }
+
+    @ViewBuilder
+    private func claudeSection(_ usage: Companion.Usage) -> some View {
+        Section("Claude") {
+            if let email = usage.claudeAccount, !email.isEmpty {
+                HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(email).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        let detail = [usage.claudePlan, usage.proxyClaude == true ? "Proxy rollover" : "Direct"].compactMap { $0 }.joined(separator: " \u{00B7} ")
+                        if !detail.isEmpty {
+                            Text(detail).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Text("Primary")
+                        .font(.caption2.weight(.semibold))
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.16), in: Capsule())
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            if usage.claude.isEmpty {
+                Text("No limits reported yet. They show after Claude answers on the Mac.").font(.footnote).foregroundStyle(.secondary)
+            }
+            ForEach(usage.claude, id: \.self) { meter($0, remaining: false) }
+        }
+    }
+
+    private func updateProxy(enabled: Bool, claude: Bool?, codex: Bool?) {
+        guard !updatingProxy else { return }
+        updatingProxy = true
+        Task {
+            defer { updatingProxy = false }
+            do {
+                usage = try await store.setProxySettings(enabled: enabled, claude: claude, codex: codex)
+                problem = nil
+            } catch {
+                problem = error.localizedDescription
+            }
         }
     }
 

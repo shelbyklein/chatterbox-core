@@ -10,6 +10,7 @@ import Observation
 @Observable
 final class EasyCLIProxy {
     static let shared = EasyCLIProxy()
+    static let enabledKey = "easyCLIProxyEnabled"
     static let claudeKey = "proxyClaudeChats"
     static let codexKey = "proxyCodexChats"
 
@@ -31,8 +32,9 @@ final class EasyCLIProxy {
     static func pcClaudePort(for id: UUID) -> Int { Flavor.current.pcClaudeBasePort + (Int(id.uuid.0) << 8 | Int(id.uuid.1)) % 500 }
 
     /// The proxy if it's answering, whether or not it's on for this agent in Settings (a
-    /// session that picked EasyCLIProxy as its connection).
+    /// session that picked EasyCLIProxy as its connection). Nil when EasyCLIProxy integration is off.
     func available() -> Endpoint? {
+        guard isEnabled else { return nil }
         refreshIfStale()
         return isRunning ? endpoint : nil
     }
@@ -42,11 +44,19 @@ final class EasyCLIProxy {
     private(set) var modelCount = 0
     @ObservationIgnored private var checked = Date.distantPast
 
-    var claudeOn: Bool { AppPreferences.defaults.bool(forKey: Self.claudeKey) }
-    var codexOn: Bool { AppPreferences.defaults.bool(forKey: Self.codexKey) }
+    /// Master switch for EasyCLIProxy integration. When unset, follows whether either per-agent
+    /// proxy toggle is already on (so existing setups keep working and direct-only setups stay clean).
+    var isEnabled: Bool {
+        if let explicit = AppPreferences.defaults.object(forKey: Self.enabledKey) as? Bool { return explicit }
+        return AppPreferences.defaults.bool(forKey: Self.claudeKey) || AppPreferences.defaults.bool(forKey: Self.codexKey)
+    }
+
+    var claudeOn: Bool { isEnabled && AppPreferences.defaults.bool(forKey: Self.claudeKey) }
+    var codexOn: Bool { isEnabled && AppPreferences.defaults.bool(forKey: Self.codexKey) }
 
     /// The proxy to use for this agent right now, if it's turned on and answering.
     func active(for backend: Backend) -> Endpoint? {
+        guard isEnabled else { return nil }
         refreshIfStale()
         guard isRunning, let endpoint, backend != .gemini, backend == .claude ? claudeOn : codexOn else { return nil }
         return endpoint
@@ -97,9 +107,10 @@ final class EasyCLIProxy {
         Task { await refresh() }
     }
 
-    /// Reads the config and asks the proxy for its models.
+    /// Reads the config and asks the proxy for its models. Skipped while the integration is off.
     func refresh() async {
         checked = Date()
+        guard isEnabled else { isRunning = false; modelCount = 0; return }
         let found = Self.readEndpoint()
         endpoint = found
         guard let found, let url = URL(string: found.base + "/v1/models") else { isRunning = false; modelCount = 0; return }
