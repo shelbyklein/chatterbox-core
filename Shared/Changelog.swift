@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-03", changes: [
+            "Agents now have a dedicated persistent browser (`agent-browser`, CLI and MCP) with its own saved Chrome profile on your Mac, automatic re-login from Chatterbox Secrets (including optional 2FA authenticator codes) without exposing passwords, and one-step visible handoff when a site asks for a CAPTCHA or SSO.",
             "Open work threads now appear as one-tap pills in a bar at the top of their front chat on both Mac and phone (showing their Working, Needs you, or Ready status), so you can jump straight into a work thread without opening the sidebar.",
             "Account Usage on Mac and phone now labels your active Primary Claude account (email and plan) directly, adds a master Enable EasyCLIProxy toggle (hiding rollover pool accounts when off and syncing cleanly between Mac, service, and phone), and adds a Switch Account button in Mac Settings → Claude Code & Codex that refreshes your login and restarts idle Claude sessions.",
             "Interactive A2UI cards now render reliably when a reply mixes multi-line and single-line JSON blocks, and recover from truncated `explicitList` typos inside `children` instead of falling back to raw JSON.",
