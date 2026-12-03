@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-03", changes: [
+            "Interactive A2UI cards now render reliably when a reply mixes multi-line and single-line JSON blocks, and recover from truncated `explicitList` typos inside `children` instead of falling back to raw JSON.",
+        ]),
         Day(id: "2026-12-02", changes: [
             "Desk cards (Review, On hold, Needs you, and To do) now have a Sync button on both Mac and phone that asks an agent to check your email (including Sent Items) and ClickUp just for that task.",
             "Raised the output token limit for Amazon Ergo and other modern Bedrock models from 4,096 to 16,384 so long code edits don't cut off mid-file.",

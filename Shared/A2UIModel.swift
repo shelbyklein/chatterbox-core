@@ -359,46 +359,58 @@ enum A2UIParser {
         var validMessages = 0
         var hasIncompleteTrailingLine = false
 
-        // First try line-by-line JSONL (standard A2UI streaming format).
-        let lines = source.components(separatedBy: .newlines)
-        let lastNonEmptyIndex = lines.lastIndex { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-
-        for (idx, rawLine) in lines.enumerated() {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
-            let isStreamingTail = !closed && idx == lastNonEmptyIndex
-            let parsed: Any? = parseJSONObject(line, balanceEnd: !isStreamingTail)
-                ?? (isStreamingTail ? nil : salvageUpdateComponents(line))
-            guard let obj = parsed else {
-                // While streaming, an unfinished trailing line is expected and ignored until complete.
-                if isStreamingTail {
-                    hasIncompleteTrailingLine = true
-                }
-                continue
-            }
+        func applyParsed(_ obj: Any) -> Bool {
+            var applied = false
             if let dict = obj as? [String: Any], builder.apply(message: dict) {
                 validMessages += 1
+                applied = true
             } else if let arr = obj as? [[String: Any]] {
                 for dict in arr where builder.apply(message: dict) {
                     validMessages += 1
+                    applied = true
                 }
+            }
+            return applied
+        }
+
+        // Split into top-level JSON values so strict JSONL, pretty-printed multi-line objects,
+        // and mixed blocks (e.g. a multi-line surfaceUpdate followed by single-line beginRendering)
+        // all parse cleanly without one valid line hiding a broken or multi-line sibling.
+        let chunks = splitTopLevelValues(source)
+        for (idx, chunk) in chunks.enumerated() {
+            let isStreamingTail = !closed && idx == chunks.count - 1 && !chunk.closed
+            if isStreamingTail {
+                hasIncompleteTrailingLine = true
+                continue
+            }
+            if let obj = parseJSONObject(chunk.text, balanceEnd: true), applyParsed(obj) {
+                continue
+            }
+            // Rescue a damaged chunk: try salvaging components from a broken updateComponents /
+            // surfaceUpdate, and also scan individual lines in case a missing brace merged lines.
+            var rescued = false
+            if let salvaged = salvageUpdateComponents(chunk.text), applyParsed(salvaged) {
+                rescued = true
+            }
+            if chunk.text.contains("\n") {
+                for rawLine in chunk.text.components(separatedBy: .newlines) {
+                    let line = rawLine.trimmingCharacters(in: .whitespaces)
+                    guard !line.isEmpty else { continue }
+                    if let obj = parseJSONObject(line, balanceEnd: true) ?? salvageUpdateComponents(line),
+                       applyParsed(obj) {
+                        rescued = true
+                    }
+                }
+            }
+            if !rescued && !closed && idx == chunks.count - 1 {
+                hasIncompleteTrailingLine = true
             }
         }
 
-        // Fallback for pretty-printed multi-line JSON array or single surface object.
-        let fallbackObj: Any? = validMessages == 0
-            ? (parseJSONObject(trimmed, balanceEnd: closed) ?? (closed ? salvageUpdateComponents(trimmed) : nil))
-            : nil
-        if let obj = fallbackObj {
-            if let arr = obj as? [[String: Any]] {
-                for dict in arr where builder.apply(message: dict) {
-                    validMessages += 1
-                }
-            } else if let dict = obj as? [String: Any] {
-                if builder.apply(message: dict) {
-                    validMessages += 1
-                }
-            }
+        // Final fallback if the entire fenced block had no balanced top-level chunks.
+        if validMessages == 0, closed,
+           let obj = parseJSONObject(trimmed, balanceEnd: true) ?? salvageUpdateComponents(trimmed) {
+            _ = applyParsed(obj)
             if validMessages > 0 {
                 hasIncompleteTrailingLine = false
             }
@@ -409,6 +421,60 @@ enum A2UIParser {
             validMessageCount: validMessages,
             hasIncompleteTrailingLine: hasIncompleteTrailingLine
         )
+    }
+
+    /// Splits an A2UI payload into top-level JSON chunks (objects or arrays), supporting both
+    /// single-line JSONL and pretty-printed multi-line objects mixed in the same fenced block.
+    private static func splitTopLevelValues(_ source: String) -> [(text: String, closed: Bool)] {
+        var chunks: [(String, Bool)] = []
+        let chars = Array(source)
+        var i = 0
+        var inString = false
+        var escaped = false
+        var stack: [Character] = []
+        var chunkStart: Int? = nil
+
+        while i < chars.count {
+            let ch = chars[i]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+                i += 1
+                continue
+            }
+            if chunkStart == nil {
+                if ch == "{" || ch == "[" {
+                    chunkStart = i
+                    stack = [ch]
+                }
+                i += 1
+                continue
+            }
+            if ch == "\"" {
+                inString = true
+            } else if ch == "{" || ch == "[" {
+                stack.append(ch)
+            } else if ch == "}" || ch == "]" {
+                let expected: Character = ch == "}" ? "{" : "["
+                if stack.last == expected {
+                    stack.removeLast()
+                    if stack.isEmpty, let start = chunkStart {
+                        chunks.append((String(chars[start...i]), true))
+                        chunkStart = nil
+                    }
+                }
+            }
+            i += 1
+        }
+        if let start = chunkStart {
+            chunks.append((String(chars[start...]), false))
+        }
+        return chunks
     }
 
     // MARK: Tolerant JSON recovery (LLM typos on large JSONL lines)
@@ -458,6 +524,35 @@ enum A2UIParser {
                     withTemplate: #""$1":"$2","\#(prop)":"#
                 )
             }
+        }
+
+        // Repair truncated `"children":{"exp","id1","id2"]}` (dropped `licitList":[`) or
+        // `"children":{"id1","id2"]}` (typed `{` instead of `[`) into valid `explicitList`.
+        let brokenChildrenPattern = #""children"\s*:\s*\{\s*"([^"\\]+)"\s*,\s*((?:"[^"\\]*"\s*,\s*)*"[^"\\]*")\s*\]\s*\}"#
+        if let regex = try? NSRegularExpression(pattern: brokenChildrenPattern) {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                var rebuilt = text as NSString
+                for match in matches.reversed() {
+                    let first = rebuilt.substring(with: match.range(at: 1))
+                    let rest = rebuilt.substring(with: match.range(at: 2))
+                    let list = "explicitlist".hasPrefix(first.lowercased()) ? rest : "\"\(first)\",\(rest)"
+                    let replacement = "\"children\":{\"explicitList\":[\(list)]}"
+                    rebuilt = rebuilt.replacingCharacters(in: match.range, with: replacement) as NSString
+                }
+                text = rebuilt as String
+            }
+        }
+        // Repair `"children":{"explicitList"["id1",...]}` (dropped colon before `[`).
+        let missingChildrenColon = #""children"\s*:\s*\{\s*"explicitList"\s*\["#
+        if let regex = try? NSRegularExpression(pattern: missingChildrenColon) {
+            let ns = text as NSString
+            text = regex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(location: 0, length: ns.length),
+                withTemplate: #""children":{"explicitList":["#
+            )
         }
 
         var out: [Character] = []
