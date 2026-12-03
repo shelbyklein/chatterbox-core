@@ -146,9 +146,9 @@ struct ChatView: View {
             if tileContext == nil && !compact { titleHeader }
             if session.record.archivedAt != nil { archivedBanner }
             if session.isSidequest { SidequestBanner(session: session) }
-            // A work thread (plans/work-threads.md) says whom it works for; a front thread lists
-            // its work threads in the thread sidebar's Task & work.
+            // A work thread says whom it works for; a front thread shows one-tap pills for its open work threads.
             if session.isWorkThread { WorkThreadBanner(session: session) }
+            else { FrontWorkStrip(session: session) }
             if let context = session.record.parentContext { ParentContextBanner(context: context) }
             if session.record.backend == .claude, let status = ClaudeModels.shared.statusMessage { claudeBanner(status) }
             if session.record.backend == .codex, let status = CodexAppServer.shared.statusMessage { claudeBanner(status) }

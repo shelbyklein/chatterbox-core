@@ -153,8 +153,10 @@ struct ChatDetailView: View {
                     perform { try await store.setArchived(true, chat: chat.id) }
                     if let parent { open(parent) }
                 }
-                // A work thread: whom it works for (a front thread's work threads are in About).
-                MobileWorkHeader(summary: summary, detail: detail, chats: store.chatList?.groups.flatMap(\.chats) ?? [], open: open)
+                // A work thread: whom it works for; a front thread: one-tap pills for its open work threads.
+                let allChats = store.chatList?.groups.flatMap(\.chats) ?? []
+                MobileWorkHeader(summary: summary, detail: detail, chats: allChats, open: open)
+                MobileFrontWorkStrip(summary: summary, detail: detail, chats: allChats, open: open)
             }
         }
         // Opening a chat here, from anywhere, clears it from New replies.

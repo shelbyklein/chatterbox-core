@@ -115,6 +115,57 @@ struct WorkThreadForm: View {
     }
 }
 
+/// Across the top of a front thread: one-tap pills for its open work threads so you can jump
+/// straight into any active work thread without opening the right sidebar first.
+struct FrontWorkStrip: View {
+    let session: ChatSession
+    @Environment(AppModel.self) private var model
+
+    private var openThreads: [ChatSession] {
+        guard !session.isWorkThread, !session.isSidequest else { return [] }
+        return model.workThreads(of: session).filter { $0.record.archivedAt == nil }
+    }
+
+    var body: some View {
+        if !openThreads.isEmpty {
+            HStack(spacing: 8) {
+                Label("Work", systemImage: "arrow.triangle.branch")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(openThreads) { thread in
+                            let state = WorkThreadState(thread)
+                            Button { model.selectedID = thread.id } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: state.icon)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(state.color)
+                                    Text(thread.title)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 9).padding(.vertical, 4)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                                .overlay(Capsule().strokeBorder(state.color.opacity(0.35), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .help("\(thread.title) \u{00B7} \(state.label). Click to open.")
+                            .accessibilityLabel("Open work thread \(thread.title), \(state.label)")
+                            .accessibilityIdentifier("workStrip-\(thread.id.uuidString)")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.03))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("frontWorkStrip")
+        }
+    }
+}
+
 /// Across the top of a work thread: the front thread it works for, with a link back.
 struct WorkThreadBanner: View {
     let session: ChatSession

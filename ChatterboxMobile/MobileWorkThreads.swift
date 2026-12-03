@@ -32,8 +32,66 @@ extension Companion.WorkThread {
     }
 }
 
+/// Above a front thread's transcript: one-tap pills for its open work threads (Working, Needs you,
+/// or Ready) so you can jump straight into any active work thread without opening About first.
+struct MobileFrontWorkStrip: View {
+    let summary: Companion.ChatSummary
+    let detail: Companion.ChatDetail?
+    let chats: [Companion.ChatSummary]
+    let open: (Companion.ChatSummary) -> Void
+
+    private var openThreads: [Companion.WorkThread] {
+        guard summary.workOf == nil, !summary.isSidequest else { return [] }
+        return (detail?.work ?? []).filter { $0.state != "done" }
+    }
+
+    var body: some View {
+        if !openThreads.isEmpty {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(openThreads) { thread in
+                            Button {
+                                open(chats.first { $0.id == thread.id } ?? .init(
+                                    id: thread.id, title: thread.title, project: nil, subtitle: nil,
+                                    backend: thread.backend, isRunning: thread.state == "working",
+                                    isWaitingOnYou: thread.state == "needsYou", updatedAt: thread.updatedAt,
+                                    workOf: summary.id
+                                ))
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: thread.stateIcon)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(thread.stateColor)
+                                    Text(thread.title)
+                                        .font(.caption.weight(.medium))
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 5)
+                                .background(Color.primary.opacity(0.07), in: Capsule())
+                                .overlay(Capsule().strokeBorder(thread.stateColor.opacity(0.35), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Open work thread \(thread.title), \(thread.stateLabel)")
+                            .accessibilityIdentifier("work-strip-\(thread.id.uuidString)")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 6)
+            .background(.bar)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("work-strip")
+        }
+    }
+}
+
 /// Above a work thread's transcript: the front thread it reports to, with a link back. (A front
-/// thread's own work threads are in its About panel, with a "working" pill under its title.)
+/// thread's own work threads are in its About panel and its top work strip.)
 struct MobileWorkHeader: View {
     let summary: Companion.ChatSummary
     let detail: Companion.ChatDetail?
