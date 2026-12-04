@@ -798,8 +798,10 @@ private struct QuestionCard: View {
                     .foregroundStyle(selected ? Color.highlight : .secondary)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(option.label)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                     if !option.detail.isEmpty, option.detail != option.label {
-                        Text(option.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Text(option.detail).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Spacer(minLength: 8)

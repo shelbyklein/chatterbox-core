@@ -208,10 +208,17 @@ private struct A2UINodeView: View {
         case .row(let children, let alignment, let distribution, let spacing):
             let resolvedSpacing = CGFloat(spacing ?? 10)
             let vAlign = verticalAlignment(alignment)
-            HStack(alignment: vAlign, spacing: resolvedSpacing) {
-                renderChildren(children, distribution: distribution, isRow: true, nextVisited: nextVisited)
+            if shouldWrapRow(children, distribution: distribution) {
+                A2UIFlowLayout(spacing: resolvedSpacing) {
+                    renderChildren(children, distribution: nil, isRow: false, nextVisited: nextVisited)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(alignment: vAlign, spacing: resolvedSpacing) {
+                    renderChildren(children, distribution: distribution, isRow: true, nextVisited: nextVisited)
+                }
+                .frame(maxWidth: .infinity, alignment: Alignment(horizontal: .leading, vertical: vAlign))
             }
-            .frame(maxWidth: .infinity, alignment: Alignment(horizontal: .leading, vertical: vAlign))
 
         case .card(let child, let children, let title):
             VStack(alignment: .leading, spacing: 10) {
@@ -293,11 +300,13 @@ private struct A2UINodeView: View {
             let color = semanticColor(tone) ?? accentTint
             Text(label)
                 .font(.caption.weight(.semibold))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(color)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(Capsule().fill(color.opacity(0.14)))
-                .overlay(Capsule().strokeBorder(color.opacity(0.3), lineWidth: 0.8))
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(color.opacity(0.14)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(color.opacity(0.3), lineWidth: 0.8))
 
         case .progressBar(let valueBinding, let maxVal, let labelBinding):
             let current = store.resolve(valueBinding, basePath: basePath)?.doubleValue ?? 0
@@ -416,6 +425,25 @@ private struct A2UINodeView: View {
         }
     }
 
+    /// Rows of buttons or badges wrap onto new lines instead of squeezing and truncating labels.
+    private func shouldWrapRow(_ children: A2UIChildren, distribution: String?) -> Bool {
+        let spacedBetween = ["spacebetween", "space-between", "spaceevenly", "spacearound"].contains((distribution ?? "").lowercased())
+        guard !spacedBetween else { return false }
+        func isWrappablePill(_ id: String) -> Bool {
+            guard let comp = surface.components[id], (comp.weight ?? 0) <= 0 else { return false }
+            switch comp.kind {
+            case .button, .badge: return true
+            default: return false
+            }
+        }
+        switch children {
+        case .explicit(let ids):
+            return !ids.isEmpty && ids.allSatisfy(isWrappablePill)
+        case .template(let templateId, _):
+            return isWrappablePill(templateId)
+        }
+    }
+
     @ViewBuilder
     private func renderChildren(_ children: A2UIChildren, distribution: String? = nil, isRow: Bool = false, nextVisited: Set<String>) -> some View {
         let spacedBetween = isRow && ["spacebetween", "space-between", "spaceevenly", "spacearound"].contains((distribution ?? "").lowercased())
@@ -502,6 +530,7 @@ private struct A2UINodeView: View {
             guard isInteractive, let action else { return }
             onSubmit(id, action, resolvedLabel, basePath)
         } label: {
+            let pill = RoundedRectangle(cornerRadius: 18, style: .continuous)
             HStack(spacing: 6) {
                 if chosen {
                     Image(systemName: "checkmark")
@@ -509,7 +538,9 @@ private struct A2UINodeView: View {
                 if let child, surface.components[child] != nil, labelBinding == nil {
                     childNode(child, nextVisited: nextVisited)
                 } else {
-                    Text(resolvedLabel ?? "Continue").lineLimit(1)
+                    Text(resolvedLabel ?? "Continue")
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .font(.callout.weight(isPrimary ? .semibold : .medium))
@@ -517,19 +548,19 @@ private struct A2UINodeView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
             .background(
-                Capsule().fill(
+                pill.fill(
                     isPrimary && isInteractive
                         ? tone
                         : tone.opacity(isInteractive ? 0.14 : 0.06)
                 )
             )
             .overlay(
-                Capsule().strokeBorder(
+                pill.strokeBorder(
                     isInteractive ? tone.opacity(isPrimary ? 0 : 0.7) : Color.secondary.opacity(0.35),
                     lineWidth: 1.1
                 )
             )
-            .contentShape(Capsule())
+            .contentShape(pill)
         }
         .buttonStyle(.plain)
         .disabled(!isInteractive || action == nil)
@@ -605,14 +636,37 @@ private struct A2UITabsView: View {
             EmptyView()
         } else {
             let clamped = min(max(selectedIndex, 0), items.count - 1)
+            let titles = items.map { store.resolveString($0.title, basePath: basePath) }
+            let useSegmented = items.count <= 3 && titles.allSatisfy { $0.count <= 10 } && titles.reduce(0) { $0 + $1.count } <= 22
             VStack(alignment: .leading, spacing: 10) {
-                Picker("", selection: $selectedIndex) {
-                    ForEach(Array(items.enumerated()), id: \.offset) { idx, tab in
-                        Text(store.resolveString(tab.title, basePath: basePath)).tag(idx)
+                if useSegmented {
+                    Picker("", selection: $selectedIndex) {
+                        ForEach(Array(titles.enumerated()), id: \.offset) { idx, title in
+                            Text(title).tag(idx)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                } else {
+                    A2UIFlowLayout(spacing: 6) {
+                        ForEach(Array(titles.enumerated()), id: \.offset) { idx, title in
+                            let active = idx == clamped
+                            Button {
+                                selectedIndex = idx
+                            } label: {
+                                Text(title)
+                                    .font(.callout.weight(active ? .semibold : .medium))
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .foregroundStyle(active ? Color.white : .primary)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(active ? accentTint : Color.primary.opacity(0.06)))
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
 
                 A2UINodeView(
                     componentId: items[clamped].child,
@@ -800,7 +854,12 @@ private struct A2UIChoicePickerView: View {
                     .font(style.secondary.weight(.medium))
                     .foregroundStyle(.secondary)
             }
-            if isSingleSelect && options.count <= 4 && options.allSatisfy({ store.resolveString($0.label, basePath: basePath).count <= 16 }) {
+            let labels = options.map { store.resolveString($0.label, basePath: basePath) }
+            let useSegmented = (variant ?? "").lowercased() == "segmented"
+                && options.count <= 3
+                && labels.allSatisfy { $0.count <= 10 }
+                && labels.reduce(0) { $0 + $1.count } <= 20
+            if useSegmented {
                 Picker("", selection: Binding(
                     get: { currentSelections.first ?? options.first?.value ?? "" },
                     set: { toggle($0) }
@@ -819,13 +878,15 @@ private struct A2UIChoicePickerView: View {
                         Button {
                             toggle(opt.value)
                         } label: {
-                            HStack(spacing: 5) {
+                            HStack(alignment: .firstTextBaseline, spacing: 5) {
                                 Image(systemName: isSingleSelect
                                       ? (isSelected ? "largecircle.fill.circle" : "circle")
                                       : (isSelected ? "checkmark.circle.fill" : "circle"))
                                     .font(.caption)
                                 Text(store.resolveString(opt.label, basePath: basePath))
                                     .font(style.secondary.weight(isSelected ? .semibold : .regular))
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                             .foregroundStyle(isSelected ? accentTint : .primary)
                             .padding(.horizontal, 10)
@@ -1253,9 +1314,18 @@ enum A2UIIconMapper {
     }
 }
 
-/// Simple wrapping horizontal flow layout for multi-select choice chips.
+/// Wrapping horizontal flow layout for buttons, badges, tabs, and choice chips.
+/// Gives each item its full natural width (wrapping to a new line instead of truncating),
+/// and wraps a single oversized item within `maxWidth` so its full text always stays visible.
 private struct A2UIFlowLayout: Layout {
     var spacing: CGFloat = 8
+
+    private func measure(_ subview: LayoutSubview, maxWidth: CGFloat) -> CGSize {
+        let ideal = subview.sizeThatFits(.unspecified)
+        guard maxWidth.isFinite, ideal.width > maxWidth else { return ideal }
+        let wrapped = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+        return CGSize(width: min(wrapped.width, maxWidth), height: wrapped.height)
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
@@ -1265,7 +1335,7 @@ private struct A2UIFlowLayout: Layout {
         var usedWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = measure(subview, maxWidth: maxWidth)
             if x > 0 && x + size.width > maxWidth {
                 x = 0
                 y += rowHeight + spacing
@@ -1279,18 +1349,19 @@ private struct A2UIFlowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width > 0 ? bounds.width : .infinity
         var x = bounds.minX
         var y = bounds.minY
         var rowHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if x > bounds.minX && x + size.width > bounds.maxX {
+            let size = measure(subview, maxWidth: maxWidth)
+            if x > bounds.minX && x + size.width > bounds.maxX + 0.5 {
                 x = bounds.minX
                 y += rowHeight + spacing
                 rowHeight = 0
             }
-            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: size.width, height: size.height))
             x += size.width + spacing
             rowHeight = max(rowHeight, size.height)
         }

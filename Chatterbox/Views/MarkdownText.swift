@@ -539,9 +539,8 @@ struct ActionButtons: View {
         let state = state
         let live = state == .live
         VStack(alignment: .leading, spacing: 6) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { buttons(state: state) }
-                VStack(alignment: .leading, spacing: 10) { buttons(state: state) }
+            ReplyActionsFlowLayout(spacing: 10) {
+                buttons(state: state)
             }
             if case .used(let sent) = state, let sent, actions.contains(where: { Self.same($0.message, sent) }) {
                 Text("Sent").font(.caption).foregroundStyle(.tertiary)
@@ -563,18 +562,21 @@ struct ActionButtons: View {
             } label: {
                 let tint = context?.tint ?? .accentColor
                 let primary = state == .live && index == 0
+                let pill = RoundedRectangle(cornerRadius: 19, style: .continuous)
                 HStack(spacing: 6) {
                     if chosen { Image(systemName: "checkmark") }
-                    Text(action.label).lineLimit(1)
+                    Text(action.label)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.callout.weight(index == 0 ? .semibold : .medium))
                 .foregroundStyle(primary ? Color.white : state == .live ? tint : Color.secondary)
                 .padding(.horizontal, 16).padding(.vertical, 9)
                 // A clear shape: the first (main) action filled with the provider's color, the
                 // others outlined in it; used or stale ones go quiet.
-                .background(Capsule().fill(primary ? tint : tint.opacity(state == .live ? 0.14 : 0.06)))
-                .overlay(Capsule().strokeBorder(state == .live ? tint.opacity(primary ? 0 : 0.75) : Color.secondary.opacity(0.35), lineWidth: 1.2))
-                .contentShape(Capsule())
+                .background(pill.fill(primary ? tint : tint.opacity(state == .live ? 0.14 : 0.06)))
+                .overlay(pill.strokeBorder(state == .live ? tint.opacity(primary ? 0 : 0.75) : Color.secondary.opacity(0.35), lineWidth: 1.2))
+                .contentShape(pill)
             }
             .buttonStyle(.plain)
             .disabled(state != .live)
@@ -588,6 +590,58 @@ struct ActionButtons: View {
 
     static func same(_ a: String, _ b: String) -> Bool {
         a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Wrapping flow layout for reply action buttons so labels always show their full text.
+private struct ReplyActionsFlowLayout: Layout {
+    var spacing: CGFloat = 10
+
+    private func measure(_ subview: LayoutSubview, maxWidth: CGFloat) -> CGSize {
+        let ideal = subview.sizeThatFits(.unspecified)
+        guard maxWidth.isFinite, ideal.width > maxWidth else { return ideal }
+        let wrapped = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+        return CGSize(width: min(wrapped.width, maxWidth), height: wrapped.height)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = measure(subview, maxWidth: maxWidth)
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            usedWidth = max(usedWidth, x + size.width)
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: min(usedWidth, maxWidth), height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width > 0 ? bounds.width : .infinity
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = measure(subview, maxWidth: maxWidth)
+            if x > bounds.minX && x + size.width > bounds.maxX + 0.5 {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: size.width, height: size.height))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 

@@ -274,8 +274,17 @@ struct QuestionsCard: View {
                 Image(systemName: question.multiSelect ? (isOn ? "checkmark.square.fill" : "square") : (isOn ? "largecircle.fill.circle" : "circle"))
                     .foregroundStyle(isOn ? Color.accentColor : .secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(option.label).foregroundStyle(.primary)
-                    if !option.detail.isEmpty { Text(option.detail).font(.caption).foregroundStyle(.secondary) }
+                    Text(option.label)
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if !option.detail.isEmpty {
+                        Text(option.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 0)
             }
