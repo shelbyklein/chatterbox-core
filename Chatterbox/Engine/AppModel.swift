@@ -247,6 +247,8 @@ final class AppModel {
     var automationsRevision = 0
     /// Automations changed or ran from the phone (CompanionServer), where the app runs it itself.
     func automationsChanged() { automationsRevision += 1 }
+    func markChatSeen(_ id: UUID) { Attention.shared.markSeen(id, syncToRuntime: false) }
+    var seenByChat: [String: Date] { [:] }
 
     /// Pin or unpin from the phone (CompanionServer), where the app runs it itself.
     func setPinned(_ session: ChatSession, _ pinned: Bool) {
@@ -1374,6 +1376,9 @@ final class AppModel {
             for state in states { applyProjection(state) }
             restoreSelectedSession()
             restoringNavigation = false
+            if let seen = try? await RuntimeClient.shared.request("getSeen").decode([String: Date].self) {
+                Attention.shared.reconcileSeen(seen, in: self)
+            }
             Attention.shared.refreshBadge()
             if let selectedID, let selected, !selected.transcriptLoaded { refreshSession(selectedID, immediately: true) }
             loadedSessionList = true
@@ -1425,6 +1430,12 @@ final class AppModel {
         if event.kind=="pins.changed",let ids=event.payload?.array {pinnedThreadIDs=ids.compactMap{$0.string.flatMap(UUID.init(uuidString:))};return}
         // Changed or run on the phone: the Automations screens read them again.
         if event.kind=="automations.changed" {automationsChanged();return}
+        // Viewed on the phone (or another window): clear any unread "New reply" state here.
+        if event.kind=="chat.seen", let id = event.payload?["chatID"]?.string.flatMap(UUID.init(uuidString:)) {
+            let at: Date = if case .number(let seconds) = event.payload?["at"] { Date(timeIntervalSince1970: seconds) } else { Date() }
+            Attention.shared.markSeen(id, syncToRuntime: false, at: at)
+            return
+        }
         if event.kind == "runtime.resync" {
             projectionRevisions.removeAll()
             // Connected again: changes the service hasn't confirmed go now, before the list.

@@ -9,8 +9,10 @@ import UIKit
 final class MobileSeenReplies {
     static let shared = MobileSeenReplies()
     private let key = "mobileSeenReplies"
+    private let remoteKey = "mobileRemoteSeenReplies"
     private let baselineKey = "mobileSeenRepliesSince"
     private var seen: [String: Date]
+    private var remoteSeen: [String: Date]
     private let baseline: Date
 
     private init() {
@@ -18,10 +20,12 @@ final class MobileSeenReplies {
         if let saved = defaults.object(forKey: baselineKey) as? Date { baseline = saved }
         else { baseline = Date(); defaults.set(baseline, forKey: baselineKey) }
         seen = (defaults.dictionary(forKey: key) as? [String: Date]) ?? [:]
+        remoteSeen = (defaults.dictionary(forKey: remoteKey) as? [String: Date]) ?? [:]
     }
 
     func isNew(_ completion: Companion.TurnCompletion) -> Bool {
-        completion.endedAt > max(baseline, seen[completion.chatID.uuidString] ?? .distantPast)
+        let id = completion.chatID.uuidString
+        return completion.endedAt > max(baseline, max(seen[id] ?? .distantPast, remoteSeen[id] ?? .distantPast))
     }
 
     func markSeen(_ chat: UUID) {
@@ -30,6 +34,24 @@ final class MobileSeenReplies {
         let cutoff = Date().addingTimeInterval(-30 * 86400)
         seen = seen.filter { $0.value > cutoff }
         UserDefaults.standard.set(seen, forKey: key)
+        MobileWidgetSync.refresh()
+    }
+
+    /// Merges read timestamps from the Mac service so replies viewed on desktop clear here too
+    /// without altering this phone's local "opened on this phone" recents list.
+    func mergeServerSeen(_ serverSeen: [String: Date]?) {
+        guard let serverSeen, !serverSeen.isEmpty else { return }
+        var changed = false
+        for (id, date) in serverSeen {
+            if date > (remoteSeen[id] ?? .distantPast) {
+                remoteSeen[id] = date
+                changed = true
+            }
+        }
+        guard changed else { return }
+        let cutoff = Date().addingTimeInterval(-30 * 86400)
+        remoteSeen = remoteSeen.filter { $0.value > cutoff }
+        UserDefaults.standard.set(remoteSeen, forKey: remoteKey)
         MobileWidgetSync.refresh()
     }
 

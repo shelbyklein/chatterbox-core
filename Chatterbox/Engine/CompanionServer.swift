@@ -419,6 +419,10 @@ final class CompanionServer {
             session.setBackend(target)
             session.send(original.text, attachments: attachments)
             return .json(CompanionMapper.detail(session, model: model))
+        case ("POST", 4) where parts[1] == "chats" && parts[3] == "seen":
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            model.markChatSeen(session.id)
+            return .json(["ok": true])
         case ("POST", 4) where parts[1] == "chats" && parts[3] == "messages":
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
             guard !session.isRestartingThread else { return .error(409, "This thread is reconnecting. Your message wasn't sent; try again when it's ready.") }
@@ -435,6 +439,7 @@ final class CompanionServer {
                 return .error(400, "Nothing to send.")
             }
             if body.now == true { session.sendNow(body.text, attachments: images) } else { session.send(body.text, attachments: images) }
+            model.markChatSeen(session.id)
             return .json(CompanionMapper.detail(session, model: model))
         case ("POST", 2) where parts[1] == "chats":
             let body = (try? Companion.decoder.decode(Companion.NewChatRequest.self, from: request.body)) ?? .init()
@@ -743,6 +748,7 @@ final class CompanionServer {
                 return .error(409, "That was already answered.")
             }
             session.resolveApproval(itemID, decision)
+            model.markChatSeen(session.id)
             return .json(CompanionMapper.detail(session, model: model))
         case ("POST", 5) where parts[1] == "chats" && parts[3] == "answers":
             guard let session = session(parts[2]), let itemID = UUID(uuidString: parts[4]) else { return .error(404, "That session is gone.") }
@@ -752,6 +758,7 @@ final class CompanionServer {
                 return .error(409, "Those questions were already answered.")
             }
             session.answerQuestions(itemID, answers: body.answers)
+            model.markChatSeen(session.id)
             return .json(CompanionMapper.detail(session, model: model))
         case ("POST", 6) where parts[1] == "chats" && parts[3] == "queued" && parts[5] == "now":
             guard let session = session(parts[2]), let itemID = UUID(uuidString: parts[4]) else { return .error(404, "That session is gone.") }
@@ -1205,8 +1212,10 @@ enum CompanionMapper {
             if a.endedAt == b.endedAt { return a.id.uuidString < b.id.uuidString }
             return a.endedAt > b.endedAt
         }
+        let seen = model.seenByChat
         return Companion.ChatList(revision: model.companionListRevision, groups: groups,
-                                  pins: nil, activity: Array(activity.prefix(500)), pressure: PressureHooks.snapshot())
+                                  pins: nil, activity: Array(activity.prefix(500)), pressure: PressureHooks.snapshot(),
+                                  seenAt: seen.isEmpty ? nil : seen)
     }
 
     // MARK: Automations

@@ -45,6 +45,8 @@ struct RuntimeState: Codable {
     var commands: [String: CommandReceipt] = [:]
     var revisions: [String:Int] = [:]
     var draftByChat: [String: RuntimeDraft] = [:]
+    /// When each chat's newest reply was last viewed (Mac or phone), pruned to 30 days.
+    var seenByChat: [String: Date]? = nil
 }
 struct RuntimeDraft: Codable { var text: String; var attachments: [Attachment] }
 struct CommandReceipt: Codable {
@@ -462,6 +464,22 @@ struct CommandReceipt: Codable {
         s.draft=text;s.draftAttachments=attachments
         state.draftByChat[s.id.uuidString]=RuntimeDraft(text:text,attachments:attachments)
         publish(s,kind:"draft.changed");schedulePersist()
+    }
+    var seenByChat: [String: Date] { state.seenByChat ?? [:] }
+    /// Records that a chat was viewed on Mac or phone and notifies connected Mac windows
+    /// without loading or rewriting the chat's conversation file.
+    func markSeen(_ id: UUID, at date: Date = Date()) {
+        guard session(id) != nil else { return }
+        var map = state.seenByChat ?? [:]
+        let key = id.uuidString
+        let effective = max(map[key] ?? .distantPast, date)
+        map[key] = effective
+        let cutoff = date.addingTimeInterval(-30 * 86400)
+        if map.count > 200 { map = map.filter { $0.value > cutoff } }
+        state.seenByChat = map
+        stateDirty = true
+        publishUIRequest("chat.seen", payload: ["chatID": .string(key), "at": .number(effective.timeIntervalSince1970)])
+        schedulePersist()
     }
     /// One state save for a burst of changes (typing), half a second after the last.
     private var persistScheduled=false

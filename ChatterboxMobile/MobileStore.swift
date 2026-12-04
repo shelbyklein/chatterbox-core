@@ -225,6 +225,7 @@ final class MobileStore {
             }
             let fresh = try Companion.decoder.decode(Companion.ChatList.self, from: data)
             chatList = fresh
+            MobileSeenReplies.shared.mergeServerSeen(fresh.seenAt)
             chatsUpdatedAt = Date()
             AppPreferences.defaults.set(chatsUpdatedAt, forKey: "chatsUpdatedAt")
             hasRefreshedChats = true
@@ -293,6 +294,11 @@ final class MobileStore {
             return .unchanged
         }
         return .detail(try Companion.decoder.decode(Companion.ChatDetail.self, from: data))
+    }
+
+    func markSeen(_ id: UUID) {
+        guard isPaired else { return }
+        Task { _ = try? await raw("/v1/chats/\(id.uuidString)/seen", method: "POST", body: Data("{}".utf8)) }
     }
 
     /// `now` stops the agent and sends right away ("Send Now").

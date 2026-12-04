@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-04", changes: [
+            "Reading a new reply on your phone now clears its unread New reply badge and Dock count on your Mac right away (and reading a reply on your Mac clears it on your phone too).",
             "Chatterbox starts in seconds after a restart, however many chats you have.",
         ]),
         Day(id: "2026-12-03", changes: [

@@ -54,6 +54,26 @@ private struct TranscriptAnchors: ViewModifier {
     }
 }
 
+private struct SeenSyncModifier: ViewModifier {
+    let revision: Int?
+    let isRunning: Bool
+    let scenePhase: ScenePhase
+    let onAppearExtra: () -> Void
+    let onSeen: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { onSeen(); onAppearExtra() }
+            .onDisappear { onSeen() }
+            .onChange(of: revision) { _, _ in
+                if scenePhase == .active, !isRunning { onSeen() }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { onSeen() }
+            }
+    }
+}
+
 /// One chat: its transcript, kept current while it's open, and a message box.
 struct ChatDetailView: View {
     let chat: Companion.ChatSummary
@@ -144,7 +164,7 @@ struct ChatDetailView: View {
 
     private var chatNavigationTitle: String { summary.project ?? summary.title }
 
-    var body: some View {
+    private var chatBody: some View {
         transcript
         .safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
@@ -159,8 +179,9 @@ struct ChatDetailView: View {
                 MobileFrontWorkStrip(summary: summary, detail: detail, chats: allChats, open: open)
             }
         }
-        // Opening a chat here, from anywhere, clears it from New replies.
-        .onAppear { MobileSeenReplies.shared.markSeen(chat.id); sendIfPending() }
+        // Opening/viewing/leaving a chat clears it from New replies on both phone and Mac.
+        .modifier(SeenSyncModifier(revision: detail?.revision, isRunning: summary.isRunning,
+                                   scenePhase: scenePhase, onAppearExtra: sendIfPending, onSeen: markChatSeen))
         // The open Duo: this session's buttons in the rail (MobileRail.swift).
         .modifier(RailHooks(chat: chat.id, tab: railTab, wide: aboutColumn != nil, register: registerRail))
         // Swipe in from the right edge for the session's sidebar (About; Shelby, 2026-11-20).
@@ -169,7 +190,6 @@ struct ChatDetailView: View {
         .onChange(of: composerState.sendPending) { _, pending in if pending { sendIfPending() } }
         // The Desk says which task this session carries (its menu's task items).
         .task(id: chat.id) { _ = try? await store.desk() }
-        .onDisappear { MobileSeenReplies.shared.markSeen(chat.id) }
         .safeAreaInset(edge: .bottom) { composer }
         .overlay {
             if showingAbout, aboutColumn == nil {
@@ -216,6 +236,10 @@ struct ChatDetailView: View {
             for data in items { addImage(data, name: "Image") }
             return pendingImages.count > before
         }
+    }
+
+    var body: some View {
+        chatBody
         .navigationTitle(chatNavigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
@@ -933,6 +957,11 @@ struct ChatDetailView: View {
         return items[(lastUser + 1)...].first { $0.kind == .assistant }?.id ?? items[lastUser + 1].id
     }
 
+    private func markChatSeen() {
+        MobileSeenReplies.shared.markSeen(chat.id)
+        store.markSeen(chat.id)
+    }
+
     private func sendIfPending() {
         guard composerState.sendPending else { return }
         composerState.sendPending = false
@@ -1389,6 +1418,7 @@ private struct RemoteImage: View {
     let chat: UUID
     let onMarkUp: (UIImage) -> Void
     @Environment(MobileStore.self) private var store
+    @Environment(\.scenePhase) private var scenePhase
     /// iOS's own word on whether the app is in front (not scenePhase: see MobileAppState).
     private var app: MobileAppState { .shared }
     @State private var image: UIImage?

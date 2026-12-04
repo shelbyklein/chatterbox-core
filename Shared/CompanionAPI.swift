@@ -49,6 +49,8 @@ enum Companion {
         var activity: [TurnCompletion]? = nil
         /// How hard the Mac is working (the Activity header's dot). Missing on older Macs.
         var pressure: Pressure? = nil
+        /// When each chat was last viewed on Mac or phone, so unread marks stay in sync.
+        var seenAt: [String: Date]? = nil
     }
 
     /// GET /v1/pressure (socket: operation "pressure"; event "pressure.changed"): how hard the

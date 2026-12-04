@@ -16,6 +16,8 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var wasRunning: [UUID: Bool] = [:]
     @ObservationIgnored private var notified: Set<UUID> = []
+    @ObservationIgnored private var lastSeenAt: [UUID: Date] = [:]
+    @ObservationIgnored private var syncedSeenActivity: [UUID: Date] = [:]
     @ObservationIgnored private var authorized = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
@@ -65,9 +67,54 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             && model?.showingAutomations != true && model?.showingCommandCenter != true
     }
 
-    func markSeen(_ id: UUID?) {
-        guard let id, unread.remove(id) != nil else { return }
-        refreshBadge()
+    func markSeen(_ id: UUID?, syncToRuntime: Bool = true, at date: Date = Date()) {
+        guard let id else { return }
+        if let prev = lastSeenAt[id] { lastSeenAt[id] = max(prev, date) } else { lastSeenAt[id] = date }
+        let removed = unread.remove(id) != nil
+        if removed {
+            clearReplyNotifications(for: id)
+            refreshBadge()
+        }
+        if syncToRuntime, RuntimeClient.usesDaemon {
+            let activity = model?.sessions.first(where: { $0.id == id })?.record.updatedAt
+            if removed || syncedSeenActivity[id] != activity {
+                syncedSeenActivity[id] = activity
+                RuntimeClient.shared.command("markSeen", body: ["chatID": .string(id.uuidString)])
+            }
+        }
+    }
+
+    /// Clears unread marks for chats that were already viewed elsewhere (e.g. on mobile while
+    /// this Mac app was asleep or closed).
+    func reconcileSeen(_ seenByChat: [String: Date], in model: AppModel) {
+        var changed = false
+        for (rawID, seenAt) in seenByChat {
+            guard let id = UUID(uuidString: rawID) else { continue }
+            if let prev = lastSeenAt[id] { lastSeenAt[id] = max(prev, seenAt) } else { lastSeenAt[id] = seenAt }
+            guard unread.contains(id), let session = model.sessions.first(where: { $0.id == id }) else { continue }
+            let latestReply = session.record.turnCompletions?.last?.endedAt ?? session.record.updatedAt
+            if seenAt >= latestReply {
+                unread.remove(id)
+                clearReplyNotifications(for: id)
+                changed = true
+            }
+        }
+        if changed { refreshBadge() }
+    }
+
+    /// Removes delivered "reply finished" banners for a chat once viewed (leaves approval/question banners).
+    private func clearReplyNotifications(for id: UUID) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let threadID = id.uuidString
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let ids = delivered.compactMap { note -> String? in
+                let info = note.request.content.userInfo
+                guard (info["session"] as? String) == threadID, (info["item"] as? String)?.isEmpty == true else { return nil }
+                return note.request.identifier
+            }
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
     }
 
     func finishedChats(in model: AppModel) -> [ChatSession] {
@@ -176,8 +223,10 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         } else if finished {
             let reply = session.listSummary?.reply ?? session.items.last { $0.kind == .assistant && $0.phase == .final }?.text ?? "Reply finished."
             if !RuntimeClient.usesDaemon {MobilePush.shared.post(title: title(for: session), body: reply, chat: session.id, kind: "replies")}
-            if watching {
+            let alreadySeen = lastSeenAt[session.id].map { $0 >= (session.record.turnCompletions?.last?.endedAt ?? session.record.updatedAt) } ?? false
+            if watching || alreadySeen {
                 unread.remove(session.id)
+                if watching { markSeen(session.id) }
             } else {
                 unread.insert(session.id)
                 if notifyReplies { notifyFinished(session) }
