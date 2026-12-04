@@ -283,15 +283,15 @@ struct SidebarActivityStrip: View {
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                         Text("Activity").font(.caption.weight(.semibold))
                         Spacer()
+                        if !running.isEmpty { Text("\(running.count) working") }
                         if !replies.isEmpty {
                             Text("\(replies.count) new").foregroundStyle(.blue)
                         }
-                        if !running.isEmpty { Text("\(running.count) working") }
                     }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Activity, \(replies.count) new replies, \(running.count) working")
+                .accessibilityLabel("Activity, \(running.count) working, \(replies.count) new replies")
                 if expanded {
                     if count == 0 {
                         Text("All caught up").font(.caption).foregroundStyle(.secondary)
@@ -303,13 +303,13 @@ struct SidebarActivityStrip: View {
                                     heading("Needs you")
                                     ForEach(needsYou) { needsYouRow($0) }
                                 }
-                                if !replies.isEmpty {
-                                    heading("New replies")
-                                    ForEach(replyEntries) { entry($0, running: false) }
-                                }
                                 if !running.isEmpty {
                                     heading("Working")
                                     ForEach(runningEntries) { entry($0, running: true) }
+                                }
+                                if !replies.isEmpty {
+                                    heading("New replies")
+                                    ForEach(replyEntries) { entry($0, running: false) }
                                 }
                             }
                         }.frame(height: min(160, CGFloat(needsYou.count + replyEntries.count + runningEntries.count) * 24 + CGFloat((replies.isEmpty ? 0 : 1) + (running.isEmpty ? 0 : 1) + (needsYou.isEmpty ? 0 : 1)) * 20))

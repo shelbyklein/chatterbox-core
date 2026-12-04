@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-04", changes: [
+            "Moved Working above New replies in the Mac sidebar Activity strip and menu bar panel so active sessions stay at the top instead of getting pushed below unread replies.",
             "Added an optional Delay sending prompts setting (Settings → Behavior on Mac, Settings → Sending on iOS) that holds each prompt in the session at 50% opacity for a configurable number of seconds so you can type a follow-up to combine with it, recall it to edit, or send it immediately.",
             "Fixed queued prompts (and returning sidequests) getting dropped after a background service restart: queued messages on Gemini and Codex now persist across restarts and run automatically as soon as the active turn finishes.",
             "You can now click (Mac) or tap (iOS) any pasted or attached image waiting in the message box to pin numbered notes or draw on it before sending, and you can now attach and send videos from Photos or Files on iOS.",
