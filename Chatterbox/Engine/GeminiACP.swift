@@ -70,11 +70,13 @@ final class GeminiACPProcess {
     }
 
     /// Sends a request without waiting, so it stays in order with what's sent after it.
-    func requestNow(_ method: String, _ params: JSON) {
-        guard running else { return }
+    @discardableResult
+    func requestNow(_ method: String, _ params: JSON) -> String? {
+        guard running else { return nil }
         let id = "\(idPrefix)\(nextID)"
         nextID += 1
         write(["jsonrpc": "2.0", "id": .string(id), "method": .string(method), "params": params])
+        return id
     }
 
     func notify(_ method: String, _ params: JSON) {

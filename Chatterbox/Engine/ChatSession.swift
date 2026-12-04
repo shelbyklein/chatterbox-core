@@ -121,6 +121,8 @@ final class ChatSession: Identifiable {
     @ObservationIgnored var geminiStopRequested = false
     /// Messages sent while a reply runs: agy takes one prompt at a time, so they go next.
     @ObservationIgnored var geminiQueue: [(message: UserMessage, item: UUID)] = []
+    /// JSON-RPC request id of the active Gemini `session/prompt`, so any error/reply closes the turn.
+    @ObservationIgnored var geminiPromptRequestID: String?
     /// Counts Gemini's turns, so a Stop's deadline only ever ends the turn it was pressed in.
     @ObservationIgnored var geminiTurn = 0
     /// When agy last said anything in this turn (an update or a request).
@@ -435,8 +437,20 @@ final class ChatSession: Identifiable {
         stoppingToSend = true
         switch record.backend {
         case .claude: claudeInterrupt()
-        case .codex: codexInterrupt()
-        case .gemini: geminiInterrupt()
+        case .codex:
+            if let idx = pendingSteeringItems.firstIndex(of: itemID), idx > 0 {
+                let msg = pendingSteering.remove(at: idx)
+                let id = pendingSteeringItems.remove(at: idx)
+                pendingSteering.insert(msg, at: 0)
+                pendingSteeringItems.insert(id, at: 0)
+            }
+            codexInterrupt()
+        case .gemini:
+            if let idx = geminiQueue.firstIndex(where: { $0.item == itemID }), idx > 0 {
+                let entry = geminiQueue.remove(at: idx)
+                geminiQueue.insert(entry, at: 0)
+            }
+            geminiInterrupt()
         }
     }
 

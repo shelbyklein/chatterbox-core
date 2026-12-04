@@ -30,7 +30,7 @@ extension ChatSession {
             let (process, sessionID) = try await geminiEnsureSession(earlierItems: earlierItems)
             geminiTurn += 1
             geminiLastActivity = Date()
-            process.requestNow("session/prompt", ["sessionId": .string(sessionID), "prompt": .array(geminiContent(for: message))])
+            geminiPromptRequestID = process.requestNow("session/prompt", ["sessionId": .string(sessionID), "prompt": .array(geminiContent(for: message))])
             geminiWatchQuiet()
         } catch {
             isRunning = false
@@ -83,7 +83,7 @@ extension ChatSession {
     }
 
     /// The next message that waited for the reply to end.
-    private func sendNextQueuedGemini() {
+    func sendNextQueuedGemini() {
         guard !geminiQueue.isEmpty, !isRunning else { return }
         let next = geminiQueue.removeFirst()
         markPickedUp(next.item)
@@ -367,9 +367,16 @@ extension ChatSession {
             }
             return false
         }
-        // A reply. Only a prompt's carries a stop reason: the turn is over.
+        // A reply. Only a prompt's carries a stop reason, or matches the active prompt request id.
         if let stop = message["result"]?["stopReason"]?.string {
             finishGeminiTurn(stopReason: stop, usage: message["result"]?["usage"])
+        } else if let promptID = geminiPromptRequestID, message["id"]?.string == promptID, isRunning {
+            if let error = message["error"] {
+                notice("Gemini reported a problem: \(error["message"]?.string ?? "unknown error")")
+                finishGeminiTurn(stopReason: "error", usage: nil)
+            } else if message["result"] != nil {
+                finishGeminiTurn(stopReason: "end_turn", usage: message["result"]?["usage"])
+            }
         } else if let error = message["error"], isRunning, message["id"] != nil, geminiTextItems.isEmpty, geminiToolItems.isEmpty {
             // A prompt agy refused outright (quota, sign-in).
             notice("Gemini reported a problem: \(error["message"]?.string ?? "unknown error")")
@@ -477,6 +484,7 @@ extension ChatSession {
         geminiTextItems = []
         geminiToolItems = [:]
         geminiStopRequested = false
+        geminiPromptRequestID = nil
     }
 
     func finishGeminiTurn(stopReason: String, usage: JSON?) {

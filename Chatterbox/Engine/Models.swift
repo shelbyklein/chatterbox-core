@@ -421,6 +421,10 @@ struct GeminiTurnState: Codable, Equatable {
     var toolItems: [String: UUID]
     var planItem: UUID?
     var stopRequested: Bool
+    /// Queued user rows waiting for this turn to finish (restored across service restarts).
+    var queuedItemIDs: [UUID]? = nil
+    /// JSON-RPC id of the active `session/prompt` request, so any reply or error closes the turn.
+    var promptRequestID: String? = nil
 }
 
 /// The Claude side's per-turn bookkeeping (see ChatSession+Claude).
@@ -444,4 +448,6 @@ struct CodexTurnState: Codable, Equatable {
     var planItems: [String: UUID]
     var turnMessageItems: [UUID]
     var stopRequested: Bool
+    /// Queued user rows waiting for steering or the next turn (restored across service restarts).
+    var queuedItemIDs: [UUID]? = nil
 }

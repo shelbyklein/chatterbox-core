@@ -49,7 +49,8 @@ struct ConversationIndex: Codable {
             let hasRunningToolOrShell = items.contains { ($0.kind == .tool || $0.kind == .shell) && $0.toolState == .running }
             let hasStreaming = items.contains { $0.phase == .streaming }
             let hasBackground = !(record.backgroundTasks ?? []).isEmpty
-            let needsSettle = !pending.isEmpty || hasRunningToolOrShell || hasStreaming || hasBackground
+            let hasQueued = items.contains { $0.queued == true }
+            let needsSettle = !pending.isEmpty || hasRunningToolOrShell || hasStreaming || hasBackground || hasQueued
             let folder = workingFolder ?? record.boundFolder ?? record.codex?.folder
             let summary = SessionListSummary.build(from: record, isRunning: false, workingFolder: folder)
             var userTurns = 0

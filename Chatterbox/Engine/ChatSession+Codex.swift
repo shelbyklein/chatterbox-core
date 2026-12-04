@@ -74,6 +74,22 @@ extension ChatSession {
         beginCodexTurn(message)
     }
 
+    /// Starts any restored queued Codex messages once a reattached turn has already ended.
+    func startQueuedCodexIfIdle() {
+        guard !isRunning, !isRestartingThread, !pendingSteering.isEmpty else { return }
+        let queued = UserMessage(text: pendingSteering.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"),
+                                 attachments: pendingSteering.flatMap(\.attachments))
+        let queuedItems = pendingSteeringItems
+        pendingSteering.removeAll()
+        pendingSteeringItems.removeAll()
+        guard !queued.text.isEmpty || !queued.attachments.isEmpty else {
+            queuedItems.forEach(markPickedUp)
+            return
+        }
+        onChange?(self)
+        beginCodexTurn(queued, items: queuedItems)
+    }
+
     /// `items` are queued rows this turn delivers, e.g. messages that missed the last turn.
     private func beginCodexTurn(_ message: UserMessage, items: [UUID] = []) {
         isRunning = true

@@ -33,7 +33,9 @@ extension ChatSession {
     private var geminiTurnState: GeminiTurnState {
         GeminiTurnState(sessionReady: geminiSessionReady, textItem: geminiTextItem, thoughtItem: geminiThoughtItem,
                         textItems: geminiTextItems, toolItems: geminiToolItems, planItem: claudePlanItem,
-                        stopRequested: geminiStopRequested)
+                        stopRequested: geminiStopRequested,
+                        queuedItemIDs: geminiQueue.isEmpty ? nil : geminiQueue.map(\.item),
+                        promptRequestID: geminiPromptRequestID)
     }
 
     private var claudeTurnState: ClaudeTurnState {
@@ -45,7 +47,26 @@ extension ChatSession {
 
     private var codexTurnState: CodexTurnState {
         CodexTurnState(turnID: codexTurnID, items: codexItems, planItems: codexPlanItems,
-                       turnMessageItems: codexTurnMessageItems, stopRequested: codexStopRequested)
+                       turnMessageItems: codexTurnMessageItems, stopRequested: codexStopRequested,
+                       queuedItemIDs: pendingSteeringItems.isEmpty ? nil : pendingSteeringItems)
+    }
+
+    private func restoredQueuedEntries(savedIDs: [UUID]?) -> [(message: UserMessage, item: UUID)] {
+        let items: [DisplayItem]
+        if let savedIDs {
+            let byID = Dictionary(uniqueKeysWithValues: record.items.map { ($0.id, $0) })
+            items = savedIDs.compactMap { id in
+                guard let row = byID[id], row.kind == .user, row.queued == true else { return nil }
+                return row
+            }
+        } else {
+            let lastTurn = record.items.lastIndex { $0.kind == .user && $0.queued != true } ?? -1
+            let start = lastTurn + 1
+            items = start < record.items.count
+                ? record.items[start...].filter { $0.kind == .user && $0.queued == true }
+                : []
+        }
+        return items.map { (UserMessage(text: $0.text, attachments: $0.attachments ?? []), $0.id) }
     }
 
     /// True when this chat's saved record points at processes in the host.
@@ -95,12 +116,16 @@ extension ChatSession {
                     codexPlanItems = state.planItems
                     codexTurnMessageItems = state.turnMessageItems
                     codexStopRequested = state.stopRequested
+                    let restored = restoredQueuedEntries(savedIDs: state.queuedItemIDs)
+                    pendingSteering = restored.map(\.message)
+                    pendingSteeringItems = restored.map(\.item)
                 }
                 codexSkipProcess = link.processID
                 codexSkipThrough = link.offset
                 codexRegisterHandler(thread)
                 if link.running { isRunning = true }
                 codexAlive = true
+                if !isRunning && !pendingSteering.isEmpty { startQueuedCodexIfIdle() }
             } else {
                 record.codexHost = nil
             }
@@ -116,6 +141,8 @@ extension ChatSession {
                     geminiToolItems = state.toolItems
                     if record.backend == .gemini { claudePlanItem = state.planItem }
                     geminiStopRequested = state.stopRequested
+                    geminiPromptRequestID = state.promptRequestID
+                    geminiQueue = restoredQueuedEntries(savedIDs: state.queuedItemIDs)
                 }
                 let process = makeGeminiProcess()
                 geminiProcess = process
@@ -126,7 +153,8 @@ extension ChatSession {
                     geminiSecretsFingerprint = SecretVault.shared.fingerprint(for: self)
                     geminiAlive = true
                     // A turn that was running when the service restarted is watched too.
-                    if link.running { geminiLastActivity = Date(); geminiWatchQuiet() }
+                    if link.running && isRunning { geminiLastActivity = Date(); geminiWatchQuiet() }
+                    if !isRunning && !geminiQueue.isEmpty { sendNextQueuedGemini() }
                 } catch {
                     geminiProcess = nil
                     isRunning = false
@@ -170,6 +198,10 @@ extension ChatSession {
             }
             if record.items[index].phase == .streaming {
                 record.items[index].phase = .final
+                changed = true
+            }
+            if record.items[index].queued == true {
+                record.items[index].queued = nil
                 changed = true
             }
         }
