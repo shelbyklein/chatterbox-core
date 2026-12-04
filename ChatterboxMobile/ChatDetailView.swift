@@ -1,11 +1,29 @@
+import AVFoundation
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// An image waiting to go with the next message: a sketch, or a photo from the library.
+/// An image or video waiting to go with the next message.
 struct PendingImage: Identifiable {
     let id = UUID()
     var preview: UIImage
     var upload: Companion.Upload
+    var isVideo = false
+    var durationText: String? = nil
+}
+
+private struct PickedMovie: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("picked-\(UUID().uuidString).\(ext)")
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return PickedMovie(url: dest)
+        }
+    }
 }
 
 /// Invalidates queued scroll work when the reader drags or a newer follow request replaces it.
@@ -128,6 +146,9 @@ struct ChatDetailView: View {
     @FocusState private var composing: Bool
     /// The sketch canvas, when open.
     @State private var sketch: SketchRequest?
+    /// A pending image in the composer, tapped to add notes before sending.
+    @State private var annotatingPending: PendingImage?
+    @State private var preparingVideo = false
     @State private var photoPicks: [PhotosPickerItem] = []
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
@@ -214,20 +235,48 @@ struct ChatDetailView: View {
                     pendingImages.append(PendingImage(preview: image, upload: .init(name: "Sketch", data: data)))
                 }
                 // Mark Up's pinned notes, numbered as on the picture, after anything typed.
-                if !notes.isEmpty { composerState.add(MobileReviewResult(text: notes, images: [])) }
+                if !notes.isEmpty { composerState.add(MobileReviewResult(text: notes, images: []), send: request.sendOnDone) }
             }
         }
-        .photosPicker(isPresented: $choosingPhotos, selection: $photoPicks, maxSelectionCount: 6, matching: .images)
+        .fullScreenCover(item: $annotatingPending) { pending in
+            let fullImage = UIImage(data: pending.upload.data) ?? pending.preview
+            MobileReviewView(
+                source: .image(fullImage, name: pending.upload.name),
+                extras: MobileReviewExtras(image: fullImage, draw: {
+                    annotatingPending = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        sketch = SketchRequest(background: fullImage, sendOnDone: false)
+                    }
+                }),
+                submitTitle: "Add",
+                originalAttached: true
+            ) { result in
+                if !result.images.isEmpty { pendingImages.append(contentsOf: result.images) }
+                if !result.text.isEmpty { composerState.add(MobileReviewResult(text: result.text, images: []), send: false) }
+            }
+        }
+        .photosPicker(isPresented: $choosingPhotos, selection: $photoPicks, maxSelectionCount: 6, matching: .any(of: [.images, .videos]))
         .onChange(of: photoPicks) { _, picks in
             guard !picks.isEmpty else { return }
             Task { await addPhotos(picks) }
         }
-        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.image, .movie], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
             for url in urls {
                 let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                if let data = try? Data(contentsOf: url) { addImage(data, name: url.lastPathComponent) }
+                let ext = url.pathExtension.lowercased()
+                let utType = UTType(filenameExtension: ext)
+                let isVideo = MediaKind.videoExtensions.contains(ext) || utType?.conforms(to: .movie) == true || utType?.conforms(to: .video) == true
+                if isVideo {
+                    let temp = FileManager.default.temporaryDirectory.appendingPathComponent("file-\(UUID().uuidString).\(ext.isEmpty ? "mp4" : ext)")
+                    let copied = (try? FileManager.default.copyItem(at: url, to: temp)) != nil
+                    if scoped { url.stopAccessingSecurityScopedResource() }
+                    if copied { Task { await addVideo(at: temp, name: url.lastPathComponent) } }
+                } else {
+                    let data = try? Data(contentsOf: url)
+                    if scoped { url.stopAccessingSecurityScopedResource() }
+                    if let data { addImage(data, name: url.lastPathComponent) }
+                }
             }
         }
         // Images dragged in from Photos or Files (Split View on iPad).
@@ -989,12 +1038,85 @@ struct ChatDetailView: View {
         }
     }
 
-    /// Photos from the library, as JPEGs no bigger than the agents use.
+    /// Photos and videos from the library.
     private func addPhotos(_ picks: [PhotosPickerItem]) async {
         for pick in picks {
-            if let data = try? await pick.loadTransferable(type: Data.self) { addImage(data, name: "Photo") }
+            let isVideo = pick.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+            if isVideo {
+                if let movie = try? await pick.loadTransferable(type: PickedMovie.self) {
+                    let ext = movie.url.pathExtension.isEmpty ? "mov" : movie.url.pathExtension
+                    await addVideo(at: movie.url, name: "Video.\(ext)")
+                } else {
+                    error = "Couldn't load that video from Photos."
+                }
+            } else if let data = try? await pick.loadTransferable(type: Data.self) {
+                addImage(data, name: "Photo")
+            }
         }
         photoPicks = []
+    }
+
+    /// Compresses large videos to 720p MP4 if needed, extracts a preview thumbnail, and queues for send.
+    private func addVideo(at url: URL, name: String) async {
+        preparingVideo = true
+        defer {
+            preparingVideo = false
+            try? FileManager.default.removeItem(at: url)
+        }
+        let asset = AVURLAsset(url: url)
+        let duration = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
+        let durationText: String? = duration.isFinite && duration > 0
+            ? String(format: "%d:%02d", Int(duration) / 60, Int(duration.rounded()) % 60)
+            : nil
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 512, height: 512)
+        let thumb: UIImage
+        if let cg = try? await generator.image(at: .zero).image {
+            thumb = UIImage(cgImage: cg)
+        } else {
+            thumb = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 128)).image { ctx in
+                UIColor.secondarySystemFill.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 128, height: 128))
+            }
+        }
+
+        let ext = (name as NSString).pathExtension.lowercased()
+        let rawSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let directLimit = 20 * 1024 * 1024
+        let maxUploadBytes = 55 * 1024 * 1024
+
+        var uploadURL = url
+        var finalName = MediaKind.videoExtensions.contains(ext) ? name : ((name as NSString).deletingPathExtension.isEmpty ? "Video" : (name as NSString).deletingPathExtension) + ".mp4"
+        var exportedURL: URL?
+        defer { if let exportedURL { try? FileManager.default.removeItem(at: exportedURL) } }
+
+        if rawSize == 0 || rawSize > directLimit || !MediaKind.videoExtensions.contains(ext) {
+            if let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720)
+                ?? AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetMediumQuality) {
+                let out = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString).mp4")
+                session.outputURL = out
+                session.outputFileType = .mp4
+                session.shouldOptimizeForNetworkUse = true
+                await session.export()
+                if session.status == .completed, FileManager.default.fileExists(atPath: out.path) {
+                    uploadURL = out
+                    exportedURL = out
+                    let stem = (name as NSString).deletingPathExtension
+                    finalName = (stem.isEmpty ? "Video" : stem) + ".mp4"
+                }
+            }
+        }
+
+        guard let data = try? Data(contentsOf: uploadURL), !data.isEmpty else {
+            error = "Couldn't read \(name)."
+            return
+        }
+        guard data.count <= maxUploadBytes else {
+            error = "That video is too large to send (over 55 MB even after compression). Try a shorter clip."
+            return
+        }
+        pendingImages.append(PendingImage(preview: thumb, upload: .init(name: finalName, data: data), isVideo: true, durationText: durationText))
     }
 
     /// Any image (photo, file, or drop), sized down to what the agents use and sent as JPEG.
@@ -1060,7 +1182,7 @@ struct ChatDetailView: View {
             if let detail, detail.turnStartedAt != nil || !(detail.backgroundTasks ?? []).isEmpty || detail.contextFraction != nil {
                 ChatStatusBar(detail: detail).padding(.horizontal, 4)
             }
-            if !pendingImages.isEmpty { pendingTray }
+            if !pendingImages.isEmpty || preparingVideo { pendingTray }
             if let steps = detail?.nextSteps, !steps.isEmpty, !summary.isRunning, dismissedSteps != steps { nextStepsChips(steps) }
             if draft.hasPrefix("!") {
                 Label("Runs in your shell on the Mac\(detail?.folder.map { " in " + ($0 as NSString).abbreviatingWithTildeInPath } ?? ""). The output goes to the agent with your next message.",
@@ -1117,23 +1239,67 @@ struct ChatDetailView: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
     }
 
-    /// Images waiting to be sent; tap × to drop one.
+    /// Images and videos waiting to be sent; tap an image to add notes, tap × to drop one.
     private var pendingTray: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(pendingImages) { pending in
-                    Image(uiImage: pending.preview)
-                        .resizable().aspectRatio(contentMode: .fill)
-                        .frame(width: 64, height: 64)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                        .overlay(alignment: .topTrailing) {
-                            Button { pendingImages.removeAll { $0.id == pending.id } } label: {
-                                Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
-                                    .foregroundStyle(.white, .black.opacity(0.6))
+                    ZStack {
+                        if pending.isVideo {
+                            Image(uiImage: pending.preview)
+                                .resizable().aspectRatio(contentMode: .fill)
+                                .frame(width: 64, height: 64)
+                                .overlay {
+                                    Image(systemName: "play.circle.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(.white)
+                                        .shadow(radius: 2)
+                                }
+                                .overlay(alignment: .bottomLeading) {
+                                    if let duration = pending.durationText {
+                                        Text(duration)
+                                            .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 4).padding(.vertical, 1)
+                                            .background(Capsule().fill(.black.opacity(0.65)))
+                                            .padding(4)
+                                    }
+                                }
+                        } else {
+                            Button { annotatingPending = pending } label: {
+                                Image(uiImage: pending.preview)
+                                    .resizable().aspectRatio(contentMode: .fill)
+                                    .frame(width: 64, height: 64)
+                                    .overlay(alignment: .bottomLeading) {
+                                        Image(systemName: "pencil")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(4)
+                                            .background(Circle().fill(.black.opacity(0.6)))
+                                            .padding(4)
+                                    }
                             }
-                            .accessibilityLabel("Remove \(pending.upload.name) image")
-                            .padding(3)
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Annotate \(pending.upload.name)")
+                            .accessibilityHint("Opens notes and markup for this image")
                         }
+                    }
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(alignment: .topTrailing) {
+                        Button { pendingImages.removeAll { $0.id == pending.id } } label: {
+                            Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
+                                .foregroundStyle(.white, .black.opacity(0.6))
+                        }
+                        .accessibilityLabel("Remove \(pending.upload.name)")
+                        .padding(3)
+                    }
+                }
+                if preparingVideo {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color(uiColor: .secondarySystemBackground))
+                        .frame(width: 64, height: 64)
+                        .overlay { ProgressView() }
                 }
             }
         }
@@ -1144,7 +1310,7 @@ struct ChatDetailView: View {
             // The pickers open from the chat, not from inside the menu, where iOS doesn't
             // reliably show them.
             Menu {
-                Button { choosingPhotos = true } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
+                Button { choosingPhotos = true } label: { Label("Photos & Videos", systemImage: "photo.on.rectangle") }
                 Button { choosingFiles = true } label: { Label("Files", systemImage: "folder") }
                 Button { pasteImages() } label: { Label("Paste Image", systemImage: "doc.on.clipboard") }
                 Button { sketch = SketchRequest(background: nil) } label: { Label("Sketch", systemImage: "pencil.tip.crop.circle") }
@@ -1152,7 +1318,7 @@ struct ChatDetailView: View {
                 Image(systemName: "plus.circle.fill").font(.system(size: 30))
             }
             .tint(.secondary)
-            .accessibilityLabel("Add a photo, file, or sketch")
+            .accessibilityLabel("Add a photo, video, file, or sketch")
 
             TextField(summary.isRunning ? "Add something while it works\u{2026}" : "Message", text: Binding(get: { draft }, set: { draft = $0 }), axis: .vertical)
                 .accessibilityLabel("Message")

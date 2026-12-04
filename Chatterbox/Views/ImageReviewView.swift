@@ -72,6 +72,9 @@ struct ImageReviewView: View {
     /// Feedback on Chatterbox itself: the result goes into the Chatterbox session's message
     /// box (to finish there) rather than straight to a session, so nothing is required here.
     var feedback = false
+    /// Annotating an image or PDF already waiting in the composer: puts notes and marked-up
+    /// copies back into the prompt instead of sending immediately.
+    var addToPrompt = false
 
     /// The PDF under review, once read (or as handed over by the viewer, already unlocked).
     @State private var pdf: PDFDocument?
@@ -79,8 +82,9 @@ struct ImageReviewView: View {
     @State private var page = 0
 
     init(attachment: Attachment, gallery: [URL] = [], initialTool: ImageReviewTool = .notes, feedback: Bool = false,
-         onSend: @escaping (_ text: String, _ attachments: [Attachment]) -> Void) {
+         addToPrompt: Bool = false, onSend: @escaping (_ text: String, _ attachments: [Attachment]) -> Void) {
         self.feedback = feedback
+        self.addToPrompt = addToPrompt
         _attachment = State(initialValue: attachment)
         _tool = State(initialValue: initialTool)
         self.gallery = gallery
@@ -90,8 +94,8 @@ struct ImageReviewView: View {
     /// Comments on a PDF, opening at `page` (from 0). Pass the document when it's already open,
     /// so a PDF unlocked in the viewer stays unlocked; otherwise it's read from the file.
     init(pdf attachment: Attachment, document: PDFDocument? = nil, page: Int = 0, initialTool: ImageReviewTool = .notes,
-         onSend: @escaping (_ text: String, _ attachments: [Attachment]) -> Void) {
-        self.init(attachment: attachment, initialTool: initialTool, onSend: onSend)
+         addToPrompt: Bool = false, onSend: @escaping (_ text: String, _ attachments: [Attachment]) -> Void) {
+        self.init(attachment: attachment, initialTool: initialTool, addToPrompt: addToPrompt, onSend: onSend)
         _pdf = State(initialValue: document)
         _page = State(initialValue: max(0, page))
     }
@@ -457,7 +461,7 @@ struct ImageReviewView: View {
                 // Esc too: closing without sending throws the notes away, so it asks first.
                 Button("Cancel") { if hasUnsentWork { confirmingDiscard = true } else { dismiss() } }
                     .keyboardShortcut(.cancelAction)
-                Button(feedback ? "Add to Chatterbox Session" : "Send to Session") { send() }
+                Button(feedback ? "Add to Chatterbox Session" : addToPrompt ? "Add to Prompt" : "Send to Session") { send() }
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(image == nil || (!feedback && marks.isEmpty && strokes.isEmpty && otherMarkedPages.isEmpty
                                                && overall.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))

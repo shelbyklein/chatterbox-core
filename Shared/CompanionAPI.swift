@@ -1262,8 +1262,8 @@ enum Companion {
         var data: Data
     }
 
-    /// Requests can carry images, so allow this much.
-    static let maxRequestBytes = 40_000_000
+    /// Requests can carry images or videos, so allow this much.
+    static let maxRequestBytes = 80_000_000
 
     struct Unchanged: Codable {
         var unchanged = true

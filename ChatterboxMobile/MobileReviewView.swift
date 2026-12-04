@@ -48,6 +48,8 @@ extension MobileComposerDraft where Image == PendingImage {
 struct MobileReviewView: View {
     let source: MobileReviewSource
     let extras: MobileReviewExtras?
+    let submitTitle: String
+    let originalAttached: Bool
     let onAdd: (MobileReviewResult) -> Void
     @State private var extrasNote: String?
 
@@ -81,9 +83,12 @@ struct MobileReviewView: View {
     @State private var bubbleHeight: CGFloat = 110
     @FocusState private var focus: Field?
 
-    init(source: MobileReviewSource, extras: MobileReviewExtras? = nil, onAdd: @escaping (MobileReviewResult) -> Void) {
+    init(source: MobileReviewSource, extras: MobileReviewExtras? = nil, submitTitle: String = "Send",
+         originalAttached: Bool = false, onAdd: @escaping (MobileReviewResult) -> Void) {
         self.source = source
         self.extras = extras
+        self.submitTitle = submitTitle
+        self.originalAttached = originalAttached
         self.onAdd = onAdd
         if case .pdf(let document, _, let page) = source {
             _pageIndex = State(initialValue: min(max(page, 0), max(document.pageCount - 1, 0)))
@@ -126,7 +131,7 @@ struct MobileReviewView: View {
                     .accessibilityIdentifier("reviewList")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Send") { add() }
+                    Button(submitTitle) { add() }
                         .bold()
                         .accessibilityIdentifier("reviewSend")
                         .keyboardShortcut(.return, modifiers: .command)
@@ -490,8 +495,8 @@ struct MobileReviewView: View {
                 guard let pending = ReviewRendering.pending(marked, name: "Marked up \(base)") else { return failed() }
                 images.append(pending)
             }
-            // The original is already in the session; only the marked-up copy goes with the note.
-            let text = ReviewNotes.message(file: name, marks: notes, overall: overall, originalAttached: false)
+            // The original is already in the session (or attached in the prompt when `originalAttached`).
+            let text = ReviewNotes.message(file: name, marks: notes, overall: overall, originalAttached: originalAttached)
             finish(MobileReviewResult(text: text, images: images))
         case .pdf(let document, let name, _):
             let pages = Set(marks.compactMap(\.page)).sorted()

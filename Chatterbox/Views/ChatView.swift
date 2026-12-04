@@ -188,6 +188,8 @@ struct ChatView: View {
     @State private var windowNumber: Int?
     @State private var projectConflict: ChatSession?
     @State private var reviewing: Attachment?
+    /// An image or PDF waiting in the composer, opened to add notes before sending.
+    @State private var annotatingPending: Attachment?
     @State private var showingImages = false
     @Environment(\.chatToolbarBridge) private var windowToolbar
     /// A window without its own chat toolbar (no ContentView) still gets the controls.
@@ -372,6 +374,17 @@ struct ChatView: View {
             }
             .frame(width: max(900, window.width - 40), height: max(600, window.height - 40))
         }
+        .sheet(item: $annotatingPending) { file in
+            let window = (NSApp.mainWindow ?? NSApp.keyWindow)?.contentLayoutRect.size ?? NSSize(width: 1200, height: 800)
+            Group {
+                if file.isPDF {
+                    ImageReviewView(pdf: file, addToPrompt: true) { text, files in applyPendingNotes(text, files: files) }
+                } else {
+                    ImageReviewView(attachment: file, addToPrompt: true) { text, files in applyPendingNotes(text, files: files) }
+                }
+            }
+            .frame(width: max(900, window.width - 40), height: max(600, window.height - 40))
+        }
         .alert("That folder already has a session", isPresented: Binding(get: { projectConflict != nil }, set: { if !$0 { projectConflict = nil } }), presenting: projectConflict) { owner in
             Button("Open That Session") { model.selectedID = owner.id }
             Button("Cancel", role: .cancel) {}
@@ -464,14 +477,30 @@ struct ChatView: View {
         composerFocused = true
     }
 
+    private func applyPendingNotes(_ text: String, files: [Attachment]) {
+        let added = files.filter { file in !attachments.contains(where: { $0.id == file.id }) }
+        if !added.isEmpty { attachments.insert(contentsOf: added, at: 0) }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let current = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            draft = current.isEmpty ? trimmed : current + "\n\n" + trimmed
+        }
+        composerFocused = true
+    }
+
     private var attachmentTray: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(attachments) { attachment in
-                    AttachmentChip(attachment: attachment) {
-                        attachments.removeAll { $0.id == attachment.id }
-                        Attachments.remove([attachment])
-                    }
+                    let canAnnotate = attachment.kind == .image || attachment.isPDF
+                    AttachmentChip(
+                        attachment: attachment,
+                        onAnnotate: canAnnotate ? { annotatingPending = attachment } : nil,
+                        onRemove: {
+                            attachments.removeAll { $0.id == attachment.id }
+                            Attachments.remove([attachment])
+                        }
+                    )
                 }
             }
             .padding(.vertical, 2)
@@ -1515,15 +1544,29 @@ private struct TypingDots: NSViewRepresentable {
     }
 }
 
-/// A removable attachment in the composer.
+/// A removable attachment in the composer. Clicking an image or PDF opens notes/markup.
 private struct AttachmentChip: View {
     let attachment: Attachment
+    var onAnnotate: (() -> Void)? = nil
     let onRemove: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            AttachmentThumbnail(attachment: attachment, size: 28)
-            Text(attachment.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160, alignment: .leading)
+            if let onAnnotate {
+                Button(action: onAnnotate) {
+                    HStack(spacing: 6) {
+                        AttachmentThumbnail(attachment: attachment, size: 28)
+                        Text(attachment.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160, alignment: .leading)
+                        Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Click to add notes")
+            } else {
+                AttachmentThumbnail(attachment: attachment, size: 28)
+                Text(attachment.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: 160, alignment: .leading)
+            }
             Button(action: onRemove) { Image(systemName: "xmark.circle.fill") }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)

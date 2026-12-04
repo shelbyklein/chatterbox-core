@@ -862,6 +862,7 @@ final class MobileStore {
         // So do files coming back, such as an original image over a slow connection.
         // The quick check that an address answers at all: a dead one fails in seconds.
         request.timeoutInterval = path == "/v1/addresses" ? 4
+            : (body?.count ?? 0) > 5_000_000 ? 180
             : path.hasSuffix("/restart") || path.contains("/files/") ? 60 : (body?.count ?? 0) > 200_000 ? 60 : 6
         if let token { request.setValue(token, forHTTPHeaderField: Companion.tokenHeader) }
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }

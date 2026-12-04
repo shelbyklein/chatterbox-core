@@ -5,6 +5,9 @@ import SwiftUI
 struct SketchRequest: Identifiable {
     let id = UUID()
     var background: UIImage?
+    /// True when marking up a reply image (sends notes immediately); false when annotating a
+    /// pending prompt image (keeps notes in the prompt so you can finish typing).
+    var sendOnDone = true
 }
 
 /// A note pinned to a spot in Mark Up: where (0–1 of the page) and what it says.

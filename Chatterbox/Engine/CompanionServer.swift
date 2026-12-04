@@ -431,7 +431,7 @@ final class CompanionServer {
             }
             var images: [Attachment] = []
             for upload in body.images ?? [] {
-                do { images.append(try Attachments.importImageData(upload.data, name: upload.name)) } catch {
+                do { images.append(try Attachments.importUploadData(upload.data, name: upload.name)) } catch {
                     return .error(400, "Couldn't read \(upload.name): \(error.localizedDescription)")
                 }
             }

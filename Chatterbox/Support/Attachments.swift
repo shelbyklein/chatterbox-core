@@ -70,6 +70,23 @@ enum Attachments {
         return try importImage(at: temp, name: name)
     }
 
+    /// Imports an upload from the phone: videos (and other typed files) keep their original bytes
+    /// and extension; images go through `importImageData` for sizing/format normalization.
+    static func importUploadData(_ data: Data, name: String) throws -> Attachment {
+        let ext = (name as NSString).pathExtension.lowercased()
+        let type = ext.isEmpty ? nil : UTType(filenameExtension: ext)
+        let isVideo = MediaKind.videoExtensions.contains(ext) || type?.conforms(to: .movie) == true || type?.conforms(to: .video) == true
+        if isVideo {
+            let finalExt = ext.isEmpty ? "mp4" : ext
+            let finalName = ext.isEmpty ? "\(name).\(finalExt)" : name
+            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(finalExt)")
+            try data.write(to: temp)
+            defer { try? FileManager.default.removeItem(at: temp) }
+            return try importFile(temp, name: finalName, type: type ?? .mpeg4Movie)
+        }
+        return try importImageData(data, name: name)
+    }
+
     private static func importImage(at source: URL, name: String) throws -> Attachment {
         guard let src = CGImageSourceCreateWithURL(source as CFURL, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
