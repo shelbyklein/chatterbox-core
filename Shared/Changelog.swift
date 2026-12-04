@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-04", changes: [
+            "Chatterbox starts in seconds after a restart, however many chats you have.",
+        ]),
         Day(id: "2026-12-03", changes: [
             "Fixed images and PDFs bleeding between unrelated chats: turns no longer attach unmentioned files modified by other sessions in shared folders (such as sandbox chats, Studios, or Chatterbox's Attachments directory), and text-only turns skip local folder scans entirely.",
             "Selection buttons, choice chips, tabs, and action pills in replies and interactive A2UI cards now wrap cleanly onto new lines (and multi-line pills when needed) instead of truncating with `…`, so you always see the full text on both phone and Mac.",

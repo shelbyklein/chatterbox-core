@@ -738,6 +738,7 @@ final class CompanionServer {
             guard let body = try? Companion.decoder.decode(Companion.DecisionRequest.self, from: request.body),
                   let decision = DisplayItem.ApprovalState(rawValue: body.decision),
                   [.approved, .approvedForSession, .denied].contains(decision) else { return .error(400, "Bad decision.") }
+            session.ensureHistory()
             guard session.items.contains(where: { $0.id == itemID && $0.approvalState == .pending }) else {
                 return .error(409, "That was already answered.")
             }
@@ -746,6 +747,7 @@ final class CompanionServer {
         case ("POST", 5) where parts[1] == "chats" && parts[3] == "answers":
             guard let session = session(parts[2]), let itemID = UUID(uuidString: parts[4]) else { return .error(404, "That session is gone.") }
             guard let body = try? Companion.decoder.decode(Companion.AnswersRequest.self, from: request.body) else { return .error(400, "Bad answers.") }
+            session.ensureHistory()
             guard session.items.contains(where: { $0.id == itemID && $0.approvalState == .pending }) else {
                 return .error(409, "Those questions were already answered.")
             }
@@ -766,6 +768,7 @@ final class CompanionServer {
             return HTTPResponse(status: 200, contentType: "image/jpeg", body: Data(), thumbnailSource: url)
         case ("GET", 5) where parts[1] == "chats" && parts[3] == "files":
             guard let session = session(parts[2]), let fileID = UUID(uuidString: parts[4]) else { return .error(404, "That file is gone.") }
+            session.ensureHistory()
             // ?max=1200: a still image at most that many pixels on its longer side, for showing in
             // the chat; the original comes without it (viewing full screen, marking up, saving).
             let maxSide = request.query["max"].flatMap(Int.init).map { min(4096, max(200, $0)) }
@@ -1191,7 +1194,7 @@ enum CompanionMapper {
                                 studioID: studio.id, instructions: studio.instructions,
                                 pins: nil))
         }
-        let chats = model.sidebarChats.filter { !$0.items.isEmpty || $0.record.sidechatOf != nil || !model.sidechats(of: $0).isEmpty }
+        let chats = model.sidebarChats.filter { $0.hasMessages || $0.record.sidechatOf != nil || !model.sidechats(of: $0).isEmpty }
             .flatMap { [$0] + model.sidechats(of: $0) }
         if !chats.isEmpty { groups.append(.init(id: "chats", kind: .chats, title: "Chats", chats: chats.map(summary))) }
         var activity: [Companion.TurnCompletion] = []
@@ -1347,14 +1350,21 @@ enum CompanionMapper {
         let dates = session.record.turnDates ?? []
         let day = dates.filter { now.timeIntervalSince($0) < 86_400 }.count
         let week = dates.filter { now.timeIntervalSince($0) < 7 * 86_400 }.count
-        let items = session.items
-        var turns = 0
-        for index in items.indices where items[index].kind == .user { turns += 1 }
+        let turns: Int
+        if let indexed = session.indexedUserTurnCount, !session.historyLoaded {
+            turns = indexed
+        } else {
+            let items = session.items
+            var count = 0
+            for index in items.indices where items[index].kind == .user { count += 1 }
+            turns = count
+        }
         let days = max(1, now.timeIntervalSince(session.record.createdAt) / 86_400)
         return (day, week, (Double(turns) / days * 10).rounded() / 10)
     }
 
     static func detail(_ session: ChatSession, model: AppModel) -> Companion.ChatDetail {
+        session.ensureHistory()
         // The newest rows, without copying a long transcript to count the rest.
         let items = session.items
         var shown: [DisplayItem] = [], total = 0

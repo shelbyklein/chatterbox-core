@@ -18,6 +18,7 @@ extension ChatSession {
     func runShell(_ command: String) {
         if let remoteCommand {remoteCommand("shell",["command":.string(command)]);return}
         guard !command.isEmpty else { return }
+        ensureHistory()
         let itemID = appendItem(DisplayItem(kind: .shell, text: command, toolState: .running, detail: ""))
         let job = ShellJob(command: command)
         shellJobs[itemID] = job
@@ -67,13 +68,18 @@ extension ChatSession {
     }
 
     /// A "!" command row still marked running when the chat was loaded lost its process when
-    /// the app quit.
-    func settleOrphanedShellRows() {
+    /// the app quit. Returns true if any row was modified.
+    @discardableResult
+    func settleOrphanedShellRows() -> Bool {
+        guard historyLoaded else { return false }
+        var changed = false
         for index in record.items.indices where record.items[index].kind == .shell && record.items[index].toolState == .running {
             record.items[index].toolState = .failed
             let detail = record.items[index].detail ?? ""
             record.items[index].detail = detail + (detail.isEmpty ? "" : "\n") + "(stopped when Chatterbox quit)"
+            changed = true
         }
+        return changed
     }
 
     /// The pending "!" commands for the agent's next message, with a line on what they are.

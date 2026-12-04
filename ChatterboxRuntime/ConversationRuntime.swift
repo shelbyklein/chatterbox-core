@@ -61,11 +61,18 @@ struct CommandReceipt: Codable {
     private(set) var sessions: [ChatSession] = []
     private(set) var studios: [Studio] = []
     private(set) var state: RuntimeState
+    /// How many `Conversations/*.json` files were decoded during `init` (0 on a warm indexed start).
+    private(set) var startupDecodedCount = 0
+    /// Total on-demand history loads performed since `init`.
+    private(set) var historyLoadCount = 0
+    /// Sessions currently holding their full `items` transcript in memory.
+    var loadedHistoryCount: Int { sessions.reduce(0) { $0 + ($1.historyLoaded ? 1 : 0) } }
     var onEvent: ((RuntimeEvent) -> Void)?
     /// Each automatic save's main-thread time: preparing the copies, and all of it (the benchmark).
     var onFlushTimed: ((_ take: TimeInterval, _ total: TimeInterval) -> Void)?
     private let ownership: RuntimeOwnership
     private let root: URL
+    private let indexStore: ConversationIndexStore
     private var dirty: Set<UUID> = []
     private var stateDirty = false
     private var saveScheduled = false
@@ -99,46 +106,121 @@ struct CommandReceipt: Codable {
         for key in state.commands.keys where state.commands[key]?.state == "dispatching" {
             state.commands[key]?.state = "delivery_uncertain"
         }
-        let folder=root.appendingPathComponent("Conversations")
-        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).filter { $0.pathExtension == "json" }
-        // Decode conversation files across cores so cold starts scale with hundreds of chats.
-        let decodedRecords: [ConversationRecord]
-        if files.count <= 8 {
-            decodedRecords = try files.map { try decoder.decode(ConversationRecord.self, from: Data(contentsOf: $0)) }
+        let initDecoder = self.decoder
+        studios = (try? Data(contentsOf: root.appendingPathComponent("Studios.json"))).flatMap { try? initDecoder.decode([Studio].self, from: $0) } ?? []
+        let folder = root.appendingPathComponent("Conversations")
+        let files = try FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]
+        ).filter { $0.pathExtension == "json" }
+
+        var index = ConversationIndex.load(from: root)
+        var indexChanged = !FileManager.default.fileExists(atPath: ConversationIndex.fileURL(in: root).path)
+        var seenKeys = Set<String>()
+        var freshEntries: [ConversationIndex.Entry] = []
+        var toDecode: [(url: URL, stamp: ConversationIndex.FileStamp?)] = []
+        for fileURL in files {
+            let key = fileURL.deletingPathExtension().lastPathComponent
+            seenKeys.insert(key)
+            let stamp = ConversationIndex.stamp(of: fileURL)
+            if let entry = index.entries[key], let stamp, entry.matches(stamp), entry.id.uuidString == key {
+                freshEntries.append(entry)
+            } else {
+                toDecode.append((fileURL, stamp))
+            }
+        }
+        startupDecodedCount = toDecode.count
+
+        // Prune index entries whose chat files were deleted while the service was stopped.
+        let staleKeys = index.entries.keys.filter { !seenKeys.contains($0) }
+        if !staleKeys.isEmpty {
+            for key in staleKeys { index.entries.removeValue(forKey: key) }
+            indexChanged = true
+        }
+
+        // Decode only missing or stale conversation files, across cores when there are many.
+        let defaultCodexFolder = AppPreferences.defaults.string(forKey: "codexFolder") ?? NSHomeDirectory()
+        let decodedPairs: [(ConversationRecord, ConversationIndex.Entry)]
+        if toDecode.count <= 8 {
+            decodedPairs = try toDecode.map { item in
+                let record = try initDecoder.decode(ConversationRecord.self, from: Data(contentsOf: item.url))
+                let stamp = item.stamp ?? ConversationIndex.stamp(of: item.url) ?? ConversationIndex.FileStamp(fileSize: 0, modifiedMs: 0)
+                let wf = record.boundFolder ?? record.codex?.folder ?? defaultCodexFolder
+                return (record, ConversationIndex.Entry.make(from: record, stamp: stamp, workingFolder: wf))
+            }
         } else {
             final class DecodeResults: @unchecked Sendable {
-                var records: [ConversationRecord?]
+                var results: [(ConversationRecord, ConversationIndex.Entry)?]
                 var firstError: Error?
                 let lock = NSLock()
-                init(count: Int) { records = Array(repeating: nil, count: count) }
+                init(count: Int) { results = Array(repeating: nil, count: count) }
             }
-            let box = DecodeResults(count: files.count)
-            DispatchQueue.concurrentPerform(iterations: files.count) { index in
+            let box = DecodeResults(count: toDecode.count)
+            DispatchQueue.concurrentPerform(iterations: toDecode.count) { idx in
                 if box.lock.withLock({ box.firstError != nil }) { return }
                 do {
                     let localDecoder = JSONDecoder()
                     localDecoder.dateDecodingStrategy = .iso8601
-                    let record = try localDecoder.decode(ConversationRecord.self, from: Data(contentsOf: files[index]))
-                    box.lock.withLock { box.records[index] = record }
+                    let item = toDecode[idx]
+                    let record = try localDecoder.decode(ConversationRecord.self, from: Data(contentsOf: item.url))
+                    let stamp = item.stamp ?? ConversationIndex.stamp(of: item.url) ?? ConversationIndex.FileStamp(fileSize: 0, modifiedMs: 0)
+                    let wf = record.boundFolder ?? record.codex?.folder ?? defaultCodexFolder
+                    let entry = ConversationIndex.Entry.make(from: record, stamp: stamp, workingFolder: wf)
+                    box.lock.withLock { box.results[idx] = (record, entry) }
                 } catch {
                     box.lock.withLock { if box.firstError == nil { box.firstError = error } }
                 }
             }
             if let error = box.firstError { throw error }
-            decodedRecords = box.records.compactMap { $0 }
+            decodedPairs = box.results.compactMap { $0 }
         }
-        var adopted=Set<UUID>()
-        for var record in decodedRecords {
-            if record.adoptAsSidequestIfAutomationRun() { adopted.insert(record.id) }
-            let session=ChatSession(record: record)
-            session.awaitingHostResume=session.hasHostLinks
-            if let draft=state.draftByChat[session.id.uuidString] { session.draft=draft.text;session.draftAttachments=draft.attachments }
+
+        var adopted = Set<UUID>()
+        for entry in freshEntries {
+            let session = ChatSession(
+                indexedMetadata: entry.metadata,
+                summary: entry.summary,
+                totalCount: entry.totalCount,
+                userTurnCount: entry.userTurnCount,
+                pendingItems: entry.pendingItems,
+                needsSettle: entry.needsSettle
+            )
+            session.awaitingHostResume = entry.hasHostLinks
+            if let draft = state.draftByChat[session.id.uuidString] { session.draft = draft.text; session.draftAttachments = draft.attachments }
+            sessions.append(session)
+        }
+        for (var record, entry) in decodedPairs {
+            let wasAdopted = record.adoptAsSidequestIfAutomationRun()
+            if wasAdopted { adopted.insert(record.id) }
+            index.entries[record.id.uuidString] = entry
+            indexChanged = true
+            let session: ChatSession
+            if wasAdopted || entry.hasHostLinks || entry.needsSettle {
+                session = ChatSession(record: record, settleShells: false)
+                session.indexNeedsSettle = entry.needsSettle
+                session.awaitingHostResume = session.hasHostLinks
+            } else {
+                session = ChatSession(
+                    indexedMetadata: entry.metadata,
+                    summary: entry.summary,
+                    totalCount: entry.totalCount,
+                    userTurnCount: entry.userTurnCount,
+                    pendingItems: entry.pendingItems,
+                    needsSettle: false
+                )
+            }
+            if let draft = state.draftByChat[session.id.uuidString] { session.draft = draft.text; session.draftAttachments = draft.attachments }
             sessions.append(session)
         }
         sessions.sort { $0.record.updatedAt > $1.record.updatedAt }
-        studios = (try? Data(contentsOf: root.appendingPathComponent("Studios.json"))).flatMap { try? decoder.decode([Studio].self,from:$0) } ?? []
+        indexStore = ConversationIndexStore(root: root, initial: index)
+        if indexChanged { indexStore.saveNow() }
         ChatSession.studioLookup = { [weak self] id in self?.studios.first { $0.id == id } }
-        for session in sessions { attach(session);wasRunning[session.id]=session.isRunning;pendingByChat[session.id]=Set(session.items.filter { $0.approvalState == .pending }.map(\.id)) }
+        for session in sessions {
+            attach(session)
+            wasRunning[session.id] = session.isRunning
+            pendingByChat[session.id] = Set(session.pendingRequests.map(\.id))
+        }
         // Older automation runs, now sidequests, are saved as such.
         dirty.formUnion(adopted)
         try encoder.encode(["schema":1,"owner":"chatterboxd"] as JSON).write(to: root.appendingPathComponent("runtime-owner.json"), options: .atomic)
@@ -162,7 +244,15 @@ struct CommandReceipt: Codable {
     func settleUnlinked() {
         guard !unlinkedSettled else { return }
         unlinkedSettled = true
-        for session in sessions where !session.awaitingHostResume { session.settleInterruptedWork() }
+        for session in sessions where !session.awaitingHostResume && session.indexNeedsSettle {
+            session.ensureHistory()
+            let settledShell = session.settleOrphanedShellRows()
+            let settledWork = session.settleInterruptedWork()
+            session.indexNeedsSettle = false
+            if settledShell || settledWork {
+                dirty.insert(session.id)
+            }
+        }
     }
     private var unlinkedSettled = false
 
@@ -198,7 +288,7 @@ struct CommandReceipt: Codable {
             } else { waiting += 1 }
         }
         splitSharedGeminiSessions()
-        try? flush()
+        if !dirty.isEmpty { try? flush() }
         guard waiting > 0 else {
             if resumeRetry > 0 { RuntimeHooks.note("Background host answered; every chat is reattached") }
             resumeRetry = 0
@@ -351,6 +441,7 @@ struct CommandReceipt: Codable {
         if record.sidechatOf != nil, record.items.isEmpty, record.automationID == nil, record.workOf == nil, record.forkedFrom == nil,
            let source = record.parentContext?.sourceID ?? record.sidequestOf ?? record.sidechatOf,
            let parent = session(source) {
+            parent.ensureHistory()
             record.prepareParentContext(from: parent)
         }
         let s=ChatSession(record:record);sessions.insert(s,at:0);attach(s)
@@ -364,6 +455,7 @@ struct CommandReceipt: Codable {
         // After any save still queued for it, so the file doesn't come back.
         let url=file(id)
         try saveQueue.sync { try FileManager.default.removeItem(at: url) }
+        indexStore.remove(id)
         publish(s,kind:"chat.deleted");try persistState()
     }
     func updateDraft(_ s: ChatSession, text: String, attachments: [Attachment]) {
@@ -392,6 +484,7 @@ struct CommandReceipt: Codable {
     func snapshots(workingOnly: Bool = false, summaryOnly: Bool = false) -> [RuntimeChatState] {
         sessions.filter { !workingOnly || $0.isRunning }.map { s in
             if summaryOnly { return navigationSnapshot(s) }
+            s.ensureHistory()
             var record=s.record;record.items=Array(record.items.suffix(40))
             return RuntimeChatState(record:record,running:s.isRunning,revision:state.revisions[s.id.uuidString] ?? 0,draft:RuntimeDraft(text:s.draft,attachments:s.draftAttachments),totalCount:s.items.count,pendingItems:s.items.filter{$0.approvalState == .pending})
         }
@@ -411,6 +504,19 @@ struct CommandReceipt: Codable {
     func navigationSnapshot(_ s: ChatSession) -> RuntimeChatState {
         let revision = state.revisions[s.id.uuidString] ?? 0
         if let cached = navigationSnapshots[s.id], cached.revision == revision { return cached }
+        if !s.historyLoaded, let summary = s.listSummary {
+            let snapshot = RuntimeChatState(
+                record: s.record.navigationMetadata(),
+                running: s.isRunning,
+                revision: revision,
+                totalCount: s.transcriptTotalCount ?? 0,
+                pendingItems: s.pendingRequests,
+                summary: summary,
+                summaryOnly: true
+            )
+            navigationSnapshots[s.id] = snapshot
+            return snapshot
+        }
         // Work on bounded prose before stripping markdown; a single reply can be megabytes.
         func preview(_ item: DisplayItem?) -> String? {
             item.flatMap { ChatSession.firstSentence(of: String($0.text.prefix(4000)), limit: 320) }
@@ -454,17 +560,31 @@ struct CommandReceipt: Codable {
     /// Saves changed sessions now, and throws if one can't be written (a command can then
     /// roll back). Waits for any background save first, so writes stay in order.
     func flush() throws {
-        let snapshots=takeDirty()
+        let (snapshots, refused) = takeDirty()
         var failure: Error?
+        var entries: [ConversationIndex.Entry] = []
         saveQueue.sync { [saveEncoder] in
-            for (record,url) in snapshots where failure == nil {
-                do { try saveEncoder.encode(record).write(to:url,options:.atomic) } catch { failure=error }
+            for (record, url, folder) in snapshots where failure == nil {
+                do {
+                    try saveEncoder.encode(record).write(to: url, options: .atomic)
+                    if let stamp = ConversationIndex.stamp(of: url) {
+                        entries.append(ConversationIndex.Entry.make(from: record, stamp: stamp, workingFolder: folder))
+                    }
+                } catch { failure = error }
             }
         }
-        if let failure { for (record,_) in snapshots { dirty.insert(record.id) };throw failure }
-        for (record,_) in snapshots { ackHost(record) }
+        if let failure {
+            for (record, _, _) in snapshots { dirty.insert(record.id) }
+            if !entries.isEmpty { indexStore.upsert(entries, sync: true) }
+            throw failure
+        }
+        if !entries.isEmpty { indexStore.upsert(entries, sync: true) }
+        for (record, _, _) in snapshots { ackHost(record) }
         finishFlush()
         try persistState()
+        if !refused.isEmpty {
+            throw RuntimeFailure("Refused to save unloaded chat(s): history could not be loaded")
+        }
     }
 
     /// The same in the background, for the automatic saves while replies stream: encoding a
@@ -472,20 +592,25 @@ struct CommandReceipt: Codable {
     /// behind it timed out. The main thread only takes a copy; a serial queue writes it.
     private func flushInBackground() {
         let start=DispatchTime.now().uptimeNanoseconds
-        let snapshots=takeDirty()
+        let (snapshots, _) = takeDirty()
         let took=DispatchTime.now().uptimeNanoseconds
-        saveQueue.async { [saveEncoder] in
-            for (record,url) in snapshots {
+        saveQueue.async { [weak self, saveEncoder, indexStore] in
+            var entries: [ConversationIndex.Entry] = []
+            for (record, url, folder) in snapshots {
                 do {
-                    try saveEncoder.encode(record).write(to:url,options:.atomic)
-                    DispatchQueue.main.async { [weak self] in self?.ackHost(record) }
+                    try saveEncoder.encode(record).write(to: url, options: .atomic)
+                    if let stamp = ConversationIndex.stamp(of: url) {
+                        entries.append(ConversationIndex.Entry.make(from: record, stamp: stamp, workingFolder: folder))
+                    }
+                    DispatchQueue.main.async { self?.ackHost(record) }
                 } catch {
-                    DispatchQueue.main.async { [weak self] in
+                    DispatchQueue.main.async {
                         self?.dirty.insert(record.id)
                         RuntimeHooks.note("Runtime save failed: \(error.localizedDescription)")
                     }
                 }
             }
+            if !entries.isEmpty { indexStore.upsert(entries, sync: false) }
         }
         finishFlush()
         if stateDirty {
@@ -496,14 +621,25 @@ struct CommandReceipt: Codable {
     }
 
     /// Copies of the changed sessions, ready to write.
-    private func takeDirty() -> [(ConversationRecord, URL)] {
-        let snapshots: [(ConversationRecord, URL)] = dirty.compactMap { id in
-            guard let session=session(id) else { return nil }
+    /// Hard guard: a session whose full history has not been loaded from disk is never written
+    /// back to `Conversations/` — we load its history first, or refuse and keep it dirty.
+    private func takeDirty() -> (snapshots: [(ConversationRecord, URL, String?)], refused: Set<UUID>) {
+        var snapshots: [(ConversationRecord, URL, String?)] = []
+        var refused: Set<UUID> = []
+        for id in dirty {
+            guard let session = session(id) else { continue }
+            if !session.historyLoaded {
+                guard session.ensureHistory() else {
+                    RuntimeHooks.note("Refused to save unloaded chat \u{201C}\(session.title)\u{201D} (\(id.uuidString)): history could not be loaded")
+                    refused.insert(id)
+                    continue
+                }
+            }
             session.prepareForSave()
-            return (session.record, file(id))
+            snapshots.append((session.record, file(id), session.workingFolder))
         }
-        dirty.removeAll()
-        return snapshots
+        dirty = refused
+        return (snapshots, refused)
     }
 
     /// The agent host can drop output once it's saved.
@@ -574,7 +710,7 @@ struct CommandReceipt: Codable {
     /// The save queue's own encoder (JSONEncoder isn't safe to share across threads).
     private let saveEncoder: JSONEncoder = { let e=JSONEncoder();e.dateEncodingStrategy = .iso8601;return e }()
     /// Waits for every queued session save (tests, and before the service exits).
-    func waitForSaves() { saveQueue.sync {}; stateQueue.sync {} }
+    func waitForSaves() { saveQueue.sync {}; indexStore.wait(); stateQueue.sync {} }
     /// runtime-state.json: command receipts, events, drafts (about 1 MB). Written on its own
     /// serial queue, so every write lands in the order it was asked for. A receipt that must be
     /// on disk before its reply waits for its write (persistState); the saves while replies
@@ -595,9 +731,25 @@ struct CommandReceipt: Codable {
             catch { DispatchQueue.main.async { RuntimeHooks.note("Runtime save failed: \(error.localizedDescription)") } }
         }
     }
+    private func loadHistoryFromDisk(_ id: UUID) -> ConversationRecord? {
+        let url = file(id)
+        do {
+            let record = try decoder.decode(ConversationRecord.self, from: Data(contentsOf: url))
+            historyLoadCount += 1
+            return record
+        } catch {
+            RuntimeHooks.note("Failed to load history for \(id.uuidString): \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     private func attach(_ session: ChatSession) {
         session.onChange = { [weak self] s in self?.changed(s,streamed:false) }
         session.onStreamed = { [weak self] s in self?.changed(s,streamed:true) }
+        if !session.historyLoaded {
+            let id = session.id
+            session.historyLoader = { [weak self] in self?.loadHistoryFromDisk(id) }
+        }
     }
     private func changed(_ s: ChatSession, streamed: Bool) {
         agentIdleSince[s.id] = nil
@@ -610,21 +762,23 @@ struct CommandReceipt: Codable {
         // This runs for every streamed chunk, so it mustn't read a long chat's whole transcript
         // each time (that kept the service busy enough to stall every request). New cards
         // arrive at the end, so a streamed change checks only the recent rows.
-        var pending=pendingByChat[s.id] ?? []
-        let recent=streamed ? s.items.suffix(64) : s.items[...]
-        for card in recent where card.approvalState == .pending && !pending.contains(card.id) {
-            pending.insert(card.id);publish(s,kind:card.kind == .questions ? "question.waiting":"approval.waiting")
-        }
-        // Answered cards: only chats with one waiting need a look.
-        if !pending.isEmpty {
-            var still=Set<UUID>()
-            for card in s.items where pending.contains(card.id) {
-                if card.approvalState == .pending { still.insert(card.id) }
-                else { publish(s,kind:card.kind == .questions ? "question.resolved":"approval.resolved") }
+        if s.historyLoaded {
+            var pending=pendingByChat[s.id] ?? []
+            let recent=streamed ? s.items.suffix(64) : s.items[...]
+            for card in recent where card.approvalState == .pending && !pending.contains(card.id) {
+                pending.insert(card.id);publish(s,kind:card.kind == .questions ? "question.waiting":"approval.waiting")
             }
-            pending=still
+            // Answered cards: only chats with one waiting need a look.
+            if !pending.isEmpty {
+                var still=Set<UUID>()
+                for card in s.items where pending.contains(card.id) {
+                    if card.approvalState == .pending { still.insert(card.id) }
+                    else { publish(s,kind:card.kind == .questions ? "question.resolved":"approval.resolved") }
+                }
+                pending=still
+            }
+            pendingByChat[s.id]=pending
         }
-        pendingByChat[s.id]=pending
         if !streamed { publish(s,kind:"chat.changed") }
         guard !saveScheduled else { return }
         saveScheduled=true

@@ -123,6 +123,8 @@ extension ChatSession {
     /// `label` names an automation run in place of the task.
     func beginSidequest(from parent: ChatSession, label: String? = nil) {
         guard let task = record.sidequestTask else { return }
+        ensureHistory()
+        parent.ensureHistory()
         send(task)
         let text = isPCErrand
             ? "Sent to \(RemoteMachine.pc.name): \u{201C}\(title.components(separatedBy: " \u{00B7} ").dropFirst().joined(separator: " \u{00B7} "))\u{201D}. Its answer and files come back here when it's done."
@@ -159,6 +161,8 @@ extension ChatSession {
 
     /// Sends the newest reply back to `parent`, which carries on from it.
     func returnSidequest(to parent: ChatSession) {
+        ensureHistory()
+        parent.ensureHistory()
         guard let reply = unreturnedSidequestReply else { return }
         if record.deskSourceCheck == true {
             // A final paragraph alone is not successful intake. Partial/failed runs remain

@@ -131,6 +131,7 @@ extension ChatSession {
             return
         }
         guard now.timeIntervalSince(since) >= Self.workIdleReport else { return }
+        ensureHistory()
         guard let front, let reply = unreportedWorkReply else {
             record.workPendingSince = nil
             onChange?(self)
@@ -144,6 +145,8 @@ extension ChatSession {
     /// which its agent carries on from; `reply` is the reply it reports, if it's one. An
     /// archived front thread isn't woken: the report stays here.
     func reportWork(_ text: String, to front: ChatSession, reply: UUID? = nil) {
+        ensureHistory()
+        front.ensureHistory()
         if let reply { record.workReported = reply } else { record.workReportedAt = Date() }
         record.workPendingSince = nil
         guard front.record.archivedAt == nil else {
@@ -163,6 +166,7 @@ extension ChatSession {
 
     /// In the front thread: a work thread started from it, with a way to open it.
     func noteWorkStarted(_ work: ChatSession) {
+        ensureHistory()
         record.items.append(DisplayItem(kind: .notice, text: "Started work thread \u{201C}\(work.title)\u{201D} with \(work.record.backend.label). Its result comes back here when it finishes.",
                                         sidequest: work.id))
         onChange?(self)

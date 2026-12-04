@@ -996,6 +996,13 @@ final class DeskStore {
         let untitled = title == "New chat"
             || (session.record.sidechatOf != nil && title.hasPrefix("Sidechat") && title.contains(" \u{00B7} "))
         if !untitled { return title }
+        if !session.historyLoaded {
+            if let preview = session.listSummary?.preview, !preview.isEmpty {
+                return preview.count > 80 ? String(preview.prefix(79)) + "\u{2026}" : preview
+            }
+            guard session.hasMessages else { return nil }
+            session.ensureHistory()
+        }
         guard let first = session.items.first(where: { $0.kind == .user && $0.automatic != true && !$0.text.isEmpty }) else { return nil }
         let line = first.text.split(separator: "\n").first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
         guard !line.isEmpty else { return nil }
@@ -1394,6 +1401,7 @@ final class DeskStore {
     /// ago it finished, with its last reply's first sentence. The caller has checked it waits
     /// on nothing.
     private func finished(_ session: ChatSession, task: TaskRecord?) -> Finished {
+        session.ensureHistory()
         let name = CompanionMapper.heading(session)
         let last = session.items.last(where: { $0.kind == .user || ($0.kind == .assistant && $0.phase == .final) })
         let reply = last?.kind == .assistant ? last : nil
@@ -1469,7 +1477,9 @@ final class DeskStore {
         // automation runs report to their session, not to Shelby.
         // A work thread's reply between turns (background work still going) is progress.
         guard !session.isRunning, !session.isWorkPending, session.record.sidequestOf == nil, session.record.automationID == nil,
-              let last = session.items.last(where: { $0.kind == .user || ($0.kind == .assistant && $0.phase == .final) }),
+              now.timeIntervalSince(session.record.updatedAt) < Self.replyWindow else { return [] }
+        session.ensureHistory()
+        guard let last = session.items.last(where: { $0.kind == .user || ($0.kind == .assistant && $0.phase == .final) }),
               last.kind == .assistant else { return [] }
         let date = last.timestamp ?? session.record.updatedAt
         guard now.timeIntervalSince(date) < Self.replyWindow, let question = Self.question(in: last.text) else { return [] }
@@ -1534,10 +1544,15 @@ final class DeskStore {
     /// in what it was first asked and what it last asked and said.
     static func overlap(_ said: Set<String>, with session: ChatSession) -> Int {
         let named = PlaceSuggestion.words(session.title)
-        let first = session.items.first { $0.kind == .user }
-        let lastAsked = session.items.last { $0.kind == .user }
-        let lastSaid = session.items.last { $0.kind == .assistant && $0.phase == .final }
-        let text = [first, lastAsked, lastSaid].compactMap { $0.map { String($0.text.prefix(2_000)) } }.joined(separator: "\n")
+        let text: String
+        if !session.historyLoaded {
+            text = [session.listSummary?.preview, session.listSummary?.reply].compactMap { $0 }.joined(separator: "\n")
+        } else {
+            let first = session.items.first { $0.kind == .user }
+            let lastAsked = session.items.last { $0.kind == .user }
+            let lastSaid = session.items.last { $0.kind == .assistant && $0.phase == .final }
+            text = [first, lastAsked, lastSaid].compactMap { $0.map { String($0.text.prefix(2_000)) } }.joined(separator: "\n")
+        }
         return named.intersection(said).count * 2 + PlaceSuggestion.words(text).subtracting(named).intersection(said).count
     }
 

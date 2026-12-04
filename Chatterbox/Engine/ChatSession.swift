@@ -215,7 +215,7 @@ final class ChatSession: Identifiable {
         && claudeAwaitingEcho.isEmpty && codexRunningCommands.isEmpty
         && (claudeProcess?.canReleaseIdleProcess ?? true)
         && (geminiProcess?.canReleaseIdleProcess ?? true) && geminiQueue.isEmpty && geminiStarting == nil
-        && !items.contains(where: { $0.approvalState == .pending || $0.queued == true })
+        && pendingRequests.isEmpty && !items.contains(where: { $0.queued == true })
     }
     var remoteURL: URL?
     /// Messages sent from here that Claude Code hasn't echoed yet, to tell them apart from
@@ -263,6 +263,16 @@ final class ChatSession: Identifiable {
     /// Each row as it was last masked, so a save looks only at rows that changed (see `redactSecrets`).
     @ObservationIgnored var scrubbedRows = ScrubbedRows()
     @ObservationIgnored var thumbnailLookupURL: URL?
+    /// False when constructed from `ConversationIndex` without reading `Conversations/<id>.json`.
+    /// The save guard refuses to write an unloaded session until `ensureHistory()` loads its
+    /// full record from disk.
+    private(set) var historyLoaded = true
+    /// Installed by `ConversationRuntime` on unloaded sessions: decodes `Conversations/<id>.json`.
+    @ObservationIgnored var historyLoader: (() -> ConversationRecord?)?
+    /// True when the index entry flagged pending/streaming/running/background work to settle.
+    @ObservationIgnored var indexNeedsSettle = false
+    /// Count of `.user` rows from the index, used by `CompanionMapper.activity` while unloaded.
+    @ObservationIgnored var indexedUserTurnCount: Int?
     /// A projected, unopened session has navigation data, not an empty conversation.
     var listSummary: SessionListSummary?
     var projectedPendingItems: [DisplayItem]?
@@ -297,7 +307,7 @@ final class ChatSession: Identifiable {
         onChange?(self)
     }
 
-    init(record: ConversationRecord) {
+    init(record: ConversationRecord, settleShells: Bool = true) {
         self.id = record.id
         self.record = record
         self.lastPlace = record.place
@@ -305,13 +315,62 @@ final class ChatSession: Identifiable {
         for (key, usage) in record.savedContext ?? [:] {
             if let backend = Backend(rawValue: key) { contextUsage[backend] = usage }
         }
-        settleOrphanedShellRows()
+        if settleShells { settleOrphanedShellRows() }
+    }
+
+    /// Lightweight session created by `ConversationRuntime` from `ConversationIndex`.
+    /// `record.items` stays empty until `ensureHistory()` loads the chat file on demand.
+    init(indexedMetadata record: ConversationRecord, summary: SessionListSummary, totalCount: Int, userTurnCount: Int?, pendingItems: [DisplayItem], needsSettle: Bool) {
+        self.id = record.id
+        self.record = record
+        self.lastPlace = record.place
+        self.lastTags = record.tags
+        self.historyLoaded = false
+        self.listSummary = summary
+        self.projectedPendingItems = pendingItems
+        self.transcriptTotalCount = totalCount
+        self.indexedUserTurnCount = userTurnCount
+        self.indexNeedsSettle = needsSettle
+        for (key, usage) in record.savedContext ?? [:] {
+            if let backend = Backend(rawValue: key) { contextUsage[backend] = usage }
+        }
+    }
+
+    /// Loads this session's full on-disk record (`items` and handoff fields) on the main actor
+    /// if it was created from `ConversationIndex`. Any metadata edited while unloaded is kept.
+    /// Returns true when full history is present in memory.
+    @discardableResult
+    func ensureHistory() -> Bool {
+        if historyLoaded { return true }
+        guard let loader = historyLoader, let disk = loader() else {
+            RuntimeHooks.note("Could not load history for \u{201C}\(title)\u{201D} (\(id.uuidString))")
+            return false
+        }
+        var merged = record
+        merged.items = disk.items
+        merged.parentContext = merged.parentContext ?? disk.parentContext
+        merged.pendingHandoff = merged.pendingHandoff ?? disk.pendingHandoff
+        merged.pendingShellContext = merged.pendingShellContext ?? disk.pendingShellContext
+        merged.sentUserInstructions = merged.sentUserInstructions ?? disk.sentUserInstructions
+        merged.sentStudioInstructions = merged.sentStudioInstructions ?? disk.sentStudioInstructions
+        self.record = merged
+        self.historyLoaded = true
+        self.historyLoader = nil
+        self.listSummary = nil
+        self.projectedPendingItems = nil
+        self.transcriptTotalCount = nil
+        self.indexedUserTurnCount = nil
+        self.thumbnailLookupKey = nil
+        self.requestRowCache = RequestRowCache()
+        self.scrubbedRows = ScrubbedRows()
+        return true
     }
 
     // MARK: - Public API
 
     func send(_ raw: String, attachments: [Attachment] = []) {
         guard !isRestartingThread else { return }
+        if remoteCommand == nil { ensureHistory() }
         // A work thread held while the Mac is under pressure: writing here starts it (what's
         // held goes first; ChatSession+Pressure).
         if remoteCommand == nil, record.pressureHold != nil { releasePressureHold("Started now: you wrote here.") }
@@ -344,6 +403,7 @@ final class ChatSession: Identifiable {
     func sendNow(_ raw: String, attachments: [Attachment] = []) {
         guard !isRestartingThread else { return }
         if let remoteCommand { remoteCommand("sendNow", ["text":.string(raw),"attachments":(try? .value(attachments)) ?? []]);return }
+        ensureHistory()
         let message = UserMessage(text: raw.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
         guard !message.text.isEmpty || !attachments.isEmpty else { return }
         guard isRunning, !message.text.hasPrefix("!") else { return send(raw, attachments: attachments) }
@@ -370,6 +430,7 @@ final class ChatSession: Identifiable {
     func sendQueuedNow(_ itemID: UUID) {
         guard !isRestartingThread else { return }
         if let remoteCommand {remoteCommand("sendQueuedNow",["itemID":.string(itemID.uuidString)]);return}
+        ensureHistory()
         guard isRunning, record.items.contains(where: { $0.id == itemID && $0.queued == true }) else { return }
         stoppingToSend = true
         switch record.backend {
@@ -406,6 +467,7 @@ final class ChatSession: Identifiable {
                 return
             }
             #endif
+            ensureHistory()
             stopShellJobs()
             switch record.backend {
             case .claude: try claudeRestartThread()
@@ -420,6 +482,7 @@ final class ChatSession: Identifiable {
 
     func resolveApproval(_ itemID: UUID, _ decision: DisplayItem.ApprovalState) {
         if let remoteCommand {remoteCommand("approve",["itemID":.string(itemID.uuidString),"decision":.string(decision.rawValue)]);return}
+        ensureHistory()
         switch record.backend {
         case .codex: codexResolveApproval(itemID, decision)
         case .claude: claudeResolveApproval(itemID, decision)
@@ -453,6 +516,7 @@ final class ChatSession: Identifiable {
             if let answers, let value = try? JSON.value(answers) { body["answers"] = value }
             remoteCommand("answer", .object(body)); return
         }
+        ensureHistory()
         switch record.backend {
         case .codex: codexAnswer(itemID, answers: answers)
         case .claude: claudeAnswer(itemID, answers: answers)
@@ -564,6 +628,7 @@ final class ChatSession: Identifiable {
         // During a reply the switch waits for it to end (turnEnded), with the other agent's
         // model and effort, which are kept with that agent's settings meanwhile.
         guard !isRunning else { pendingBackend = backend; return }
+        ensureHistory()
         pendingBackend = nil
         let leaving = record.backend
         if !record.items.isEmpty {
@@ -643,6 +708,7 @@ final class ChatSession: Identifiable {
     }
 
     func noteSettingsChange(switchedAgent: Bool = false) {
+        if hasMessages { ensureHistory() }
         guard record.items.contains(where: { $0.kind == .user }) else { return }
         let caughtUp = Self.catchUpNote
         if let last = record.items.indices.last, record.items[last].isSettingsChange == true {
@@ -871,16 +937,19 @@ final class ChatSession: Identifiable {
 
     @discardableResult
     func appendItem(_ item: DisplayItem) -> UUID {
+        ensureHistory()
         record.items.append(item)
         return item.id
     }
 
     func updateItem(_ id: UUID, _ change: (inout DisplayItem) -> Void) {
+        ensureHistory()
         guard let index = record.items.lastIndex(where: { $0.id == id }) else { return }
         change(&record.items[index])
     }
 
     func notice(_ text: String) {
+        ensureHistory()
         record.items.append(DisplayItem(kind: .notice, text: text))
     }
 
@@ -936,6 +1005,7 @@ extension ConversationRecord {
     @MainActor mutating func prepareParentContext(from parent: ChatSession) {
         // Automation runs and work threads start with what they're for, not the transcript.
         guard automationID == nil, workOf == nil else { return }
+        parent.ensureHistory()
         let limit = 24_000
         var recent: [String] = []
         var remaining = limit

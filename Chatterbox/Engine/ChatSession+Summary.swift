@@ -55,7 +55,7 @@ extension ChatSession {
     }
 
     /// The reply's first sentence as plain text, capped to fit a sidebar row.
-    static func firstSentence(of markdown: String, limit: Int = 110) -> String? {
+    nonisolated static func firstSentence(of markdown: String, limit: Int = 110) -> String? {
         var text = markdown
         // Drop code blocks, tables, and headings; keep the prose.
         text = text.replacingOccurrences(of: #"```[\s\S]*?(```|$)"#, with: " ", options: .regularExpression)

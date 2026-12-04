@@ -57,6 +57,7 @@ extension ChatSession {
     /// Codex's thread handler is registered here; the shared app-server is reattached after
     /// every chat has done this (`CodexAppServer.resume`).
     func resumeFromHost(_ processes: [HostProcess]) {
+        ensureHistory()
         awaitingHostResume = false
         defer { resumeBackgroundWatches() }
         let ids = Set(processes.map(\.id))
@@ -148,15 +149,30 @@ extension ChatSession {
 
     /// What a run that can't be continued left behind: requests nobody can answer anymore,
     /// tools that never finished, and text that was still streaming.
-    func settleInterruptedWork() {
+    /// Returns true if any item or background task was actually modified.
+    @discardableResult
+    func settleInterruptedWork() -> Bool {
+        guard ensureHistory() else { return false }
+        var changed = false
         // Nothing of the agent is left to report on them.
-        record.backgroundTasks = nil
+        if !(record.backgroundTasks ?? []).isEmpty {
+            record.backgroundTasks = nil
+            changed = true
+        }
         for index in record.items.indices {
-            if record.items[index].approvalState == .pending { record.items[index].approvalState = .expired }
+            if record.items[index].approvalState == .pending {
+                record.items[index].approvalState = .expired
+                changed = true
+            }
             if record.items[index].kind == .tool, record.items[index].toolState == .running {
                 record.items[index].toolState = .failed
+                changed = true
             }
-            if record.items[index].phase == .streaming { record.items[index].phase = .final }
+            if record.items[index].phase == .streaming {
+                record.items[index].phase = .final
+                changed = true
+            }
         }
+        return changed
     }
 }

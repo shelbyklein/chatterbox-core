@@ -345,7 +345,7 @@ struct ConversationRecord: Codable {
     func navigationMetadata() -> ConversationRecord {
         var copy = self
         copy.items = []
-        copy.claudeHost = nil; copy.codexHost = nil
+        copy.claudeHost = nil; copy.codexHost = nil; copy.geminiHost = nil
         copy.pendingHandoff = nil; copy.pendingShellContext = nil
         copy.parentContext = nil
         copy.sentPersonality = nil; copy.instructionsVersion = nil
@@ -353,6 +353,20 @@ struct ConversationRecord: Codable {
         copy.sentStudioInstructions = nil; copy.sentBrief = nil; copy.brief = nil
         copy.sentComputerNote = nil
         copy.claudeTasks = nil; copy.sidequestTask = nil
+        return copy
+    }
+
+    /// Everything the service needs at startup and for routing, lists, Desk, and host
+    /// reattachment, without the transcript `items` or large handoff strings. Never written
+    /// back to `Conversations/<id>.json`.
+    func indexMetadata() -> ConversationRecord {
+        var copy = self
+        copy.items = []
+        copy.pendingHandoff = nil
+        copy.pendingShellContext = nil
+        copy.parentContext = nil
+        copy.sentUserInstructions = nil
+        copy.sentStudioInstructions = nil
         return copy
     }
 }
