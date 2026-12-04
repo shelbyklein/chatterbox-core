@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-03", changes: [
+            "Fixed images and PDFs bleeding between unrelated chats: turns no longer attach unmentioned files modified by other sessions in shared folders (such as sandbox chats, Studios, or Chatterbox's Attachments directory), and text-only turns skip local folder scans entirely.",
             "Selection buttons, choice chips, tabs, and action pills in replies and interactive A2UI cards now wrap cleanly onto new lines (and multi-line pills when needed) instead of truncating with `…`, so you always see the full text on both phone and Mac.",
             "You can now view, add, edit, scope, and remove Secrets & Accounts right from your phone (Settings → Secrets), with iOS Password Autofill support. Values save straight into your Mac's Keychain (write-only, never sent back to your phone) and are immediately available to background sessions and agent-browser.",
             "Agents now have a dedicated persistent browser (`agent-browser`, CLI and MCP) with its own saved Chrome profile on your Mac, automatic re-login from Chatterbox Secrets (including optional 2FA authenticator codes) without exposing passwords, and one-step visible handoff when a site asks for a CAPTCHA or SSO.",

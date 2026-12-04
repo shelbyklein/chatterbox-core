@@ -97,8 +97,8 @@ enum ThumbnailMemory {
 /// images) while it ran, and web images, videos and PDFs the reply links, copied locally.
 enum TurnOutputs {
     static let limit = 12
-    /// Folders never looked in: build products, dependencies, caches.
-    static let skipped: Set<String> = ["node_modules", "build", "DerivedData", "Pods", ".build", "Library", "Caches", "venv", ".venv", "__pycache__", "vendor", "Reply Media"]
+    /// Folders never looked in: build products, dependencies, caches, and Chatterbox's own storage.
+    static let skipped: Set<String> = ["node_modules", "build", "DerivedData", "Pods", ".build", "Library", "Caches", "venv", ".venv", "__pycache__", "vendor", "Reply Media", "Attachments", "IssueAttachments", "Conversations", "Diagnostics"]
 
     /// One spelling per file ("/private/var/…" and "/var/…" are the same), to compare paths.
     nonisolated static func normal(_ path: String) -> String { (path as NSString).resolvingSymlinksInPath }
@@ -116,12 +116,15 @@ enum TurnOutputs {
     nonisolated static func scan(folders: [String], since: Date) -> [(path: String, date: Date)] {
         let fm = FileManager.default
         let home = NSHomeDirectory()
+        let appData = normal(RuntimePaths.data.path)
         var found: [(path: String, date: Date)] = []
         var seen = Set<String>()
         for folder in folders {
             let root = URL(fileURLWithPath: folder).resolvingSymlinksInPath()
-            guard root.path != "/", fm.fileExists(atPath: root.path) else { continue }
-            let depth = root.path == home ? 1 : 4
+            let rootPath = root.path
+            guard rootPath != "/", rootPath != appData, !rootPath.hasPrefix(appData + "/"),
+                  fm.fileExists(atPath: rootPath) else { continue }
+            let depth = rootPath == home ? 1 : 4
             guard let walker = fm.enumerator(at: root, includingPropertiesForKeys: [.contentModificationDateKey, .isDirectoryKey, .fileSizeKey],
                                              options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             var visited = 0
@@ -141,15 +144,47 @@ enum TurnOutputs {
         return found.sorted { $0.date < $1.date }
     }
 
-    /// Of what the scan found, what this turn made: every file whose name the turn's rows
-    /// mention ("Writing banner.png", a command that saved it), every image Codex generated,
-    /// and the rest only when there are a few (a folder others are busy in shouldn't flood it).
+    /// True when `text` references `path` by full path or as a standalone file name
+    /// (bounded so "1.png" doesn't match "v11.png").
+    nonisolated static func mentions(_ path: String, in text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let normalized = normal(path)
+        if text.contains(normalized) || text.contains(path) { return true }
+        let name = (normalized as NSString).lastPathComponent
+        guard !name.isEmpty else { return false }
+        var searchStart = text.startIndex
+        while let range = text.range(of: name, range: searchStart..<text.endIndex) {
+            let beforeOK: Bool = {
+                guard range.lowerBound > text.startIndex else { return true }
+                let prev = text[text.index(before: range.lowerBound)]
+                return !(prev.isLetter || prev.isNumber || prev == "_" || prev == "-")
+            }()
+            let afterOK: Bool = {
+                guard range.upperBound < text.endIndex else { return true }
+                let next = text[range.upperBound]
+                return !(next.isLetter || next.isNumber || next == "_")
+            }()
+            if beforeOK && afterOK { return true }
+            searchStart = range.upperBound
+        }
+        return false
+    }
+
+    /// Of what the scan found, what this turn actually made: every image Codex generated
+    /// in this thread's own folder, plus files explicitly mentioned by this turn's tools,
+    /// shell commands, or assistant output. Unmentioned files modified in shared working
+    /// directories (sandbox, Studios, project folders) are never attached, so concurrent
+    /// sessions cannot bleed images or PDFs into unrelated chats.
     nonisolated static func choose(_ found: [(path: String, date: Date)], mentioned: String, generated: String?) -> [String] {
-        let named = found.filter { item in
-            (generated.map { item.path.hasPrefix(normal($0)) } ?? false) || mentioned.contains((item.path as NSString).lastPathComponent)
+        let generatedRoot = generated.map { normal($0) }
+        let matched = found.filter { item in
+            let inGenerated = generatedRoot.map { root in
+                let prefix = root.hasSuffix("/") ? root : root + "/"
+                return item.path.hasPrefix(prefix) || item.path == root
+            } ?? false
+            return inGenerated || mentions(item.path, in: mentioned)
         }.map(\.path)
-        let rest = found.map(\.path).filter { !named.contains($0) }
-        return Array((named + (rest.count <= 3 ? rest : [])).suffix(limit))
+        return Array(matched.suffix(limit))
     }
 
     // MARK: Web media
@@ -225,20 +260,36 @@ extension ChatSession {
               (record.items[index].timestamp ?? .distantPast) >= started else { return }
         let final = record.items[index]
         let turn = record.items.filter { ($0.timestamp ?? .distantPast) >= started }
-        let mentioned = turn.map { $0.text + " " + ($0.detail ?? "") }.joined(separator: "\n")
-        var folders = [workingFolder].compactMap { $0 }
+        let ranLocalAction = turn.contains { $0.kind == .tool || $0.kind == .shell }
+        // Only this turn's tool calls, shell outputs, and assistant text count as mentions —
+        // never user messages or uploaded attachments.
+        let mentioned = turn
+            .filter { $0.kind == .tool || $0.kind == .shell || $0.kind == .assistant }
+            .map { $0.text + " " + ($0.detail ?? "") }
+            .joined(separator: "\n")
+        var folders: [String] = []
+        if ranLocalAction, !workingFolder.isEmpty {
+            folders.append(workingFolder)
+        }
         var generated: String?
         if let thread = record.codex?.threadId, !thread.isEmpty {
-            generated = NSHomeDirectory() + "/.codex/generated_images/" + thread
-            folders.append(generated!)
+            let gen = NSHomeDirectory() + "/.codex/generated_images/" + thread
+            generated = gen
+            folders.append(gen)
         }
         let named = Set(PathLinks.referencedFiles(in: final.text, folder: workingFolder).map(TurnOutputs.normal))
         let links = TurnOutputs.webMedia(in: final.text)
+        guard !folders.isEmpty || !links.isEmpty else { return }
         let cache = TurnOutputs.cache
         Task { @MainActor [weak self] in
-            let local = await Task.detached(priority: .utility) {
-                TurnOutputs.choose(TurnOutputs.scan(folders: folders, since: started), mentioned: mentioned, generated: generated)
-            }.value
+            let local: [String]
+            if folders.isEmpty {
+                local = []
+            } else {
+                local = await Task.detached(priority: .utility) {
+                    TurnOutputs.choose(TurnOutputs.scan(folders: folders, since: started), mentioned: mentioned, generated: generated)
+                }.value
+            }
             let web = links.isEmpty ? [] : await TurnOutputs.download(links, folder: cache)
             var made: [String] = []
             for path in local where !named.contains(path) && !made.contains(path) { made.append(path) }
@@ -254,9 +305,17 @@ extension ChatSession {
     nonisolated static func madeFiles(_ item: DisplayItem, folder: String?) -> (images: [URL], media: [URL], documents: [URL]) {
         guard let made = item.made, !made.isEmpty else { return ([], [], []) }
         let named = Set(PathLinks.referencedFiles(in: item.text, folder: folder).map(TurnOutputs.normal))
+        let appAttachments = TurnOutputs.normal(RuntimePaths.data.appendingPathComponent("Attachments").path) + "/"
+        let issueAttachments = TurnOutputs.normal(RuntimePaths.data.appendingPathComponent("IssueAttachments").path) + "/"
         let fm = FileManager.default
         var seen = Set<String>()
-        let urls = made.map(TurnOutputs.normal).filter { !named.contains($0) && fm.fileExists(atPath: $0) && seen.insert($0).inserted }.map { URL(fileURLWithPath: $0) }
+        let urls = made.map(TurnOutputs.normal).filter {
+            !named.contains($0)
+                && !$0.hasPrefix(appAttachments)
+                && !$0.hasPrefix(issueAttachments)
+                && fm.fileExists(atPath: $0)
+                && seen.insert($0).inserted
+        }.map { URL(fileURLWithPath: $0) }
         return (urls.filter { MediaKind.isStillImage($0.path) },
                 urls.filter { !MediaKind.isStillImage($0.path) && $0.pathExtension.lowercased() != "pdf" && MediaKind.of($0) != nil },
                 urls.filter { $0.pathExtension.lowercased() == "pdf" })
