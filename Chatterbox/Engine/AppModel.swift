@@ -250,6 +250,62 @@ final class AppModel {
     func markChatSeen(_ id: UUID) { Attention.shared.markSeen(id, syncToRuntime: false) }
     var seenByChat: [String: Date] { [:] }
 
+    // MARK: - Delayed send
+
+    /// A prompt waiting out the user's send-delay countdown, shown at 50% opacity in the chat.
+    struct DelayedPrompt: Identifiable, Equatable {
+        let id = UUID()
+        var text: String
+        var attachments: [Attachment]
+        var fireAt: Date
+    }
+
+    var delayedPrompts: [UUID: DelayedPrompt] = [:]
+    @ObservationIgnored private var delayedPromptTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// Stages (or combines into) a delayed prompt for `session` and resets its countdown.
+    func stageDelayedPrompt(for session: ChatSession, text: String, attachments: [Attachment], seconds: Int) {
+        let id = session.id
+        let fireAt = Date().addingTimeInterval(Double(seconds))
+        if var existing = delayedPrompts[id] {
+            existing.text = SendDelayPreference.combine(existing.text, with: text)
+            existing.attachments.append(contentsOf: attachments)
+            existing.fireAt = fireAt
+            delayedPrompts[id] = existing
+        } else {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            delayedPrompts[id] = DelayedPrompt(text: trimmed, attachments: attachments, fireAt: fireAt)
+        }
+        delayedPromptTasks[id]?.cancel()
+        delayedPromptTasks[id] = Task { @MainActor [weak self, weak session] in
+            let wait = max(0.05, fireAt.timeIntervalSinceNow)
+            try? await Task.sleep(for: .milliseconds(Int((wait * 1000).rounded())))
+            guard !Task.isCancelled, let self, let session,
+                  let prompt = self.delayedPrompts[id], prompt.fireAt == fireAt else { return }
+            self.delayedPrompts[id] = nil
+            self.delayedPromptTasks[id] = nil
+            session.send(prompt.text, attachments: prompt.attachments)
+        }
+    }
+
+    /// Dispatches any pending delayed prompt immediately, optionally combining extra text/files.
+    func flushDelayedPrompt(for session: ChatSession, appendingText text: String = "", attachments: [Attachment] = [], now: Bool = false) {
+        let id = session.id
+        delayedPromptTasks.removeValue(forKey: id)?.cancel()
+        let pending = delayedPrompts.removeValue(forKey: id)
+        let combinedText = SendDelayPreference.combine(pending?.text ?? "", with: text)
+        let combinedFiles = (pending?.attachments ?? []) + attachments
+        guard !combinedText.isEmpty || !combinedFiles.isEmpty else { return }
+        if now { session.sendNow(combinedText, attachments: combinedFiles) }
+        else { session.send(combinedText, attachments: combinedFiles) }
+    }
+
+    /// Cancels the countdown and returns the pending prompt so the composer can edit it again.
+    func recallDelayedPrompt(for chatID: UUID) -> DelayedPrompt? {
+        delayedPromptTasks.removeValue(forKey: chatID)?.cancel()
+        return delayedPrompts.removeValue(forKey: chatID)
+    }
+
     /// Pin or unpin from the phone (CompanionServer), where the app runs it itself.
     func setPinned(_ session: ChatSession, _ pinned: Bool) {
         if pinned != isPinnedThread(session) { togglePinnedThread(session) }

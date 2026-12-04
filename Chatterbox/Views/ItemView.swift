@@ -541,7 +541,7 @@ private extension View {
     }
 }
 
-private struct SentAttachments: View {
+struct SentAttachments: View {
     let attachments: [Attachment]
     @Environment(\.openURL) private var openURL
     @Environment(\.reviewImage) private var review

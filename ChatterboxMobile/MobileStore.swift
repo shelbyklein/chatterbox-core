@@ -51,6 +51,17 @@ final class MobileStore {
     @ObservationIgnored var pendingImages: [UUID: [PendingImage]] = [:]
 
     @ObservationIgnored private var composers: [UUID: MobileComposerDraft<PendingImage>] = [:]
+    /// Prompts waiting out the send-delay countdown, shown at 50% opacity in their chat.
+    struct MobileDelayedPrompt: Identifiable {
+        let id = UUID()
+        var text: String
+        var images: [PendingImage]
+        var fireAt: Date
+    }
+    var delayedPrompts: [UUID: MobileDelayedPrompt] = [:]
+    @ObservationIgnored private var delayedPromptTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var delayedPromptDelivered: [UUID: (Companion.ChatDetail) -> Void] = [:]
+    @ObservationIgnored private var delayedPromptFailed: [UUID: (String) -> Void] = [:]
     var showingUsage = false
     /// One widget-created chat may request the keyboard after its composer mounts.
     var pendingComposerFocus: UUID?
@@ -294,6 +305,71 @@ final class MobileStore {
             return .unchanged
         }
         return .detail(try Companion.decoder.decode(Companion.ChatDetail.self, from: data))
+    }
+
+    func stageDelayedPrompt(for chatID: UUID, text: String, images: [PendingImage], seconds: Int,
+                            onDelivered: @escaping (Companion.ChatDetail) -> Void,
+                            onError: @escaping (String) -> Void) {
+        let fireAt = Date().addingTimeInterval(Double(seconds))
+        delayedPromptDelivered[chatID] = onDelivered
+        delayedPromptFailed[chatID] = onError
+        if var existing = delayedPrompts[chatID] {
+            existing.text = SendDelayPreference.combine(existing.text, with: text)
+            existing.images.append(contentsOf: images)
+            existing.fireAt = fireAt
+            delayedPrompts[chatID] = existing
+        } else {
+            delayedPrompts[chatID] = MobileDelayedPrompt(
+                text: text.trimmingCharacters(in: .whitespacesAndNewlines),
+                images: images,
+                fireAt: fireAt
+            )
+        }
+        delayedPromptTasks[chatID]?.cancel()
+        delayedPromptTasks[chatID] = Task { @MainActor [weak self] in
+            let wait = max(0.05, fireAt.timeIntervalSinceNow)
+            try? await Task.sleep(for: .milliseconds(Int((wait * 1000).rounded())))
+            guard !Task.isCancelled, let self,
+                  let prompt = self.delayedPrompts[chatID], prompt.fireAt == fireAt else { return }
+            await self.deliverDelayedPrompt(for: chatID, now: false)
+        }
+    }
+
+    func flushDelayedPrompt(for chatID: UUID, appendingText text: String = "", images: [PendingImage] = [], now: Bool = false,
+                            onDelivered: ((Companion.ChatDetail) -> Void)? = nil,
+                            onError: ((String) -> Void)? = nil) async {
+        if let onDelivered { delayedPromptDelivered[chatID] = onDelivered }
+        if let onError { delayedPromptFailed[chatID] = onError }
+        if var existing = delayedPrompts[chatID], !text.isEmpty || !images.isEmpty {
+            existing.text = SendDelayPreference.combine(existing.text, with: text)
+            existing.images.append(contentsOf: images)
+            delayedPrompts[chatID] = existing
+        }
+        await deliverDelayedPrompt(for: chatID, now: now)
+    }
+
+    func recallDelayedPrompt(for chatID: UUID) -> MobileDelayedPrompt? {
+        delayedPromptTasks.removeValue(forKey: chatID)?.cancel()
+        delayedPromptDelivered[chatID] = nil
+        delayedPromptFailed[chatID] = nil
+        return delayedPrompts.removeValue(forKey: chatID)
+    }
+
+    private func deliverDelayedPrompt(for chatID: UUID, now: Bool) async {
+        delayedPromptTasks.removeValue(forKey: chatID)?.cancel()
+        guard let prompt = delayedPrompts.removeValue(forKey: chatID) else { return }
+        let delivered = delayedPromptDelivered.removeValue(forKey: chatID)
+        let failed = delayedPromptFailed.removeValue(forKey: chatID)
+        do {
+            let result = try await send(prompt.text, images: prompt.images.map(\.upload), now: now, to: chatID)
+            MobileTranscriptCache.save(result)
+            delivered?(result)
+        } catch {
+            let state = composer(for: chatID)
+            state.text = SendDelayPreference.combine(prompt.text, with: state.text)
+            if !prompt.images.isEmpty { state.images.insert(contentsOf: prompt.images, at: 0) }
+            failed?(error.localizedDescription)
+        }
     }
 
     func markSeen(_ id: UUID) {

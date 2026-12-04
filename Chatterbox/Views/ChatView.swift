@@ -604,6 +604,15 @@ struct ChatView: View {
                                 .id(row.id)
                             }
                         }
+                        if let delayed = model.delayedPrompts[session.id] {
+                            DelayedPromptRow(
+                                prompt: delayed,
+                                agent: session.record.backend,
+                                onRecall: { recallDelayedPrompt() },
+                                onSendNow: { model.flushDelayedPrompt(for: session, now: false) }
+                            )
+                            .id("delayed-\(delayed.id)")
+                        }
                         if session.isRunning && !isVisiblyWorking {
                             TypingIndicator()
                         }
@@ -643,6 +652,9 @@ struct ChatView: View {
                 else if !find.isOpen { keepBottom(proxy) }
             }
             .onChange(of: session.items.count) { if find.isOpen { find.recompute() } else if olderPageAnchor == nil { scrollToBottom(proxy) } }
+            .onChange(of: model.delayedPrompts[session.id]) { _, delayed in
+                if delayed != nil, !find.isOpen { scrollToBottom(proxy) }
+            }
             .onChange(of: session.historyPage) {
                 if let anchor = olderPageAnchor {
                     olderPageAnchor = nil
@@ -971,16 +983,23 @@ struct ChatView: View {
             // Grows with the message to just under half the chat, then scrolls. Return sends;
             // Shift-Return starts a new line. ⌘↩ while the agent works stops it and sends now.
             ComposerBox(text: $draft,
-                        placeholder: session.isRunning ? "Add something while it works\u{2026}"
+                        placeholder: model.delayedPrompts[session.id] != nil
+                            ? "Add to pending prompt\u{2026}"
+                            : session.isRunning ? "Add something while it works\u{2026}"
                             : nextSteps.first.map { "\($0)  \u{21E5}" } ?? "Message \(session.record.backend.label)",
                         isFocused: $composerFocused,
                         maxHeight: max(8 * 20, chatHeight * 0.45),
                         onKey: { key, modifiers in
                             switch key {
                             case .return:
-                                if modifiers.contains(.command), session.isRunning { submit(now: true); return true }
+                                if modifiers.contains(.command), session.isRunning || model.delayedPrompts[session.id] != nil {
+                                    submit(now: true); return true
+                                }
                                 return completeCommand() == .handled
-                            case .up: return moveCommandSelection(-1) == .handled
+                            case .up:
+                                if moveCommandSelection(-1) == .handled { return true }
+                                if draft.isEmpty, model.delayedPrompts[session.id] != nil { recallDelayedPrompt(); return true }
+                                return false
                             case .down: return moveCommandSelection(1) == .handled
                             case .tab:
                                 if completeCommand() == .handled { return true }
@@ -989,9 +1008,9 @@ struct ChatView: View {
                                 if number == 0, !nextSteps.isEmpty { NextSteps.shared.dismiss(session); return true }
                                 return pickNextStep(number)
                             case .escape:
-                                guard !commandMatches.isEmpty else { return false }
-                                dismissedCommandDraft = draft
-                                return true
+                                if !commandMatches.isEmpty { dismissedCommandDraft = draft; return true }
+                                if model.delayedPrompts[session.id] != nil { recallDelayedPrompt(); return true }
+                                return false
                             }
                         },
                         onSubmit: submit)
@@ -1113,17 +1132,42 @@ struct ChatView: View {
         .transition(.opacity)
     }
 
+    private func recallDelayedPrompt() {
+        guard let recalled = model.recallDelayedPrompt(for: session.id) else { return }
+        draft = SendDelayPreference.combine(recalled.text, with: draft)
+        if !recalled.attachments.isEmpty {
+            attachments.insert(contentsOf: recalled.attachments, at: 0)
+        }
+        composerFocused = true
+    }
+
     private func submit() { submit(now: false) }
 
     /// `now`: ⌘↩ while the agent works stops it and sends this message right away.
     private func submit(now: Bool, requiresActiveTile: Bool = true) {
-        guard canSend, (!requiresActiveTile || tileActive), !isMainChat || (!switchingChats && model.selectedID == session.id) else { return }
+        guard (!requiresActiveTile || tileActive), !isMainChat || (!switchingChats && model.selectedID == session.id) else { return }
+        if !canSend {
+            if now, model.delayedPrompts[session.id] != nil {
+                model.flushDelayedPrompt(for: session, now: session.isRunning)
+            }
+            return
+        }
         let text = draft
         let files = attachments
         draft = ""
         attachments = []
         attachError = nil
-        if now { session.sendNow(text, attachments: files) } else { session.send(text, attachments: files) }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !now, SendDelayPreference.isEnabled, !trimmed.hasPrefix("!") {
+            model.stageDelayedPrompt(for: session, text: text, attachments: files, seconds: SendDelayPreference.seconds)
+            composerFocused = true
+        } else if model.delayedPrompts[session.id] != nil {
+            model.flushDelayedPrompt(for: session, appendingText: text, attachments: files, now: now && session.isRunning)
+        } else if now {
+            session.sendNow(text, attachments: files)
+        } else {
+            session.send(text, attachments: files)
+        }
     }
 
     /// The thread's name, large, with its Studio or project and its agent's color.
@@ -1541,6 +1585,60 @@ private struct TypingDots: NSViewRepresentable {
                 for dot in dots { dot.backgroundColor = NSColor.secondaryLabelColor.cgColor }
             }
         }
+    }
+}
+
+/// A prompt waiting out the user's send-delay countdown: shown at 50% opacity like a pending
+/// user message, with Recall & Edit and Send Now actions underneath.
+private struct DelayedPromptRow: View {
+    let prompt: AppModel.DelayedPrompt
+    let agent: Backend
+    let onRecall: () -> Void
+    let onSendNow: () -> Void
+    @Environment(\.readerStyle) private var style
+    @Environment(\.bubbleTint) private var bubbleTint
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .trailing, spacing: 4) {
+                if !prompt.attachments.isEmpty {
+                    SentAttachments(attachments: prompt.attachments)
+                }
+                if !prompt.text.isEmpty {
+                    Text(prompt.text)
+                        .font(style.body)
+                        .lineSpacing(style.lineSpacing)
+                        .multilineTextAlignment(.leading)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 14).fill((bubbleTint ?? style.color(for: agent)).opacity(style.bubbleStrength)))
+                }
+            }
+            .opacity(0.5)
+            .contentShape(Rectangle())
+            .onTapGesture { onRecall() }
+            .help("Click to recall and edit, or type in the message box to combine with this prompt")
+
+            TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
+                HStack(spacing: 10) {
+                    Label("Sending in \(remaining)s", systemImage: "clock")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button("Recall & Edit") { onRecall() }
+                        .buttonStyle(.link)
+                        .font(.caption2.weight(.semibold))
+                        .help("Pull back into the message box to edit (Esc or \u{2191})")
+                    Button("Send Now") { onSendNow() }
+                        .buttonStyle(.link)
+                        .font(.caption2.weight(.semibold))
+                        .help("Send immediately (\u{2318}\u{21A9})")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 80)
+        .padding(.top, 6)
     }
 }
 

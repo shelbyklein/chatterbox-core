@@ -1667,6 +1667,8 @@ struct MobileSettingsSheet: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingUnpair = false
+    @AppStorage(SendDelayPreference.enabledKey) private var sendDelayEnabled = false
+    @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
 
     var body: some View {
         NavigationStack {
@@ -1679,6 +1681,16 @@ struct MobileSettingsSheet: View {
                     NavigationLink { MobileAppearanceSettings(embedded: true) } label: { Label("Appearance", systemImage: "paintbrush") }
                     NavigationLink { MobileSecretsView().environment(store) } label: { Label("Secrets", systemImage: "key") }
                         .accessibilityIdentifier("settings-secrets")
+                }
+                Section {
+                    Toggle("Delay sending prompts", isOn: $sendDelayEnabled)
+                    if sendDelayEnabled {
+                        Stepper("Wait \(sendDelaySeconds)s before sending", value: $sendDelaySeconds, in: SendDelayPreference.range)
+                    }
+                } header: {
+                    Text("Sending")
+                } footer: {
+                    Text("Holds each sent prompt at 50% opacity for a few seconds so you can type a follow-up to combine with it, tap to recall and edit, or send immediately.")
                 }
                 Section {
                     NavigationLink {

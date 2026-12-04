@@ -397,6 +397,24 @@ struct ChatDetailView: View {
                     } else if error == nil && history.problem == nil {
                         ProgressView().frame(maxWidth: .infinity)
                     }
+                    if let delayed = store.delayedPrompts[chat.id] {
+                        MobileDelayedPromptRow(
+                            prompt: delayed,
+                            backend: colorBackend,
+                            onRecall: { recallDelayedPrompt() },
+                            onSendNow: {
+                                Task {
+                                    await store.flushDelayedPrompt(
+                                        for: chat.id,
+                                        now: false,
+                                        onDelivered: { history.apply($0); pinRequests += 1; error = nil },
+                                        onError: { error = $0 }
+                                    )
+                                }
+                            }
+                        )
+                        .id("delayed-\(delayed.id)")
+                    }
                     if let error = error ?? history.problem { MobileProblemCard(error) }
                     // Include the bottom margin in the target, so scrolling reaches the true end.
                     Color.clear.frame(height: 1).padding(.bottom, 16).id("bottom")
@@ -1017,10 +1035,62 @@ struct ChatDetailView: View {
         Task { await send() }
     }
 
+    private func recallDelayedPrompt() {
+        guard let recalled = store.recallDelayedPrompt(for: chat.id) else { return }
+        draft = SendDelayPreference.combine(recalled.text, with: draft)
+        if !recalled.images.isEmpty {
+            pendingImages.insert(contentsOf: recalled.images, at: 0)
+        }
+        composing = true
+    }
+
     /// `now`: stop the agent and send this right away, instead of adding it to the reply.
     private func send(now: Bool = false) async {
         guard !retryingRateLimit else { return }
         let state = composerState
+        let rawText = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawImages = state.images
+        guard !rawText.isEmpty || !rawImages.isEmpty else { return }
+
+        if !now, SendDelayPreference.isEnabled, !rawText.hasPrefix("!") {
+            state.text = ""
+            state.images = []
+            let generation = scrollWork.generation
+            store.stageDelayedPrompt(
+                for: chat.id,
+                text: rawText,
+                images: rawImages,
+                seconds: SendDelayPreference.seconds,
+                onDelivered: { result in
+                    history.apply(result)
+                    if scrollWork.generation == generation { pinRequests += 1 }
+                    error = nil
+                },
+                onError: { error = $0 }
+            )
+            if scrollWork.generation == generation { pinRequests += 1 }
+            return
+        }
+
+        if store.delayedPrompts[chat.id] != nil {
+            state.text = ""
+            state.images = []
+            let generation = scrollWork.generation
+            await store.flushDelayedPrompt(
+                for: chat.id,
+                appendingText: rawText,
+                images: rawImages,
+                now: now && summary.isRunning,
+                onDelivered: { result in
+                    history.apply(result)
+                    if scrollWork.generation == generation { pinRequests += 1 }
+                    error = nil
+                },
+                onError: { error = $0 }
+            )
+            return
+        }
+
         guard let submission = state.beginSend() else { return }
         let generation = scrollWork.generation
         do {
@@ -1320,7 +1390,10 @@ struct ChatDetailView: View {
             .tint(.secondary)
             .accessibilityLabel("Add a photo, video, file, or sketch")
 
-            TextField(summary.isRunning ? "Add something while it works\u{2026}" : "Message", text: Binding(get: { draft }, set: { draft = $0 }), axis: .vertical)
+            TextField(store.delayedPrompts[chat.id] != nil
+                        ? "Add to pending prompt\u{2026}"
+                        : summary.isRunning ? "Add something while it works\u{2026}" : "Message",
+                      text: Binding(get: { draft }, set: { draft = $0 }), axis: .vertical)
                 .accessibilityLabel("Message")
                 .accessibilityIdentifier("messageComposer")
                 .lineLimit(1...6)
@@ -1414,6 +1487,55 @@ private struct MobileTranscriptRows: View {
             }
         }
         return ReplyActionContext(state: ReplyActions.state(following: turns), send: actions.send, tint: MobileConversationStyle.accent(for: backend))
+    }
+}
+
+private struct MobileDelayedPromptRow: View {
+    let prompt: MobileStore.MobileDelayedPrompt
+    let backend: String
+    let onRecall: () -> Void
+    let onSendNow: () -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            VStack(alignment: .trailing, spacing: 6) {
+                if !prompt.text.isEmpty {
+                    Text(prompt.text)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .foregroundStyle(.white)
+                        .background(RoundedRectangle(cornerRadius: 20).fill(MobileConversationStyle.bubble(for: backend)))
+                }
+                if !prompt.images.isEmpty {
+                    HStack(spacing: 6) {
+                        ForEach(prompt.images) { pending in
+                            Image(uiImage: pending.preview)
+                                .resizable().aspectRatio(contentMode: .fill)
+                                .frame(width: 56, height: 56)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+            }
+            .opacity(0.5)
+            .contentShape(Rectangle())
+            .onTapGesture { onRecall() }
+
+            TimelineView(.periodic(from: .now, by: 0.25)) { context in
+                let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
+                HStack(spacing: 12) {
+                    Label("Sending in \(remaining)s", systemImage: "clock")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Button("Recall & Edit") { onRecall() }
+                        .font(.caption2.weight(.semibold))
+                    Button("Send Now") { onSendNow() }
+                        .font(.caption2.weight(.semibold))
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 40)
     }
 }
 

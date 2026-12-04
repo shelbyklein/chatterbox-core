@@ -33,6 +33,8 @@ struct SettingsView: View {
     @AppStorage(KeepAwake.key) private var keepAwake = true
     @AppStorage("showMenuBarIcon") private var showsMenuBarIcon = true
     @AppStorage(ChatSession.remoteControlKey) private var remoteControl = false
+    @AppStorage(SendDelayPreference.enabledKey) private var sendDelayEnabled = false
+    @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
 
     /// Settings' pages, listed down the left of the window.
     enum Page: String, CaseIterable, Identifiable {
@@ -242,6 +244,19 @@ struct SettingsView: View {
                 Text(keepRepliesRunning
                      ? "A reply in progress finishes in the background and is waiting when you reopen Chatterbox, along with any question it asked."
                      : "Quitting stops any reply in progress.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Delay sending prompts", isOn: $sendDelayEnabled)
+                if sendDelayEnabled {
+                    Stepper("Wait \(sendDelaySeconds) second\(sendDelaySeconds == 1 ? "" : "s") before sending",
+                            value: $sendDelaySeconds, in: SendDelayPreference.range)
+                }
+            } header: {
+                Text("Sending")
+            } footer: {
+                Text("Holds each sent prompt in the session at 50% opacity for a few seconds so you can type a follow-up to combine with it, recall it to edit, or send it immediately.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

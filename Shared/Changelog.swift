@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-04", changes: [
+            "Added an optional Delay sending prompts setting (Settings → Behavior on Mac, Settings → Sending on iOS) that holds each prompt in the session at 50% opacity for a configurable number of seconds so you can type a follow-up to combine with it, recall it to edit, or send it immediately.",
             "Fixed queued prompts (and returning sidequests) getting dropped after a background service restart: queued messages on Gemini and Codex now persist across restarts and run automatically as soon as the active turn finishes.",
             "You can now click (Mac) or tap (iOS) any pasted or attached image waiting in the message box to pin numbered notes or draw on it before sending, and you can now attach and send videos from Photos or Files on iOS.",
             "Reading a new reply on your phone now clears its unread New reply badge and Dock count on your Mac right away (and reading a reply on your Mac clears it on your phone too).",
