@@ -27,6 +27,7 @@ enum Changelog {
             "You can now click (Mac) or tap (iOS) any pasted or attached image waiting in the message box to pin numbered notes or draw on it before sending, and you can now attach and send videos from Photos or Files on iOS.",
             "Reading a new reply on your phone now clears its unread New reply badge and Dock count on your Mac right away (and reading a reply on your Mac clears it on your phone too).",
             "Chatterbox starts in seconds after a restart, however many chats you have.",
+            "Chatterbox's background Gemini usage check no longer opens a Google \"Choose an account\" sign-in tab in your browser every ten minutes when Antigravity can't read its saved login.",
         ]),
         Day(id: "2026-12-03", changes: [
             "Fixed images and PDFs bleeding between unrelated chats: turns no longer attach unmentioned files modified by other sessions in shared folders (such as sandbox chats, Studios, or Chatterbox's Attachments directory), and text-only turns skip local folder scans entirely.",

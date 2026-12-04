@@ -185,6 +185,37 @@ final class GeminiModels {
     }
 }
 
+/// Environment for an unattended `agy -p` run (the usage check, Next Steps). When agy can't
+/// read its sign-in (its Keychain read sometimes times out after 5 s, mostly overnight), print
+/// mode starts a Google sign-in and opens it with `open URL`; nobody is there to click it, so
+/// each run left a "Choose an account" tab in the browser. agy finds `open` on PATH, so a
+/// folder whose `open` does nothing goes first: the run fails quietly ("authentication failed
+/// or timed out") and the next one tries again. Chats (`agy acp`) don't use this.
+enum GeminiBackground {
+    static func environment(_ base: [String: String] = BinaryLocator.environment) -> [String: String] {
+        var env = base
+        if let folder = noBrowserFolder() {
+            env["PATH"] = folder + ":" + (env["PATH"] ?? "")
+        }
+        return env
+    }
+
+    /// A folder holding an `open` that does nothing, made (or remade) on demand.
+    static func noBrowserFolder() -> String? {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("chatterbox-agy-no-browser", isDirectory: true)
+        let open = folder.appendingPathComponent("open")
+        if !fm.isExecutableFile(atPath: open.path) {
+            try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let script = "#!/bin/sh\n# Chatterbox: unattended agy runs must not open a browser sign-in.\nexit 0\n"
+            guard (try? Data(script.utf8).write(to: open, options: .atomic)) != nil,
+                  (try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: open.path)) != nil
+            else { return nil }
+        }
+        return folder.path
+    }
+}
+
 /// Gemini's account limits, from `agy -p /usage --output-format json` (no model call; a
 /// second or two). Read when the service starts, every ten minutes, after each Gemini reply,
 /// and when the phone opens Usage; at most once a minute.
@@ -209,7 +240,7 @@ final class GeminiUsage {
         guard !running, let agy = GeminiACPProcess.locateBinary() else { return }
         running = true
         lastRun = Date()
-        let environment = BinaryLocator.environment
+        let environment = GeminiBackground.environment()
         Task {
             let data = await Task.detached(priority: .utility) { () -> Data? in
                 let process = Process()

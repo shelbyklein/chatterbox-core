@@ -114,7 +114,8 @@ final class NextSteps {
         let claude = ClaudeCodeProcess.locateBinary()
         let codex = CodexAppServer.locateBinary()
         let agy = GeminiACPProcess.locateBinary()
-        let environment = BinaryLocator.environment
+        // An unattended agy run must not open a browser sign-in (GeminiBackground).
+        let environment = backend == .gemini ? GeminiBackground.environment() : BinaryLocator.environment
         return await Task.detached(priority: .utility) { () -> String? in
             // An empty folder of its own: there's nothing to read, and nothing is saved.
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent("chatterbox-next-steps", isDirectory: true)
