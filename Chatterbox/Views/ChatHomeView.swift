@@ -111,26 +111,26 @@ struct ThreadCard: View {
         return nil
     }
 
-    /// Hero logo header for compact cards without a thumbnail: 28pt project logo (or tinted agent squircle)
-    /// anchored top-left, with agent mark (when project logo is shown) and active status top-right.
+    /// Hero logo header for compact cards without a thumbnail: 28pt project logo with the model icon
+    /// to its right (or bare 18pt model icon when there is no logo), and active status top-right.
     private var heroHeader: some View {
         let iconSide: CGFloat = (expanded ? 36 : 28) * scale
         let radius: CGFloat = (expanded ? 9 : 7) * scale
-        return HStack(alignment: .top, spacing: 6) {
+        return HStack(alignment: .center, spacing: 6) {
             if let icon = projectIcon {
-                Image(nsImage: icon).resizable().scaledToFit()
-                    .frame(width: iconSide, height: iconSide)
-                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                HStack(spacing: 7 * scale) {
+                    Image(nsImage: icon).resizable().scaledToFit()
+                        .frame(width: iconSide, height: iconSide)
+                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                    SessionProviderIcon(session: session, size: (expanded ? 18 : 14) * scale)
+                }
             } else {
                 SessionProviderIcon(session: session, size: (expanded ? 24 : 18) * scale)
                     .frame(height: iconSide, alignment: .center)
             }
             Spacer(minLength: 0)
             HStack(spacing: 5) {
-                if projectIcon != nil {
-                    SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
-                }
                 if expanded {
                     Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
                 }
@@ -247,17 +247,17 @@ struct ThreadCard: View {
                             .accessibilityLabel(thumbnailImage != nil ? "Latest image in " + title : title)
                         HStack(spacing: 5) {
                             if let icon = projectIcon {
-                                Image(nsImage: icon).resizable().scaledToFit()
-                                    .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
-                                    .clipShape(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                                HStack(spacing: 5 * scale) {
+                                    Image(nsImage: icon).resizable().scaledToFit()
+                                        .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
+                                        .clipShape(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                                    SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
+                                }
                             } else {
                                 SessionProviderIcon(session: session, size: (expanded ? 19 : 13) * scale)
                             }
                             Spacer(minLength: 0)
-                            if projectIcon != nil {
-                                SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
-                            }
                             if expanded {
                                 Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
                             }
