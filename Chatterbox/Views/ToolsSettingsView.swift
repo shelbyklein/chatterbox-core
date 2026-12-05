@@ -9,7 +9,7 @@ struct ToolsSettingsView: View {
     @AppStorage("toolsSettingsScope") private var scopeName = "chatterbox"
     @Environment(AppModel.self) private var model
 
-    private var studios: [Studio] { model.studios.filter { $0.archivedAt == nil }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending } }
+    private var studios: [Studio] { model.activeStudios }
     /// The chosen level; "studios" (the old shared one) or a Studio that's gone is Chatterbox.
     private var scope: (ToolScope, Studio?) {
         if let studio = studios.first(where: { ToolScope.studio($0.id).key == scopeName }) { return (.studio(studio.id), studio) }

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Environment(AppModel.self) private var model
@@ -2089,14 +2090,41 @@ struct LinkedStudioShortcut: View {
     }
 }
 
+/// Live drag-and-drop reorder delegate for Studio rows in `StudioRail` and `StudioOverview`.
+struct StudioReorderDropDelegate: DropDelegate {
+    let targetID: UUID?
+    let model: AppModel
+    @Binding var draggingID: UUID?
+
+    func validateDrop(info: DropInfo) -> Bool { draggingID != nil }
+
+    func dropEntered(info: DropInfo) {
+        guard let dragged = draggingID, let targetID, dragged != targetID else { return }
+        withAnimation(.smooth(duration: 0.18)) {
+            model.moveStudio(dragged, to: targetID)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: draggingID != nil ? .move : .cancel)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        let handled = draggingID != nil
+        draggingID = nil
+        return handled
+    }
+}
+
 /// The first level of a Studio's sidebar: every Studio, with a badge for what needs you.
-/// Picking one opens its newest session.
+/// Picking one opens its newest session. Drag rows to reorder.
 private struct StudioRail: View {
     @Environment(AppModel.self) private var model
     /// Opens ContentView's New Studio sheet.
     let newStudio: () -> Void
     /// Opens ContentView's rename prompt.
     let rename: (Studio) -> Void
+    @State private var draggingID: UUID?
 
     var body: some View {
         ScrollView {
@@ -2111,7 +2139,9 @@ private struct StudioRail: View {
                 ForEach(model.activeStudios) { studio in row(studio) }
             }
             .padding(.horizontal, 8).padding(.vertical, 12)
+            .onHover { hovering in if hovering && draggingID != nil { draggingID = nil } }
         }
+        .onDrop(of: [.plainText], delegate: StudioReorderDropDelegate(targetID: nil, model: model, draggingID: $draggingID))
         .background(Color.primary.opacity(0.03))
         .accessibilityLabel("Studios")
     }
@@ -2120,6 +2150,7 @@ private struct StudioRail: View {
         let selected = model.studioSidebarID == studio.id
         let attention = model.activeSessions.filter { $0.record.studioID == studio.id && Attention.shared.needsAttention($0) }.count
         return Button {
+            draggingID = nil
             if let latest = model.chats(in: studio).first { model.selectedID = latest.id } else { model.studioSidebarID = studio.id }
         } label: {
             HStack(spacing: 6) {
@@ -2137,7 +2168,13 @@ private struct StudioRail: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(studio.name)
+        .opacity(draggingID == studio.id ? 0.35 : 1.0)
+        .onDrag {
+            draggingID = studio.id
+            return NSItemProvider(object: "studio-order:\(studio.id.uuidString)" as NSString)
+        }
+        .onDrop(of: [.plainText], delegate: StudioReorderDropDelegate(targetID: studio.id, model: model, draggingID: $draggingID))
+        .help("\(studio.name) — drag to reorder")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             Button("New Claude Session") { model.askNewChat(in: studio, backend: .claude) }

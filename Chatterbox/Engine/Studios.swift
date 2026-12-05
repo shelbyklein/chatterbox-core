@@ -3,10 +3,26 @@ import Foundation
 import Observation
 
 extension AppModel {
-    /// Studios by name, leaving out archived ones.
+    /// Active Studios in the user's custom drag order (alphabetical until reordered).
     var activeStudios: [Studio] {
-        studios.filter { $0.archivedAt == nil }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        Studio.ordered(studios.filter { $0.archivedAt == nil })
+    }
+
+    /// Moves a Studio to another Studio's slot in the list and persists the new order.
+    func moveStudio(_ id: UUID, to targetID: UUID) {
+        guard id != targetID else { return }
+        var ordered = activeStudios
+        guard let from = ordered.firstIndex(where: { $0.id == id }),
+              let to = ordered.firstIndex(where: { $0.id == targetID }) else { return }
+        let moved = ordered.remove(at: from)
+        ordered.insert(moved, at: to)
+        let orderByID = Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($0.element.id, $0.offset) })
+        for index in studios.indices {
+            if let position = orderByID[studios[index].id] {
+                studios[index].sortOrder = position
+            }
+        }
+        saveStudios()
     }
 
     func studio(_ id: UUID?) -> Studio? {
@@ -54,7 +70,10 @@ extension AppModel {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? "Studio" : trimmed
         guard let path = folder ?? Self.makeStudioFolder(named: name) else { return nil }
-        let studio = Studio(name: name, folder: Self.normalize(path))
+        var studio = Studio(name: name, folder: Self.normalize(path))
+        if let maxOrder = activeStudios.compactMap(\.sortOrder).max() {
+            studio.sortOrder = maxOrder + 1
+        }
         studio.ensureDesignFile()
         studios.append(studio)
         saveStudios()
@@ -76,7 +95,10 @@ extension AppModel {
             guard FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue else { return nil }
         }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let studio = Studio(name: trimmed.isEmpty ? session.projectName : trimmed, folder: Self.normalize(session.workingFolder))
+        var studio = Studio(name: trimmed.isEmpty ? session.projectName : trimmed, folder: Self.normalize(session.workingFolder))
+        if let maxOrder = activeStudios.compactMap(\.sortOrder).max() {
+            studio.sortOrder = maxOrder + 1
+        }
         studio.ensureDesignFile()
         studios.append(studio)
         saveStudios()

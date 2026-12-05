@@ -690,7 +690,7 @@ final class CompanionServer {
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
             guard ChatPromotion.eligible(session) else { return .error(409, "Only ordinary, unarchived sessions can be promoted.") }
             return .json(Companion.PromotionOptions(currentFolder: session.workingFolder,
-                studios: model.activeStudios.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+                studios: model.activeStudios
                     .map { .init(id: $0.id, name: $0.name, folder: $0.folder) }))
         case ("POST", 4) where parts[1] == "chats" && parts[3] == "promote":
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }

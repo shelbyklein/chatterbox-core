@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 // The Studios page: a column of Studios on the left (Activity at the top, then Pinned),
 // and on the right either the pinned sessions as large previews or one Studio's inspector.
@@ -249,6 +250,7 @@ private struct StudioColumn: View {
     let selection: StudioSelection
     let newStudio: () -> Void
     let select: (StudioSelection) -> Void
+    @State private var draggingID: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -276,10 +278,18 @@ private struct StudioColumn: View {
                     ForEach(model.activeStudios) { studio in
                         entry(.studio(studio.id), title: studio.name, count: model.chats(in: studio).count,
                               attention: attention(in: studio), icon: "paintpalette")
+                            .opacity(draggingID == studio.id ? 0.35 : 1.0)
+                            .onDrag {
+                                draggingID = studio.id
+                                return NSItemProvider(object: "studio-order:\(studio.id.uuidString)" as NSString)
+                            }
+                            .onDrop(of: [.plainText], delegate: StudioReorderDropDelegate(targetID: studio.id, model: model, draggingID: $draggingID))
                     }
                 }
                 .padding(.horizontal, 12).padding(.top, 12)
+                .onHover { hovering in if hovering && draggingID != nil { draggingID = nil } }
             }
+            .onDrop(of: [.plainText], delegate: StudioReorderDropDelegate(targetID: nil, model: model, draggingID: $draggingID))
         }
         .background(Color.primary.opacity(0.03))
         #if DEBUG

@@ -11,9 +11,23 @@ struct Studio: Codable, Identifiable, Equatable, Hashable {
     var archivedAt: Date?
     /// Collapsed in the sidebar. Optional so older saves still load.
     var collapsed: Bool?
+    /// Custom drag-and-drop position in the Studios list; nil falls back to alphabetical order.
+    var sortOrder: Int?
     /// What the Studio is for and where to look (sites, brand guides, tools), given to every
     /// chat in it.
     var instructions: String?
+
+    /// Orders Studios by their saved custom order, with unordered Studios alphabetically after them.
+    static func ordered(_ studios: [Studio]) -> [Studio] {
+        studios.sorted { a, b in
+            switch (a.sortOrder, b.sortOrder) {
+            case let (x?, y?) where x != y: return x < y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.name.localizedStandardCompare(b.name) == .orderedAscending
+            }
+        }
+    }
 
     var trimmedInstructions: String { instructions?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
 
