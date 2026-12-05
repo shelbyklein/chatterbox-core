@@ -437,20 +437,33 @@ struct MobileNewReplies: View {
         let state = needsYou ? "Needs you" : entry.reply != nil ? "New reply" : store.isStale ? "Last seen working" : "Working"
         let label = state + ": " + (entry.reply != nil ? entry.chat.title : entry.title)
         return TimelineView(.periodic(from: .now, by: 60)) { context in
-            let status = entry.reply.map { reply in
+            let rowStatus = entry.reply.map { reply in
+                let formatter = RelativeDateTimeFormatter(); formatter.unitsStyle = .short
+                return formatter.localizedString(for: reply.endedAt, relativeTo: context.date)
+            } ?? state
+            let accessibilityStatus = entry.reply.map { reply in
                 let formatter = RelativeDateTimeFormatter(); formatter.unitsStyle = .short
                 return state + " · " + formatter.localizedString(for: reply.endedAt, relativeTo: context.date)
             } ?? state
+            let cardStatus: String? = if let needs = entry.needsYouIn {
+                "Needs you in \(needs)"
+            } else if needsYou {
+                "Needs you"
+            } else if entry.reply == nil, store.isStale {
+                "Last seen working"
+            } else {
+                nil
+            }
             Group {
                 if card {
-                    ChatCard(chat: display, isNew: entry.reply != nil, status: status, embedded: embedded) { open(entry.chat) }
+                    ChatCard(chat: display, isNew: entry.reply != nil, status: cardStatus, embedded: embedded) { open(entry.chat) }
                 } else {
-                    ChatRow(chat: display, status: status, isNew: entry.reply != nil) { open(entry.chat) }
+                    ChatRow(chat: display, status: rowStatus, isNew: entry.reply != nil) { open(entry.chat) }
                 }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
-            .accessibilityValue([entry.subtitle, status].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue([entry.subtitle, accessibilityStatus].compactMap { $0 }.joined(separator: ", "))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { open(entry.chat) }
             .accessibilityAction(named: "Dismiss from Activity") { dismiss(entry) }

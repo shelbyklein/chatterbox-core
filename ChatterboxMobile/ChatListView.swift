@@ -1422,10 +1422,16 @@ struct ChatCard: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if let status { Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer(minLength: 0)
                 HStack(spacing: 6) {
-                    if let activity { ActivityLine(text: activity) }
+                    if let activity {
+                        ActivityLine(text: activity)
+                    } else if let status {
+                        Text(status)
+                            .font(.caption2)
+                            .foregroundStyle(chat.isWaitingOnYou ? Color.attention : .secondary)
+                            .lineLimit(1)
+                    }
                     Spacer(minLength: 4)
                     Text(Self.shortAge(since: chat.updatedAt))
                         .font(.caption2.monospacedDigit())
@@ -1512,7 +1518,6 @@ struct ChatCard: View {
                         Text(store.isStale ? "Last seen working" : "Working").foregroundStyle(store.isStale ? Color.metadata : MobileConversationStyle.accent(for: chat.displayBackend))
                     } else if isNew {
                         Circle().fill(.blue).frame(width: 6, height: 6)
-                        Text("New reply").foregroundStyle(.blue)
                     }
                     Spacer(minLength: 4)
                     Text(Self.shortAge(since: chat.updatedAt))
