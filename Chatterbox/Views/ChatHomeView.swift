@@ -59,6 +59,8 @@ struct ThreadCard: View {
     private var needsYou: Bool { !iconOnly && session.isWaitingOnYou }
     private var isStudioProject: Bool { inStudioList && session.record.projectFolder != nil }
     private var compactStudioCard: Bool { inStudioList && !expanded }
+    private var compactPinnedCard: Bool { inPinnedSection && !expanded }
+    private var isCompactSidebarCard: Bool { compactStudioCard || compactPinnedCard }
     var expanded = false
     var iconOnly = false
     var selected = false
@@ -163,9 +165,9 @@ struct ThreadCard: View {
                     .background(selected ? SessionMarks.selectedFill : Color.clear, in: RoundedRectangle(cornerRadius: 14))
                     .contentShape(Rectangle())
             } else {
-            VStack(alignment: .leading, spacing: expanded ? 12 : compactStudioCard ? 5 : 7) {
+            VStack(alignment: .leading, spacing: expanded ? 12 : compactPinnedCard ? 4 : compactStudioCard ? 5 : 7) {
                 // The newest image first, the card's full width, filling its frame.
-                if showsThumbnail, let thumbnail = ThreadThumbnails.shared.images[session.id] {
+                if showsThumbnail && !compactPinnedCard, let thumbnail = ThreadThumbnails.shared.images[session.id] {
                     Color.clear
                         .aspectRatio(compactStudioCard ? 16 / 9 : 16 / 10, contentMode: .fit)
                         .frame(maxWidth: .infinity)
@@ -187,7 +189,12 @@ struct ThreadCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
                     Text(title).font(.system(size: (expanded ? 15 : 11.5) * scale, weight: .semibold))
-                        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(compactPinnedCard ? 1 : 2).frame(maxWidth: .infinity, alignment: .leading)
+                    if compactPinnedCard {
+                        Text(ShortAge.string(since: session.lastActivity))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(Color.metadata)
+                            .fixedSize()
+                    }
                 }
                 if isStudioProject { StudioProjectBadge(scale: scale) }
                 if model.isPinnedThread(session), inPinnedSection { SessionOriginLabel(session: session) }
@@ -213,7 +220,7 @@ struct ThreadCard: View {
                         .help("\(today) turn\(today == 1 ? "" : "s") started in the last 24 hours")
                         .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
                 }
-                if !compactStudioCard {
+                if !isCompactSidebarCard {
                     Text(preview).font(.system(size: (expanded ? 13 : 10.5) * scale)).foregroundStyle(Color.metadata)
                         .lineLimit(expanded ? 4 : 2).frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -254,7 +261,7 @@ struct ThreadCard: View {
                     }
                     }
                 }
-                if !compactStudioCard {
+                if !isCompactSidebarCard {
                     Spacer(minLength: 0)
                     HStack {
                         if expanded {
@@ -266,10 +273,10 @@ struct ThreadCard: View {
                     }
                 }
             }
-            .padding((expanded ? 18 : compactStudioCard ? 8 : 10) * scale)
+            .padding((expanded ? 18 : isCompactSidebarCard ? 8 : 10) * scale)
             .frame(maxWidth: .infinity, alignment: .leading)
             // Room for tags and status lines: a card grows to fit them.
-            .frame(minHeight: (expanded ? 250 : compactStudioCard ? 68 : 144) * scale, alignment: .topLeading)
+            .frame(minHeight: (expanded ? 250 : compactPinnedCard ? 60 : compactStudioCard ? 68 : 144) * scale, alignment: .topLeading)
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
                 // Needs you: the border in the attention color. Studio's linked project: subtle accent border.

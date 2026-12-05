@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
+            "Made Pinned cards in the Mac sidebar more compact by removing the descriptive preview text and moving the time right next to the title.",
             "Made Studio sidebar cards more compact by removing the preview snippet note, tucking the age into the icon row, and tightening the thumbnail and padding.",
             "Projects linked to a Studio now appear first inside that Studio's sidebar and overview with a Studio Project badge, and opening one from inside the Studio keeps you in that Studio's sidebar.",
             "Fixed the very first delayed prompt in a brand-new Mac session not showing its countdown bubble until the timer expired.",
