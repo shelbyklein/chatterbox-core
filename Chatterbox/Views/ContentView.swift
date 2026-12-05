@@ -1489,7 +1489,7 @@ extension ContentView {
     }
 
     private func cardGrid(_ threads: [ChatSession]) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(minimum: 0)), GridItem(.flexible(minimum: 0))], spacing: 8) {
+        LazyVGrid(columns: [GridItem(.flexible(minimum: 0), alignment: .top), GridItem(.flexible(minimum: 0), alignment: .top)], spacing: 8) {
             ForEach(threads) { row($0, number: nil, card: true) }
         }
     }

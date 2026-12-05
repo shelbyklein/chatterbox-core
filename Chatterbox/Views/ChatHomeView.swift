@@ -58,6 +58,7 @@ struct ThreadCard: View {
     let session: ChatSession
     private var needsYou: Bool { !iconOnly && session.isWaitingOnYou }
     private var isStudioProject: Bool { inStudioList && session.record.projectFolder != nil }
+    private var compactStudioCard: Bool { inStudioList && !expanded }
     var expanded = false
     var iconOnly = false
     var selected = false
@@ -162,20 +163,25 @@ struct ThreadCard: View {
                     .background(selected ? SessionMarks.selectedFill : Color.clear, in: RoundedRectangle(cornerRadius: 14))
                     .contentShape(Rectangle())
             } else {
-            VStack(alignment: .leading, spacing: expanded ? 12 : 7) {
+            VStack(alignment: .leading, spacing: expanded ? 12 : compactStudioCard ? 5 : 7) {
                 // The newest image first, the card's full width, filling its frame.
                 if showsThumbnail, let thumbnail = ThreadThumbnails.shared.images[session.id] {
                     Color.clear
-                        .aspectRatio(16 / 10, contentMode: .fit)
+                        .aspectRatio(compactStudioCard ? 16 / 9 : 16 / 10, contentMode: .fit)
                         .frame(maxWidth: .infinity)
                         .overlay { Image(nsImage: thumbnail).resizable().scaledToFill() }
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
                         .accessibilityLabel("Latest image in " + title)
                 }
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     backendIcon
                     Spacer(minLength: 0)
-                    if expanded { Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1) }
+                    if compactStudioCard {
+                        Text(ShortAge.string(since: session.lastActivity))
+                            .font(.caption2).foregroundStyle(Color.metadata)
+                    } else if expanded {
+                        Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
+                    }
                     activityIndicator
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -207,8 +213,10 @@ struct ThreadCard: View {
                         .help("\(today) turn\(today == 1 ? "" : "s") started in the last 24 hours")
                         .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
                 }
-                Text(preview).font(.system(size: (expanded ? 13 : 10.5) * scale)).foregroundStyle(Color.metadata)
-                    .lineLimit(expanded ? 4 : 2).frame(maxWidth: .infinity, alignment: .leading)
+                if !compactStudioCard {
+                    Text(preview).font(.system(size: (expanded ? 13 : 10.5) * scale)).foregroundStyle(Color.metadata)
+                        .lineLimit(expanded ? 4 : 2).frame(maxWidth: .infinity, alignment: .leading)
+                }
                 let children = model.childChats(of: session)
                 if !children.isEmpty {
                     // At most three until Show more (ThreadFamilyLimit); what needs you or works always shows.
@@ -246,20 +254,22 @@ struct ThreadCard: View {
                     }
                     }
                 }
-                Spacer(minLength: 0)
-                HStack {
-                    if expanded {
-                        Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")").font(.caption).lineLimit(1)
-                        Spacer(minLength: 8)
+                if !compactStudioCard {
+                    Spacer(minLength: 0)
+                    HStack {
+                        if expanded {
+                            Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")").font(.caption).lineLimit(1)
+                            Spacer(minLength: 8)
+                        }
+                        Text(ShortAge.string(since: session.lastActivity)).font(.caption2).foregroundStyle(Color.metadata)
+                        if !expanded { Spacer(minLength: 0) }
                     }
-                    Text(ShortAge.string(since: session.lastActivity)).font(.caption2).foregroundStyle(Color.metadata)
-                    if !expanded { Spacer(minLength: 0) }
                 }
             }
-            .padding((expanded ? 18 : 10) * scale)
+            .padding((expanded ? 18 : compactStudioCard ? 8 : 10) * scale)
             .frame(maxWidth: .infinity, alignment: .leading)
             // Room for tags and status lines: a card grows to fit them.
-            .frame(minHeight: (expanded ? 250 : 144) * scale)
+            .frame(minHeight: (expanded ? 250 : compactStudioCard ? 68 : 144) * scale, alignment: .topLeading)
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
                 // Needs you: the border in the attention color. Studio's linked project: subtle accent border.
