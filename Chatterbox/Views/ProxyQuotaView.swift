@@ -106,9 +106,7 @@ struct ProxyQuotaView: View {
                 Text("Claude").font(.headline)
                 if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) }
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 240 : 260), spacing: 12, alignment: .top)], spacing: 12) {
-                card(account, badge: "Primary")
-            }
+            card(account, badge: "Primary")
         }
     }
 
@@ -127,9 +125,7 @@ struct ProxyQuotaView: View {
                 Text("Codex").font(.headline)
                 Text(EasyCLIProxy.shared.codexOn ? "Rollover on" : "Direct").font(.caption).foregroundStyle(.secondary)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 240 : 260), spacing: 12, alignment: .top)], spacing: 12) {
-                card(account, badge: "Primary")
-            }
+            card(account, badge: "Primary")
         }
     }
 
@@ -142,9 +138,7 @@ struct ProxyQuotaView: View {
                                             windows: windows.map { ProxyQuotaWindow(title: $0.label == "Weekly" ? "Weekly limit" : "\($0.label) window",
                                                                                      remaining: (1 - $0.utilization) * 100, reset: $0.resetsAt) })
             HStack { Text("Gemini").font(.headline); Text("1 account").font(.caption).foregroundStyle(.secondary) }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 240 : 260), spacing: 12, alignment: .top)], spacing: 12) {
-                card(account, badge: nil)
-            }
+            card(account, badge: nil)
         }
     }
 
@@ -158,7 +152,7 @@ struct ProxyQuotaView: View {
         }
         if !accounts.isEmpty {
             HStack { Text(title).font(.headline); Text("\(accounts.count) \(accounts.count == 1 ? "account" : "accounts")").font(.caption).foregroundStyle(.secondary) }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 240 : 260), spacing: 12, alignment: .top)], spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
                 ForEach(accounts) { account in
                     let isPrimary = provider == "claude" && primaryClaudeEmail.map { account.name.caseInsensitiveCompare($0) == .orderedSame } == true
                     card(account, badge: isPrimary ? "Primary" : "Rollover")
@@ -184,7 +178,20 @@ struct ProxyQuotaView: View {
                 .font(.caption).foregroundStyle(account.status == "Limited" ? .orange : .secondary)
             if let problem = account.problem { Text(problem).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             if account.windows.isEmpty && account.problem == nil { Text(store.refreshing ? "Checking quota…" : "No quota windows reported.").font(.caption).foregroundStyle(.secondary) }
-            ForEach(account.windows) { window in
+            ViewThatFits(in: .horizontal) {
+                windowGrid(account.windows, columns: account.windows.count > 1 ? 2 : 1)
+                    .frame(minWidth: account.windows.count > 1 ? 456 : 0)
+                windowGrid(account.windows, columns: 1)
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.1)))
+    }
+
+    private func windowGrid(_ windows: [ProxyQuotaWindow], columns: Int) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16, alignment: .top), count: columns), alignment: .leading, spacing: 12) {
+            ForEach(windows) { window in
                 VStack(alignment: .leading, spacing: 5) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(window.title).font(.caption).fixedSize(horizontal: false, vertical: true)
@@ -208,9 +215,6 @@ struct ProxyQuotaView: View {
                 }
             }
         }
-        .padding(14).frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.1)))
     }
 }
 

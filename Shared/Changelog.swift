@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
+            "Account Usage on the Mac stacks accounts at full width, with usage windows side by side inside each card.",
             "You can now click and drag Studios in the Mac sidebar rail or Studios overview to set your own custom order (persisted across restarts and reflected on your iPhone too).",
             "Fixed delayed prompts on iOS failing with a CancellationError when the countdown finished.",
             "You can now edit Email draft and Draft cards right inside a session on Mac and iOS: click Edit to tweak the subject or body in place, Save (⌘↩ on Mac) to persist it in the chat across devices, and Copy Subject, Open in Mail, and Copy immediately use your edited text.",
