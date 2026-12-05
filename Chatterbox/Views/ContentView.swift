@@ -2080,6 +2080,7 @@ struct ProjectStudioLinkMenu: View {
 struct LinkedStudioShortcut: View {
     @Environment(AppModel.self) private var model
     let folder: String?
+    var compact = false
     var body: some View {
         if let folder, let studio = model.linkedStudio(for: folder) {
             Menu {
@@ -2091,8 +2092,8 @@ struct LinkedStudioShortcut: View {
                 }
                 if chats.isEmpty { Text("No open sessions in this Studio") }
             } label: {
-                Image(systemName: "paintpalette").font(.system(size: 14))
-                    .frame(width: 24, height: 24).contentShape(Rectangle())
+                Image(systemName: "paintpalette").font(.system(size: compact ? 12 : 14))
+                    .frame(width: compact ? 18 : 24, height: compact ? 18 : 24).contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton).menuIndicator(.hidden)
             .foregroundStyle(.secondary)
