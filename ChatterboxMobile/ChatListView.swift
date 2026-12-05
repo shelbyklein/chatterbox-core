@@ -684,9 +684,10 @@ struct ChatListView: View {
         if children.contains(where: \.isRunning) { shown.isRunning = true }
         return VStack(alignment: .leading, spacing: 0) {
             card(shown, embedded: true)
-            MobileSidequestIcons(quests: children, open: open).padding(.horizontal, 12)
+            MobileSidequestIcons(quests: children, fullWidth: true, open: open).padding(.horizontal, 9)
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, 9)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
         .overlay(shape.strokeBorder(parent.isWaitingOnYou ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
                                     lineWidth: parent.isWaitingOnYou || selected ? 1.5 : 1))
@@ -843,7 +844,7 @@ struct ChatListView: View {
                                             ChatCard(chat: chat, showsThumbnail: true, selected: sizeClass == .regular && selection == chat.id,
                                                      isNew: isNewReply(chat)) { open(chat) }
                                                 .contextMenu { chatActions(chat) }
-                                            if !quests.isEmpty { MobileSidequestIcons(quests: quests, open: open) }
+                                            if !quests.isEmpty { MobileSidequestIcons(quests: quests, fullWidth: true, open: open) }
                                         }
                                     }
                                 }
@@ -1439,8 +1440,8 @@ struct ChatCard: View {
             }
             .padding(.horizontal, 11)
             .padding(.top, 11)
-            .padding(.bottom, 12)
-            .frame(maxWidth: .infinity, minHeight: embedded ? nil : cardHeight, maxHeight: embedded ? nil : cardHeight, alignment: .topLeading)
+            .padding(.bottom, embedded ? 8 : 12)
+            .frame(maxWidth: .infinity, minHeight: embedded ? nil : cardHeight, maxHeight: embedded ? nil : .infinity, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(embedded ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(embedded ? Color.clear : chat.isWaitingOnYou ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),

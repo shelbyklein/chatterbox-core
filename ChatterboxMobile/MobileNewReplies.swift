@@ -370,21 +370,22 @@ struct MobileNewReplies: View {
         return VStack(alignment: .leading, spacing: 0) {
             if let head { expandedEntry(head, card: true, embedded: true) }
             else { ChatCard(chat: Self.familyShown(parent, children, stale: store.isStale), embedded: true) { open(parent) } }
-            questIcons(children).padding(.horizontal, 12)
+            questIcons(children, fullWidth: true).padding(.horizontal, 9)
         }
-        .padding(.bottom, 8)
+        .padding(.bottom, 9)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
         .overlay(shape.strokeBorder(waiting ? Color.yellow.opacity(0.6) : Color.primary.opacity(0.06), lineWidth: waiting ? 1.5 : 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("activity-family-\(parent.id.uuidString)")
     }
 
-    /// A session's sidequests and Sidechats with activity, as small icons in their model's
-    /// color. Tapping one shows its title and state, with Open.
-    private func questIcons(_ entries: [MobileActivityEntry]) -> some View {
-        AboutFlow(spacing: 4) {
+    /// A session's sidequests and Sidechats with activity, as compact rows (full-width inside cards)
+    /// with a smaller icon and the sidequest's title. Tapping one shows details, with Open.
+    private func questIcons(_ entries: [MobileActivityEntry], fullWidth: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
             ForEach(entries) { entry in
-                MobileQuestIcon(entry: entry, stale: store.isStale, open: { open(entry.chat) },
+                MobileQuestIcon(entry: entry, stale: store.isStale, fullWidth: fullWidth, open: { open(entry.chat) },
                                 dismiss: { dismiss(entry) },
                                 archive: { manage(entry.chat, deleting: false) },
                                 delete: { manage(entry.chat, deleting: true) })
@@ -821,6 +822,7 @@ private final class MobileActivityCell: UITableViewCell {
 private struct MobileQuestIcon: View {
     let entry: MobileActivityEntry
     let stale: Bool
+    var fullWidth = false
     let open: () -> Void
     let dismiss: () -> Void
     let archive: () -> Void
@@ -839,24 +841,31 @@ private struct MobileQuestIcon: View {
 
     var body: some View {
         Button { showing = true } label: {
-            Image(systemName: chat.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath" : "bubble.left.and.bubble.right")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(MobileConversationStyle.accent(for: entry.backend))
-                .frame(width: 36, height: 32)
-                .background(Capsule().fill(Color.primary.opacity(0.06)))
-                .overlay(alignment: .topTrailing) {
-                    if entry.reply == nil && chat.isWaitingOnYou {
-                        Circle().fill(Color.attention).frame(width: 7, height: 7)
-                    } else if entry.reply != nil {
-                        Circle().fill(.blue).frame(width: 7, height: 7)
-                    } else if chat.isRunning, !stale {
-                        // Working: a small spinner in the corner, where its dot goes when it's done.
-                        ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: entry.backend))
-                            .scaleEffect(0.7).offset(x: 3, y: -3)
-                            .accessibilityIdentifier("quest-working-\(chat.id.uuidString)")
-                    }
+            HStack(spacing: 6) {
+                Image(systemName: chat.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath" : "bubble.left.and.bubble.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(MobileConversationStyle.accent(for: entry.backend))
+                Text(MobileSidequests.shortTitle(chat))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+                if entry.reply == nil && chat.isWaitingOnYou {
+                    Circle().fill(Color.attention).frame(width: 6, height: 6)
+                } else if entry.reply != nil {
+                    Circle().fill(.blue).frame(width: 6, height: 6)
+                } else if chat.isRunning, !stale {
+                    ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: entry.backend))
+                        .scaleEffect(0.65)
+                        .frame(width: 12, height: 12)
+                        .accessibilityIdentifier("quest-working-\(chat.id.uuidString)")
                 }
-                .contentShape(Rectangle())
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("chat-\(chat.id.uuidString)")

@@ -76,6 +76,7 @@ struct MobileSidequestRow: View {
 struct MobileSidequestIcon: View {
     @Environment(MobileStore.self) private var store
     let quest: Companion.ChatSummary
+    var fullWidth = false
     let open: () -> Void
     @State private var showing = false
 
@@ -87,22 +88,49 @@ struct MobileSidequestIcon: View {
 
     var body: some View {
         Button { showing = true } label: {
-            Image((Backend(rawValue: quest.backend) ?? .codex).iconName).resizable().scaledToFit()
-                .frame(width: 16, height: 16)
-                .foregroundStyle(MobileConversationStyle.accent(for: quest.backend))
-                .opacity(quest.isRunning || quest.isWaitingOnYou ? 1 : 0.6)
-                .frame(width: 38, height: 32)
-                .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                .overlay(alignment: .topTrailing) {
-                    Group {
-                        if quest.isWaitingOnYou { Circle().fill(.yellow).frame(width: 8, height: 8) }
-                        else if quest.isRunning { ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: quest.backend)).scaleEffect(0.7) }
-                        else { Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(.secondary) }
+            if fullWidth {
+                HStack(spacing: 6) {
+                    Image(systemName: quest.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath" : "bubble.left.and.bubble.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(MobileConversationStyle.accent(for: quest.backend))
+                    Text(MobileSidequests.shortTitle(quest))
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if quest.isWaitingOnYou {
+                        Circle().fill(.yellow).frame(width: 6, height: 6)
+                    } else if quest.isRunning {
+                        ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: quest.backend))
+                            .scaleEffect(0.65)
+                            .frame(width: 12, height: 12)
+                    } else {
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
-                    .offset(x: 2, y: -2)
                 }
-                .padding(.top, 3).padding(.trailing, 3)
-                .contentShape(Rectangle())
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                Image((Backend(rawValue: quest.backend) ?? .codex).iconName).resizable().scaledToFit()
+                    .frame(width: 16, height: 16)
+                    .foregroundStyle(MobileConversationStyle.accent(for: quest.backend))
+                    .opacity(quest.isRunning || quest.isWaitingOnYou ? 1 : 0.6)
+                    .frame(width: 38, height: 32)
+                    .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                    .overlay(alignment: .topTrailing) {
+                        Group {
+                            if quest.isWaitingOnYou { Circle().fill(.yellow).frame(width: 8, height: 8) }
+                            else if quest.isRunning { ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: quest.backend)).scaleEffect(0.7) }
+                            else { Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(.secondary) }
+                        }
+                        .offset(x: 2, y: -2)
+                    }
+                    .padding(.top, 3).padding(.trailing, 3)
+                    .contentShape(Rectangle())
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(kind): \(task)\(quest.isRunning ? ", working" : quest.isWaitingOnYou ? ", needs you" : "")")
@@ -124,15 +152,22 @@ struct MobileSidequestIcon: View {
     }
 }
 
-/// A chat's sidequests (and Sidechats, work threads) as icons, wrapping onto more lines
-/// rather than scrolling out of sight in a one-column card.
+/// A chat's sidequests (and Sidechats, work threads) as compact full-width rows inside cards,
+/// or compact icons in a horizontal strip above a chat.
 struct MobileSidequestIcons: View {
     let quests: [Companion.ChatSummary]
+    var fullWidth = false
     let open: (Companion.ChatSummary) -> Void
 
     var body: some View {
-        AboutFlow(spacing: 6) {
-            ForEach(quests) { quest in MobileSidequestIcon(quest: quest) { open(quest) } }
+        if fullWidth {
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(quests) { quest in MobileSidequestIcon(quest: quest, fullWidth: true) { open(quest) } }
+            }
+        } else {
+            AboutFlow(spacing: 6) {
+                ForEach(quests) { quest in MobileSidequestIcon(quest: quest) { open(quest) } }
+            }
         }
     }
 }
