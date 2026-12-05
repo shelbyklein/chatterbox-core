@@ -35,6 +35,7 @@ struct SettingsView: View {
     @AppStorage(ChatSession.remoteControlKey) private var remoteControl = false
     @AppStorage(SendDelayPreference.enabledKey) private var sendDelayEnabled = false
     @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
+    @AppStorage(SendDelayPreference.styleKey) private var sendDelayStyleRaw = SendDelayPreference.defaultStyle.rawValue
 
     /// Settings' pages, listed down the left of the window.
     enum Page: String, CaseIterable, Identifiable {
@@ -250,13 +251,31 @@ struct SettingsView: View {
             Section {
                 Toggle("Delay sending prompts", isOn: $sendDelayEnabled)
                 if sendDelayEnabled {
+                    let chosenStyle = SendDelayPreference.style(for: sendDelayStyleRaw)
+                    let reader = ReaderStyleSettings().style
                     Stepper("Wait \(sendDelaySeconds) second\(sendDelaySeconds == 1 ? "" : "s") before sending",
                             value: $sendDelaySeconds, in: SendDelayPreference.range)
+                    Picker("Countdown style", selection: $sendDelayStyleRaw) {
+                        ForEach(SendDelayStyle.allCases) { style in
+                            Text(style.label).tag(style.rawValue)
+                        }
+                    }
+                    Text(chosenStyle.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    SendDelayStylePreview(
+                        style: chosenStyle,
+                        durationSeconds: sendDelaySeconds,
+                        bubbleColor: reader.color(for: .claude),
+                        fillOpacity: reader.bubbleStrength,
+                        cornerRadius: 14,
+                        solidBubble: false
+                    )
                 }
             } header: {
                 Text("Sending")
             } footer: {
-                Text("Holds each sent prompt in the session at 50% opacity for a few seconds so you can type a follow-up to combine with it, recall it to edit, or send it immediately.")
+                Text("Holds each sent prompt in the session for a few seconds so you can type a follow-up to combine with it, recall it to edit, or send it immediately.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

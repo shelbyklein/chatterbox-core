@@ -14,18 +14,68 @@ enum AppPreferences {
     }()
 }
 
+/// Visual countdown style for a prompt waiting out the send delay.
+enum SendDelayStyle: String, CaseIterable, Identifiable {
+    case loadingBar
+    case fadeIn
+    case traceBorder
+    case grow
+    case steady
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .loadingBar: "Loading bar"
+        case .fadeIn: "Fade in (10% → 100%)"
+        case .traceBorder: "Trace border & fill"
+        case .grow: "Grow to size"
+        case .steady: "Steady (50%)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .loadingBar: "Loading bar"
+        case .fadeIn: "Fade in"
+        case .traceBorder: "Trace border"
+        case .grow: "Grow"
+        case .steady: "Steady"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .loadingBar: "The bubble fills from left to right like a loading bar."
+        case .fadeIn: "Starts at 10% opacity and fades up to 100% as it's ready."
+        case .traceBorder: "Starts dimmed, traces the border around until complete, then fills in."
+        case .grow: "Starts small and grows smoothly to full size over the countdown."
+        case .steady: "Holds steady at 50% opacity until sent."
+        }
+    }
+}
+
 /// Optional delay before a submitted prompt actually leaves the device, so quick corrections can
 /// be appended from the message box or recalled to edit.
 enum SendDelayPreference {
     static let enabledKey = "sendDelayEnabled"
     static let secondsKey = "sendDelaySeconds"
+    static let styleKey = "sendDelayStyle"
     static let defaultSeconds = 5
+    static let defaultStyle: SendDelayStyle = .loadingBar
     static let range = 1...30
 
     static var isEnabled: Bool { AppPreferences.defaults.bool(forKey: enabledKey) }
     static var seconds: Int {
         let raw = AppPreferences.defaults.object(forKey: secondsKey) as? Int ?? defaultSeconds
         return min(max(raw, range.lowerBound), range.upperBound)
+    }
+    static var style: SendDelayStyle {
+        AppPreferences.defaults.string(forKey: styleKey).flatMap(SendDelayStyle.init(rawValue:)) ?? defaultStyle
+    }
+
+    static func style(for rawValue: String) -> SendDelayStyle {
+        SendDelayStyle(rawValue: rawValue) ?? defaultStyle
     }
 
     static func combine(_ first: String, with second: String) -> String {
@@ -38,5 +88,11 @@ enum SendDelayPreference {
 
     static func remainingSeconds(until fireAt: Date, now: Date = Date()) -> Int {
         max(1, Int(ceil(fireAt.timeIntervalSince(now))))
+    }
+
+    static func progress(from startedAt: Date, to fireAt: Date, now: Date = Date()) -> Double {
+        let total = fireAt.timeIntervalSince(startedAt)
+        guard total > 0.001 else { return 1 }
+        return min(max(now.timeIntervalSince(startedAt) / total, 0), 1)
     }
 }

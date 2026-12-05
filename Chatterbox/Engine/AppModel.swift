@@ -252,11 +252,12 @@ final class AppModel {
 
     // MARK: - Delayed send
 
-    /// A prompt waiting out the user's send-delay countdown, shown at 50% opacity in the chat.
+    /// A prompt waiting out the user's send-delay countdown, rendered with the user's chosen animation style.
     struct DelayedPrompt: Identifiable, Equatable {
         let id = UUID()
         var text: String
         var attachments: [Attachment]
+        var startedAt: Date
         var fireAt: Date
     }
 
@@ -266,15 +267,17 @@ final class AppModel {
     /// Stages (or combines into) a delayed prompt for `session` and resets its countdown.
     func stageDelayedPrompt(for session: ChatSession, text: String, attachments: [Attachment], seconds: Int) {
         let id = session.id
-        let fireAt = Date().addingTimeInterval(Double(seconds))
+        let now = Date()
+        let fireAt = now.addingTimeInterval(Double(seconds))
         if var existing = delayedPrompts[id] {
             existing.text = SendDelayPreference.combine(existing.text, with: text)
             existing.attachments.append(contentsOf: attachments)
+            existing.startedAt = now
             existing.fireAt = fireAt
             delayedPrompts[id] = existing
         } else {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            delayedPrompts[id] = DelayedPrompt(text: trimmed, attachments: attachments, fireAt: fireAt)
+            delayedPrompts[id] = DelayedPrompt(text: trimmed, attachments: attachments, startedAt: now, fireAt: fireAt)
         }
         delayedPromptTasks[id]?.cancel()
         delayedPromptTasks[id] = Task { @MainActor [weak self, weak session] in

@@ -1588,8 +1588,8 @@ private struct TypingDots: NSViewRepresentable {
     }
 }
 
-/// A prompt waiting out the user's send-delay countdown: shown at 50% opacity like a pending
-/// user message, with Recall & Edit and Send Now actions underneath.
+/// A prompt waiting out the user's send-delay countdown, rendered with the selected countdown
+/// animation style and Recall & Edit / Send Now actions underneath.
 private struct DelayedPromptRow: View {
     let prompt: AppModel.DelayedPrompt
     let agent: Backend
@@ -1597,30 +1597,43 @@ private struct DelayedPromptRow: View {
     let onSendNow: () -> Void
     @Environment(\.readerStyle) private var style
     @Environment(\.bubbleTint) private var bubbleTint
+    @AppStorage(SendDelayPreference.styleKey) private var styleRaw = SendDelayPreference.defaultStyle.rawValue
+
+    private var delayStyle: SendDelayStyle { SendDelayPreference.style(for: styleRaw) }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 4) {
+        let bubbleColor = bubbleTint ?? style.color(for: agent)
+        TimelineView(.animation) { context in
+            let progress = SendDelayPreference.progress(from: prompt.startedAt, to: prompt.fireAt, now: context.date)
+            let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
             VStack(alignment: .trailing, spacing: 4) {
-                if !prompt.attachments.isEmpty {
-                    SentAttachments(attachments: prompt.attachments)
+                VStack(alignment: .trailing, spacing: 4) {
+                    if !prompt.attachments.isEmpty {
+                        SentAttachments(attachments: prompt.attachments)
+                            .delayedAttachmentsStyle(delayStyle, progress: progress)
+                    }
+                    if !prompt.text.isEmpty {
+                        DelayedPromptBubble(
+                            style: delayStyle,
+                            progress: progress,
+                            bubbleColor: bubbleColor,
+                            fillOpacity: style.bubbleStrength,
+                            cornerRadius: 14,
+                            solidBubble: false
+                        ) {
+                            Text(prompt.text)
+                                .font(style.body)
+                                .lineSpacing(style.lineSpacing)
+                                .multilineTextAlignment(.leading)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 9)
+                        }
+                    }
                 }
-                if !prompt.text.isEmpty {
-                    Text(prompt.text)
-                        .font(style.body)
-                        .lineSpacing(style.lineSpacing)
-                        .multilineTextAlignment(.leading)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 14).fill((bubbleTint ?? style.color(for: agent)).opacity(style.bubbleStrength)))
-                }
-            }
-            .opacity(0.5)
-            .contentShape(Rectangle())
-            .onTapGesture { onRecall() }
-            .help("Click to recall and edit, or type in the message box to combine with this prompt")
+                .contentShape(Rectangle())
+                .onTapGesture { onRecall() }
+                .help("Click to recall and edit, or type in the message box to combine with this prompt")
 
-            TimelineView(.periodic(from: .now, by: 0.25)) { context in
-                let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
                 HStack(spacing: 10) {
                     Label("Sending in \(remaining)s", systemImage: "clock")
                         .font(.caption2.monospacedDigit())

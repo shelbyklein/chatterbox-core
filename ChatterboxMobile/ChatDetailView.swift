@@ -1495,34 +1495,47 @@ private struct MobileDelayedPromptRow: View {
     let backend: String
     let onRecall: () -> Void
     let onSendNow: () -> Void
+    @AppStorage(SendDelayPreference.styleKey) private var styleRaw = SendDelayPreference.defaultStyle.rawValue
+
+    private var delayStyle: SendDelayStyle { SendDelayPreference.style(for: styleRaw) }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
+        let bubbleColor = MobileConversationStyle.bubble(for: backend)
+        TimelineView(.animation) { context in
+            let progress = SendDelayPreference.progress(from: prompt.startedAt, to: prompt.fireAt, now: context.date)
+            let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
             VStack(alignment: .trailing, spacing: 6) {
-                if !prompt.text.isEmpty {
-                    Text(prompt.text)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .foregroundStyle(.white)
-                        .background(RoundedRectangle(cornerRadius: 20).fill(MobileConversationStyle.bubble(for: backend)))
-                }
-                if !prompt.images.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(prompt.images) { pending in
-                            Image(uiImage: pending.preview)
-                                .resizable().aspectRatio(contentMode: .fill)
-                                .frame(width: 56, height: 56)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .trailing, spacing: 6) {
+                    if !prompt.text.isEmpty {
+                        DelayedPromptBubble(
+                            style: delayStyle,
+                            progress: progress,
+                            bubbleColor: bubbleColor,
+                            fillOpacity: 1.0,
+                            cornerRadius: 20,
+                            solidBubble: true
+                        ) {
+                            Text(prompt.text)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .foregroundStyle(.white)
                         }
                     }
+                    if !prompt.images.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(prompt.images) { pending in
+                                Image(uiImage: pending.preview)
+                                    .resizable().aspectRatio(contentMode: .fill)
+                                    .frame(width: 56, height: 56)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        .delayedAttachmentsStyle(delayStyle, progress: progress)
+                    }
                 }
-            }
-            .opacity(0.5)
-            .contentShape(Rectangle())
-            .onTapGesture { onRecall() }
+                .contentShape(Rectangle())
+                .onTapGesture { onRecall() }
 
-            TimelineView(.periodic(from: .now, by: 0.25)) { context in
-                let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
                 HStack(spacing: 12) {
                     Label("Sending in \(remaining)s", systemImage: "clock")
                         .font(.caption2.monospacedDigit())

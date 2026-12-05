@@ -1669,6 +1669,7 @@ struct MobileSettingsSheet: View {
     @State private var confirmingUnpair = false
     @AppStorage(SendDelayPreference.enabledKey) private var sendDelayEnabled = false
     @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
+    @AppStorage(SendDelayPreference.styleKey) private var sendDelayStyleRaw = SendDelayPreference.defaultStyle.rawValue
 
     var body: some View {
         NavigationStack {
@@ -1685,12 +1686,32 @@ struct MobileSettingsSheet: View {
                 Section {
                     Toggle("Delay sending prompts", isOn: $sendDelayEnabled)
                     if sendDelayEnabled {
+                        let chosenStyle = SendDelayPreference.style(for: sendDelayStyleRaw)
                         Stepper("Wait \(sendDelaySeconds)s before sending", value: $sendDelaySeconds, in: SendDelayPreference.range)
+                        Picker("Countdown style", selection: $sendDelayStyleRaw) {
+                            ForEach(SendDelayStyle.allCases) { style in
+                                Text(style.label).tag(style.rawValue)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(chosenStyle.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            SendDelayStylePreview(
+                                style: chosenStyle,
+                                durationSeconds: sendDelaySeconds,
+                                bubbleColor: MobileConversationStyle.bubble(for: "claude"),
+                                fillOpacity: 1.0,
+                                cornerRadius: 20,
+                                solidBubble: true
+                            )
+                        }
+                        .padding(.vertical, 2)
                     }
                 } header: {
                     Text("Sending")
                 } footer: {
-                    Text("Holds each sent prompt at 50% opacity for a few seconds so you can type a follow-up to combine with it, tap to recall and edit, or send immediately.")
+                    Text("Holds each sent prompt in the session for a few seconds so you can type a follow-up to combine with it, tap to recall and edit, or send immediately.")
                 }
                 Section {
                     NavigationLink {

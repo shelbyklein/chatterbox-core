@@ -56,6 +56,7 @@ final class MobileStore {
         let id = UUID()
         var text: String
         var images: [PendingImage]
+        var startedAt: Date
         var fireAt: Date
     }
     var delayedPrompts: [UUID: MobileDelayedPrompt] = [:]
@@ -310,18 +311,21 @@ final class MobileStore {
     func stageDelayedPrompt(for chatID: UUID, text: String, images: [PendingImage], seconds: Int,
                             onDelivered: @escaping (Companion.ChatDetail) -> Void,
                             onError: @escaping (String) -> Void) {
-        let fireAt = Date().addingTimeInterval(Double(seconds))
+        let now = Date()
+        let fireAt = now.addingTimeInterval(Double(seconds))
         delayedPromptDelivered[chatID] = onDelivered
         delayedPromptFailed[chatID] = onError
         if var existing = delayedPrompts[chatID] {
             existing.text = SendDelayPreference.combine(existing.text, with: text)
             existing.images.append(contentsOf: images)
+            existing.startedAt = now
             existing.fireAt = fireAt
             delayedPrompts[chatID] = existing
         } else {
             delayedPrompts[chatID] = MobileDelayedPrompt(
                 text: text.trimmingCharacters(in: .whitespacesAndNewlines),
                 images: images,
+                startedAt: now,
                 fireAt: fireAt
             )
         }

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-04", changes: [
+            "Added selectable countdown animation styles for delayed prompts (Loading bar, Fade in 10%→100%, Trace border & fill, Grow to size, and Steady 50%) with a live preview in Settings on both Mac and iOS.",
             "Moved Working above New replies in the Mac sidebar Activity strip and menu bar panel so active sessions stay at the top instead of getting pushed below unread replies.",
             "Added an optional Delay sending prompts setting (Settings → Behavior on Mac, Settings → Sending on iOS) that holds each prompt in the session at 50% opacity for a configurable number of seconds so you can type a follow-up to combine with it, recall it to edit, or send it immediately.",
             "Fixed queued prompts (and returning sidequests) getting dropped after a background service restart: queued messages on Gemini and Codex now persist across restarts and run automatically as soon as the active turn finishes.",
