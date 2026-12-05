@@ -83,7 +83,11 @@ struct ThreadCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var model
     private let appearance = ReaderStyleSettings()
-    private var compactCardHeight: CGFloat { (showsTagPills && !model.allTags.isEmpty ? 104 : 84) * scale }
+    private var compactCardHeight: CGFloat {
+        if showsTagPills && !model.allTags.isEmpty { return 96 * scale }
+        if inPinnedSection || showsTodayTurns { return 80 * scale }
+        return 72 * scale
+    }
 
     private var title: String { session.record.projectFolder != nil ? session.projectName : session.title }
     private var status: String {
@@ -112,22 +116,23 @@ struct ThreadCard: View {
     }
 
     /// Hero logo header for compact cards without a thumbnail: 28pt project logo with the model icon
-    /// to its right (or bare 18pt model icon when there is no logo), and active status top-right.
+    /// and time since last turn to its right (or bare 18pt model icon + time), and active status top-right.
     private var heroHeader: some View {
         let iconSide: CGFloat = (expanded ? 36 : 28) * scale
         let radius: CGFloat = (expanded ? 9 : 7) * scale
         return HStack(alignment: .center, spacing: 6) {
-            if let icon = projectIcon {
-                HStack(spacing: 7 * scale) {
+            HStack(spacing: 6 * scale) {
+                if let icon = projectIcon {
                     Image(nsImage: icon).resizable().scaledToFit()
                         .frame(width: iconSide, height: iconSide)
                         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                     SessionProviderIcon(session: session, size: (expanded ? 18 : 14) * scale)
+                } else {
+                    SessionProviderIcon(session: session, size: (expanded ? 24 : 18) * scale)
+                        .frame(height: iconSide, alignment: .center)
                 }
-            } else {
-                SessionProviderIcon(session: session, size: (expanded ? 24 : 18) * scale)
-                    .frame(height: iconSide, alignment: .center)
+                if !expanded { ageText }
             }
             Spacer(minLength: 0)
             HStack(spacing: 5) {
@@ -140,11 +145,15 @@ struct ThreadCard: View {
         .task(id: session.record.projectFolder) { ProjectIcons.shared.load(session.record.projectFolder) }
     }
 
-    private var ageLabel: some View {
+    private var ageText: some View {
         Text(ShortAge.string(since: session.lastActivity))
             .font(.caption2.monospacedDigit())
             .foregroundStyle(Color.metadata)
             .fixedSize()
+    }
+
+    private var ageLabel: some View {
+        ageText
             .padding(.trailing, hasLinkedStudioShortcut ? 20 * scale : 0)
     }
 
@@ -246,16 +255,17 @@ struct ThreadCard: View {
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .accessibilityLabel(thumbnailImage != nil ? "Latest image in " + title : title)
                         HStack(spacing: 5) {
-                            if let icon = projectIcon {
-                                HStack(spacing: 5 * scale) {
+                            HStack(spacing: 5 * scale) {
+                                if let icon = projectIcon {
                                     Image(nsImage: icon).resizable().scaledToFit()
                                         .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
                                         .clipShape(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous))
                                         .overlay(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                                     SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
+                                } else {
+                                    SessionProviderIcon(session: session, size: (expanded ? 19 : 13) * scale)
                                 }
-                            } else {
-                                SessionProviderIcon(session: session, size: (expanded ? 19 : 13) * scale)
+                                if !expanded { ageText }
                             }
                             Spacer(minLength: 0)
                             if expanded {
@@ -270,13 +280,10 @@ struct ThreadCard: View {
                     heroHeader
                 }
                 if showsStudioStage {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
-                            Text(title).font(.system(size: 12 * scale, weight: .semibold))
-                                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        ageLabel
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
+                        Text(title).font(.system(size: 12 * scale, weight: .semibold))
+                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .frame(height: 16 * scale)
                 } else {
@@ -286,6 +293,7 @@ struct ThreadCard: View {
                             Text(title).font(.system(size: (expanded ? 15 : 12) * scale, weight: .semibold))
                                 .lineLimit(expanded ? 2 : 1).frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .padding(.trailing, (!expanded && hasLinkedStudioShortcut && !showsOrigin && gitDrift == nil && !showsTodayTurns && relation == nil) ? 20 * scale : 0)
                         if showsInlineStudioProjectBadge { StudioProjectBadge(scale: scale) }
                         if expanded, let parentID = session.record.sidechatOf {
                             ParentThreadLabel(parentID: parentID)
@@ -335,30 +343,33 @@ struct ThreadCard: View {
                             }
                             }
                         }
-                        Spacer(minLength: 0)
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            if expanded {
-                                Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")")
-                                    .font(.caption).foregroundStyle(Color.metadata).lineLimit(1)
-                            } else if showsOrigin {
-                                SessionOriginLabel(session: session)
-                            } else if let drift = gitDrift {
-                                Label(drift.text, systemImage: "arrow.triangle.branch").font(.caption2).lineLimit(1)
-                                    .foregroundStyle(drift.behind > 20 ? Color.orange : Color.secondary)
-                            } else if showsTodayTurns {
-                                let today = session.activityRank.day
-                                Label(today == 0 ? "None today" : "\(today) today", systemImage: "flame")
-                                    .font(.caption2).lineLimit(1)
-                                    .help("\(today) turn\(today == 1 ? "" : "s") started in the last 24 hours")
-                                    .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
-                            } else if let relation {
-                                Label(relation, systemImage: session.record.workOf != nil ? "arrow.turn.down.right" : session.record.sidechatOf != nil ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
-                                    .font(.caption2).foregroundStyle(Color.metadata).lineLimit(1)
-                            }
+                        if expanded || showsOrigin || gitDrift != nil || showsTodayTurns || relation != nil {
                             Spacer(minLength: 0)
-                            ageLabel
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                if expanded {
+                                    Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")")
+                                        .font(.caption).foregroundStyle(Color.metadata).lineLimit(1)
+                                } else if showsOrigin {
+                                    SessionOriginLabel(session: session)
+                                } else if let drift = gitDrift {
+                                    Label(drift.text, systemImage: "arrow.triangle.branch").font(.caption2).lineLimit(1)
+                                        .foregroundStyle(drift.behind > 20 ? Color.orange : Color.secondary)
+                                } else if showsTodayTurns {
+                                    let today = session.activityRank.day
+                                    Label(today == 0 ? "None today" : "\(today) today", systemImage: "flame")
+                                        .font(.caption2).lineLimit(1)
+                                        .help("\(today) turn\(today == 1 ? "" : "s") started in the last 24 hours")
+                                        .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
+                                } else if let relation {
+                                    Label(relation, systemImage: session.record.workOf != nil ? "arrow.turn.down.right" : session.record.sidechatOf != nil ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
+                                        .font(.caption2).foregroundStyle(Color.metadata).lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                                if expanded { ageLabel }
+                            }
+                            .padding(.trailing, (!expanded && hasLinkedStudioShortcut) ? 20 * scale : 0)
+                            .frame(height: (expanded ? 18 : 14) * scale)
                         }
-                        .frame(height: (expanded ? 18 : 15) * scale)
                     }
                 }
             }

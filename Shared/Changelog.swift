@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
+            "Moved the model icon and time since last turn right beside the project logo in the top header of session cards on Mac and iOS, making cards tighter and cleaner while keeping uniform row heights.",
             "Removed redundant \"New reply\" text from iOS Activity and Studio cards (the blue dot and bottom-right timestamp already show it) and kept card footers aligned with clean bottom padding.",
             "Projects on iPhone and iPad now show each project's logo or icon on cards and rows (matching the Mac), and automatic icon detection now finds more logo, app-icon, and favicon filenames.",
             "Made all session cards uniform in height across Projects, Pinned, Chats, and Studios (Mac and iOS): Studio sessions without images keep a subtle 16:9 stage with the Studio Project pill overlaid on top-left, and every non-Studio card shares an identical fixed-row height regardless of tags, links, or metadata.",

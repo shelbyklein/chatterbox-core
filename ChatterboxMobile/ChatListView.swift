@@ -1393,19 +1393,24 @@ struct ChatCard: View {
     var body: some View {
         Button(action: open) {
             if showsThumbnail { studioCard } else {
-            VStack(alignment: .leading, spacing: 6) {
+            let hasBottomMeta = activity != nil || status != nil
+            let cardHeight: CGFloat = activity != nil ? 96 : 78
+            VStack(alignment: .leading, spacing: hasBottomMeta ? 5 : 8) {
                 HStack(alignment: .center, spacing: 6) {
-                    if let icon = resolvedProjectIcon {
-                        HStack(spacing: 7) {
+                    HStack(spacing: 6) {
+                        if let icon = resolvedProjectIcon {
                             Image(uiImage: icon).resizable().scaledToFit()
                                 .frame(width: 28, height: 28)
                                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                             agentGlyph(size: 14)
+                        } else {
+                            agentGlyph(size: 18)
+                                .frame(height: 28, alignment: .center)
                         }
-                    } else {
-                        agentGlyph(size: 18)
-                            .frame(height: 28, alignment: .center)
+                        Text(Self.shortAge(since: chat.updatedAt))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                     if chat.isWaitingOnYou {
@@ -1420,8 +1425,8 @@ struct ChatCard: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Spacer(minLength: 0)
-                HStack(spacing: 6) {
+                if hasBottomMeta {
+                    Spacer(minLength: 0)
                     if let activity {
                         ActivityLine(text: activity)
                     } else if let status {
@@ -1430,16 +1435,12 @@ struct ChatCard: View {
                             .foregroundStyle(chat.isWaitingOnYou ? Color.attention : .secondary)
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 4)
-                    Text(Self.shortAge(since: chat.updatedAt))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 11)
             .padding(.top, 11)
-            .padding(.bottom, 13)
-            .frame(maxWidth: .infinity, minHeight: embedded ? nil : 104, maxHeight: embedded ? nil : 104, alignment: .topLeading)
+            .padding(.bottom, 12)
+            .frame(maxWidth: .infinity, minHeight: embedded ? nil : cardHeight, maxHeight: embedded ? nil : cardHeight, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(embedded ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(embedded ? Color.clear : chat.isWaitingOnYou ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
@@ -1492,36 +1493,31 @@ struct ChatCard: View {
             .background(Color.primary.opacity(0.04))
             .clipped()
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .center, spacing: 5) {
                     if let icon = resolvedProjectIcon {
-                        HStack(spacing: 5) {
-                            Image(uiImage: icon).resizable().scaledToFit()
-                                .frame(width: 16, height: 16)
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                            agentGlyph(size: 11)
-                        }
+                        Image(uiImage: icon).resizable().scaledToFit()
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        agentGlyph(size: 11)
                     } else {
                         agentGlyph(size: 12)
                     }
-                    Text(chat.project ?? chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                HStack(spacing: 5) {
+                    Text(Self.shortAge(since: chat.updatedAt))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
                     if chat.isWaitingOnYou {
-                        Circle().fill(.orange).frame(width: 6, height: 6)
-                        Text("Needs you").foregroundStyle(.orange)
+                        Circle().fill(.orange).frame(width: 7, height: 7)
                     } else if chat.isRunning {
                         MobileWorkingMark(size: .mini, tint: MobileConversationStyle.accent(for: chat.displayBackend))
-                        Text(store.isStale ? "Last seen working" : "Working").foregroundStyle(store.isStale ? Color.metadata : MobileConversationStyle.accent(for: chat.displayBackend))
                     } else if isNew {
-                        Circle().fill(.blue).frame(width: 6, height: 6)
+                        Circle().fill(.blue).frame(width: 7, height: 7)
                     }
-                    Spacer(minLength: 4)
-                    Text(Self.shortAge(since: chat.updatedAt))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }.font(.caption2).frame(height: 16, alignment: .leading)
+                }
+                .frame(height: 16)
+                Text(chat.project ?? chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }.padding(9)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
