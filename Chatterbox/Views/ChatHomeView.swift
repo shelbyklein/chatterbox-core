@@ -123,13 +123,8 @@ struct ThreadCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
             } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .fill(tint.opacity(0.14))
-                        .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(tint.opacity(0.24), lineWidth: 0.5))
-                    SessionProviderIcon(session: session, size: (expanded ? 20 : 15) * scale)
-                }
-                .frame(width: iconSide, height: iconSide)
+                SessionProviderIcon(session: session, size: (expanded ? 24 : 18) * scale)
+                    .frame(height: iconSide, alignment: .center)
             }
             Spacer(minLength: 0)
             HStack(spacing: 5) {

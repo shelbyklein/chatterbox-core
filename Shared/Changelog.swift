@@ -22,7 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
-            "Redesigned Mac sidebar cards with a 28px logo-hero anchor (project icon or tinted agent emblem), tightened height with no dead space, hid idle grey status dots so active cards stand out, and aligned the Studio palette shortcut with the bottom-right timestamp.",
+            "Redesigned Mac sidebar cards with a 28px project logo (or clean unboxed agent icon), tightened height with no dead space, hid idle grey status dots so active cards stand out, and aligned the Studio palette shortcut with the bottom-right timestamp.",
             "Removed descriptive preview text from all session cards on Mac and iOS, tightened card heights, and placed the time since last turn cleanly in the bottom right of every card.",
             "Projects linked to a Studio now appear first inside that Studio's sidebar and overview with a Studio Project badge, and opening one from inside the Studio keeps you in that Studio's sidebar.",
             "Fixed the very first delayed prompt in a brand-new Mac session not showing its countdown bubble until the timer expired.",
