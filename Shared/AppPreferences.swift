@@ -46,10 +46,10 @@ enum SendDelayStyle: String, CaseIterable, Identifiable {
 
     var summary: String {
         switch self {
-        case .loadingBar: "The bubble fills from left to right like a loading bar."
-        case .fadeIn: "Starts at 10% opacity and fades up to 100% as it's ready."
-        case .traceBorder: "Starts dimmed, traces the border around until complete, then fills in."
-        case .grow: "Starts small and grows smoothly to full size over the countdown."
+        case .loadingBar: "A fluid wave fills the bubble left to right with a subtle glow on send."
+        case .fadeIn: "Rises into focus from 10% to 100% opacity as it's ready."
+        case .traceBorder: "Traces the border while the bubble gradually fills in, then finishes bright."
+        case .grow: "Eases out to 102% size and saturation, then bounces cleanly into place."
         case .steady: "Holds steady at 50% opacity until sent."
         }
     }

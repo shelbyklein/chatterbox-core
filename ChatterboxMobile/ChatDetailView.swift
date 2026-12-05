@@ -1513,7 +1513,8 @@ private struct MobileDelayedPromptRow: View {
                             bubbleColor: bubbleColor,
                             fillOpacity: 1.0,
                             cornerRadius: 20,
-                            solidBubble: true
+                            solidBubble: true,
+                            animationTime: max(0, context.date.timeIntervalSince(prompt.startedAt))
                         ) {
                             Text(prompt.text)
                                 .padding(.horizontal, 14)

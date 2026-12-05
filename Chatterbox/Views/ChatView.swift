@@ -1619,7 +1619,8 @@ private struct DelayedPromptRow: View {
                             bubbleColor: bubbleColor,
                             fillOpacity: style.bubbleStrength,
                             cornerRadius: 14,
-                            solidBubble: false
+                            solidBubble: false,
+                            animationTime: max(0, context.date.timeIntervalSince(prompt.startedAt))
                         ) {
                             Text(prompt.text)
                                 .font(style.body)

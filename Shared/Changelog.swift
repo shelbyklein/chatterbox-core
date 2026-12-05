@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-05", changes: [
+            "Polished all four prompt-delay countdown animations on Mac and iOS: Trace border now builds inner opacity as it traces, Grow eases out to a 102% size and saturation bounce before settling, Loading bar uses a fluid wave fill with a completion glow, and Fade in softly rises into focus.",
+        ]),
         Day(id: "2026-12-04", changes: [
             "Added selectable countdown animation styles for delayed prompts (Loading bar, Fade in 10%→100%, Trace border & fill, Grow to size, and Steady 50%) with a live preview in Settings on both Mac and iOS.",
             "Moved Working above New replies in the Mac sidebar Activity strip and menu bar panel so active sessions stay at the top instead of getting pushed below unread replies.",
