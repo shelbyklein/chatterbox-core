@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
+            "Fixed delayed prompts on iOS failing with a CancellationError when the countdown finished.",
             "You can now edit Email draft and Draft cards right inside a session on Mac and iOS: click Edit to tweak the subject or body in place, Save (⌘↩ on Mac) to persist it in the chat across devices, and Copy Subject, Open in Mail, and Copy immediately use your edited text.",
             "Polished all four prompt-delay countdown animations on Mac and iOS: Trace border now builds inner opacity as it traces, Grow eases out to a 102% size and saturation bounce before settling, Loading bar uses a fluid wave fill with a completion glow, and Fade in softly rises into focus.",
         ]),

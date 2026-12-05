@@ -335,6 +335,7 @@ final class MobileStore {
             try? await Task.sleep(for: .milliseconds(Int((wait * 1000).rounded())))
             guard !Task.isCancelled, let self,
                   let prompt = self.delayedPrompts[chatID], prompt.fireAt == fireAt else { return }
+            self.delayedPromptTasks[chatID] = nil
             await self.deliverDelayedPrompt(for: chatID, now: false)
         }
     }
@@ -342,6 +343,7 @@ final class MobileStore {
     func flushDelayedPrompt(for chatID: UUID, appendingText text: String = "", images: [PendingImage] = [], now: Bool = false,
                             onDelivered: ((Companion.ChatDetail) -> Void)? = nil,
                             onError: ((String) -> Void)? = nil) async {
+        delayedPromptTasks.removeValue(forKey: chatID)?.cancel()
         if let onDelivered { delayedPromptDelivered[chatID] = onDelivered }
         if let onError { delayedPromptFailed[chatID] = onError }
         if var existing = delayedPrompts[chatID], !text.isEmpty || !images.isEmpty {
@@ -360,7 +362,6 @@ final class MobileStore {
     }
 
     private func deliverDelayedPrompt(for chatID: UUID, now: Bool) async {
-        delayedPromptTasks.removeValue(forKey: chatID)?.cancel()
         guard let prompt = delayedPrompts.removeValue(forKey: chatID) else { return }
         let delivered = delayedPromptDelivered.removeValue(forKey: chatID)
         let failed = delayedPromptFailed.removeValue(forKey: chatID)
