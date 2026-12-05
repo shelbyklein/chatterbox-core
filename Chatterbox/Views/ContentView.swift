@@ -1489,7 +1489,7 @@ extension ContentView {
     }
 
     private func cardGrid(_ threads: [ChatSession]) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible(minimum: 0), alignment: .top), GridItem(.flexible(minimum: 0), alignment: .top)], spacing: 8) {
+        LazyVGrid(columns: [GridItem(.flexible(minimum: 0)), GridItem(.flexible(minimum: 0))], spacing: 8) {
             ForEach(threads) { row($0, number: nil, card: true) }
         }
     }
@@ -1683,7 +1683,7 @@ extension ContentView {
                 }
             } else {
                 // Cards, as the projects show them (a thread's family inside its card).
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8, alignment: .top), count: pinnedLayout == "cards2" ? 2 : 1), spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 8), count: pinnedLayout == "cards2" ? 2 : 1), spacing: 8) {
                     ForEach(visiblePinnedThreads) { thread in row(thread, number: nil, card: true).contextMenu { threadMenu(thread) } }
                 }
             }

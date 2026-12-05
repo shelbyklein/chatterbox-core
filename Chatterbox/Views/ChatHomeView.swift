@@ -60,6 +60,7 @@ struct ThreadCard: View {
     private var isStudioProject: Bool { inStudioList && session.record.projectFolder != nil }
     private var compactStudioCard: Bool { inStudioList && !expanded }
     private var compactPinnedCard: Bool { inPinnedSection && !expanded }
+    private var showsStudioStage: Bool { compactStudioCard && showsThumbnail }
     private var hasLinkedStudioShortcut: Bool { !iconOnly && !isStudioProject && model.linkedStudio(for: session.record.projectFolder) != nil }
     private var projectIcon: NSImage? { session.record.projectFolder.flatMap { ProjectIcons.shared.icons[$0] } }
     private var gitDrift: (text: String, behind: Int)? {
@@ -69,10 +70,7 @@ struct ThreadCard: View {
     }
     private var showsTodayTurns: Bool { projectSort == ProjectSort.active.rawValue && session.record.projectFolder != nil }
     private var showsOrigin: Bool { model.isPinnedThread(session) && inPinnedSection }
-    private var hasInlineBodyMeta: Bool {
-        isStudioProject || showsOrigin || relation != nil || (expanded && session.record.sidechatOf != nil)
-            || !session.tags.isEmpty || gitDrift != nil || showsTodayTurns || !model.childChats(of: session).isEmpty || expanded
-    }
+    private var showsInlineStudioProjectBadge: Bool { isStudioProject && !showsStudioStage }
     var expanded = false
     var iconOnly = false
     var selected = false
@@ -81,9 +79,11 @@ struct ThreadCard: View {
     @State private var hovered = false
     @Environment(\.threadCardScale) private var scale
     @AppStorage(ProjectSort.key) private var projectSort = ProjectSort.recent.rawValue
+    @AppStorage("sidebarTagPills") private var showsTagPills = true
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var model
     private let appearance = ReaderStyleSettings()
+    private var compactCardHeight: CGFloat { (showsTagPills && !model.allTags.isEmpty ? 104 : 84) * scale }
 
     private var title: String { session.record.projectFolder != nil ? session.projectName : session.title }
     private var status: String {
@@ -210,138 +210,165 @@ struct ThreadCard: View {
                     .contentShape(Rectangle())
             } else {
             let thumbnailImage = (showsThumbnail && !compactPinnedCard) ? ThreadThumbnails.shared.images[session.id] : nil
-            VStack(alignment: .leading, spacing: expanded ? 10 : 8) {
-                // The newest image first, the card's full width, filling its frame.
-                if let thumbnail = thumbnailImage {
+            let children = model.childChats(of: session)
+            VStack(alignment: .leading, spacing: expanded ? 10 : showsStudioStage ? 5 : 6) {
+                // In Studios, every card keeps a uniform 16:9 stage (thumbnail or subtle icon placeholder)
+                // so cards with and without images stay aligned across the grid.
+                if showsStudioStage || thumbnailImage != nil {
                     VStack(alignment: .leading, spacing: 5) {
-                        Color.clear
+                        Color.primary.opacity(thumbnailImage == nil ? 0.05 : 0)
                             .aspectRatio(compactStudioCard ? 16 / 9 : 16 / 10, contentMode: .fit)
                             .frame(maxWidth: .infinity)
-                            .overlay { Image(nsImage: thumbnail).resizable().scaledToFill() }
+                            .overlay {
+                                if let thumbnail = thumbnailImage {
+                                    Image(nsImage: thumbnail).resizable().scaledToFill()
+                                } else if let icon = projectIcon {
+                                    Image(nsImage: icon).resizable().scaledToFit()
+                                        .frame(width: 30 * scale, height: 30 * scale)
+                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                        .opacity(0.85)
+                                } else {
+                                    SessionProviderIcon(session: session, size: 22 * scale)
+                                        .opacity(0.28)
+                                }
+                            }
+                            .overlay(alignment: .topLeading) {
+                                if showsStudioStage && isStudioProject {
+                                    Label("Studio Project", systemImage: "folder.fill")
+                                        .font(.system(size: 9 * scale, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 6 * scale).padding(.vertical, 2.5 * scale)
+                                        .background(Color.black.opacity(0.68), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 0.75))
+                                        .padding(6 * scale)
+                                }
+                            }
                             .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .accessibilityLabel("Latest image in " + title)
+                            .accessibilityLabel(thumbnailImage != nil ? "Latest image in " + title : title)
                         HStack(spacing: 5) {
-                            backendIcon
+                            if let icon = projectIcon {
+                                Image(nsImage: icon).resizable().scaledToFit()
+                                    .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
+                                    .clipShape(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                            } else {
+                                SessionProviderIcon(session: session, size: (expanded ? 19 : 13) * scale)
+                            }
                             Spacer(minLength: 0)
+                            if projectIcon != nil {
+                                SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
+                            }
                             if expanded {
                                 Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
                             }
                             activityIndicator
                         }
+                        .frame(height: (expanded ? 24 : 16) * scale)
+                        .task(id: session.record.projectFolder) { ProjectIcons.shared.load(session.record.projectFolder) }
                     }
                 } else {
                     heroHeader
                 }
-                VStack(alignment: .leading, spacing: 4) {
+                if showsStudioStage {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
+                            Text(title).font(.system(size: 12 * scale, weight: .semibold))
+                                .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        ageLabel
+                    }
+                    .frame(height: 16 * scale)
+                } else {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
                             Text(title).font(.system(size: (expanded ? 15 : 12) * scale, weight: .semibold))
-                                .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                                .lineLimit(expanded ? 2 : 1).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        if !hasInlineBodyMeta {
-                            ageLabel
+                        if showsInlineStudioProjectBadge { StudioProjectBadge(scale: scale) }
+                        if expanded, let parentID = session.record.sidechatOf {
+                            ParentThreadLabel(parentID: parentID)
                         }
-                    }
-                    if isStudioProject { StudioProjectBadge(scale: scale) }
-                    if showsOrigin {
-                        if !isStudioProject && relation == nil && session.tags.isEmpty && gitDrift == nil && !showsTodayTurns && model.childChats(of: session).isEmpty && !expanded {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                SessionOriginLabel(session: session)
-                                Spacer(minLength: 0)
-                                ageLabel
+                        if !session.tags.isEmpty {
+                            if expanded {
+                                TagPills(tags: session.tags)
+                            } else if showsTagPills {
+                                TagPills(tags: session.tags)
+                                    .frame(height: 17 * scale, alignment: .topLeading)
+                                    .clipped()
                             }
-                        } else {
-                            SessionOriginLabel(session: session)
                         }
-                    }
-                    if let relation {
-                        Label(relation, systemImage: session.record.workOf != nil ? "arrow.turn.down.right" : session.record.sidechatOf != nil ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
-                            .font(.caption2).foregroundStyle(Color.metadata).lineLimit(1)
-                    }
-                    if expanded, let parentID = session.record.sidechatOf {
-                        ParentThreadLabel(parentID: parentID)
-                    }
-                    // The same details as the sidebar list: tags, drift from main, and today's
-                    // turns while projects are sorted by Most Active.
-                    if !session.tags.isEmpty { TagPills(tags: session.tags) }
-                    if let drift = gitDrift {
-                        let driftLabel = Label(drift.text, systemImage: "arrow.triangle.branch").font(.caption2).lineLimit(1)
-                            .foregroundStyle(drift.behind > 20 ? Color.orange : Color.secondary)
-                        if !showsTodayTurns && model.childChats(of: session).isEmpty && !expanded && !showsOrigin {
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                driftLabel
-                                Spacer(minLength: 0)
-                                ageLabel
-                            }
-                        } else {
-                            driftLabel
-                        }
-                    }
-                    if showsTodayTurns {
-                        let today = session.activityRank.day
-                        Label(expanded ? (today == 0 ? "No turns today" : "\(today) turn\(today == 1 ? "" : "s") today")
-                                       : (today == 0 ? "None today" : "\(today) today"), systemImage: "flame")
-                            .font(.caption2).lineLimit(1)
-                            .help("\(today) turn\(today == 1 ? "" : "s") started in the last 24 hours")
-                            .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
-                    }
-                    let children = model.childChats(of: session)
-                    if !children.isEmpty {
-                        // At most three until Show more (ThreadFamilyLimit); what needs you or works always shows.
-                        let expansion = FamilyExpansion.shared
-                        let visible = expansion.visible(children, of: session.id)
-                        if expansion.collapsed.contains(session.id) {
-                            FamilyCollapsedLine(parent: session.id, children: children, scale: scale, leading: 2)
-                        } else {
-                        VStack(alignment: .leading, spacing: 3) {
-                            ForEach(visible.shown) { child in
-                                ChildChatCardRow(chat: child, scale: scale)
-                                    #if DEBUG
-                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.childRows[child.id] = $0 }
-                                    #endif
-                            }
-                            HStack(spacing: 8 * scale) {
-                                if visible.hidden > 0 || expansion.ids.contains(session.id) {
-                                    Button { withAnimation(.smooth(duration: 0.2)) { expansion.toggle(session.id) } } label: {
-                                        Text(expansion.ids.contains(session.id) ? "Show less" : "Show \(visible.hidden) more")
-                                            .font(.system(size: 10 * scale, weight: .medium)).foregroundStyle(Color.accentColor)
+                        if !children.isEmpty {
+                            // At most three until Show more (ThreadFamilyLimit); what needs you or works always shows.
+                            let expansion = FamilyExpansion.shared
+                            let visible = expansion.visible(children, of: session.id)
+                            if expansion.collapsed.contains(session.id) {
+                                FamilyCollapsedLine(parent: session.id, children: children, scale: scale, leading: 2)
+                            } else {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(visible.shown) { child in
+                                    ChildChatCardRow(chat: child, scale: scale)
+                                        #if DEBUG
+                                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.childRows[child.id] = $0 }
+                                        #endif
+                                }
+                                HStack(spacing: 8 * scale) {
+                                    if visible.hidden > 0 || expansion.ids.contains(session.id) {
+                                        Button { withAnimation(.smooth(duration: 0.2)) { expansion.toggle(session.id) } } label: {
+                                            Text(expansion.ids.contains(session.id) ? "Show less" : "Show \(visible.hidden) more")
+                                                .font(.system(size: 10 * scale, weight: .medium)).foregroundStyle(Color.accentColor)
+                                                .padding(.horizontal, 6 * scale).padding(.vertical, 2 * scale).contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        #if DEBUG
+                                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.familyToggles[session.id] = $0 }
+                                        #endif
+                                    }
+                                    Button { withAnimation(.smooth(duration: 0.2)) { expansion.toggleCollapsed(session.id) } } label: {
+                                        Text("Hide").font(.system(size: 10 * scale, weight: .medium)).foregroundStyle(.secondary)
                                             .padding(.horizontal, 6 * scale).padding(.vertical, 2 * scale).contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    #if DEBUG
-                                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.familyToggles[session.id] = $0 }
-                                    #endif
+                                    .help("Collapse this session's sidechats and sidequests")
                                 }
-                                Button { withAnimation(.smooth(duration: 0.2)) { expansion.toggleCollapsed(session.id) } } label: {
-                                    Text("Hide").font(.system(size: 10 * scale, weight: .medium)).foregroundStyle(.secondary)
-                                        .padding(.horizontal, 6 * scale).padding(.vertical, 2 * scale).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .help("Collapse this session's sidechats and sidequests")
+                            }
                             }
                         }
-                        }
-                    }
-                    let ageAlreadyPlaced = !hasInlineBodyMeta
-                        || (showsOrigin && !isStudioProject && relation == nil && session.tags.isEmpty && gitDrift == nil && !showsTodayTurns && children.isEmpty && !expanded)
-                        || (gitDrift != nil && !showsTodayTurns && children.isEmpty && !expanded && !showsOrigin)
-                    if !ageAlreadyPlaced {
-                        if expanded { Spacer(minLength: 0) }
-                        HStack(spacing: 6) {
+                        Spacer(minLength: 0)
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
                             if expanded {
                                 Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")")
                                     .font(.caption).foregroundStyle(Color.metadata).lineLimit(1)
+                            } else if showsOrigin {
+                                SessionOriginLabel(session: session)
+                            } else if let drift = gitDrift {
+                                Label(drift.text, systemImage: "arrow.triangle.branch").font(.caption2).lineLimit(1)
+                                    .foregroundStyle(drift.behind > 20 ? Color.orange : Color.secondary)
+                            } else if showsTodayTurns {
+                                let today = session.activityRank.day
+                                Label(today == 0 ? "None today" : "\(today) today", systemImage: "flame")
+                                    .font(.caption2).lineLimit(1)
+                                    .help("\(today) turn\(today == 1 ? "" : "s") started in the last 24 hours")
+                                    .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
+                            } else if let relation {
+                                Label(relation, systemImage: session.record.workOf != nil ? "arrow.turn.down.right" : session.record.sidechatOf != nil ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
+                                    .font(.caption2).foregroundStyle(Color.metadata).lineLimit(1)
                             }
                             Spacer(minLength: 0)
                             ageLabel
                         }
+                        .frame(height: (expanded ? 18 : 15) * scale)
                     }
                 }
             }
-            .padding((expanded ? 16 : 10) * scale)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(minHeight: expanded ? 140 * scale : nil, alignment: .topLeading)
+            .padding((expanded ? 16 : showsStudioStage ? 8 : 9) * scale)
+            .frame(
+                maxWidth: .infinity,
+                minHeight: expanded ? 140 * scale : showsStudioStage ? nil : compactCardHeight,
+                maxHeight: (!expanded && !showsStudioStage && children.isEmpty) ? compactCardHeight : .infinity,
+                alignment: .topLeading
+            )
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
                 // Needs you: the border in the attention color. Studio's linked project: subtle accent border.
@@ -363,7 +390,7 @@ struct ThreadCard: View {
         .overlay(alignment: .bottomTrailing) {
             if !iconOnly && !isStudioProject {
                 LinkedStudioShortcut(folder: session.record.projectFolder, compact: true)
-                    .padding(.trailing, 8 * scale)
+                    .padding(.trailing, 7 * scale)
                     .padding(.bottom, 7 * scale)
             }
         }

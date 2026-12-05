@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
+            "Made all session cards uniform in height across Projects, Pinned, Chats, and Studios (Mac and iOS): Studio sessions without images keep a subtle 16:9 stage with the Studio Project pill overlaid on top-left, and every non-Studio card shares an identical fixed-row height regardless of tags, links, or metadata.",
             "Redesigned Mac sidebar cards with a 28px project logo (or clean unboxed agent icon), tightened height with no dead space, hid idle grey status dots so active cards stand out, and aligned the Studio palette shortcut with the bottom-right timestamp.",
             "Removed descriptive preview text from all session cards on Mac and iOS, tightened card heights, and placed the time since last turn cleanly in the bottom right of every card.",
             "Projects linked to a Studio now appear first inside that Studio's sidebar and overview with a Studio Project badge, and opening one from inside the Studio keeps you in that Studio's sidebar.",

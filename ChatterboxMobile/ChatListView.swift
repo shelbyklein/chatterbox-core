@@ -1379,7 +1379,7 @@ struct ChatCard: View {
                 }
             }
             .padding(10)
-            .frame(maxWidth: .infinity, minHeight: embedded ? nil : 68, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: embedded ? nil : 86, maxHeight: embedded ? nil : 86, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(embedded ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(embedded ? Color.clear : chat.isWaitingOnYou ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
@@ -1434,7 +1434,7 @@ struct ChatCard: View {
                             .resizable().scaledToFit().frame(width: 12, height: 12).padding(.top, 3)
                             .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
                     }
-                    Text(chat.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    Text(chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
                 HStack(spacing: 5) {
@@ -1486,11 +1486,13 @@ private struct StudioIndexCard: View {
                     }
                     .clipped()
                 VStack(alignment: .leading, spacing: 4) {
+                    let sessionCount = group.chats.count { !MobileSidequests.listedWithParent($0, in: group.chats) }
+                    let waitingText = "\(waiting) need\(waiting == 1 ? "s" : "") you"
                     Text(group.title).font(.headline).lineLimit(1)
-                    Text("\(group.chats.count { !MobileSidequests.listedWithParent($0, in: group.chats) }) session\(group.chats.count { !MobileSidequests.listedWithParent($0, in: group.chats) } == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                    Text("\(sessionCount) session\(sessionCount == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
                     if waiting > 0 || working > 0 {
                         HStack(spacing: 8) {
-                            if waiting > 0 { Label("\(waiting) need\(waiting == 1 ? "s" : "") you", systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange) }
+                            if waiting > 0 { Label(waitingText, systemImage: "exclamationmark.circle.fill").foregroundStyle(.orange) }
                             if working > 0 { Label("\(working) working", systemImage: "circle.dotted").foregroundStyle(.secondary) }
                         }
                         .font(.caption2.weight(.medium)).labelStyle(.titleAndIcon).lineLimit(1)
@@ -1498,7 +1500,7 @@ private struct StudioIndexCard: View {
                 }
                 .padding(10)
                 // Room for the status line on every card, so a row of cards lines up.
-                .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
+                .frame(maxWidth: .infinity, minHeight: 82, maxHeight: 82, alignment: .topLeading)
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 14))
