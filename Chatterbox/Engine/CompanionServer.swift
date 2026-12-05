@@ -1810,7 +1810,7 @@ enum ProjectIconLookup {
     nonisolated static func detect(in folder: String, allowSVG: Bool = true) -> URL? {
         let fm = FileManager.default
         let root = URL(fileURLWithPath: folder, isDirectory: true)
-        var appIcons: [URL] = [], logos: [URL] = [], icons: [URL] = [], favicons: [URL] = []
+        var appIcons: [URL] = [], altAppIcons: [URL] = [], logos: [URL] = [], icons: [URL] = [], favicons: [URL] = []
         var queue: [(URL, Int)] = [(root, 0)]
         var visited = 0
         let allowedExts: Set<String> = allowSVG
@@ -1825,8 +1825,12 @@ enum ProjectIconLookup {
                 let lower = name.lowercased()
                 let isDirectory = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 if isDirectory {
-                    if lower.hasSuffix(".appiconset") || lower.hasSuffix(".iconset") {
+                    if lower == "appicon.appiconset" {
                         appIcons += largestImage(in: entry).map { [$0] } ?? []
+                        continue
+                    }
+                    if (lower.hasSuffix(".appiconset") || lower.hasSuffix(".iconset")), !lower.contains("dev") {
+                        altAppIcons += largestImage(in: entry).map { [$0] } ?? []
                         continue
                     }
                     if depth < 4, !skipped.contains(name) { queue.append((entry, depth + 1)) }
@@ -1857,7 +1861,9 @@ enum ProjectIconLookup {
                 return fileSize(a) > fileSize(b)
             }
         }
-        return appIcons.max { fileSize($0) < fileSize($1) } ?? best(logos) ?? best(icons) ?? best(favicons)
+        return appIcons.max { fileSize($0) < fileSize($1) }
+            ?? altAppIcons.max { fileSize($0) < fileSize($1) }
+            ?? best(logos) ?? best(icons) ?? best(favicons)
     }
 
     nonisolated private static func largestImage(in folder: URL) -> URL? {

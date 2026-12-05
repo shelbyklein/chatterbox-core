@@ -1432,8 +1432,10 @@ struct ChatCard: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .padding(10)
-            .frame(maxWidth: .infinity, minHeight: embedded ? nil : 90, maxHeight: embedded ? nil : 90, alignment: .topLeading)
+            .padding(.horizontal, 11)
+            .padding(.top, 11)
+            .padding(.bottom, 13)
+            .frame(maxWidth: .infinity, minHeight: embedded ? nil : 104, maxHeight: embedded ? nil : 104, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(embedded ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(embedded ? Color.clear : chat.isWaitingOnYou ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
