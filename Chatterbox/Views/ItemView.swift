@@ -11,6 +11,7 @@ struct ItemView: View {
     var onApproval: (UUID, DisplayItem.ApprovalState) -> Void = { _, _ in }
     var onAnswer: (UUID, [String: [String]]?) -> Void = { _, _ in }
     var onSendNow: (UUID) -> Void = { _ in }
+    var onEditItem: ((UUID, String) -> Void)? = nil
     @Environment(\.readerStyle) private var style
     @Environment(\.bubbleTint) private var bubbleTint
     @Environment(\.chatFolder) private var chatFolder
@@ -118,6 +119,13 @@ struct ItemView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     // Its ```actions and ```a2ui cards: live only while it's the newest reply.
                     .environment(\.replyActions, ReplyActions.containsInteractiveBlock(item.text) ? replyActionResolver?.context(for: item.id) : nil)
+                    .environment(\.onEditDraft, (item.phase == .final ? onEditItem : nil).map { edit in
+                        { draftIndex, newDraft in
+                            if let updated = DraftCard.replacingDraft(at: draftIndex, in: item.text, with: newDraft) {
+                                edit(item.id, updated)
+                            }
+                        }
+                    })
                 // Animations the reply points to (made with a command, say), playing.
                 if item.phase == .final {
                     let resolved = TranscriptImages.resolvedReplyMedia(for: item, folder: chatFolder)

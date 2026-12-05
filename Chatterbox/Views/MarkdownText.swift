@@ -16,11 +16,25 @@ struct MarkdownText: View {
 
     var body: some View {
         let paths = PathLinks.context(for: text, folder: folder)
+        let parsed = Self.blocks(text, cached: !isStreaming)
+        let draftIndices = Self.draftIndices(for: parsed)
         VStack(alignment: .leading, spacing: style.paragraphSpacing) {
-            ForEach(Array(Self.blocks(text, cached: !isStreaming).enumerated()), id: \.offset) { _, block in
-                BlockView(block: block, paths: paths)
+            ForEach(Array(parsed.enumerated()), id: \.offset) { offset, block in
+                BlockView(block: block, paths: paths, draftIndex: draftIndices[offset] ?? 0)
             }
         }
+    }
+
+    private static func draftIndices(for blocks: [Block]) -> [Int: Int] {
+        var map: [Int: Int] = [:]
+        var next = 0
+        for (offset, block) in blocks.enumerated() {
+            if case .code(_, let language, _) = block, DraftCard.languages.contains(language.lowercased()) {
+                map[offset] = next
+                next += 1
+            }
+        }
+        return map
     }
 
     // MARK: - Blocks
@@ -290,6 +304,7 @@ struct MarkdownBlockText: View {
 private struct BlockView: View {
     let block: MarkdownText.Block
     let paths: PathLinks
+    var draftIndex: Int = 0
     @Environment(\.readerStyle) private var style
 
     private func inline(_ text: String) -> AttributedString { MarkdownText.inline(text, style: style, paths: paths) }
@@ -348,7 +363,7 @@ private struct BlockView: View {
 
         case .code(let code, let language, let closed):
             if DraftCard.languages.contains(language.lowercased()) {
-                DraftCard(draft: code, closed: closed)
+                DraftCard(draft: code, closed: closed, draftIndex: draftIndex)
             } else if A2UIParser.languages.contains(language.lowercased()),
                       let surface = A2UIParser.parse(code, closed: closed).primarySurface {
                 A2UISurfaceView(source: code, surface: surface, closed: closed, paths: paths)
@@ -645,16 +660,31 @@ private struct ReplyActionsFlowLayout: Layout {
     }
 }
 
+/// Called when the user saves an in-place edit to the Nth ```draft / ```email block in a reply.
+private struct DraftEditActionKey: EnvironmentKey { static let defaultValue: ((Int, String) -> Void)? = nil }
+extension EnvironmentValues {
+    var onEditDraft: ((Int, String) -> Void)? {
+        get { self[DraftEditActionKey.self] }
+        set { self[DraftEditActionKey.self] = newValue }
+    }
+}
+
 /// Something to send or paste elsewhere (an email, a message), from a ```draft block:
-/// shown as it will read, with Copy (formatted, for Mail and Outlook, and plain) and, for an
-/// email, its subject on its own and Open in Mail.
+/// shown as it will read, with inline Edit, Copy (formatted, for Mail and Outlook, and plain)
+/// and, for an email, its subject on its own and Open in Mail.
 struct DraftCard: View {
     static let languages: Set<String> = ["draft", "email"]
     let draft: String
     var closed = true
+    var draftIndex = 0
     @Environment(\.readerStyle) private var style
     @Environment(\.openURL) private var openURL
+    @Environment(\.onEditDraft) private var onEditDraft
     @State private var copied: String?
+    @State private var isEditing = false
+    @State private var hasSubject = false
+    @State private var editingSubject = ""
+    @State private var editingBody = ""
 
     /// An email's "Subject:" first line, apart from its body.
     var parts: (subject: String?, body: String) {
@@ -665,15 +695,62 @@ struct DraftCard: View {
         return (subject, lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    private var canSave: Bool {
+        !editingBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (hasSubject && !editingSubject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private var editorHeight: CGFloat {
+        let wrapWidth = 68
+        let estimatedLines = editingBody.components(separatedBy: "\n").reduce(0) { sum, line in
+            sum + max(1, (line.count + wrapWidth - 1) / wrapWidth)
+        }
+        #if canImport(AppKit)
+        return min(max(CGFloat(estimatedLines) * 21 + 28, 150), 460)
+        #else
+        return min(max(CGFloat(estimatedLines) * 22 + 28, 150), 320)
+        #endif
+    }
+
     var body: some View {
         let (subject, text) = parts
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
-                Label(subject == nil ? "Draft" : "Email draft", systemImage: subject == nil ? "doc.on.clipboard" : "envelope")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    .lineLimit(1).fixedSize()
-                Spacer(minLength: 8)
-                if closed {
+            HStack(spacing: 10) {
+                Label(
+                    isEditing
+                        ? (hasSubject ? "Editing email draft" : "Editing draft")
+                        : (subject == nil ? "Draft" : "Email draft"),
+                    systemImage: subject == nil && !hasSubject ? "doc.on.clipboard" : "envelope"
+                )
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                .lineLimit(1).fixedSize()
+                Spacer(minLength: 4)
+                if isEditing {
+                    Button("Cancel") { isEditing = false }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        #if canImport(AppKit)
+                        .keyboardShortcut(.cancelAction)
+                        #endif
+                        .accessibilityIdentifier("draft-cancel")
+                    Button("Save") { saveEdits() }
+                        .buttonStyle(.borderless)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .disabled(!canSave)
+                        #if canImport(AppKit)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        #endif
+                        .accessibilityIdentifier("draft-save")
+                } else if closed {
+                    if onEditDraft != nil {
+                        Button("Edit") { beginEditing(subject: subject, body: text) }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("draft-edit")
+                    }
                     if let subject, !subject.isEmpty {
                         button("Copy Subject", key: "subject") { Self.copy(plain: subject, rich: nil) }
                         button("Open in Mail", key: "mail") {
@@ -684,16 +761,124 @@ struct DraftCard: View {
                         .fontWeight(.semibold)
                 }
             }
-            if let subject {
-                (Text("Subject: ").foregroundStyle(.secondary) + Text(subject).bold())
-                    .font(style.body).textSelection(.enabled)
-                Divider()
+            if isEditing {
+                if hasSubject {
+                    HStack(spacing: 6) {
+                        Text("Subject:").font(style.body).foregroundStyle(.secondary)
+                        TextField("Subject", text: $editingSubject)
+                            .textFieldStyle(.plain)
+                            .font(style.body.bold())
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.05)))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.quaternary))
+                    Divider()
+                }
+                TextEditor(text: $editingBody)
+                    .font(style.body)
+                    .lineSpacing(style.lineSpacing)
+                    .scrollContentBackground(.hidden)
+                    .frame(height: editorHeight)
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(0.45)))
+                #if canImport(AppKit)
+                HStack {
+                    Spacer()
+                    Text("\u{2318}\u{21A9} to save \u{00B7} Esc to cancel")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                #endif
+            } else {
+                if let subject {
+                    (Text("Subject: ").foregroundStyle(.secondary) + Text(subject).bold())
+                        .font(style.body).textSelection(.enabled)
+                    Divider()
+                }
+                MarkdownText(text: text)
+                    .environment(\.onEditDraft, nil)
             }
-            MarkdownText(text: text)
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.35)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.quaternary))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isEditing ? AnyShapeStyle(Color.accentColor.opacity(0.55)) : AnyShapeStyle(.quaternary)))
+    }
+
+    private func beginEditing(subject: String?, body: String) {
+        hasSubject = subject != nil
+        editingSubject = subject ?? ""
+        editingBody = body
+        isEditing = true
+    }
+
+    private func saveEdits() {
+        guard canSave else { return }
+        let updated = Self.compose(subject: hasSubject ? editingSubject : nil, body: editingBody)
+        isEditing = false
+        onEditDraft?(draftIndex, updated)
+    }
+
+    static func compose(subject: String?, body: String) -> String {
+        let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let subject else { return cleanBody }
+        let cleanSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleanSubject.isEmpty { return cleanBody }
+        if cleanBody.isEmpty { return "Subject: \(cleanSubject)" }
+        return "Subject: \(cleanSubject)\n\n\(cleanBody)"
+    }
+
+    /// Replaces the Nth closed ```draft / ```email fenced block inside a reply's Markdown text,
+    /// leaving surrounding text and any other fenced blocks untouched.
+    static func replacingDraft(at targetIndex: Int, in markdown: String, with newDraft: String) -> String? {
+        let lines = markdown.components(separatedBy: "\n")
+        var result: [String] = []
+        var index = 0
+        var draftNumber = 0
+        var replaced = false
+
+        while index < lines.count {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                let language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces).lowercased()
+                let openLine = line
+                var inner: [String] = []
+                index += 1
+                while index < lines.count, !lines[index].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    inner.append(lines[index])
+                    index += 1
+                }
+                let hasClose = index < lines.count
+                let closeLine = hasClose ? lines[index] : nil
+                if hasClose { index += 1 }
+
+                if languages.contains(language) {
+                    if draftNumber == targetIndex && hasClose && !replaced {
+                        result.append(openLine)
+                        if !newDraft.isEmpty {
+                            result.append(contentsOf: newDraft.components(separatedBy: "\n"))
+                        }
+                        if let closeLine { result.append(closeLine) }
+                        replaced = true
+                    } else {
+                        result.append(openLine)
+                        result.append(contentsOf: inner)
+                        if let closeLine { result.append(closeLine) }
+                    }
+                    draftNumber += 1
+                } else {
+                    result.append(openLine)
+                    result.append(contentsOf: inner)
+                    if let closeLine { result.append(closeLine) }
+                }
+            } else {
+                result.append(line)
+                index += 1
+            }
+        }
+        return replaced ? result.joined(separator: "\n") : nil
     }
 
     private func button(_ title: String, key: String, action: @escaping () -> Void) -> some View {

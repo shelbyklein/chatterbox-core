@@ -5,6 +5,7 @@ struct ItemActions {
     var decide: (UUID, String) -> Void = { _, _ in }
     var answer: (UUID, [String: [String]]?) -> Void = { _, _ in }
     var sendQueuedNow: (UUID) -> Void = { _ in }
+    var editItem: ((UUID, String) -> Void)? = nil
     var markUp: (UIImage) -> Void = { _ in }
     /// A reply's action button: sends its message into the chat, as if typed.
     var send: (String) -> Void = { _ in }

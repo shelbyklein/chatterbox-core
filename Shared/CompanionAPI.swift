@@ -1162,6 +1162,10 @@ enum Companion {
         var brief: String
     }
 
+    struct EditItemRequest: Codable {
+        var text: String
+    }
+
     struct Item: Codable, Identifiable, Hashable {
         enum Kind: String, Codable { case user, assistant, thought, tool, plan, notice, approval, image, questions, shell }
         var id: UUID

@@ -249,6 +249,24 @@ final class ChatSession: Identifiable {
         onChange?(self)
     }
 
+    /// Updates an existing transcript item's text (for example, saving an in-place edit to a
+    /// ```draft card) and persists it through the background service.
+    func updateItemText(_ itemID: UUID, text: String) {
+        if let remoteCommand {
+            if let idx = record.items.firstIndex(where: { $0.id == itemID }) {
+                record.items[idx].text = text
+                record.updatedAt = Date()
+            }
+            remoteCommand("editItem", ["itemID": .string(itemID.uuidString), "text": .string(text)])
+            return
+        }
+        ensureHistory()
+        guard let idx = record.items.firstIndex(where: { $0.id == itemID }) else { return }
+        record.items[idx].text = text
+        record.updatedAt = Date()
+        onChange?(self)
+    }
+
     func takeStudioInstructionsUpdate() -> String? {
         let current = studio?.noteKey ?? ""
         guard current != (record.sentStudioInstructions ?? "") else { return nil }

@@ -514,6 +514,16 @@ final class MobileStore {
         try await call("/v1/chats/\(chat.uuidString)/brief", method: "POST", body: try JSONEncoder().encode(Companion.BriefRequest(brief: brief)))
     }
 
+    func editItem(_ itemID: UUID, in chat: UUID, text: String) async throws -> Companion.ChatDetail {
+        let result: Companion.ChatDetail = try await call(
+            "/v1/chats/\(chat.uuidString)/items/\(itemID.uuidString)",
+            method: "POST",
+            body: try JSONEncoder().encode(Companion.EditItemRequest(text: text))
+        )
+        MobileTranscriptCache.save(result)
+        return result
+    }
+
     func promotionOptions(_ chat: UUID) async throws -> Companion.PromotionOptions {
         try await call("/v1/chats/\(chat.uuidString)/organization")
     }

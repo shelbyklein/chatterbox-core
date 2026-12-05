@@ -585,7 +585,8 @@ struct ChatView: View {
                                         ItemView(item: item, isActive: session.isRunning && item.id == session.items.last?.id,
                                                  agent: agents[item.id] ?? session.record.backend,
                                                  onApproval: session.resolveApproval, onAnswer: session.answerQuestions,
-                                                 onSendNow: session.sendQueuedNow)
+                                                 onSendNow: session.sendQueuedNow,
+                                                 onEditItem: session.updateItemText)
                                     }
                                 }
                                 .padding(.vertical, rowPadding(item))

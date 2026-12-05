@@ -680,6 +680,12 @@ final class CompanionServer {
             guard let body = try? Companion.decoder.decode(Companion.BriefRequest.self, from: request.body) else { return .error(400, "Bad brief.") }
             session.setBrief(body.brief)
             return .json(CompanionMapper.detail(session, model: model))
+        case ("POST", 5) where parts[1] == "chats" && parts[3] == "items":
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            guard let itemID = UUID(uuidString: parts[4]),
+                  let body = try? Companion.decoder.decode(Companion.EditItemRequest.self, from: request.body) else { return .error(400, "Bad item edit.") }
+            session.updateItemText(itemID, text: body.text)
+            return .json(CompanionMapper.detail(session, model: model))
         case ("GET", 4) where parts[1] == "chats" && parts[3] == "organization":
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
             guard ChatPromotion.eligible(session) else { return .error(409, "Only ordinary, unarchived sessions can be promoted.") }

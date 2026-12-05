@@ -924,6 +924,7 @@ struct ChatDetailView: View {
             decide: { item, decision in perform { try await store.decide(decision, item: item, in: chat.id) } },
             answer: { item, answers in perform { try await store.answer(answers, item: item, in: chat.id) } },
             sendQueuedNow: { item in perform { try await store.sendQueuedNow(item, in: chat.id) } },
+            editItem: { item, text in perform { try await store.editItem(item, in: chat.id, text: text) } },
             markUp: { image in sketch = SketchRequest(background: image) },
             send: { text in
                 let generation = scrollWork.generation
@@ -1590,8 +1591,15 @@ private struct ItemRow: View {
                 MarkdownText(text: item.text).font(.callout).foregroundStyle(.secondary)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    MarkdownText(text: item.text)
+                    MarkdownText(text: item.text, isStreaming: item.isStreaming)
                         .environment(\.replyActions, replyActions)
+                        .environment(\.onEditDraft, (!item.isStreaming ? actions.editItem : nil).map { edit in
+                            { draftIndex, newDraft in
+                                if let updated = DraftCard.replacingDraft(at: draftIndex, in: item.text, with: newDraft) {
+                                    edit(item.id, updated)
+                                }
+                            }
+                        })
                     // Animations the reply points to, playing.
                     ForEach(item.attachments.filter { !$0.isImage && RemoteMedia.isMedia($0) }) { file in
                         RemoteMedia(file: file, chat: chat)
