@@ -210,11 +210,11 @@ struct ChatHomeView: View {
         #endif
     }
 
-    /// A Studio's chats with their Sidechats, in the sidebar's order, through the search and filter.
+    /// A Studio's linked project(s) first, then its chats with their Sidechats, through the search and filter.
     private func sessions(in studio: Studio) -> [ChatSession] {
-        model.sortedChats(in: studio)
-            .flatMap { [$0] + model.sidechats(of: $0) }
-            .filter { HomeThreads.matches($0, model, search: search, filter: filter) }
+        let linked = model.linkedProjects(for: studio)
+        let chats = model.sortedChats(in: studio).flatMap { [$0] + model.sidechats(of: $0) }
+        return (linked + chats).filter { HomeThreads.matches($0, model, search: search, filter: filter) }
     }
 
     /// Pinned Studio sessions under their Studios, in Studio order, then pin order.
@@ -391,9 +391,12 @@ private struct StudioPreviewCard: View {
 
     var body: some View {
         let summary = StudioSessionSummary(session)
+        let isProject = session.record.projectFolder != nil
+        let displayTitle = isProject ? session.projectName : session.title
         Button { StudioClicks.handle(inspect: inspect, open: open) } label: { VStack(alignment: .leading, spacing: 8) {
             HStack {
                 SessionProviderIcon(session: session)
+                if isProject { StudioProjectBadge() }
                 Spacer(minLength: 6)
                 SessionActivityIndicator(session: session)
             }
@@ -401,7 +404,7 @@ private struct StudioPreviewCard: View {
                 .aspectRatio(4 / 3, contentMode: .fit)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(session.title).font(.headline).lineLimit(1)
+                    Text(displayTitle).font(.headline).lineLimit(1)
                     Spacer(minLength: 6)
                     Text(ShortAge.string(since: summary.lastActivity)).font(.caption).foregroundStyle(Color.metadata)
                 }
@@ -414,10 +417,14 @@ private struct StudioPreviewCard: View {
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(hovered ? 0.08 : 0.055)))
         .overlay {
-            // Needs you: the border in the attention color.
+            // Needs you: the border in the attention color. Studio's linked project: subtle accent border.
             RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(summary.status == .needsYou ? Color.attention : Color.primary.opacity(hovered ? 0.28 : 0.1),
-                              lineWidth: summary.status == .needsYou ? 2 : 1)
+                .strokeBorder(
+                    summary.status == .needsYou ? Color.attention
+                        : isProject ? Color.accentColor.opacity(hovered ? 0.65 : 0.38)
+                        : Color.primary.opacity(hovered ? 0.28 : 0.1),
+                    lineWidth: summary.status == .needsYou ? 2 : 1
+                )
         }
         .contentShape(RoundedRectangle(cornerRadius: 14)) }
         .buttonStyle(.plain)
@@ -518,15 +525,18 @@ private struct InspectorRow: View {
 
     var body: some View {
         let summary = StudioSessionSummary(session)
+        let isProject = session.record.projectFolder != nil
+        let displayTitle = isProject ? session.projectName : session.title
         Button { StudioClicks.handle(inspect: inspect, open: open) } label: { HStack(alignment: .top, spacing: 12) {
             StudioPreviewImage(session: session, cornerRadius: 8, small: true).frame(width: 58, height: 58)
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
                     SessionProviderIcon(session: session)
+                    if isProject { StudioProjectBadge() }
                     Spacer(minLength: 6)
                     SessionActivityIndicator(session: session)
                 }
-                Text(session.title).font(.body.weight(.semibold)).lineLimit(1)
+                Text(displayTitle).font(.body.weight(.semibold)).lineLimit(1)
                 StudioAttentionLabel(status: summary.status)
                 Text(summary.note).font(.caption).foregroundStyle(Color.metadata).lineLimit(2)
                 Text(ShortAge.string(since: summary.lastActivity)).font(.caption2).foregroundStyle(Color.metadata)

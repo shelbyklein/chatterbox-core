@@ -521,7 +521,7 @@ struct ChatView: View {
                         } else { ProgressView("Loading recent messages…") }
                     }
                     .frame(maxWidth: .infinity).padding(.top, 60)
-                } else if session.items.isEmpty {
+                } else if session.items.isEmpty && model.delayedPrompts[session.id] == nil {
                     EmptyChatView(session: session) { draft = $0; submit() }
                         .padding(.top, 60)
                 } else {

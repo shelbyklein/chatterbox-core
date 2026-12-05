@@ -4,11 +4,31 @@ import SwiftUI
 /// Shared by the compact sidebar and full-window overview. Opening a card selects the
 /// existing session; it never creates, copies or submits a conversation.
 private struct ThreadCardScaleKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
+private struct InStudioListKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     /// Home's card size (its slider): every size in a thread's card or tile is multiplied by it.
     var threadCardScale: CGFloat {
         get { self[ThreadCardScaleKey.self] }
         set { self[ThreadCardScaleKey.self] = newValue }
+    }
+    /// True inside a Studio's session list or card grid so a linked project session marks itself as the Studio's project.
+    var inStudioList: Bool {
+        get { self[InStudioListKey.self] }
+        set { self[InStudioListKey.self] = newValue }
+    }
+}
+
+/// Marks a linked project session card/row shown inside its Studio.
+struct StudioProjectBadge: View {
+    var scale: CGFloat = 1
+    var body: some View {
+        Label("Studio Project", systemImage: "folder.fill")
+            .font(.system(size: 9.5 * scale, weight: .semibold))
+            .foregroundStyle(Color.accentColor)
+            .padding(.horizontal, 6 * scale).padding(.vertical, 2 * scale)
+            .background(Color.accentColor.opacity(0.16), in: Capsule())
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -34,8 +54,10 @@ extension View {
 
 struct ThreadCard: View {
     @Environment(\.inPinnedSection) private var inPinnedSection
+    @Environment(\.inStudioList) private var inStudioList
     let session: ChatSession
     private var needsYou: Bool { !iconOnly && session.isWaitingOnYou }
+    private var isStudioProject: Bool { inStudioList && session.record.projectFolder != nil }
     var expanded = false
     var iconOnly = false
     var selected = false
@@ -161,6 +183,7 @@ struct ThreadCard: View {
                     Text(title).font(.system(size: (expanded ? 15 : 11.5) * scale, weight: .semibold))
                         .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if isStudioProject { StudioProjectBadge(scale: scale) }
                 if model.isPinnedThread(session), inPinnedSection { SessionOriginLabel(session: session) }
                 if let relation {
                     Label(relation, systemImage: session.record.workOf != nil ? "arrow.turn.down.right" : session.record.sidechatOf != nil ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
@@ -239,9 +262,14 @@ struct ThreadCard: View {
             .frame(minHeight: (expanded ? 250 : 144) * scale)
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
-                // Needs you: the border in the attention color.
+                // Needs you: the border in the attention color. Studio's linked project: subtle accent border.
                 RoundedRectangle(cornerRadius: 12)
-                    .strokeBorder(needsYou ? Color.attention : Color.primary.opacity(hovered ? 0.28 : 0.12), lineWidth: needsYou ? 2 : 1)
+                    .strokeBorder(
+                        needsYou ? Color.attention
+                            : isStudioProject ? Color.accentColor.opacity(hovered || selected ? 0.65 : 0.38)
+                            : Color.primary.opacity(hovered ? 0.28 : 0.12),
+                        lineWidth: needsYou ? 2 : 1
+                    )
             }
             .contentShape(RoundedRectangle(cornerRadius: 12))
             }
@@ -251,7 +279,7 @@ struct ThreadCard: View {
             if iconOnly || showsThumbnail { ThreadThumbnails.shared.refresh(session) }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !iconOnly {
+            if !iconOnly && !isStudioProject {
                 LinkedStudioShortcut(folder: session.record.projectFolder).padding(10 * scale)
             }
         }

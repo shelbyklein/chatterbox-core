@@ -320,6 +320,13 @@ extension AppModel {
         guard let folder, let id = ProjectStudioLinks.shared.studioID(for: folder) else { return nil }
         return activeStudios.first { $0.id == id }
     }
+    /// Active project sessions tied to `studio` via ProjectStudioLinks, in sidebarProjects order.
+    func linkedProjects(for studio: Studio) -> [ChatSession] {
+        sidebarProjects.filter { session in
+            guard let folder = session.record.projectFolder else { return false }
+            return ProjectStudioLinks.shared.studioID(for: folder) == studio.id
+        }
+    }
     @discardableResult
     func openLinkedStudioChat(_ chatID: UUID, for folder: String) -> Bool {
         guard let studio = linkedStudio(for: folder), chats(in: studio).contains(where: { $0.id == chatID }) else { return false }

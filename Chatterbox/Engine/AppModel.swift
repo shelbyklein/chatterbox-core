@@ -30,7 +30,17 @@ final class AppModel {
                 // Each view keeps the session it was last in (see showView).
                 rememberSession(session)
                 // A chat whose Studio is gone is listed under Chats (see sidebarChats).
-                studioSidebarID = session.record.studioID.flatMap { id in activeStudios.contains { $0.id == id } ? id : nil }
+                // Opening a Studio's linked project from inside that Studio keeps the Studio sidebar open.
+                if let studioID = session.record.studioID, activeStudios.contains(where: { $0.id == studioID }) {
+                    studioSidebarID = studioID
+                } else if let current = studioSidebarID,
+                          let folder = session.record.projectFolder,
+                          ProjectStudioLinks.shared.studioID(for: folder) == current,
+                          activeStudios.contains(where: { $0.id == current }) {
+                    studioSidebarID = current
+                } else {
+                    studioSidebarID = nil
+                }
                 showingChatsSidebar = studioSidebarID == nil && Self.view(of: session) != .projects
                 if studioSidebarID != nil { AppPreferences.defaults.set(false, forKey: "sidebarStudiosCollapsed") }
             }

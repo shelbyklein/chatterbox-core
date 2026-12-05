@@ -441,7 +441,9 @@ extension ContentView {
 
     /// Search matches every word against the chat title, project name, and tags.
     private func isShown(_ session: ChatSession) -> Bool {
-        if let studioID = model.studioSidebarID, session.record.studioID != studioID { return false }
+        if let studioID = model.studioSidebarID,
+           session.record.studioID != studioID,
+           model.linkedStudio(for: session.record.projectFolder)?.id != studioID { return false }
         // Nothing searched or picked: everything shows. (The checks below walk every chat, for
         // each row, on every sidebar redraw.)
         if searchText.trimmingCharacters(in: .whitespaces).isEmpty, model.studioSidebarID != nil || sidebarTagFilter.isEmpty { return true }
@@ -474,17 +476,20 @@ extension ContentView {
 
     /// A Studio as a group that opens to show its chats.
     private func studioGroup(_ studio: Studio, numbers: [UUID: Int]) -> some View {
+        let linked = model.linkedProjects(for: studio)
         let chats = model.chats(in: studio)
         let expanded = Binding(get: { isFiltering || studio.collapsed != true },
                                set: { model.setStudio(studio.id, collapsed: !$0) })
         return DisclosureGroup(isExpanded: expanded) {
             if sidebarCards {
-                cardGrid(chats.flatMap(cardFamily))
+                cardGrid(linked.filter(isShown) + chats.flatMap(cardFamily))
+                    .environment(\.inStudioList, true)
                     .dropDestination(for: String.self) { ids, _ in drop(ids, into: studio) }
             } else {
-                ForEach(chats.filter(isShown)) { session in
+                ForEach(linked.filter(isShown) + chats.filter(isShown)) { session in
                     // Dropping onto a chat in the Studio moves the dragged one in too.
                     familyCard(session)
+                        .environment(\.inStudioList, true)
                         .dropDestination(for: String.self) { ids, _ in drop(ids, into: studio) }
                 }
             }
@@ -1016,6 +1021,7 @@ struct PinnedMark: View {
 
 struct SidebarRow: View {
     @Environment(\.inPinnedSection) private var inPinnedSection
+    @Environment(\.inStudioList) private var inStudioList
     @Environment(AppModel.self) private var model
     /// Centers a shape (spinner, dot) on the first line of text, which it's baseline-aligned
     /// with; shapes have no baseline, so they'd otherwise sit on it and look low.
@@ -1075,6 +1081,7 @@ struct SidebarRow: View {
                         if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
                         Text(session.projectName).font(compact ? .callout : nil).lineLimit(1)
                     }
+                    if inStudioList { StudioProjectBadge() }
                     if model.isPinnedThread(session), inPinnedSection { SessionOriginLabel(session: session) }
                     if !tags.isEmpty {
                         TagPills(tags: tags)
@@ -1170,8 +1177,10 @@ struct SidebarRow: View {
                     .help("Last active \(session.lastActivity.formatted(.relative(presentation: .named)))" + (stale ? " (stale)" : ""))
             }
         }
-        .padding(.trailing, model.linkedStudio(for: session.record.projectFolder) == nil ? 0 : 28)
-        .overlay(alignment: .bottomTrailing) { LinkedStudioShortcut(folder: session.record.projectFolder) }
+        .padding(.trailing, (!inStudioList && model.linkedStudio(for: session.record.projectFolder) != nil) ? 28 : 0)
+        .overlay(alignment: .bottomTrailing) {
+            if !inStudioList { LinkedStudioShortcut(folder: session.record.projectFolder) }
+        }
         .task(id: session.record.studioID == nil ? "" : ThreadThumbnails.key(session)) {
             if session.record.studioID != nil { ThreadThumbnails.shared.refresh(session) }
         }
@@ -1501,8 +1510,10 @@ extension ContentView {
                     if threads.isEmpty { Text("No matching chats").font(.caption).foregroundStyle(.secondary) }
                 case .studios:
                     if let studio = model.sidebarStudio {
-                        let threads = pinnedFirst(model.sortedChats(in: studio).filter(isShown).filter(studioActivity.includes)).flatMap(cardFamily)
+                        let linked = model.linkedProjects(for: studio).filter(isShown).filter(studioActivity.includes)
+                        let threads = linked + pinnedFirst(model.sortedChats(in: studio).filter(isShown).filter(studioActivity.includes)).flatMap(cardFamily)
                         cardGrid(threads)
+                            .environment(\.inStudioList, true)
                         if threads.isEmpty { Text("No matching sessions").font(.caption).foregroundStyle(.secondary) }
                     }
                 }
@@ -1525,8 +1536,9 @@ extension ContentView {
                 }
             case .studios:
                 if let studio = model.sidebarStudio {
-                    let chats = pinnedFirst(model.sortedChats(in: studio).filter(isShown).filter(studioActivity.includes))
-                    ForEach(chats) { session in familyCard(session) }
+                    let linked = model.linkedProjects(for: studio).filter(isShown).filter(studioActivity.includes)
+                    let chats = linked + pinnedFirst(model.sortedChats(in: studio).filter(isShown).filter(studioActivity.includes))
+                    ForEach(chats) { session in familyCard(session).environment(\.inStudioList, true) }
                     if chats.isEmpty { Text("No matching sessions").font(.caption).foregroundStyle(.secondary) }
                 }
             case .chats:

@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
+            "Projects linked to a Studio now appear first inside that Studio's sidebar and overview with a Studio Project badge, and opening one from inside the Studio keeps you in that Studio's sidebar.",
+            "Fixed the very first delayed prompt in a brand-new Mac session not showing its countdown bubble until the timer expired.",
             "Account Usage on the Mac stacks accounts at full width, with usage windows side by side inside each card.",
             "You can now click and drag Studios in the Mac sidebar rail or Studios overview to set your own custom order (persisted across restarts and reflected on your iPhone too).",
             "Fixed delayed prompts on iOS failing with a CancellationError when the countdown finished.",
