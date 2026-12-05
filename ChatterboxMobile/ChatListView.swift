@@ -1315,6 +1315,20 @@ struct ChatCard: View {
     var embedded = false
     var open: () -> Void
 
+    private static func shortAge(since date: Date, now: Date = Date()) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(date)))
+        if seconds < 60 { return "now" }
+        let minutes = seconds / 60
+        if minutes < 60 { return "\(minutes)m" }
+        let hours = minutes / 60
+        if hours < 24 { return "\(hours)h" }
+        let days = hours / 24
+        if days < 28 { return "\(days)d" }
+        let weeks = days / 7
+        if weeks < 8 { return "\(weeks)w" }
+        return "\(max(1, days / 30))mo"
+    }
+
     var body: some View {
         Button(action: open) {
             if showsThumbnail { studioCard } else {
@@ -1347,13 +1361,6 @@ struct ChatCard: View {
                     }
                     .padding(.top, 3)
                 }
-                if let line = chat.subtitle ?? (chat.project != nil ? chat.title : nil) {
-                    Text(line)
-                        .font(.caption)
-                        .foregroundStyle(chat.isWaitingOnYou ? Color.attention : Color.secondary)
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                }
                 if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
                 if showsThumbnail, let thumbnail {
                     Image(uiImage: thumbnail).resizable().scaledToFit()
@@ -1363,10 +1370,16 @@ struct ChatCard: View {
                         .accessibilityLabel("Latest image in " + chat.title)
                 }
                 Spacer(minLength: 0)
-                if let activity { ActivityLine(text: activity) }
+                HStack(spacing: 6) {
+                    if let activity { ActivityLine(text: activity) }
+                    Spacer(minLength: 4)
+                    Text(Self.shortAge(since: chat.updatedAt))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
-            .padding(12)
-            .frame(maxWidth: .infinity, minHeight: embedded ? nil : 104, alignment: .topLeading)
+            .padding(10)
+            .frame(maxWidth: .infinity, minHeight: embedded ? nil : 68, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(embedded ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(embedded ? Color.clear : chat.isWaitingOnYou ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
@@ -1422,10 +1435,8 @@ struct ChatCard: View {
                             .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
                     }
                     Text(chat.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                        .frame(maxWidth: .infinity, minHeight: 38, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
-                Text(chat.isRunning ? "Reply in progress" : (chat.subtitle ?? "No replies yet"))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 HStack(spacing: 5) {
                     if chat.isWaitingOnYou {
                         Circle().fill(.orange).frame(width: 6, height: 6)
@@ -1436,9 +1447,13 @@ struct ChatCard: View {
                     } else if isNew {
                         Circle().fill(.blue).frame(width: 6, height: 6)
                         Text("New reply").foregroundStyle(.blue)
-                    } else { Text(chat.updatedAt, style: .relative).foregroundStyle(.secondary) }
-                }.font(.caption2).frame(height: 18, alignment: .leading)
-            }.padding(10)
+                    }
+                    Spacer(minLength: 4)
+                    Text(Self.shortAge(since: chat.updatedAt))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }.font(.caption2).frame(height: 16, alignment: .leading)
+            }.padding(9)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground))

@@ -403,13 +403,12 @@ private struct StudioPreviewCard: View {
             StudioPreviewImage(session: session, cornerRadius: 8)
                 .aspectRatio(4 / 3, contentMode: .fit)
             VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(displayTitle).font(.headline).lineLimit(1)
+                Text(displayTitle).font(.headline).lineLimit(2)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    StudioAttentionLabel(status: summary.status)
                     Spacer(minLength: 6)
-                    Text(ShortAge.string(since: summary.lastActivity)).font(.caption).foregroundStyle(Color.metadata)
+                    Text(ShortAge.string(since: summary.lastActivity)).font(.caption.monospacedDigit()).foregroundStyle(Color.metadata)
                 }
-                StudioAttentionLabel(status: summary.status)
-                Text(summary.note).font(.subheadline).foregroundStyle(Color.metadata).lineLimit(2)
             }
             .padding(.horizontal, 2)
         }

@@ -60,7 +60,7 @@ struct ThreadCard: View {
     private var isStudioProject: Bool { inStudioList && session.record.projectFolder != nil }
     private var compactStudioCard: Bool { inStudioList && !expanded }
     private var compactPinnedCard: Bool { inPinnedSection && !expanded }
-    private var isCompactSidebarCard: Bool { compactStudioCard || compactPinnedCard }
+    private var hasLinkedStudioShortcut: Bool { !iconOnly && !isStudioProject && model.linkedStudio(for: session.record.projectFolder) != nil }
     var expanded = false
     var iconOnly = false
     var selected = false
@@ -90,11 +90,6 @@ struct ThreadCard: View {
     private var cardBackground: Color {
         if selected { return SessionMarks.selectedFill }
         return Color.primary.opacity(hovered ? 0.10 : 0.055)
-    }
-    private var preview: String {
-        if let summary = session.listSummary { return summary.preview ?? "No messages yet" }
-        guard let text = session.items.last(where: { $0.kind == .assistant || $0.kind == .user })?.text else { return "No messages yet" }
-        return ChatSession.firstSentence(of: text, limit: expanded ? 320 : 110) ?? "Open to view the conversation"
     }
     private var relation: String? {
         if session.record.automationID != nil { return "Automation" }
@@ -165,7 +160,7 @@ struct ThreadCard: View {
                     .background(selected ? SessionMarks.selectedFill : Color.clear, in: RoundedRectangle(cornerRadius: 14))
                     .contentShape(Rectangle())
             } else {
-            VStack(alignment: .leading, spacing: expanded ? 12 : compactPinnedCard ? 4 : compactStudioCard ? 5 : 7) {
+            VStack(alignment: .leading, spacing: expanded ? 10 : 5) {
                 // The newest image first, the card's full width, filling its frame.
                 if showsThumbnail && !compactPinnedCard, let thumbnail = ThreadThumbnails.shared.images[session.id] {
                     Color.clear
@@ -178,10 +173,7 @@ struct ThreadCard: View {
                 HStack(spacing: 5) {
                     backendIcon
                     Spacer(minLength: 0)
-                    if compactStudioCard {
-                        Text(ShortAge.string(since: session.lastActivity))
-                            .font(.caption2).foregroundStyle(Color.metadata)
-                    } else if expanded {
+                    if expanded {
                         Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
                     }
                     activityIndicator
@@ -189,12 +181,7 @@ struct ThreadCard: View {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
                     Text(title).font(.system(size: (expanded ? 15 : 11.5) * scale, weight: .semibold))
-                        .lineLimit(compactPinnedCard ? 1 : 2).frame(maxWidth: .infinity, alignment: .leading)
-                    if compactPinnedCard {
-                        Text(ShortAge.string(since: session.lastActivity))
-                            .font(.caption2.monospacedDigit()).foregroundStyle(Color.metadata)
-                            .fixedSize()
-                    }
+                        .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if isStudioProject { StudioProjectBadge(scale: scale) }
                 if model.isPinnedThread(session), inPinnedSection { SessionOriginLabel(session: session) }
@@ -219,10 +206,6 @@ struct ThreadCard: View {
                         .font(.caption2).lineLimit(1)
                         .help("\(today) turn\(today == 1 ? "" : "s") started in the last 24 hours")
                         .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
-                }
-                if !isCompactSidebarCard {
-                    Text(preview).font(.system(size: (expanded ? 13 : 10.5) * scale)).foregroundStyle(Color.metadata)
-                        .lineLimit(expanded ? 4 : 2).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 let children = model.childChats(of: session)
                 if !children.isEmpty {
@@ -261,22 +244,22 @@ struct ThreadCard: View {
                     }
                     }
                 }
-                if !isCompactSidebarCard {
-                    Spacer(minLength: 0)
-                    HStack {
-                        if expanded {
-                            Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")").font(.caption).lineLimit(1)
-                            Spacer(minLength: 8)
-                        }
-                        Text(ShortAge.string(since: session.lastActivity)).font(.caption2).foregroundStyle(Color.metadata)
-                        if !expanded { Spacer(minLength: 0) }
+                Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    if expanded {
+                        Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")")
+                            .font(.caption).foregroundStyle(Color.metadata).lineLimit(1)
                     }
+                    Spacer(minLength: 0)
+                    Text(ShortAge.string(since: session.lastActivity))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(Color.metadata)
+                        .padding(.trailing, hasLinkedStudioShortcut ? 24 * scale : 0)
                 }
             }
-            .padding((expanded ? 18 : isCompactSidebarCard ? 8 : 10) * scale)
+            .padding((expanded ? 16 : 8) * scale)
             .frame(maxWidth: .infinity, alignment: .leading)
             // Room for tags and status lines: a card grows to fit them.
-            .frame(minHeight: (expanded ? 250 : compactPinnedCard ? 60 : compactStudioCard ? 68 : 144) * scale, alignment: .topLeading)
+            .frame(minHeight: (expanded ? 140 : 68) * scale, alignment: .topLeading)
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
                 // Needs you: the border in the attention color. Studio's linked project: subtle accent border.
