@@ -275,6 +275,12 @@ final class CompanionServer {
             response.headers.merge(mutations.headers()) { _, new in new }
             return response
         }
+        if request.method == "GET",
+           (request.path == "/v1/chats" || (restartParts.count >= 3 && restartParts[0] == "v1" && restartParts[1] == "chats")),
+           let model {
+            let folders = model.sessions.compactMap(\.record.projectFolder)
+            await CompanionProjectIconCache.shared.warm(folders)
+        }
         let response = respond(to:request)
         guard let source = response.thumbnailSource else { return response }
         let side = response.thumbnailSize
@@ -297,7 +303,8 @@ final class CompanionServer {
                     kCGImageSourceThumbnailMaxPixelSize: side,
                   ] as CFDictionary) else { return nil }
             // Transparency (a logo, an icon) stays: PNG. Everything else: JPEG, much smaller.
-            let alpha = properties?[kCGImagePropertyHasAlpha] as? Bool ?? false
+            let hasCGAlpha = thumbnail.alphaInfo != .none && thumbnail.alphaInfo != .noneSkipFirst && thumbnail.alphaInfo != .noneSkipLast
+            let alpha = (properties?[kCGImagePropertyHasAlpha] as? Bool ?? false) || hasCGAlpha
             let type = alpha ? UTType.png : UTType.jpeg
             let data = NSMutableData()
             guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
@@ -779,6 +786,12 @@ final class CompanionServer {
                 return .error(404, "That image preview is gone.")
             }
             return HTTPResponse(status: 200, contentType: "image/jpeg", body: Data(), thumbnailSource: url)
+        case ("GET", 4) where parts[1] == "chats" && parts[3] == "project-icon":
+            guard let session = session(parts[2]),
+                  let info = CompanionProjectIconCache.shared.iconInfo(for: session.record.projectFolder) else {
+                return .error(404, "No project icon.")
+            }
+            return HTTPResponse(status: 200, contentType: "image/png", body: Data(), thumbnailSource: info.url, thumbnailSize: 128)
         case ("GET", 5) where parts[1] == "chats" && parts[3] == "files":
             guard let session = session(parts[2]), let fileID = UUID(uuidString: parts[4]) else { return .error(404, "That file is gone.") }
             session.ensureHistory()
@@ -1327,6 +1340,7 @@ enum CompanionMapper {
             if let revision { summaries[session.id] = (revision, running, Date(), summary) }
         }
         summary.pinnedRank = (pinned ?? AppPreferences.defaults.stringArray(forKey: "macPinnedThreads") ?? []).firstIndex(of: session.id.uuidString)
+        summary.projectIcon = CompanionProjectIconCache.shared.iconInfo(for: session.record.projectFolder)?.key
         return summary
     }
 
@@ -1346,7 +1360,9 @@ enum CompanionMapper {
                      sidequestReturned: session.record.sidequestOf != nil ? session.record.sidequestReturned != nil : nil,
                      tags: session.tags.isEmpty ? nil : session.tags,
                      turnsToday: activity.day, turnsThisWeek: activity.week, turnsPerDay: activity.perDay,
-                     thumbnail: thumbnail(session), turnStartedAt: session.isRunning ? session.record.turnStartedAt : nil,
+                     thumbnail: thumbnail(session),
+                     projectIcon: CompanionProjectIconCache.shared.iconInfo(for: session.record.projectFolder)?.key,
+                     turnStartedAt: session.isRunning ? session.record.turnStartedAt : nil,
                      canPromote: ChatPromotion.eligible(session), brief: session.record.brief,
                      workOf: session.record.workOf, bedrockModel: session.record.bedrockModel)
     }
@@ -1760,5 +1776,139 @@ struct HTTPResponse {
         let extra = headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)\r\n" }.joined()
         let head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\(extra)\r\n"
         return Data(head.utf8) + body
+    }
+}
+
+/// Shared, headless-safe project logo lookup used by both the Mac app (`ProjectIcons`) and the
+/// background Companion server so Mac and iOS show the exact same custom or auto-detected icons.
+enum ProjectIconLookup {
+    /// Where chosen custom icons are kept, beside conversations (tests keep theirs apart).
+    static var directory: URL {
+        let base: URL
+        if let dir = ProcessInfo.processInfo.environment["CHATTERBOX_DATA_DIR"], !dir.isEmpty {
+            base = URL(fileURLWithPath: dir, isDirectory: true)
+        } else {
+            base = Flavor.current.dataDirectory
+        }
+        return base.appendingPathComponent("ProjectIcons", isDirectory: true)
+    }
+
+    nonisolated static func customFile(for folder: String, in directory: URL) -> URL {
+        let key = SHA256.hash(data: Data(folder.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent("\(key).png")
+    }
+
+    /// Folders that hold dependencies or build output, never the project's own logo.
+    nonisolated private static let skipped: Set<String> = [
+        "node_modules", ".git", "build", "DerivedData", "Pods", ".build",
+        "vendor", "dist", ".next", "Carthage", "wp-includes", "wp-admin",
+        "plugins", "mu-plugins", "upgrade", "cache",
+    ]
+
+    /// The best logo in the folder, searched a few levels deep.
+    /// When `allowSVG` is false (e.g. ImageIO / iOS serving), skips `.svg` so raster fallbacks are chosen.
+    nonisolated static func detect(in folder: String, allowSVG: Bool = true) -> URL? {
+        let fm = FileManager.default
+        let root = URL(fileURLWithPath: folder, isDirectory: true)
+        var appIcons: [URL] = [], logos: [URL] = [], icons: [URL] = [], favicons: [URL] = []
+        var queue: [(URL, Int)] = [(root, 0)]
+        var visited = 0
+        let allowedExts: Set<String> = allowSVG
+            ? ["png", "jpg", "jpeg", "svg", "ico", "icns", "webp"]
+            : ["png", "jpg", "jpeg", "ico", "icns", "webp"]
+        while !queue.isEmpty, visited < 400 {
+            let (dir, depth) = queue.removeFirst()
+            visited += 1
+            guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { continue }
+            for entry in entries {
+                let name = entry.lastPathComponent
+                let lower = name.lowercased()
+                let isDirectory = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                if isDirectory {
+                    if lower.hasSuffix(".appiconset") || lower.hasSuffix(".iconset") {
+                        appIcons += largestImage(in: entry).map { [$0] } ?? []
+                        continue
+                    }
+                    if depth < 4, !skipped.contains(name) { queue.append((entry, depth + 1)) }
+                    continue
+                }
+                let ext = entry.pathExtension.lowercased()
+                guard allowedExts.contains(ext) else { continue }
+                let base = (lower as NSString).deletingPathExtension
+                if base == "logo" || base.hasPrefix("logo-") || base.hasPrefix("logo_")
+                    || base.hasSuffix("-logo") || base.hasSuffix("_logo")
+                    || base == "icon" || base == "app-icon" || base == "app_icon" || base == "appicon" {
+                    logos.append(entry)
+                } else if base.hasPrefix("icon-") || base.hasPrefix("icon_")
+                    || base.hasSuffix("-icon") || base.hasSuffix("_icon")
+                    || base == "site-icon" || base.hasPrefix("site-icon-") {
+                    icons.append(entry)
+                } else if base == "favicon" || base.hasPrefix("favicon-") || base.hasPrefix("favicon_")
+                    || base.hasPrefix("apple-touch-icon") {
+                    favicons.append(entry)
+                }
+            }
+        }
+        // Shallower first, then the biggest file of the kind.
+        func best(_ urls: [URL]) -> URL? {
+            urls.min { a, b in
+                let da = a.pathComponents.count, db = b.pathComponents.count
+                if da != db { return da < db }
+                return fileSize(a) > fileSize(b)
+            }
+        }
+        return appIcons.max { fileSize($0) < fileSize($1) } ?? best(logos) ?? best(icons) ?? best(favicons)
+    }
+
+    nonisolated private static func largestImage(in folder: URL) -> URL? {
+        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
+            .filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
+            .max { fileSize($0) < fileSize($1) }
+    }
+
+    nonisolated private static func fileSize(_ url: URL) -> Int {
+        (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    }
+
+    nonisolated static func revisionKey(for url: URL) -> String? {
+        guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+              let size = values.fileSize, size > 0 else { return nil }
+        let mtime = Int64((values.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000)
+        let raw = "\(url.path)|\(mtime)|\(size)"
+        return SHA256.hash(data: Data(raw.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+/// Caches detected raster project icon URLs for Companion API responses so `GET /v1/chats`
+/// never blocks the main actor scanning project directories.
+@MainActor
+final class CompanionProjectIconCache {
+    static let shared = CompanionProjectIconCache()
+    private var detected: [String: URL?] = [:]
+    private var warming: Set<String> = []
+
+    func warm(_ folders: [String]) async {
+        let missing = Array(Set(folders)).filter { detected[$0] == nil && !warming.contains($0) }
+        guard !missing.isEmpty else { return }
+        missing.forEach { warming.insert($0) }
+        let results = await Task.detached(priority: .utility) { () -> [(String, URL?)] in
+            missing.map { folder in (folder, ProjectIconLookup.detect(in: folder, allowSVG: false)) }
+        }.value
+        for (folder, url) in results {
+            detected[folder] = url
+            warming.remove(folder)
+        }
+    }
+
+    func iconInfo(for folder: String?) -> (url: URL, key: String)? {
+        guard let folder else { return nil }
+        let custom = ProjectIconLookup.customFile(for: folder, in: ProjectIconLookup.directory)
+        if let key = ProjectIconLookup.revisionKey(for: custom) {
+            return (custom, key)
+        }
+        if let cached = detected[folder], let url = cached, let key = ProjectIconLookup.revisionKey(for: url) {
+            return (url, key)
+        }
+        return nil
     }
 }

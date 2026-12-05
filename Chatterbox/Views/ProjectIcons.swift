@@ -18,19 +18,10 @@ final class ProjectIcons {
     @ObservationIgnored private var looked: Set<String> = []
 
     /// Where chosen icons are kept, beside the conversations (tests keep theirs apart).
-    private static var directory: URL {
-        let base: URL
-        if let dir = ProcessInfo.processInfo.environment["CHATTERBOX_DATA_DIR"], !dir.isEmpty {
-            base = URL(fileURLWithPath: dir, isDirectory: true)
-        } else {
-            base = Flavor.current.dataDirectory
-        }
-        return base.appendingPathComponent("ProjectIcons", isDirectory: true)
-    }
+    private static var directory: URL { ProjectIconLookup.directory }
 
     nonisolated private static func customFile(for folder: String, in directory: URL) -> URL {
-        let key = SHA256.hash(data: Data(folder.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent("\(key).png")
+        ProjectIconLookup.customFile(for: folder, in: directory)
     }
 
     /// Finds the folder's icon the first time it's asked for.
@@ -73,62 +64,9 @@ final class ProjectIcons {
         FileManager.default.fileExists(atPath: Self.customFile(for: folder, in: Self.directory).path)
     }
 
-    // MARK: - Finding a folder's own logo
-
-    /// Folders that hold dependencies or build output, never the project's own logo.
-    nonisolated private static let skipped: Set<String> = ["node_modules", ".git", "build", "DerivedData", "Pods", ".build",
-                                                           "vendor", "dist", ".next", "Carthage", "wp-includes", "wp-admin",
-                                                           "plugins", "mu-plugins", "upgrade", "cache"]
-
     /// The best logo in the folder, searched a few levels deep.
     nonisolated static func detect(in folder: String) -> URL? {
-        let fm = FileManager.default
-        let root = URL(fileURLWithPath: folder, isDirectory: true)
-        var appIcons: [URL] = [], logos: [URL] = [], favicons: [URL] = []
-        var queue: [(URL, Int)] = [(root, 0)]
-        var visited = 0
-        while !queue.isEmpty, visited < 400 {
-            let (dir, depth) = queue.removeFirst()
-            visited += 1
-            guard let entries = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { continue }
-            for entry in entries {
-                let name = entry.lastPathComponent
-                let lower = name.lowercased()
-                let isDirectory = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                if isDirectory {
-                    if lower == "appicon.appiconset" { appIcons += largestImage(in: entry).map { [$0] } ?? []; continue }
-                    if depth < 4, !skipped.contains(name) { queue.append((entry, depth + 1)) }
-                    continue
-                }
-                let ext = entry.pathExtension.lowercased()
-                guard ["png", "jpg", "jpeg", "svg", "ico", "icns", "webp"].contains(ext) else { continue }
-                let base = (lower as NSString).deletingPathExtension
-                if base == "logo" || base.hasPrefix("logo-") || base.hasPrefix("logo_") || base == "icon" || base == "app-icon" || base == "appicon" {
-                    logos.append(entry)
-                } else if base == "favicon" || base.hasPrefix("apple-touch-icon") {
-                    favicons.append(entry)
-                }
-            }
-        }
-        // Shallower first, then the biggest file of the kind.
-        func best(_ urls: [URL]) -> URL? {
-            urls.min { a, b in
-                let da = a.pathComponents.count, db = b.pathComponents.count
-                if da != db { return da < db }
-                return fileSize(a) > fileSize(b)
-            }
-        }
-        return appIcons.max { fileSize($0) < fileSize($1) } ?? best(logos) ?? best(favicons)
-    }
-
-    nonisolated private static func largestImage(in folder: URL) -> URL? {
-        ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
-            .filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
-            .max { fileSize($0) < fileSize($1) }
-    }
-
-    nonisolated private static func fileSize(_ url: URL) -> Int {
-        (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        ProjectIconLookup.detect(in: folder, allowSVG: true)
     }
 
     nonisolated private static func thumbnail(_ url: URL, side: Int) -> NSImage? {

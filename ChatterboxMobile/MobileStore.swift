@@ -581,6 +581,26 @@ final class MobileStore {
         try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)/now", method: "POST", body: Data("{}".utf8))
     }
 
+    /// A project's logo/icon, small, for its card or row (kept on this phone: MobileImageCache).
+    static func projectIconCacheKey(chat: UUID, key: String) -> String {
+        "project-icon|\(chat.uuidString)|\(key)"
+    }
+
+    func projectIcon(_ revision: String, in chat: UUID) async throws -> UIImage? {
+        let key = Self.projectIconCacheKey(chat: chat, key: revision)
+        if let image = await MobileImageCache.shared.loadImage(key) { return image }
+        try await MobileImageGate.shared.acquire()
+        let data: Data
+        do {
+            data = try await raw("/v1/chats/\(chat.uuidString)/project-icon")
+        } catch {
+            await MobileImageGate.shared.release()
+            throw error
+        }
+        await MobileImageGate.shared.release()
+        return await MobileImageCache.shared.store(data, as: key)
+    }
+
     /// A chat's newest image, small, for its card (kept on this phone: MobileImageCache).
     func thumbnail(_ file: Companion.File, in chat: UUID) async throws -> UIImage? {
         let key = MobileImageCache.key(chat: chat, file: file, size: "thumb")

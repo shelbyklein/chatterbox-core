@@ -241,6 +241,8 @@ enum Companion {
         var turnsPerDay: Double? = nil
         /// Latest image preview, fetched separately as a bounded thumbnail.
         var thumbnail: File? = nil
+        /// Opaque cache revision for the project's logo/icon (/v1/chats/<id>/project-icon); nil when none.
+        var projectIcon: String? = nil
         /// Stable identity for the reply in progress; absent on older Macs.
         var turnStartedAt: Date? = nil
         /// A regular chat that can become a Project or join a Studio. Older Macs omit it.

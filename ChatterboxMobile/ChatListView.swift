@@ -1180,31 +1180,46 @@ struct ChatListView: View {
 
 struct ChatRow: View {
     @Environment(MobileStore.self) private var store
+    @State private var projectIcon: UIImage?
+    @State private var projectIconShown: String?
     let chat: Companion.ChatSummary
     var activity: String? = nil
     var status: String? = nil
     var isNew = false
     var open: () -> Void
 
+    private var resolvedProjectIcon: UIImage? {
+        if let projectIcon { return projectIcon }
+        guard let rev = chat.projectIcon else { return nil }
+        return MobileImageCache.shared.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Button(action: open) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Group {
-                        if chat.worktreeBranch != nil {
-                            Image(systemName: "arrow.triangle.branch").frame(width: 16, height: 16)
-                        } else if chat.bedrockModel != nil {
-                            Image(systemName: "cloud.fill")
-                                .resizable().scaledToFit().frame(width: 16, height: 16)
-                                .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
-                        } else {
-                            Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
-                                .resizable().scaledToFit().frame(width: 16, height: 16)
-                                .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
+                HStack(alignment: .center, spacing: 10) {
+                    if let icon = resolvedProjectIcon, chat.worktreeBranch == nil {
+                        Image(uiImage: icon).resizable().scaledToFit()
+                            .frame(width: 24, height: 24)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                    } else {
+                        Group {
+                            if chat.worktreeBranch != nil {
+                                Image(systemName: "arrow.triangle.branch").frame(width: 16, height: 16)
+                            } else if chat.bedrockModel != nil {
+                                Image(systemName: "cloud.fill")
+                                    .resizable().scaledToFit().frame(width: 16, height: 16)
+                                    .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
+                            } else {
+                                Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
+                                    .resizable().scaledToFit().frame(width: 16, height: 16)
+                                    .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
+                            }
                         }
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel(chat.bedrockModel != nil ? "Bedrock" : Backend.label(chat.backend))
                     }
-                    .foregroundStyle(.secondary)
-                    .accessibilityLabel(chat.bedrockModel != nil ? "Bedrock" : Backend.label(chat.backend))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(chat.worktreeBranch ?? chat.project ?? chat.title).lineLimit(1)
                         if let subtitle = chat.subtitle ?? (chat.project != nil ? chat.title : nil) {
@@ -1217,6 +1232,20 @@ struct ChatRow: View {
                         if let activity { ActivityLine(text: activity) }
                     }
                     Spacer(minLength: 0)
+                    if resolvedProjectIcon != nil, chat.worktreeBranch == nil {
+                        Group {
+                            if chat.bedrockModel != nil {
+                                Image(systemName: "cloud.fill")
+                                    .resizable().scaledToFit().frame(width: 12, height: 12)
+                                    .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
+                            } else {
+                                Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
+                                    .resizable().scaledToFit().frame(width: 12, height: 12)
+                                    .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
+                            }
+                        }
+                        .accessibilityLabel(chat.bedrockModel != nil ? "Bedrock" : Backend.label(chat.backend))
+                    }
                     if chat.isWaitingOnYou {
                         Circle().fill(Color.attention).frame(width: 8, height: 8)
                     } else if chat.isRunning {
@@ -1238,6 +1267,14 @@ struct ChatRow: View {
         .padding(.vertical, 2)
         // A worktree sits indented under its project.
         .padding(.leading, chat.worktreeBranch != nil ? 22 : 0)
+        .task(id: "\(chat.id.uuidString)|\(chat.projectIcon ?? "")|\(store.connection?.hosts.first ?? "")") {
+            guard let rev = chat.projectIcon, chat.worktreeBranch == nil else { projectIcon = nil; projectIconShown = nil; return }
+            if projectIcon != nil, projectIconShown == rev { return }
+            if let loaded = try? await store.projectIcon(rev, in: chat.id) {
+                projectIcon = loaded
+                projectIconShown = rev
+            }
+        }
     }
 }
 
@@ -1304,7 +1341,14 @@ struct ChatCard: View {
     @Environment(MobileStore.self) private var store
     @State private var thumbnail: UIImage?
     @State private var thumbnailShown: String?
+    @State private var projectIcon: UIImage?
+    @State private var projectIconShown: String?
     private var thumbnailKey: String { "\(showsThumbnail)|\(chat.thumbnail?.id.uuidString ?? "")|\(chat.thumbnail?.revision ?? "")" }
+    private var resolvedProjectIcon: UIImage? {
+        if let projectIcon { return projectIcon }
+        guard let rev = chat.projectIcon, chat.worktreeBranch == nil else { return nil }
+        return MobileImageCache.shared.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
+    }
     let chat: Companion.ChatSummary
     var showsThumbnail = false
     var selected = false
@@ -1329,17 +1373,42 @@ struct ChatCard: View {
         return "\(max(1, days / 30))mo"
     }
 
+    @ViewBuilder
+    private func agentGlyph(size: CGFloat) -> some View {
+        if chat.worktreeBranch != nil {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: size, weight: .medium))
+                .foregroundStyle(.secondary)
+        } else if chat.bedrockModel != nil {
+            Image(systemName: "cloud.fill")
+                .resizable().scaledToFit().frame(width: size, height: size)
+                .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
+        } else {
+            Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
+                .resizable().scaledToFit().frame(width: size, height: size)
+                .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
+        }
+    }
+
     var body: some View {
         Button(action: open) {
             if showsThumbnail { studioCard } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .top, spacing: 6) {
-                    Text(chat.worktreeBranch ?? chat.project ?? chat.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let icon = resolvedProjectIcon {
+                        Image(uiImage: icon).resizable().scaledToFit()
+                            .frame(width: 28, height: 28)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                    } else {
+                        agentGlyph(size: 18)
+                            .frame(height: 28, alignment: .center)
+                    }
+                    Spacer(minLength: 0)
                     HStack(spacing: 6) {
+                        if resolvedProjectIcon != nil {
+                            agentGlyph(size: 12)
+                        }
                         if chat.isWaitingOnYou {
                             Circle().fill(Color.attention).frame(width: 8, height: 8).accessibilityLabel("Waiting on you")
                         } else if chat.isRunning {
@@ -1347,28 +1416,13 @@ struct ChatCard: View {
                         } else if isNew {
                             Circle().fill(.blue).frame(width: 8, height: 8).accessibilityLabel("New reply")
                         }
-                        if chat.worktreeBranch != nil {
-                            Image(systemName: "arrow.triangle.branch").font(.caption).foregroundStyle(.secondary)
-                        } else if chat.bedrockModel != nil {
-                            Image(systemName: "cloud.fill")
-                                .resizable().scaledToFit().frame(width: 14, height: 14)
-                                .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
-                        } else {
-                            Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
-                                .resizable().scaledToFit().frame(width: 13, height: 13)
-                                .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
-                        }
                     }
-                    .padding(.top, 3)
                 }
-                if let status { Text(status).font(.caption).foregroundStyle(.secondary) }
-                if showsThumbnail, let thumbnail {
-                    Image(uiImage: thumbnail).resizable().scaledToFit()
-                        .frame(height: 80)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityLabel("Latest image in " + chat.title)
-                }
+                Text(chat.worktreeBranch ?? chat.project ?? chat.title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let status { Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer(minLength: 0)
                 HStack(spacing: 6) {
                     if let activity { ActivityLine(text: activity) }
@@ -1379,7 +1433,7 @@ struct ChatCard: View {
                 }
             }
             .padding(10)
-            .frame(maxWidth: .infinity, minHeight: embedded ? nil : 86, maxHeight: embedded ? nil : 86, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: embedded ? nil : 90, maxHeight: embedded ? nil : 90, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(embedded ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(embedded ? Color.clear : chat.isWaitingOnYou ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
@@ -1400,6 +1454,14 @@ struct ChatCard: View {
                 thumbnailShown = thumbnail == nil ? nil : key
             }
         }
+        .task(id: "\(chat.id.uuidString)|\(chat.projectIcon ?? "")|\(store.connection?.hosts.first ?? "")") {
+            guard let rev = chat.projectIcon, chat.worktreeBranch == nil else { projectIcon = nil; projectIconShown = nil; return }
+            if projectIcon != nil, projectIconShown == rev { return }
+            if let loaded = try? await store.projectIcon(rev, in: chat.id) {
+                projectIcon = loaded
+                projectIconShown = rev
+            }
+        }
     }
 
     private var studioCard: some View {
@@ -1408,15 +1470,15 @@ struct ChatCard: View {
                 if let thumbnail {
                     Image(uiImage: thumbnail).resizable().scaledToFit()
                         .accessibilityLabel("Latest image in " + chat.title)
-                } else if chat.bedrockModel != nil {
-                    Image(systemName: "cloud.fill")
-                        .resizable().scaledToFit().frame(width: 32, height: 32)
-                        .foregroundStyle(MobileConversationStyle.accent(for: "bedrock").opacity(0.4))
+                } else if let icon = resolvedProjectIcon {
+                    Image(uiImage: icon).resizable().scaledToFit()
+                        .frame(width: 36, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .opacity(0.85)
                         .accessibilityHidden(true)
                 } else {
-                    Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
-                        .resizable().scaledToFit().frame(width: 32, height: 32)
-                        .foregroundStyle(MobileConversationStyle.accent(for: chat.backend).opacity(0.4))
+                    agentGlyph(size: 32)
+                        .opacity(0.35)
                         .accessibilityHidden(true)
                 }
             }
@@ -1424,18 +1486,20 @@ struct ChatCard: View {
             .background(Color.primary.opacity(0.04))
             .clipped()
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .top, spacing: 6) {
-                    if chat.bedrockModel != nil {
-                        Image(systemName: "cloud.fill")
-                            .resizable().scaledToFit().frame(width: 12, height: 12).padding(.top, 3)
-                            .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
+                HStack(alignment: .center, spacing: 6) {
+                    if let icon = resolvedProjectIcon {
+                        Image(uiImage: icon).resizable().scaledToFit()
+                            .frame(width: 16, height: 16)
+                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                     } else {
-                        Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
-                            .resizable().scaledToFit().frame(width: 12, height: 12).padding(.top, 3)
-                            .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
+                        agentGlyph(size: 12)
                     }
-                    Text(chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    Text(chat.project ?? chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if resolvedProjectIcon != nil {
+                        agentGlyph(size: 11)
+                    }
                 }
                 HStack(spacing: 5) {
                     if chat.isWaitingOnYou {
