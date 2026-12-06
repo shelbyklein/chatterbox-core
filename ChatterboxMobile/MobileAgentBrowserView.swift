@@ -23,7 +23,7 @@ struct MobileAgentBrowserView: View {
     @State private var urlDraft = ""
     @FocusState private var urlFocused: Bool
 
-    @State private var showingTabs = false
+    @State private var tabsExpanded = false
     @State private var showingKeyboardBar = false
     @State private var textInput = ""
     @FocusState private var inputFocused: Bool
@@ -98,7 +98,7 @@ struct MobileAgentBrowserView: View {
                         return min(max(availableH * 0.46, idealBrowserH), availableH * 0.56)
                     }()
 
-                    viewportArea(alignTop: true)
+                    tabbedViewport(alignTop: true)
                         .frame(height: browserH)
 
                     if let fold, fold.height > 0 {
@@ -114,7 +114,7 @@ struct MobileAgentBrowserView: View {
                     laptopDeck(totalHeight: outer.size.height, bottomPadding: deckBottomPad)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    viewportArea(alignTop: false)
+                    tabbedViewport(alignTop: false)
                     if showingSystemInput || showingKeyboardBar {
                         Divider()
                         keyboardInputBar
@@ -134,10 +134,6 @@ struct MobileAgentBrowserView: View {
         .background { BrowserDivisionProbe(division: $division).allowsHitTesting(false) }
         .ignoresSafeArea(.container, edges: [.top, .bottom])
         .statusBarHidden(sizeClass == .regular)
-        .sheet(isPresented: $showingTabs) {
-            tabsSheet
-                .presentationDetents([.medium, .large])
-        }
         .task(id: scenePhase == .active) {
             guard scenePhase == .active else {
                 await store.browserDetach()
@@ -253,7 +249,7 @@ struct MobileAgentBrowserView: View {
             .accessibilityLabel("Saved Sites")
 
             if laptopMode {
-                Button { showingTabs = true } label: {
+                Button { tabsExpanded.toggle() } label: {
                     ZStack {
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .strokeBorder(.primary, lineWidth: 1.5)
@@ -665,7 +661,7 @@ struct MobileAgentBrowserView: View {
             }
             .disabled(!isRunning)
 
-            Button { showingTabs = true } label: {
+            Button { tabsExpanded.toggle() } label: {
                 ZStack {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .strokeBorder(.primary, lineWidth: 1.5)
@@ -683,59 +679,111 @@ struct MobileAgentBrowserView: View {
         .background(Color(uiColor: .secondarySystemBackground))
     }
 
-    // MARK: - Tabs Sheet
+    // MARK: - Visible vertical tabs
 
-    private var tabsSheet: some View {
-        NavigationStack {
-            List {
-                ForEach(status?.tabs ?? []) { tab in
-                    let active = tab.id == status?.selectedTabID
-                    Button {
-                        showingTabs = false
-                        frameSeq = 0
-                        sendAction(.init(kind: "selectTab", tabID: tab.id))
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: active ? "checkmark.circle.fill" : "globe")
-                                .foregroundStyle(active ? Color.accentColor : .secondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(tab.displayTitle)
-                                    .font(.subheadline.weight(active ? .semibold : .regular))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Text(tab.url)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                    .swipeActions(edge: .trailing) {
-                        Button(role: .destructive) {
-                            sendAction(.init(kind: "closeTab", tabID: tab.id))
-                        } label: {
-                            Label("Close", systemImage: "xmark")
-                        }
-                    }
+    private func tabbedViewport(alignTop: Bool) -> some View {
+        GeometryReader { area in
+            let inline = area.size.width >= 600
+            ZStack(alignment: .leading) {
+                HStack(spacing: 0) {
+                    tabRail(expanded: inline && tabsExpanded)
+                        .frame(width: inline && tabsExpanded ? 224 : 48)
+                        .accessibilityHidden(tabsExpanded && !inline)
+                    Divider()
+                    viewportArea(alignTop: alignTop)
                 }
-            }
-            .navigationTitle("Browser Tabs")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showingTabs = false
-                        frameSeq = 0
-                        sendAction(.init(kind: "newTab", url: "about:blank"))
-                    } label: {
-                        Label("New Tab", systemImage: "plus")
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { showingTabs = false }
+                if tabsExpanded && !inline {
+                    Color.black.opacity(0.2)
+                        .onTapGesture { tabsExpanded = false }
+                    tabRail(expanded: true, overlay: true)
+                        .frame(width: min(260, area.size.width - 48))
+                        .shadow(color: .black.opacity(0.2), radius: 8, x: 4, y: 0)
                 }
             }
         }
+    }
+
+    private func tabRail(expanded: Bool, overlay: Bool = false) -> some View {
+        VStack(spacing: 4) {
+            Button { tabsExpanded.toggle() } label: {
+                HStack {
+                    Image(systemName: expanded ? "sidebar.left" : "sidebar.leading")
+                    if expanded { Text("Tabs").font(.subheadline.weight(.semibold)); Spacer() }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(expanded ? "Collapse tabs" : "Expand tabs")
+            .accessibilityIdentifier("browser-tabs-expand")
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(status?.tabs ?? []) { tab in
+                        let active = tab.id == status?.selectedTabID
+                        HStack(spacing: 0) {
+                            Button {
+                                frameImage = nil; frameSeq = 0
+                                sendAction(.init(kind: "selectTab", tabID: tab.id))
+                                if overlay { tabsExpanded = false }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Text(String(tab.displayTitle.prefix(1)).uppercased())
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .frame(width: 32, height: 36)
+                                    if expanded {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(tab.displayTitle).font(.subheadline).lineLimit(1)
+                                            Text(URL(string: tab.url)?.host ?? tab.url)
+                                                .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(tab.displayTitle)
+                            .accessibilityValue(active ? "Selected" : "")
+                            .accessibilityIdentifier("browser-tab-" + tab.id)
+                            .contextMenu {
+                                Text(tab.displayTitle)
+                                Button("Close Tab", role: .destructive) { closeBrowserTab(tab.id) }
+                            }
+                            if expanded {
+                                Button { closeBrowserTab(tab.id) } label: {
+                                    Image(systemName: "xmark").font(.caption).frame(width: 36, height: 44)
+                                }
+                                .accessibilityLabel("Close " + tab.displayTitle)
+                                .accessibilityIdentifier("browser-tab-close-" + tab.id)
+                            }
+                        }
+                        .foregroundStyle(active ? Color.accentColor : .primary)
+                        .background(active ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+            Button {
+                frameImage = nil; frameSeq = 0
+                sendAction(.init(kind: "newTab", url: "about:blank"))
+                if overlay { tabsExpanded = false }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "plus").frame(width: 32)
+                    if expanded { Text("New Tab").font(.subheadline); Spacer() }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("New Tab")
+            .accessibilityIdentifier("browser-tab-new")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 6)
+        .background(Color(uiColor: .secondarySystemBackground))
+        .disabled(!isRunning)
+    }
+
+    private func closeBrowserTab(_ id: String) {
+        if id == status?.selectedTabID { frameImage = nil; frameSeq = 0 }
+        sendAction(.init(kind: "closeTab", tabID: id))
     }
 
     // MARK: - Deck Keyboard & Trackpad Dispatch
