@@ -22,6 +22,7 @@ final class AppModel {
         didSet {
             if selectedID != nil { selectionClearedByArchive = false }
             showingArchive = false
+            showingAgentBrowser = false
             issueBoardFolder = nil
             showingHome = false
             showingAutomations = false
@@ -84,6 +85,7 @@ final class AppModel {
     /// session was archived or moved. They never leave another section's chat selected.
     func showView(_ view: MainView) {
         showingArchive = false
+        showingAgentBrowser = false
         issueBoardFolder = nil
         showingSettings = false; showingCommandCenter = false; showingAutomations = false
         let candidates = activeSessions.filter { session in
@@ -111,15 +113,24 @@ final class AppModel {
     var studioSidebarID: UUID?
     var sidebarStudio: Studio? { studio(studioSidebarID) }
     /// Settings, shown in the main window in place of the chat.
-    var showingHome = false { didSet { if showingHome { showingArchive = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
-    var showingCommandCenter = false { didSet { if showingCommandCenter { showingArchive = false; showingHome = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
-    var showingAutomations = false { didSet { if showingAutomations { showingArchive = false; showingHome = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
+    var showingHome = false { didSet { if showingHome { showingArchive = false; showingAgentBrowser = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
+    var showingCommandCenter = false { didSet { if showingCommandCenter { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
+    var showingAutomations = false { didSet { if showingAutomations { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
+    /// Embedded interactive viewer for persistent headless `agent-browser` (CDP) in the center pane.
+    var showingAgentBrowser = false {
+        didSet {
+            if showingAgentBrowser {
+                showingArchive = false; issueBoardFolder = nil; showingHome = false
+                showingSettings = false; showingCommandCenter = false; showingAutomations = false; webPage = nil
+            }
+        }
+    }
     /// A project's issue board in the center pane (IssueBoardView, plans/project-issues.md): the
     /// project's folder; nil when it's closed.
     var issueBoardFolder: String? {
         didSet {
             if issueBoardFolder != nil {
-                showingArchive = false; showingHome = false; showingSettings = false
+                showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false
                 showingCommandCenter = false; showingAutomations = false; webPage = nil
             }
         }
@@ -128,6 +139,7 @@ final class AppModel {
     var showingArchive = false {
         didSet {
             if showingArchive {
+                showingAgentBrowser = false
                 issueBoardFolder = nil
                 showingHome = false; showingSettings = false
                 showingCommandCenter = false; showingAutomations = false; webPage = nil
@@ -138,7 +150,7 @@ final class AppModel {
     /// Chatterbox session's message box.
     var feedbackShot: Attachment?
     var composerInsertion: ComposerInsertion?
-    var showingSettings = false { didSet { if showingSettings { showingArchive = false; showingHome = false; showingCommandCenter = false; showingAutomations = false } } }
+    var showingSettings = false { didSet { if showingSettings { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingCommandCenter = false; showingAutomations = false } } }
     @ObservationIgnored weak var mainChatWindow: NSWindow?
     @ObservationIgnored var revealMainChatWindow: (() -> Void)?
     /// Sidebar toolbar/keyboard requests, consumed by the single column container.
@@ -168,6 +180,7 @@ final class AppModel {
     /// Shows a page in place of the chat; another page replaces the one that's open.
     func openPage(_ url: URL) {
         showingArchive = false
+        showingAgentBrowser = false
         webPage = WebPage(url: url)
     }
 

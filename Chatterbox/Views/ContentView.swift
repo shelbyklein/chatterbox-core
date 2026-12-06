@@ -151,6 +151,16 @@ struct ContentView: View {
                 SettingsPage()
             } else if model.showingArchive {
                 ArchivedThreadsView(search: $archiveSearch) { AnyView(threadMenu($0)) }
+            } else if model.showingAgentBrowser {
+                ZStack(alignment: .bottomTrailing) {
+                    AgentBrowserView { model.showingAgentBrowser = false }
+                    if let session = model.selected {
+                        FloatingChat(session: session, storageKey: "agentBrowserFloatingChatCollapsed") {
+                            model.showingAgentBrowser = false
+                        }
+                        .padding(16)
+                    }
+                }
             } else if let folder = model.issueBoardFolder {
                 IssueBoardView(folder: folder)
             } else if let page = model.webPage {
@@ -195,7 +205,7 @@ struct ContentView: View {
     }
 
     private var mainChatID: UUID? {
-        guard !model.showingArchive, !model.showingAutomations, !model.showingCommandCenter, !model.showingHome, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
+        guard !model.showingArchive, !model.showingAgentBrowser, !model.showingAutomations, !model.showingCommandCenter, !model.showingHome, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
         return session.id
     }
 

@@ -55,6 +55,8 @@ enum Flavor: String, Sendable {
     /// where it's honored, takes precedence.
     var dataDirectory: URL { Self.applicationSupport.appendingPathComponent(appName, isDirectory: true) }
     var hostDirectory: URL { dataDirectory.appendingPathComponent("Host", isDirectory: true) }
+    /// Persistent isolated Chrome profile, downloads, state.json, and sites.json for agent-browser.
+    var agentBrowserDirectory: URL { dataDirectory.appendingPathComponent("AgentBrowser", isDirectory: true) }
     /// ~/Chatterbox (Dev: ~/Chatterbox Dev): Studios and the PC's file copies.
     var homeFolder: URL {
         URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(appName, isDirectory: true)
@@ -77,6 +79,8 @@ enum Flavor: String, Sendable {
     /// Claude's connector, on loopback. Only the real one has a public tunnel.
     var connectorPort: UInt16 { isDev ? 47_431 : 47_331 }
     var connectorPublicURL: String { isDev ? "http://127.0.0.1:47431" : "https://chatterbox-mcp.shelbyklein.com" }
+    /// Persistent Agent Browser Chrome CDP loopback port (bin/agent-browser).
+    var agentBrowserPort: UInt16 { isDev ? 47_450 : 47_350 }
     /// Shelby-PC: the Mac end of the Ollama tunnel, and the PC ports tunnelled back to the proxy
     /// (one for Codex, a range of 500 for Claude chats). Dev's are 1000 higher.
     var pcTunnelPort: Int { isDev ? 48_340 : 47_340 }

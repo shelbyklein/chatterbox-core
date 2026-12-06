@@ -33,6 +33,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         /// Shows or hides the thread sidebar (ThreadSidebar.swift), at the far right.
         static let threadSidebar = NSToolbarItem.Identifier("chatterbox.threadSidebar")
         static let automations = NSToolbarItem.Identifier("chatterbox.automations")
+        static let browser = NSToolbarItem.Identifier("chatterbox.browser")
         static let feedback = NSToolbarItem.Identifier("chatterbox.feedback")
         /// Home's Desk (DeskView.swift): what needs you, work to place, what's working.
         static let desk = NSToolbarItem.Identifier("chatterbox.desk")
@@ -41,7 +42,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         /// The views on the left (chat, Studios, Command Center), then the Desk; usage and the
         /// terminal; Settings last. New chats start from the sidebar, the Studios page and Cmd-N.
         static let all: [NSToolbarItem.Identifier] = [title, views, desk, .flexibleSpace,
-                                                       pressure, automations, usage, terminal, feedback, .space, settings, newChat, threadSidebar]
+                                                       pressure, browser, automations, usage, terminal, feedback, .space, settings, newChat, threadSidebar]
         static let chat: [NSToolbarItem.Identifier] = [usage, images, terminal]
     }
 
@@ -131,6 +132,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     /// Home's left-column choice: the Desk has its own title and button.
     private var lastHomeSelection: String?
     private var lastDeskCount: Int?
+    private var lastBrowserRunning: Bool?
     private var recentReinstalls: [Date] = []
     private var lastViewCounts: Attention.ViewCounts?
     /// The view button apply() last highlighted; a click changes one, which tells pickView which.
@@ -159,6 +161,20 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         }
     }
 
+    /// Globe icon with a subtle green active dot when persistent headless agent-browser is running.
+    private static func browserImage(running: Bool) -> NSImage {
+        NSImage(size: NSSize(width: 24, height: 22), flipped: false) { _ in
+            let icon = NSImage(systemSymbolName: "globe", accessibilityDescription: "Agent Browser")?
+                .withSymbolConfiguration(.init(paletteColors: [.labelColor]))
+            icon?.draw(in: NSRect(x: 3, y: 2, width: 18, height: 18))
+            if running {
+                NSColor.systemGreen.setFill()
+                NSBezierPath(ovalIn: NSRect(x: 16.5, y: 14.5, width: 6, height: 6)).fill()
+            }
+            return true
+        }
+    }
+
     /// The theme's background (Settings → Appearance) behind the toolbar too, as the SwiftUI
     /// toolbar's background used to be; the system's window color for Standard.
     func applyTheme() {
@@ -182,10 +198,10 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     }
 
     private func apply() {
-        let overview = model.showingArchive || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
+        let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
         let session = overview ? nil : bridge.session
         let desk = model.showingDesk
-        let title = model.showingArchive ? "Archived" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
+        let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
             : model.showingHome ? (desk ? "Desk" : "Studios") : model.selected?.title ?? session?.title ?? Flavor.current.appName
         if window?.title != title { window?.title = title }
         if titleLabel.stringValue != title { titleLabel.stringValue = title }
@@ -210,8 +226,15 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
                 }
             }
         }
-        let selected = model.showingSettings ? ID.settings : model.showingAutomations ? ID.automations : desk ? ID.desk : nil
+        let selected = model.showingSettings ? ID.settings : model.showingAutomations ? ID.automations : model.showingAgentBrowser ? ID.browser : desk ? ID.desk : nil
         if toolbar.selectedItemIdentifier != selected { toolbar.selectedItemIdentifier = selected }
+
+        let browserRunning = AgentBrowserClient.shared.isRunning
+        if browserRunning != lastBrowserRunning, let item = items[ID.browser] {
+            lastBrowserRunning = browserRunning
+            item.image = Self.browserImage(running: browserRunning)
+            item.toolTip = "Agent Browser (⌥⌘B) — " + (browserRunning ? "Running (click to view or interact)" : "Stopped (click to open or start)")
+        }
 
         // The Desk's badge: what needs you and what waits to be placed.
         let deskCount = DeskModel.shared.badgeCount(in: model)
@@ -231,7 +254,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { ID.all }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { ID.all }
     /// The view buttons mark the view that's showing.
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [ID.settings, ID.automations, ID.desk] }
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [ID.settings, ID.automations, ID.browser, ID.desk] }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -289,6 +312,9 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             item.isBordered = false
         case ID.automations:
             item = button(id, "clock.arrow.circlepath", "Automations", "All project automations", #selector(toggleAutomations))
+        case ID.browser:
+            item = button(id, "globe", "Browser", "Agent Browser (⌥⌘B) — View and control the persistent headless browser", #selector(toggleAgentBrowser))
+            item.image = Self.browserImage(running: AgentBrowserClient.shared.isRunning)
         case ID.desk:
             item = button(id, "lamp.desk", "Desk", Self.deskTip, #selector(showDeskPage))
             item.image = Self.viewImage("lamp.desk", count: 0)
@@ -328,6 +354,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         model.showingChatsSidebar = true
         AppPreferences.defaults.set(false, forKey: "sidebarChatsCollapsed")
         model.showingAutomations = false
+        model.showingAgentBrowser = false
         model.showingHome = false
         model.showingCommandCenter = false
         model.showingSettings = false
@@ -359,8 +386,8 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         let wasChats = model.showingChatsSidebar || model.studioSidebarID != nil
         model.studioSidebarID = nil
         model.showingChatsSidebar = false
-        if model.showingArchive || model.showingAutomations || model.showingHome || model.showingCommandCenter || model.showingSettings {
-            model.showingArchive = false; model.showingAutomations = false
+        if model.showingArchive || model.showingAgentBrowser || model.showingAutomations || model.showingHome || model.showingCommandCenter || model.showingSettings {
+            model.showingArchive = false; model.showingAgentBrowser = false; model.showingAutomations = false
             model.showingHome = false; model.showingCommandCenter = false; model.showingSettings = false
         } else if !wasChats {
             model.sidebarToggleRequest += 1
@@ -383,6 +410,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     @objc private func toggleSettings() { model.showingSettings.toggle() }
     @objc private func sendFeedback() { model.startFeedback(from: toolbar.items.first?.view?.window ?? NSApp.keyWindow ?? NSApp.mainWindow) }
     @objc private func toggleAutomations() { model.showingAutomations.toggle(); apply() }
+    @objc private func toggleAgentBrowser() { model.showingAgentBrowser.toggle(); apply() }
     @objc private func showImages() { bridge.showImages() }
     @objc private func toggleTerminal() { bridge.toggleTerminal() }
     @objc private func toggleThreadSidebar() { model.threadSidebarToggleRequest += 1 }

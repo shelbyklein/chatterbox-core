@@ -1,0 +1,794 @@
+import AppKit
+import Foundation
+import ImageIO
+import Observation
+
+/// On-demand Chrome DevTools Protocol (CDP) client for Chatterbox's persistent `agent-browser`.
+///
+/// While the Browser view is closed, this does zero streaming and holds no open WebSocket—it only
+/// checks `AgentBrowser/state.json` + process liveness to drive the subtle active dot in the toolbar.
+/// While open, it streams JPEG frames via `Page.startScreencast`, immediately acks every frame,
+/// forwards mouse/scroll/keyboard/paste events, and cleanly stops streaming and clears any viewport
+/// override on dismiss so headless Chrome keeps running silently for agents.
+@MainActor
+@Observable
+final class AgentBrowserClient {
+    static let shared = AgentBrowserClient()
+
+    struct Tab: Identifiable, Equatable, Codable, Sendable {
+        let id: String
+        let title: String
+        let url: String
+        let type: String?
+        let webSocketDebuggerUrl: String?
+        let faviconUrl: String?
+
+        var displayTitle: String {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            if let host = URL(string: url)?.host, !host.isEmpty { return host }
+            return url.isEmpty ? "New Tab" : url
+        }
+    }
+
+    struct SavedSite: Identifiable, Equatable, Sendable {
+        let id: String
+        let name: String
+        let url: String
+        let secret: String?
+    }
+
+    enum ConnectionState: Equatable {
+        case stopped
+        case starting
+        case connecting
+        case connected
+        case error(String)
+    }
+
+    private struct BrowserStateFile: Decodable {
+        let pid: Int32?
+        let port: UInt16?
+        let mode: String?
+    }
+
+    private struct SiteRecord: Decodable {
+        let name: String?
+        let url: String?
+        let secret: String?
+    }
+
+    // MARK: - Observable UI State
+
+    private(set) var state: ConnectionState = .stopped
+    /// True when `agent-browser`'s persistent Chrome appears to be running (drives toolbar dot).
+    private(set) var isRunning = false
+    /// `"headless"`, `"visible"`, or `"stopped"`.
+    private(set) var browserMode: String = "stopped"
+    private(set) var tabs: [Tab] = []
+    private(set) var selectedTabID: String?
+    private(set) var currentURL: String = ""
+    private(set) var currentTitle: String = ""
+    private(set) var canGoBack = false
+    private(set) var canGoForward = false
+    private(set) var currentFrame: NSImage?
+    private(set) var viewportWidth: CGFloat = 1440
+    private(set) var viewportHeight: CGFloat = 960
+    private(set) var savedSites: [SavedSite] = []
+    private(set) var busyAction: String?
+    var fitWindow = false {
+        didSet {
+            guard fitWindow != oldValue else { return }
+            Task { try? await applyViewportMode() }
+        }
+    }
+
+    // MARK: - Internal CDP Transport
+
+    @ObservationIgnored private var isAttached = false
+    @ObservationIgnored private var wsTask: URLSessionWebSocketTask?
+    @ObservationIgnored private var connectedTabID: String?
+    @ObservationIgnored private var receiveTask: Task<Void, Never>?
+    @ObservationIgnored private var tabPollTask: Task<Void, Never>?
+    @ObservationIgnored private var statusMonitorTask: Task<Void, Never>?
+    @ObservationIgnored private var fitDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var nextMessageID = 1
+    @ObservationIgnored private var pendingCalls: [Int: CheckedContinuation<[String: Any], Error>] = [:]
+    @ObservationIgnored private var lastFitSize: CGSize = .zero
+    @ObservationIgnored private var frameDecodeSeq = 0
+    @ObservationIgnored private let urlSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 4
+        cfg.timeoutIntervalForResource = 10
+        return URLSession(configuration: cfg)
+    }()
+
+    static let defaultViewportWidth = 1440
+    static let defaultViewportHeight = 960
+
+    private init() {
+        refreshLocalStatus()
+        loadSavedSites()
+        startStatusMonitor()
+    }
+
+    // MARK: - Paths & Configuration
+
+    var browserRoot: URL {
+        if let dir = ProcessInfo.processInfo.environment["CHATTERBOX_BROWSER_DIR"], !dir.isEmpty {
+            return URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        if let dataDir = ProcessInfo.processInfo.environment["CHATTERBOX_DATA_DIR"], !dataDir.isEmpty {
+            return URL(fileURLWithPath: dataDir, isDirectory: true).appendingPathComponent("AgentBrowser", isDirectory: true)
+        }
+        return Flavor.current.agentBrowserDirectory
+    }
+
+    var stateFileURL: URL { browserRoot.appendingPathComponent("state.json") }
+    var sitesFileURL: URL { browserRoot.appendingPathComponent("sites.json") }
+    var downloadsDirectoryURL: URL { browserRoot.appendingPathComponent("Downloads", isDirectory: true) }
+
+    var activePort: UInt16 {
+        if let env = ProcessInfo.processInfo.environment["CHATTERBOX_BROWSER_PORT"], let parsed = UInt16(env) {
+            return parsed
+        }
+        if let data = try? Data(contentsOf: stateFileURL),
+           let parsed = try? JSONDecoder().decode(BrowserStateFile.self, from: data),
+           let port = parsed.port {
+            return port
+        }
+        return Flavor.current.agentBrowserPort
+    }
+
+    private var baseHTTPURL: String { "http://127.0.0.1:\(activePort)" }
+
+    /// Lightweight local status check (reads state.json + kill(pid, 0) — zero network sockets).
+    func refreshLocalStatus() {
+        if let data = try? Data(contentsOf: stateFileURL),
+           let parsed = try? JSONDecoder().decode(BrowserStateFile.self, from: data),
+           let pid = parsed.pid, pid > 1, kill(pid, 0) == 0 {
+            isRunning = true
+            browserMode = parsed.mode ?? "headless"
+        } else if !isAttached {
+            isRunning = false
+            browserMode = "stopped"
+        }
+    }
+
+    private func startStatusMonitor() {
+        statusMonitorTask?.cancel()
+        statusMonitorTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self else { break }
+                if !self.isAttached {
+                    self.refreshLocalStatus()
+                }
+            }
+        }
+    }
+
+    func loadSavedSites() {
+        var merged: [String: SavedSite] = [
+            "reviewstudio": SavedSite(id: "reviewstudio", name: "ReviewStudio", url: "https://app.reviewstudio.com", secret: "REVIEWSTUDIO"),
+        ]
+        if let data = try? Data(contentsOf: sitesFileURL),
+           let raw = try? JSONDecoder().decode([String: SiteRecord].self, from: data) {
+            for (id, rec) in raw {
+                guard let url = rec.url, !url.isEmpty else { continue }
+                let label = (rec.name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? id
+                merged[id] = SavedSite(id: id, name: label, url: url, secret: rec.secret)
+            }
+        }
+        savedSites = merged.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    // MARK: - On-Demand Lifecycle
+
+    func attach() {
+        guard !isAttached else { return }
+        isAttached = true
+        loadSavedSites()
+        refreshLocalStatus()
+        Task { await connectAndPoll() }
+    }
+
+    func detach() {
+        guard isAttached else { return }
+        isAttached = false
+        tabPollTask?.cancel()
+        tabPollTask = nil
+        fitDebounceTask?.cancel()
+        fitDebounceTask = nil
+        let taskToClose = wsTask
+        let wasFit = fitWindow
+        tearDownSocket(clearFrame: true)
+        if let taskToClose {
+            // Best-effort stopScreencast + clearDeviceMetricsOverride before closing socket.
+            Task.detached(priority: .utility) {
+                if wasFit {
+                    let clear = #"{"id":999998,"method":"Emulation.clearDeviceMetricsOverride","params":{}}"#
+                    try? await taskToClose.send(.string(clear))
+                }
+                let stop = #"{"id":999999,"method":"Page.stopScreencast","params":{}}"#
+                try? await taskToClose.send(.string(stop))
+                try? await Task.sleep(for: .milliseconds(40))
+                taskToClose.cancel(with: .normalClosure, reason: nil)
+            }
+        }
+        refreshLocalStatus()
+    }
+
+    private func tearDownSocket(clearFrame: Bool) {
+        receiveTask?.cancel()
+        receiveTask = nil
+        wsTask?.cancel(with: .normalClosure, reason: nil)
+        wsTask = nil
+        connectedTabID = nil
+        let pending = pendingCalls
+        pendingCalls.removeAll()
+        for (_, cont) in pending {
+            cont.resume(throwing: CancellationError())
+        }
+        if clearFrame {
+            currentFrame = nil
+        }
+    }
+
+    private func connectAndPoll() async {
+        guard isAttached else { return }
+        if state != .starting {
+            state = .connecting
+        }
+        await refreshTabs(autoConnect: true)
+        tabPollTask?.cancel()
+        tabPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, let self, self.isAttached else { break }
+                await self.refreshTabs(autoConnect: self.connectedTabID == nil)
+            }
+        }
+    }
+
+    func refreshTabs(autoConnect: Bool = false) async {
+        guard let url = URL(string: "\(baseHTTPURL)/json/list") else { return }
+        do {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 2.5
+            let (data, response) = try await urlSession.data(for: req)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                handleDisconnected()
+                return
+            }
+            let decoded = try JSONDecoder().decode([Tab].self, from: data)
+            let pages = decoded.filter { ($0.type ?? "page") == "page" && $0.webSocketDebuggerUrl != nil }
+            isRunning = true
+            if browserMode == "stopped" {
+                refreshLocalStatus()
+                if browserMode == "stopped" { browserMode = "headless" }
+            }
+            tabs = pages
+            if let current = selectedTabID, let match = pages.first(where: { $0.id == current }) {
+                if currentURL.isEmpty || connectedTabID != match.id { currentURL = match.url }
+                currentTitle = match.displayTitle
+                if autoConnect || connectedTabID != match.id {
+                    await connectToTab(match)
+                }
+            } else if let first = pages.first {
+                selectedTabID = first.id
+                currentURL = first.url
+                currentTitle = first.displayTitle
+                if autoConnect || connectedTabID != first.id {
+                    await connectToTab(first)
+                }
+            } else {
+                selectedTabID = nil
+                tearDownSocket(clearFrame: true)
+                state = .connected
+            }
+        } catch {
+            handleDisconnected()
+        }
+    }
+
+    private func handleDisconnected() {
+        tearDownSocket(clearFrame: true)
+        tabs = []
+        selectedTabID = nil
+        isRunning = false
+        browserMode = "stopped"
+        if state != .starting {
+            state = .stopped
+        }
+    }
+
+    private func connectToTab(_ tab: Tab) async {
+        guard isAttached, let wsString = tab.webSocketDebuggerUrl, let wsURL = URL(string: wsString) else { return }
+        if connectedTabID == tab.id, wsTask != nil { return }
+
+        if let old = wsTask {
+            // Stop screencast on previous tab cleanly.
+            let stop = #"{"id":999997,"method":"Page.stopScreencast","params":{}}"#
+            try? await old.send(.string(stop))
+        }
+        tearDownSocket(clearFrame: false)
+
+        state = .connecting
+        selectedTabID = tab.id
+        currentURL = tab.url
+        currentTitle = tab.displayTitle
+
+        let task = urlSession.webSocketTask(with: wsURL)
+        task.maximumMessageSize = 32 * 1024 * 1024
+        wsTask = task
+        connectedTabID = tab.id
+        task.resume()
+
+        startReceiveLoop(for: task, tabID: tab.id)
+
+        do {
+            _ = try await sendCDP("Page.enable")
+            _ = try? await sendCDP("Page.bringToFront")
+            try await applyViewportMode()
+            await refreshNavigationHistory()
+            if isAttached, connectedTabID == tab.id {
+                state = .connected
+            }
+        } catch {
+            if isAttached, connectedTabID == tab.id {
+                state = .error(error.localizedDescription)
+            }
+        }
+    }
+
+    private func startReceiveLoop(for task: URLSessionWebSocketTask, tabID: String) {
+        receiveTask?.cancel()
+        receiveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    let message = try await task.receive()
+                    guard !Task.isCancelled, let self, self.wsTask === task else { break }
+                    let rawData: Data
+                    switch message {
+                    case .string(let s): rawData = Data(s.utf8)
+                    case .data(let d): rawData = d
+                    @unknown default: continue
+                    }
+                    self.handleCDPMessage(rawData, tabID: tabID)
+                } catch {
+                    guard !Task.isCancelled, let self, self.wsTask === task else { break }
+                    self.tearDownSocket(clearFrame: false)
+                    await self.refreshTabs(autoConnect: true)
+                    break
+                }
+            }
+        }
+    }
+
+    private func handleCDPMessage(_ data: Data, tabID: String) {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if let id = obj["id"] as? Int, let cont = pendingCalls.removeValue(forKey: id) {
+            if let err = obj["error"] as? [String: Any] {
+                let msg = (err["message"] as? String) ?? "CDP error"
+                cont.resume(throwing: NSError(domain: "AgentBrowserCDP", code: -1, userInfo: [NSLocalizedDescriptionKey: msg]))
+            } else {
+                cont.resume(returning: (obj["result"] as? [String: Any]) ?? [:])
+            }
+            return
+        }
+        guard let method = obj["method"] as? String else { return }
+        let params = (obj["params"] as? [String: Any]) ?? [:]
+        switch method {
+        case "Page.screencastFrame":
+            guard let sessionId = params["sessionId"] as? Int,
+                  let b64 = params["data"] as? String else { return }
+            // Ack immediately so Chrome continues delivering frames smoothly.
+            sendCDPFireAndForget("Page.screencastFrameAck", params: ["sessionId": sessionId])
+            if let meta = params["metadata"] as? [String: Any] {
+                if let w = meta["deviceWidth"] as? Double, w > 0 { viewportWidth = CGFloat(w) }
+                if let h = meta["deviceHeight"] as? Double, h > 0 { viewportHeight = CGFloat(h) }
+            }
+            frameDecodeSeq += 1
+            let seq = frameDecodeSeq
+            Task.detached(priority: .userInitiated) {
+                guard let jpeg = Data(base64Encoded: b64),
+                      let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+                      let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
+                let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+                await MainActor.run { [weak self] in
+                    guard let self, self.isAttached, self.connectedTabID == tabID, seq >= self.frameDecodeSeq - 1 else { return }
+                    self.currentFrame = image
+                }
+            }
+        case "Page.frameNavigated":
+            if let frame = params["frame"] as? [String: Any], frame["parentId"] == nil,
+               let url = frame["url"] as? String {
+                currentURL = url
+                Task {
+                    await refreshNavigationHistory()
+                    await refreshTabs(autoConnect: false)
+                }
+            }
+        case "Page.navigatedWithinDocument":
+            if let url = params["url"] as? String {
+                currentURL = url
+                Task { await refreshNavigationHistory() }
+            }
+        case "Page.loadEventFired":
+            Task {
+                await refreshNavigationHistory()
+                await refreshTabs(autoConnect: false)
+            }
+        default:
+            break
+        }
+    }
+
+    @discardableResult
+    private func sendCDP(_ method: String, params: [String: Any] = [:]) async throws -> [String: Any] {
+        guard let task = wsTask else {
+            throw NSError(domain: "AgentBrowserCDP", code: -2, userInfo: [NSLocalizedDescriptionKey: "Not connected to browser tab."])
+        }
+        let id = nextMessageID
+        nextMessageID += 1
+        let payload: [String: Any] = ["id": id, "method": method, "params": params]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let text = String(decoding: data, as: UTF8.self)
+        return try await withCheckedThrowingContinuation { cont in
+            pendingCalls[id] = cont
+            task.send(.string(text)) { [weak self] err in
+                if let err {
+                    Task { @MainActor in
+                        if let pending = self?.pendingCalls.removeValue(forKey: id) {
+                            pending.resume(throwing: err)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func sendCDPFireAndForget(_ method: String, params: [String: Any] = [:]) {
+        guard let task = wsTask else { return }
+        let id = nextMessageID
+        nextMessageID += 1
+        let payload: [String: Any] = ["id": id, "method": method, "params": params]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        let text = String(decoding: data, as: UTF8.self)
+        task.send(.string(text)) { _ in }
+    }
+
+    // MARK: - Viewport & Screencast
+
+    func updateFitContainerSize(_ size: CGSize) {
+        let clamped = CGSize(width: max(360, floor(size.width)), height: max(280, floor(size.height)))
+        guard abs(clamped.width - lastFitSize.width) >= 12 || abs(clamped.height - lastFitSize.height) >= 12 else { return }
+        lastFitSize = clamped
+        guard fitWindow, isAttached, wsTask != nil else { return }
+        fitDebounceTask?.cancel()
+        fitDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, let self else { return }
+            try? await self.applyViewportMode()
+        }
+    }
+
+    private func applyViewportMode() async throws {
+        guard wsTask != nil else { return }
+        let targetWidth: Int
+        let targetHeight: Int
+        if fitWindow, lastFitSize.width >= 360, lastFitSize.height >= 280 {
+            targetWidth = Int(lastFitSize.width)
+            targetHeight = Int(lastFitSize.height)
+            _ = try? await sendCDP("Emulation.setDeviceMetricsOverride", params: [
+                "width": targetWidth,
+                "height": targetHeight,
+                "deviceScaleFactor": 1,
+                "mobile": false,
+            ])
+        } else {
+            targetWidth = Self.defaultViewportWidth
+            targetHeight = Self.defaultViewportHeight
+            _ = try? await sendCDP("Emulation.clearDeviceMetricsOverride")
+        }
+        viewportWidth = CGFloat(targetWidth)
+        viewportHeight = CGFloat(targetHeight)
+        _ = try? await sendCDP("Page.stopScreencast")
+        _ = try await sendCDP("Page.startScreencast", params: [
+            "format": "jpeg",
+            "quality": 78,
+            "maxWidth": targetWidth,
+            "maxHeight": targetHeight,
+            "everyNthFrame": 1,
+        ])
+    }
+
+    // MARK: - Navigation & Tabs
+
+    func selectTab(_ tab: Tab) {
+        guard tab.id != selectedTabID || connectedTabID != tab.id else { return }
+        selectedTabID = tab.id
+        Task { await connectToTab(tab) }
+    }
+
+    func navigate(to rawInput: String) {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let target: String
+        if trimmed.contains("://") || trimmed.hasPrefix("about:") || trimmed.hasPrefix("data:") {
+            target = trimmed
+        } else if !trimmed.contains(" ") && (trimmed.contains(".") || trimmed.hasPrefix("localhost")) {
+            target = trimmed.hasPrefix("localhost") ? "http://\(trimmed)" : "https://\(trimmed)"
+        } else {
+            let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+            target = "https://www.google.com/search?q=\(encoded)"
+        }
+        currentURL = target
+        Task {
+            _ = try? await sendCDP("Page.navigate", params: ["url": target])
+            try? await Task.sleep(for: .milliseconds(300))
+            await refreshNavigationHistory()
+            await refreshTabs(autoConnect: false)
+        }
+    }
+
+    func reload() {
+        sendCDPFireAndForget("Page.reload")
+    }
+
+    func goBack() {
+        Task { await navigateHistory(delta: -1) }
+    }
+
+    func goForward() {
+        Task { await navigateHistory(delta: 1) }
+    }
+
+    private func refreshNavigationHistory() async {
+        guard let result = try? await sendCDP("Page.getNavigationHistory"),
+              let idx = result["currentIndex"] as? Int,
+              let entries = result["entries"] as? [[String: Any]] else { return }
+        canGoBack = idx > 0
+        canGoForward = idx + 1 < entries.count
+        if idx >= 0, idx < entries.count {
+            if let url = entries[idx]["url"] as? String { currentURL = url }
+            if let title = entries[idx]["title"] as? String, !title.isEmpty { currentTitle = title }
+        }
+    }
+
+    private func navigateHistory(delta: Int) async {
+        guard let result = try? await sendCDP("Page.getNavigationHistory"),
+              let idx = result["currentIndex"] as? Int,
+              let entries = result["entries"] as? [[String: Any]] else { return }
+        let targetIdx = idx + delta
+        guard targetIdx >= 0, targetIdx < entries.count,
+              let entryID = entries[targetIdx]["id"] as? Int else { return }
+        _ = try? await sendCDP("Page.navigateToHistoryEntry", params: ["entryId": entryID])
+        await refreshNavigationHistory()
+    }
+
+    func newTab(url initialURL: String = "about:blank") {
+        Task {
+            let encoded = initialURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "about:blank"
+            var created: Tab?
+            if let endpoint = URL(string: "\(baseHTTPURL)/json/new?\(encoded)") {
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "PUT"
+                if let (data, resp) = try? await urlSession.data(for: req),
+                   (resp as? HTTPURLResponse)?.statusCode == 200,
+                   let tab = try? JSONDecoder().decode(Tab.self, from: data) {
+                    created = tab
+                }
+            }
+            if created == nil, let res = try? await sendCDP("Target.createTarget", params: ["url": initialURL]),
+               let targetID = res["targetId"] as? String {
+                selectedTabID = targetID
+            } else if let created {
+                selectedTabID = created.id
+            }
+            await refreshTabs(autoConnect: true)
+        }
+    }
+
+    func closeTab(_ tab: Tab) {
+        Task {
+            let wasSelected = tab.id == selectedTabID
+            let nextFallback = tabs.first { $0.id != tab.id }
+            if let endpoint = URL(string: "\(baseHTTPURL)/json/close/\(tab.id)") {
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "GET"
+                _ = try? await urlSession.data(for: req)
+            }
+            if wasSelected {
+                tearDownSocket(clearFrame: true)
+                selectedTabID = nextFallback?.id
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+            await refreshTabs(autoConnect: true)
+        }
+    }
+
+    func openSavedSite(_ site: SavedSite, newTab openInNewTab: Bool = false) {
+        if openInNewTab || wsTask == nil {
+            newTab(url: site.url)
+        } else {
+            navigate(to: site.url)
+        }
+    }
+
+    // MARK: - Input Forwarding
+
+    func dispatchMouse(type: String, x: Double, y: Double, button: String = "none", buttons: Int = 0, clickCount: Int = 0, modifiers: Int = 0) {
+        var params: [String: Any] = [
+            "type": type,
+            "x": x,
+            "y": y,
+            "button": button,
+            "buttons": buttons,
+            "modifiers": modifiers,
+        ]
+        if clickCount > 0 { params["clickCount"] = clickCount }
+        sendCDPFireAndForget("Input.dispatchMouseEvent", params: params)
+    }
+
+    func dispatchWheel(x: Double, y: Double, deltaX: Double, deltaY: Double, modifiers: Int = 0) {
+        sendCDPFireAndForget("Input.dispatchMouseEvent", params: [
+            "type": "mouseWheel",
+            "x": x,
+            "y": y,
+            "deltaX": deltaX,
+            "deltaY": deltaY,
+            "modifiers": modifiers,
+        ])
+    }
+
+    func dispatchKey(type: String, key: String, code: String, windowsVirtualKeyCode: Int, text: String? = nil, modifiers: Int = 0, commands: [String]? = nil) {
+        var params: [String: Any] = [
+            "type": type,
+            "key": key,
+            "code": code,
+            "windowsVirtualKeyCode": windowsVirtualKeyCode,
+            "nativeVirtualKeyCode": windowsVirtualKeyCode,
+            "modifiers": modifiers,
+        ]
+        if let text, !text.isEmpty {
+            params["text"] = text
+            params["unmodifiedText"] = text
+        }
+        if let commands, !commands.isEmpty {
+            params["commands"] = commands
+        }
+        sendCDPFireAndForget("Input.dispatchKeyEvent", params: params)
+    }
+
+    func insertText(_ text: String) {
+        guard !text.isEmpty else { return }
+        sendCDPFireAndForget("Input.insertText", params: ["text": text])
+    }
+
+    func copySelectionToPasteboard() {
+        Task {
+            guard let res = try? await sendCDP("Runtime.evaluate", params: [
+                "expression": "window.getSelection()?.toString() || ''",
+                "returnByValue": true,
+            ]),
+            let inner = res["result"] as? [String: Any],
+            let str = inner["value"] as? String, !str.isEmpty else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(str, forType: .string)
+        }
+    }
+
+    func selectAllInPage() {
+        dispatchKey(type: "keyDown", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 4, commands: ["selectAll"])
+        dispatchKey(type: "keyUp", key: "a", code: "KeyA", windowsVirtualKeyCode: 65, modifiers: 4)
+    }
+
+    func undoInPage(redo: Bool = false) {
+        let cmd = redo ? "redo" : "undo"
+        let mods = redo ? (4 | 8) : 4
+        dispatchKey(type: "keyDown", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: mods, commands: [cmd])
+        dispatchKey(type: "keyUp", key: "z", code: "KeyZ", windowsVirtualKeyCode: 90, modifiers: mods)
+    }
+
+    // MARK: - Bundled bin/agent-browser Process Actions
+
+    static func bundledScriptURL() -> URL? {
+        if let res = Bundle.main.resourceURL?.appendingPathComponent("bin/agent-browser"),
+           FileManager.default.isExecutableFile(atPath: res.path) {
+            return res
+        }
+        let homeBin = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agent-browser")
+        if FileManager.default.isExecutableFile(atPath: homeBin.path) {
+            return homeBin
+        }
+        let cwdBin = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("bin/agent-browser")
+        if FileManager.default.isExecutableFile(atPath: cwdBin.path) {
+            return cwdBin
+        }
+        return nil
+    }
+
+    func startBrowser(url initialURL: String = "about:blank") {
+        guard busyAction == nil else { return }
+        busyAction = "Starting headless Chrome…"
+        state = .starting
+        Task {
+            defer { busyAction = nil }
+            do {
+                try await runAgentBrowser(arguments: ["open", initialURL])
+                refreshLocalStatus()
+                await refreshTabs(autoConnect: true)
+            } catch {
+                state = .error(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Escape hatch for Touch ID passkeys or native OS dialogs: switches the same profile to a visible Chrome window.
+    func popOutVisible() {
+        guard busyAction == nil else { return }
+        busyAction = "Opening Chrome window…"
+        let target = currentURL.isEmpty ? "about:blank" : currentURL
+        tearDownSocket(clearFrame: false)
+        Task {
+            defer { busyAction = nil }
+            do {
+                try await runAgentBrowser(arguments: ["show", target])
+                refreshLocalStatus()
+                await refreshTabs(autoConnect: true)
+            } catch {
+                state = .error(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Switches a popped-out visible window back to background headless Chrome while keeping cookies.
+    func switchBackToHeadless() {
+        guard busyAction == nil else { return }
+        busyAction = "Switching to headless…"
+        tearDownSocket(clearFrame: false)
+        Task {
+            defer { busyAction = nil }
+            do {
+                try await runAgentBrowser(arguments: ["headless"])
+                refreshLocalStatus()
+                await refreshTabs(autoConnect: true)
+            } catch {
+                state = .error(error.localizedDescription)
+            }
+        }
+    }
+
+    func revealDownloads() {
+        try? FileManager.default.createDirectory(at: downloadsDirectoryURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(downloadsDirectoryURL)
+    }
+
+    private func runAgentBrowser(arguments: [String]) async throws {
+        guard let script = Self.bundledScriptURL() else {
+            throw NSError(domain: "AgentBrowser", code: -1, userInfo: [NSLocalizedDescriptionKey: "Couldn't find bundled agent-browser script."])
+        }
+        let dataDir = Flavor.current.dataDirectory.path
+        try await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = script
+            proc.arguments = arguments
+            var env = ProcessInfo.processInfo.environment
+            if env["CHATTERBOX_DATA_DIR"] == nil { env["CHATTERBOX_DATA_DIR"] = dataDir }
+            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+            proc.environment = env
+            let errPipe = Pipe()
+            proc.standardOutput = Pipe()
+            proc.standardError = errPipe
+            try proc.run()
+            proc.waitUntilExit()
+            if proc.terminationStatus != 0 {
+                let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Exit code \(proc.terminationStatus)"
+                throw NSError(domain: "AgentBrowser", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: errText])
+            }
+        }.value
+    }
+}
