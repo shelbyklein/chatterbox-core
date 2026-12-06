@@ -73,6 +73,8 @@ struct MobileNewChatSheet: View {
     @State private var name = ""
     /// Put on the Desk: a task for it there, named from the first message.
     @State private var putOnDesk = false
+    /// Combined goal for the Desk task (what done looks like together).
+    @State private var deskGoal = ""
     /// New Project's folder on the Mac: the folder itself, or the parent of a new subfolder.
     @State private var folder = ""
     @State private var createFolder = true
@@ -148,8 +150,15 @@ struct MobileNewChatSheet: View {
                         Section {
                             Toggle("Put on the Desk", isOn: $putOnDesk)
                                 .accessibilityIdentifier("new-chat-desk")
+                            if putOnDesk {
+                                TextField("Our goal (optional — what does done look like?)", text: $deskGoal, axis: .vertical)
+                                    .lineLimit(1...4)
+                                    .accessibilityIdentifier("new-chat-desk-goal")
+                            }
                         } footer: {
-                            Text("A task for it on the Desk, named from your first message.")
+                            Text(putOnDesk
+                                 ? "A task for it on the Desk, named from your first message, with our combined goal shown on its card."
+                                 : "A task for it on the Desk, named from your first message.")
                         }
                         if let problem { Text(problem).font(.footnote).foregroundStyle(.orange) }
                     }
@@ -197,7 +206,7 @@ struct MobileNewChatSheet: View {
                 let settings = Companion.SettingsRequest(model: options.model, effort: options.effort, mode: options.mode, fastMode: options.fastMode,
                                                          openModel: options.openModel)
                 var detail = try await store.newChat(in: newProject ? nil : studio, backend: options.backend, preset: picks.preset,
-                                                      settings: settings, title: name, desk: putOnDesk)
+                                                      settings: settings, title: name, desk: putOnDesk, deskGoal: putOnDesk ? deskGoal : nil)
                 if newProject {
                     // The fresh chat becomes the folder's project chat, before its first message.
                     do {

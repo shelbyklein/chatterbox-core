@@ -47,12 +47,21 @@ enum MobileDeskColumn: String, CaseIterable, Identifiable {
 struct MobileDeskView: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    private struct GoalDraft: Identifiable {
+        let id: UUID
+        let title: String
+        let goal: String
+    }
+
     @State private var ask = ""
+    @State private var askGoal = ""
+    @State private var showingAskGoal = false
     @State private var askPlace: Companion.DeskPlace?
     @State private var pickingAskPlace = false
     @State private var tagFilter: Companion.DeskTagFilter = .all
     @State private var cachedPlaces: [Companion.DeskPlace] = []
     @State private var retaggingHeld: Companion.DeskHeld?
+    @State private var editingGoal: GoalDraft?
     @State private var adding = false
     @FocusState private var asking: Bool
     /// Waiting items and requests acted on here, hidden until the Desk stops listing them.
@@ -275,6 +284,7 @@ struct MobileDeskView: View {
             choosing = nil
             pickingAskPlace = false
             retaggingHeld = nil
+            editingGoal = nil
             linking = nil
             starting = nil
         }
@@ -309,6 +319,14 @@ struct MobileDeskView: View {
                 }
             }
             .environment(store)
+        }
+        .sheet(item: $editingGoal) { draft in
+            MobileDeskGoalSheet(title: draft.title, initial: draft.goal) { updated in
+                Task {
+                    do { _ = try await store.setDeskGoal(draft.id, goal: updated) }
+                    catch { actionProblem = Self.describe(error) }
+                }
+            }
         }
         .sheet(item: $linking) { request in
             if let place = place(for: request) {
@@ -624,6 +642,7 @@ struct MobileDeskView: View {
                                 link: hasTasks && place(for: request) != nil ? { linking = request } : nil,
                                 writeBack: { writeBack(request.id) },
                                 sync: { syncTask(request.id) },
+                                editGoal: { editingGoal = GoalDraft(id: request.id, title: request.text, goal: request.goal ?? "") },
                                 hold: supportsHold ? { setHold(request.id) } : nil,
                                 wait: supportsHold ? { setHold(request.id, waiting: true) } : nil)
             }
@@ -631,7 +650,8 @@ struct MobileDeskView: View {
             ForEach(working) { item in
                 DeskWorkingCard(item: item, open: { open(item.id) }, stale: store.isStale || loadProblem != nil,
                                 unlink: item.task.map { task in { unlink(task) } },
-                                writeBack: item.task.map { task in { writeBack(task) } })
+                                writeBack: item.task.map { task in { writeBack(task) } },
+                                editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } })
             }
         case .needsYou:
             ForEach(needsYou) { item in
@@ -645,6 +665,7 @@ struct MobileDeskView: View {
                                 writeBack: item.task.map { task in { writeBack(task) } },
                                 sync: { syncTask(item.task ?? item.chatID) },
                                 completeChat: { completeChat(item.chatID) },
+                                editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
                                 hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
                                 wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil)
             }
@@ -657,6 +678,7 @@ struct MobileDeskView: View {
                               unlink: item.task.map { task in { unlink(task) } },
                               writeBack: item.task.map { task in { writeBack(task) } },
                               sync: { syncTask(item.task ?? item.id) },
+                              editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
                               hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
                                 wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil)
             }
@@ -668,6 +690,7 @@ struct MobileDeskView: View {
                     sync: { syncTask(item.id) },
                     setWaiting: supportsHold ? { setHold(item.id, waiting: $0) } : nil,
                     changePlace: item.chatID == nil ? { retaggingHeld = item } : nil,
+                    editGoal: { editingGoal = GoalDraft(id: item.id, title: item.text, goal: item.goal ?? "") },
                     markDone: item.chatID == nil ? { markDoneTask(item.id) } : nil)
             }
         case .done:
@@ -708,46 +731,88 @@ struct MobileDeskView: View {
 
     private var trimmedAsk: String { ask.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// Type what needs doing; tag to a Studio or project, or let the Desk propose one.
+    /// Type what needs doing; optionally define our combined goal and tag to a Studio or project.
     private var askBox: some View {
         let selectedPlace = effectiveAskPlace
-        return HStack(alignment: .bottom, spacing: 6) {
-            TextField("What needs doing?", text: $ask, axis: .vertical)
-                .lineLimit(1...5)
-                .focused($asking)
-                .padding(.vertical, 6)
-                .accessibilityIdentifier("desk-ask")
-            Button { pickingAskPlace = true } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: selectedPlace.map(MobileDeskPlaces.icon) ?? "tag")
+        let hasGoal = !askGoal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .bottom, spacing: 6) {
+                TextField("What needs doing?", text: $ask, axis: .vertical)
+                    .lineLimit(1...5)
+                    .focused($asking)
+                    .padding(.vertical, 6)
+                    .accessibilityIdentifier("desk-ask")
+                Button {
+                    withAnimation(.snappy(duration: 0.18)) { showingAskGoal.toggle() }
+                } label: {
+                    Image(systemName: "target")
                         .font(.caption.weight(.semibold))
-                    if let selectedPlace {
-                        Text(selectedPlace.name)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
+                        .foregroundStyle((showingAskGoal || hasGoal) ? Color.accentColor : Color.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Capsule().fill((showingAskGoal || hasGoal) ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(adding)
+                .padding(.bottom, 2)
+                .accessibilityLabel(hasGoal ? "Combined goal set" : "Add combined goal")
+                .accessibilityIdentifier("desk-ask-goal-toggle")
+                Button { pickingAskPlace = true } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: selectedPlace.map(MobileDeskPlaces.icon) ?? "tag")
+                            .font(.caption.weight(.semibold))
+                        if let selectedPlace {
+                            Text(selectedPlace.name)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
                     }
+                    .foregroundStyle(selectedPlace != nil ? Color.accentColor : Color.secondary)
+                    .padding(.horizontal, selectedPlace != nil ? 9 : 8)
+                    .frame(height: 28)
+                    .background(Capsule().fill(selectedPlace != nil ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+                    .contentShape(Capsule())
                 }
-                .foregroundStyle(selectedPlace != nil ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, selectedPlace != nil ? 9 : 8)
-                .frame(height: 28)
-                .background(Capsule().fill(selectedPlace != nil ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(adding)
-            .padding(.bottom, 2)
-            .accessibilityLabel(selectedPlace.map { "Tag: \($0.name)" } ?? "Tag Studio or project")
-            .accessibilityIdentifier("desk-ask-place")
-            Button(action: add) {
-                Group {
-                    if adding { ProgressView().controlSize(.small) }
-                    else { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                .buttonStyle(.plain)
+                .disabled(adding)
+                .padding(.bottom, 2)
+                .accessibilityLabel(selectedPlace.map { "Tag: \($0.name)" } ?? "Tag Studio or project")
+                .accessibilityIdentifier("desk-ask-place")
+                Button(action: add) {
+                    Group {
+                        if adding { ProgressView().controlSize(.small) }
+                        else { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                    }
+                    .frame(width: 32, height: 32)
                 }
-                .frame(width: 32, height: 32)
+                .disabled(trimmedAsk.isEmpty || adding)
+                .accessibilityLabel("Add to Desk")
+                .accessibilityIdentifier("desk-ask-send")
             }
-            .disabled(trimmedAsk.isEmpty || adding)
-            .accessibilityLabel("Add to Desk")
-            .accessibilityIdentifier("desk-ask-send")
+            if showingAskGoal || hasGoal {
+                Divider().opacity(0.5)
+                HStack(alignment: .center, spacing: 6) {
+                    Image(systemName: "target")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    TextField("Our goal (what does done look like together?)", text: $askGoal, axis: .vertical)
+                        .font(.subheadline)
+                        .lineLimit(1...3)
+                        .disabled(adding)
+                        .accessibilityIdentifier("desk-ask-goal")
+                    Button {
+                        askGoal = ""
+                        withAnimation(.snappy(duration: 0.18)) { showingAskGoal = false }
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.metadata)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear goal")
+                }
+                .padding(.bottom, 4)
+            }
         }
         .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color(uiColor: .secondarySystemGroupedBackground)))
@@ -843,12 +908,15 @@ struct MobileDeskView: View {
         let text = trimmedAsk
         guard !text.isEmpty, !adding else { return }
         let selectedPlace = effectiveAskPlace
+        let goal = askGoal.trimmingCharacters(in: .whitespacesAndNewlines)
         adding = true
         Task {
             defer { adding = false }
             do {
-                _ = try await store.addToDesk(text, place: selectedPlace?.name, placeID: selectedPlace?.id, placeKind: selectedPlace?.kind)
+                _ = try await store.addToDesk(text, place: selectedPlace?.name, placeID: selectedPlace?.id, placeKind: selectedPlace?.kind, goal: goal.isEmpty ? nil : goal)
                 ask = ""
+                askGoal = ""
+                showingAskGoal = false
                 asking = false
                 // On a phone, the new request shows in To do.
                 withAnimation { column = .todo }
@@ -1136,6 +1204,7 @@ private struct DeskWaitingCard: View {
     var writeBack: (() -> Void)? = nil
     var sync: (() -> Void)? = nil
     var completeChat: () -> Void = {}
+    var editGoal: (() -> Void)? = nil
 
     private var decides: Bool { item.kind == "approval" || item.kind == "plan" }
     private var context: String { deskContext(title: item.title, place: item.place, subtitle: item.subtitle) }
@@ -1221,12 +1290,17 @@ private struct DeskWaitingCard: View {
                     Spacer(minLength: 0)
                 }
             }
+            if let goal = item.goal, !goal.isEmpty {
+                MobileDeskGoalLine(goal: goal, edit: editGoal.map { action in taps(action) })
+                    .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
+            }
         }
         // Visible in both modes: the amber that reads on white, yellow on dark.
         .deskCard(stroke: Color.attention.opacity(0.8), width: 1.5)
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contextMenu {
             Button("Open", systemImage: "arrow.up.forward.square", action: open)
+            if let editGoal { Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: editGoal) }
             if let sync { Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath", action: sync) }
             if let wait { Button("Waiting for response", systemImage: "ellipsis.bubble", action: wait) }
             if let hold { Button("Put on hold", systemImage: "pause.circle", action: hold) }
@@ -1296,6 +1370,7 @@ private struct DeskWorkingCard: View {
     var stale = false
     var unlink: (() -> Void)? = nil
     var writeBack: (() -> Void)? = nil
+    var editGoal: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1318,6 +1393,10 @@ private struct DeskWorkingCard: View {
                         Text(subtitle).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
                     }
                     if let task = item.taskText, ![item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
+                    if let goal = item.goal, !goal.isEmpty {
+                        MobileDeskGoalLine(goal: goal)
+                            .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
+                    }
                     if let activity = item.activity, !activity.isEmpty {
                         Text(activity).font(.subheadline).foregroundStyle(Color.metadata).lineLimit(2).multilineTextAlignment(.leading)
                     }
@@ -1338,6 +1417,7 @@ private struct DeskWorkingCard: View {
         .deskCard()
         .contextMenu {
             Button("Open", systemImage: "arrow.up.forward.square", action: open)
+            if let editGoal { Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: editGoal) }
             if let unlink { Button("Unlink Task", systemImage: "link", action: unlink) }
         }
     }
@@ -1356,6 +1436,7 @@ private struct DeskReadyCard: View {
     var unlink: (() -> Void)? = nil
     var writeBack: (() -> Void)? = nil
     var sync: (() -> Void)? = nil
+    var editGoal: (() -> Void)? = nil
 
     var hold: (() -> Void)? = nil
     /// On hold because you're waiting for someone's response.
@@ -1393,6 +1474,10 @@ private struct DeskReadyCard: View {
                         Text(subtitle).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
                     }
                     if let task = item.taskText, ![Companion.deskTitle(item.title, task: item.taskText), item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
+                    if let goal = item.goal, !goal.isEmpty {
+                        MobileDeskGoalLine(goal: goal, edit: editGoal.map { action in taps(action) })
+                            .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
+                    }
                     Text(item.text).font(.subheadline).foregroundStyle(Color.metadata).lineLimit(3).multilineTextAlignment(.leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1430,6 +1515,7 @@ private struct DeskReadyCard: View {
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
         .contextMenu {
             Button("Open", systemImage: "arrow.up.forward.square", action: open)
+            if let editGoal { Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: editGoal) }
             if let sync { Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath", action: sync) }
             if let wait { Button("Waiting for response", systemImage: "ellipsis.bubble", action: wait) }
             if let hold { Button("Put on hold", systemImage: "pause.circle", action: hold) }
@@ -1500,6 +1586,9 @@ private struct DeskDoneCard: View {
                     Text(subtitle).font(.footnote).foregroundStyle(Color.metadata).lineLimit(1)
                 }
                 if let task = item.taskText, ![item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
+                if let goal = item.goal, !goal.isEmpty {
+                    MobileDeskGoalLine(goal: goal, quiet: true)
+                }
                 if let place = item.place, place != item.title { DeskPlaceTag(name: place).padding(.top, 2) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1687,6 +1776,7 @@ private struct DeskRequestCard: View {
     var writeBack: (() -> Void)? = nil
     /// Check email and ClickUp just for this task.
     var sync: (() -> Void)? = nil
+    var editGoal: (() -> Void)? = nil
 
     private var source: String {
         switch request.source {
@@ -1703,6 +1793,7 @@ private struct DeskRequestCard: View {
     var body: some View {
         DeskSwipe(action: .remove, id: request.id.uuidString, enabled: swipes && !busy, fullSwipe: false, perform: ignore) { taps in card(taps) }
             .contextMenu {
+                if let editGoal { Button(request.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: editGoal) }
                 if let sync { Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath", action: sync) }
                 if let wait { Button("Waiting for response", systemImage: "ellipsis.bubble", action: wait) }
             if let hold { Button("Put on hold", systemImage: "pause.circle", action: hold) }
@@ -1725,6 +1816,10 @@ private struct DeskRequestCard: View {
             if let confidence = request.confidence {
                 MobileDeskConfidenceLine(confidence: confidence)
                     .accessibilityIdentifier("desk-confidence-\(request.id.uuidString)")
+            }
+            if let goal = request.goal, !goal.isEmpty {
+                MobileDeskGoalLine(goal: goal, edit: editGoal.map { action in taps(action) })
+                    .accessibilityIdentifier("desk-goal-\(request.id.uuidString)")
             }
             Button(action: taps(change)) {
                 HStack(spacing: 6) {
@@ -2407,6 +2502,7 @@ private struct MobileDeskHeldCard: View {
     /// Switches why it's held: true for waiting for a response.
     var setWaiting: ((Bool) -> Void)? = nil
     var changePlace: (() -> Void)? = nil
+    var editGoal: (() -> Void)? = nil
     var markDone: (() -> Void)? = nil
     @AppStorage(Companion.DeskCardExpansion.key) private var openCards = ""
     private var expanded: Bool { Companion.DeskCardExpansion.isOpen(item.id, in: openCards) }
@@ -2427,6 +2523,10 @@ private struct MobileDeskHeldCard: View {
                 if let place = item.place { Text(place).font(.caption).foregroundStyle(Color.metadata).lineLimit(1) }
             }
             Text("Held " + MobileDeskView.ago(item.heldAt)).font(.footnote).foregroundStyle(Color.metadata)
+            if let goal = item.goal, !goal.isEmpty {
+                MobileDeskGoalLine(goal: goal, edit: editGoal)
+                    .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
+            }
             if let note = item.note { Text(note).font(.footnote).foregroundStyle(Color.metadata).lineLimit(3) }
             }
             HStack(spacing: 6) {
@@ -2447,6 +2547,7 @@ private struct MobileDeskHeldCard: View {
         }
         .deskCard()
         .contextMenu {
+            if let editGoal { Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: editGoal) }
             if let sync { Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath", action: sync) }
             Button("Resume Without Opening", systemImage: "play.circle", action: resume)
             if let setWaiting {
@@ -2467,6 +2568,88 @@ private struct MobileDeskHeldCard: View {
     }
 }
 
+
+/// Combined goal badge shown on Desk cards (what Shelby and the agent are aiming for together).
+private struct MobileDeskGoalLine: View {
+    let goal: String
+    var quiet = false
+    var edit: (() -> Void)? = nil
+
+    var body: some View {
+        let content = HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "target")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(quiet ? Color.metadata : Color.accentColor)
+            Text("Goal: \(goal)")
+                .font(.footnote)
+                .foregroundStyle(quiet ? Color.metadata : Color.primary.opacity(0.9))
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(quiet ? Color.primary.opacity(0.03) : Color.accentColor.opacity(0.1))
+        )
+        if let edit {
+            Button(action: edit) { content }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Goal: \(goal)")
+                .accessibilityHint("Edits the combined goal for this task")
+        } else {
+            content
+        }
+    }
+}
+
+/// Sheet for setting or updating a Desk task's combined goal on iPhone and iPad.
+private struct MobileDeskGoalSheet: View {
+    let title: String
+    let initial: String
+    let save: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("What does done look like together?", text: $text, axis: .vertical)
+                        .lineLimit(3...8)
+                        .focused($focused)
+                        .accessibilityIdentifier("desk-goal-editor")
+                } header: {
+                    Text(title).lineLimit(2)
+                } footer: {
+                    Text("Your combined goal for this task (not an autonomous agent prompt). Shown on its Desk card across Mac and phone.")
+                }
+                if !initial.isEmpty {
+                    Section {
+                        Button("Clear Goal", role: .destructive) {
+                            save("")
+                            dismiss()
+                        }
+                        .accessibilityIdentifier("desk-goal-clear")
+                    }
+                }
+            }
+            .navigationTitle("Combined Goal")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { save(text); dismiss() }
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("desk-goal-save")
+                }
+            }
+            .onAppear { text = initial; focused = true }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
 
 /// A card's swipe. On iOS 18 and later it's a UIKit pan that only begins for a sideways move,
 /// so an up-and-down drag anywhere on a card scrolls the Desk (Shelby, November 24: spots on

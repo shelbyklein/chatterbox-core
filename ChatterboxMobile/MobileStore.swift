@@ -468,11 +468,13 @@ final class MobileStore {
 
     // MARK: Chat settings and management
 
-    /// `desk`: put it on the Desk, a task named from its first message.
+    /// `desk`: put it on the Desk, a task named from its first message, with an optional combined goal.
     func newChat(in studio: UUID?, backend: String?, preset: UUID? = nil, settings: Companion.SettingsRequest? = nil, title: String? = nil,
-                 desk: Bool = false) async throws -> Companion.ChatDetail {
+                 desk: Bool = false, deskGoal: String? = nil) async throws -> Companion.ChatDetail {
+        let trimmedGoal = deskGoal?.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = try JSONEncoder().encode(Companion.NewChatRequest(studio: studio, backend: backend, preset: preset, settings: settings, title: title,
-                                                                     desk: desk ? true : nil))
+                                                                     desk: desk ? true : nil,
+                                                                     deskGoal: desk && trimmedGoal?.isEmpty == false ? trimmedGoal : nil))
         return try await call("/v1/chats", method: "POST", body: body)
     }
 
@@ -873,8 +875,9 @@ final class MobileStore {
 
     /// Puts a request on the Desk; the answer shows where the Desk proposes it goes.
     @discardableResult
-    func addToDesk(_ text: String, source: String = "you", place: String? = nil, placeID: UUID? = nil, placeKind: String? = nil, note: String? = nil) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskAddRequest(text: text, source: source, place: place, placeID: placeID, placeKind: placeKind, note: note))
+    func addToDesk(_ text: String, source: String = "you", place: String? = nil, placeID: UUID? = nil, placeKind: String? = nil, note: String? = nil, goal: String? = nil) async throws -> Companion.Desk {
+        let trimmedGoal = goal?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = try JSONEncoder().encode(Companion.DeskAddRequest(text: text, source: source, place: place, placeID: placeID, placeKind: placeKind, note: note, goal: trimmedGoal?.isEmpty == false ? trimmedGoal : nil))
         return try await changeDesk { try await self.call("/v1/desk", method: "POST", body: body) }
     }
 
@@ -883,6 +886,14 @@ final class MobileStore {
     func setDeskPlace(_ task: UUID, place: Companion.DeskPlace) async throws -> Companion.Desk {
         let body = try JSONEncoder().encode(place)
         return try await changeDesk { try await self.call("/v1/desk/\(task.uuidString)/place", method: "POST", body: body) }
+    }
+
+    /// Saves or clears the combined goal on an open Desk task.
+    @discardableResult
+    func setDeskGoal(_ task: UUID, goal: String?) async throws -> Companion.Desk {
+        let cleaned = goal?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = try JSONEncoder().encode(Companion.DeskGoalRequest(goal: cleaned?.isEmpty == false ? cleaned : nil))
+        return try await changeDesk { try await self.call("/v1/desk/\(task.uuidString)/goal", method: "POST", body: body) }
     }
 
     /// Starts a request where it was proposed, or in `body.place` instead, on the model chosen;

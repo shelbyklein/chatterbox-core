@@ -467,8 +467,8 @@ final class CompanionServer {
             if let settings = body.settings { CompanionMapper.apply(settings, to: session) }
             if let title = body.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { session.setTitle(title) }
             if body.desk == true {
-                // Put on the Desk: a task linked to it, named from its first message.
-                do { _ = try DeskStore.shared.makeTask(.init(chatID: session.id, follow: true)) }
+                // Put on the Desk: a task linked to it, named from its first message, with optional combined goal.
+                do { _ = try DeskStore.shared.makeTask(.init(chatID: session.id, follow: true, goal: body.deskGoal)) }
                 catch { RuntimeHooks.note("The new chat couldn't go on the Desk: \(error.localizedDescription)") }
             }
             return .json(CompanionMapper.detail(session, model: model))
@@ -529,13 +529,16 @@ final class CompanionServer {
             guard let body = try? Companion.decoder.decode(Companion.DeskTaskRequest.self, from: request.body) else { return .error(400, "Say which session.") }
             do { try DeskStore.shared.makeTask(body) } catch { return failure(error) }
             return .json(DeskStore.shared.snapshot())
-        case ("POST", 4) where parts[1] == "desk" && (parts[3] == "link" || parts[3] == "unlink" || parts[3] == "hold" || parts[3] == "resume" || parts[3] == "place"):
-            // Link a thread to a task, unlink it (back to To do), hold/resume, or persist its Studio/project tag.
+        case ("POST", 4) where parts[1] == "desk" && (parts[3] == "link" || parts[3] == "unlink" || parts[3] == "hold" || parts[3] == "resume" || parts[3] == "place" || parts[3] == "goal"):
+            // Link a thread to a task, unlink it (back to To do), hold/resume, or persist its Studio/project tag or combined goal.
             guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That task is gone.") }
             do {
                 if parts[3] == "place" {
                     let place = request.body.isEmpty ? nil : try? Companion.decoder.decode(Companion.DeskPlace.self, from: request.body)
                     try DeskStore.shared.setPlace(id, place)
+                } else if parts[3] == "goal" {
+                    let body = request.body.isEmpty ? Companion.DeskGoalRequest() : ((try? Companion.decoder.decode(Companion.DeskGoalRequest.self, from: request.body)) ?? .init())
+                    try DeskStore.shared.setGoal(id, body.goal)
                 } else if parts[3] == "hold" {
                     // {"reason": "response"}: waiting for someone's reply.
                     let reason = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any])?["reason"] as? String

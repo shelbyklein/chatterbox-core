@@ -78,6 +78,8 @@ final class DeskStore {
         var createdAt: Date
         var proposed: Companion.DeskPlace?
         var note: String? = nil
+        /// Combined goal for this task (what done looks like together).
+        var goal: String? = nil
         /// The thread doing it; nil while it's to do.
         var chatID: UUID? = nil
         var linkedAt: Date? = nil
@@ -102,10 +104,10 @@ final class DeskStore {
 
         init(_ request: Companion.DeskRequest) {
             id = request.id; text = request.text; source = request.source; createdAt = request.createdAt
-            proposed = request.proposed; note = request.note; origin = request.origin; confidence = request.confidence
+            proposed = request.proposed; note = request.note; goal = request.goal; origin = request.origin; confidence = request.confidence
         }
         var request: Companion.DeskRequest {
-            .init(id: id, text: text, source: source, createdAt: createdAt, proposed: proposed, note: note,
+            .init(id: id, text: text, source: source, createdAt: createdAt, proposed: proposed, note: note, goal: goal,
                   origin: origin, check: DeskOriginRules.check(origin, column: .todo, since: createdAt), confidence: confidence,
                   suggested: suggested)
         }
@@ -294,6 +296,7 @@ final class DeskStore {
         guard !text.isEmpty else { throw Failure(status: 400, message: "Say what needs doing.") }
         guard text.count <= 100_000 else { throw Failure(status: 400, message: "That's too long for the Desk.") }
         let note = Self.clean(body.note).map { String($0.prefix(4_000)) }
+        let goal = Self.clean(body.goal).map { String($0.prefix(4_000)) }
         let source = Self.clean(body.source).map { String($0.lowercased().prefix(32)) } ?? fallback
         let choices = choices()
         var proposed: Companion.DeskPlace?
@@ -348,14 +351,20 @@ final class DeskStore {
                 && Self.identityText(task.note ?? "") == Self.identityText(note ?? "")
                 && task.proposed?.kind == proposed?.kind && task.proposed?.id == proposed?.id
         }) { return existing.request }
-        let request = Companion.DeskRequest(id: UUID(), text: text, source: source, createdAt: now, proposed: proposed, note: note, origin: origin, confidence: confidence)
+        let request = Companion.DeskRequest(id: UUID(), text: text, source: source, createdAt: now, proposed: proposed, note: note, goal: goal, origin: origin, confidence: confidence)
         tasks.insert(TaskRecord(request), at: 0)
         // The oldest to do go first; linked and done ones stay.
         let todo = tasks.filter(isToDo)
         if todo.count > Self.limit { let old = Set(todo.suffix(todo.count - Self.limit).map(\.id)); tasks.removeAll { old.contains($0.id) } }
         changed()
         if !ingesting {
-            if confidence == nil { scoreQuickly(request.id) } else { autoStartWaiting() }
+            // A task added with a combined goal waits in To do for Shelby & an agent to work on
+            // together rather than auto-starting an autonomous thread without her.
+            if confidence == nil {
+                if goal == nil { scoreQuickly(request.id) }
+            } else {
+                autoStartWaiting()
+            }
         }
         return request
     }
@@ -915,6 +924,7 @@ final class DeskStore {
         let follow = body.follow == true
         let text = Self.clean(body.text).map { String($0.prefix(4_000)) } ?? (follow ? Self.threadName(session) : nil) ?? session.title
         let note = Self.clean(body.note).map { String($0.prefix(4_000)) }
+        let goal = Self.clean(body.goal).map { String($0.prefix(4_000)) }
         let proposed: Companion.DeskPlace?
         if let name = Self.clean(body.place) {
             if ["loose", "loose session", "none", "no place"].contains(name.lowercased()) {
@@ -941,7 +951,7 @@ final class DeskStore {
             guard origin != nil else { throw Failure(status: 400, message: "Give the source reference with its link.") }
             origin?.url = try DeskOriginRules.sourceURL(url)
         }
-        var task = TaskRecord(.init(id: UUID(), text: text, source: source, createdAt: Self.wholeSeconds(), proposed: proposed, note: note, origin: origin))
+        var task = TaskRecord(.init(id: UUID(), text: text, source: source, createdAt: Self.wholeSeconds(), proposed: proposed, note: note, goal: goal, origin: origin))
         task.chatID = session.id
         task.linkedAt = task.createdAt
         if follow { task.followsThread = true }
@@ -1015,12 +1025,23 @@ final class DeskStore {
         changed()
     }
 
+    /// Saves or clears the combined goal on any open Desk task so it persists across devices.
+    func setGoal(_ id: UUID, _ goal: String?) throws {
+        guard let index = tasks.firstIndex(where: { $0.id == id && $0.isOpen }) else {
+            throw Failure(status: 404, message: "That open task is gone.")
+        }
+        let cleaned = Self.clean(goal).map { String($0.prefix(4_000)) }
+        guard tasks[index].goal != cleaned else { return }
+        tasks[index].goal = cleaned
+        changed()
+    }
+
     private var heldItems: [Companion.DeskHeld] {
         tasks.filter { $0.isOpen && $0.heldAt != nil }.map { task in
             let session = task.chatID.flatMap { id in model?.sessions.first { $0.id == id } }
             return Companion.DeskHeld(id: task.id, text: task.text, heldAt: task.heldAt!,
                 place: session.flatMap { placeName($0) } ?? task.proposed?.name, chatID: session?.id, note: task.note,
-                reason: task.heldReason)
+                goal: task.goal, reason: task.heldReason)
         }.sorted { $0.heldAt == $1.heldAt ? $0.id.uuidString < $1.id.uuidString : $0.heldAt > $1.heldAt }
     }
 
@@ -1266,6 +1287,11 @@ final class DeskStore {
             }
             try setPlace(id, place)
             return try .value(snapshot())
+        case "setGoal":
+            let id = try Self.requestID(body)
+            let goal = body["goal"]?.string
+            try setGoal(id, goal)
+            return try .value(snapshot())
         case "unlink":
             try unlink(try Self.requestID(body))
             return try .value(snapshot())
@@ -1325,6 +1351,7 @@ final class DeskStore {
             if var shown {
                 shown.item.task = task?.id
                 shown.item.taskText = task?.text
+                shown.item.goal = task?.goal
                 shown.item.origin = task?.origin
                 shown.item.autoStarted = task?.autoStarted
                 shown.item.check = task.flatMap { DeskOriginRules.check($0.origin, column: .needsYou, since: $0.linkedAt ?? $0.createdAt) }
@@ -1339,7 +1366,7 @@ final class DeskStore {
                 working.append((session.record.turnStartedAt ?? session.record.updatedAt,
                                 .init(id: session.id, title: name.title, place: placeName(session), subtitle: name.subtitle,
                                       activity: session.lastActionSummary.map { Self.short($0, limit: 160) }, since: session.record.turnStartedAt,
-                                      task: task?.id, taskText: task?.text, origin: task?.origin,
+                                      task: task?.id, taskText: task?.text, goal: task?.goal, origin: task?.origin,
                                       check: task.flatMap { DeskOriginRules.check($0.origin, column: .working, since: $0.linkedAt ?? $0.createdAt) },
                                       autoStarted: task?.autoStarted)))
             } else {
@@ -1359,21 +1386,21 @@ final class DeskStore {
             // Done outside Chatterbox: no thread; Reopen sends it back to To do (its id as the session's).
             if let completed = task.completedAt, task.chatID == nil {
                 done.append(.init(id: task.id, title: task.text, place: task.proposed?.name, subtitle: "Done outside Chatterbox", completedAt: completed,
-                                  task: task.id, taskText: task.text, origin: task.origin,
+                                  task: task.id, taskText: task.text, goal: task.goal, origin: task.origin,
                                   check: DeskOriginRules.check(task.origin, column: .done, since: completed)))
                 continue
             }
             guard let completed = task.completedAt, let chat = task.chatID, let session = byID[chat], session.record.archivedAt != nil else { continue }
             let name = CompanionMapper.heading(session)
             done.append(.init(id: session.id, title: name.title, place: placeName(session), subtitle: name.subtitle, completedAt: completed,
-                              task: task.id, taskText: task.text, origin: task.origin,
+                              task: task.id, taskText: task.text, goal: task.goal, origin: task.origin,
                               check: DeskOriginRules.check(task.origin, column: .done, since: completed), autoStarted: task.autoStarted))
         }
         // To do: not linked, or linked to a thread that's gone (until its deletion unlinks it).
         let incoming = tasks.filter { $0.isOpen && $0.heldAt == nil && ($0.chatID.map { byID[$0] == nil } ?? true) }.map(\.request)
         let linked = tasks.compactMap { task -> Companion.DeskTask? in
             guard let chat = task.chatID, byID[chat] != nil else { return nil }
-            return .init(id: task.id, text: task.text, chatID: chat, completedAt: task.completedAt)
+            return .init(id: task.id, text: task.text, chatID: chat, goal: task.goal, completedAt: task.completedAt)
         }
         func newestFirst<T: Identifiable>(_ a: (date: Date, item: T), _ b: (date: Date, item: T)) -> Bool where T.ID == UUID {
             a.date != b.date ? a.date > b.date : a.item.id.uuidString < b.item.id.uuidString
@@ -1479,7 +1506,7 @@ final class DeskStore {
         let date = reply?.timestamp ?? session.record.updatedAt
         let text = reply.flatMap { ChatSession.firstSentence(of: $0.text, limit: 160) } ?? (reply == nil ? "No reply yet." : "Finished its reply.")
         return Finished(date: date, item: .init(id: session.id, title: name.title, place: placeName(session), subtitle: name.subtitle,
-                                                text: text, finishedAt: date, task: task?.id, taskText: task?.text,
+                                                text: text, finishedAt: date, task: task?.id, taskText: task?.text, goal: task?.goal,
                                                 assets: reply.map { Self.assets(of: $0, folder: session.workingFolder) }.flatMap { $0.isEmpty ? nil : $0 },
                                                 origin: task?.origin, check: DeskOriginRules.check(task?.origin, column: .review, since: date),
                                                 autoStarted: task?.autoStarted),
@@ -1696,9 +1723,16 @@ final class DeskStore {
     }
 
     static func message(_ request: Companion.DeskRequest) -> String {
-        guard let note = request.note else { return request.text }
-        let who = ["you": "Shelby", "claude": "Claude", "codex": "Codex"][request.source] ?? request.source.capitalized
-        return request.text + "\n\n---\nNote from \(who) with this request: \(note)"
+        var extra: [String] = []
+        if let goal = request.goal, !goal.isEmpty {
+            extra.append("Goal (what we're aiming for together): \(goal)")
+        }
+        if let note = request.note, !note.isEmpty {
+            let who = ["you": "Shelby", "claude": "Claude", "codex": "Codex"][request.source] ?? request.source.capitalized
+            extra.append("Note from \(who) with this request: \(note)")
+        }
+        guard !extra.isEmpty else { return request.text }
+        return request.text + "\n\n---\n" + extra.joined(separator: "\n")
     }
 
     /// The question a reply ends on ("Want me to ship it?"), if it ends on one.

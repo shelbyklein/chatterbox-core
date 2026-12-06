@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "You can now define a combined Goal on any Desk task (right in the Desk ask box, when starting a new chat with Put on the Desk, via `desk track --goal` / `desk goal`, or by editing any open Desk card on Mac or phone); tasks added with a combined goal wait in To do for you instead of auto-starting on their own, and the goal shows across every column.",
             "Moved the Comment and Pen toggles in the iPhone/iPad image viewer out of the bottom bar and into the right-side toolbar panel so the bottom bar stays uncluttered.",
             "Asking an agent in an ongoing conversation to add the current work to the Desk now links that existing thread onto the Desk (`desk track`) instead of creating an unlinked task that auto-starts a duplicate thread.",
             "You can now tag any task on the Desk to a Studio or project right when adding it (or re-tag To do and On hold tasks, persisted across Mac and phone), and filter the whole Desk board by Studio/project tag with the new filter strip below the ask box.",

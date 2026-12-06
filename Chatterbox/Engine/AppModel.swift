@@ -690,8 +690,8 @@ final class AppModel {
     }
 
     /// Starts the session asked for, named if a name was given; `putOnDesk` links it to a new
-    /// Desk task in the place it's made, named from its first message (or the name).
-    @discardableResult func startNewSession(_ request: NewSessionRequest, name: String, putOnDesk: Bool = false) -> ChatSession {
+    /// Desk task in the place it's made, named from its first message (or the name), with an optional combined goal.
+    @discardableResult func startNewSession(_ request: NewSessionRequest, name: String, putOnDesk: Bool = false, deskGoal: String? = nil) -> ChatSession {
         let session: ChatSession
         if let parent = request.sidechatOf.flatMap({ id in sessions.first { $0.id == id } }) {
             session = newSidechat(of: parent)
@@ -703,7 +703,8 @@ final class AppModel {
         if putOnDesk {
             deskThreads.insert(session.id)
             let id = session.id
-            Task { await DeskModel.shared.putOnDesk(id, name: trimmed.isEmpty ? nil : trimmed) }
+            let trimmedGoal = deskGoal?.trimmingCharacters(in: .whitespacesAndNewlines)
+            Task { await DeskModel.shared.putOnDesk(id, name: trimmed.isEmpty ? nil : trimmed, goal: trimmedGoal?.isEmpty == false ? trimmedGoal : nil) }
         }
         return session
     }

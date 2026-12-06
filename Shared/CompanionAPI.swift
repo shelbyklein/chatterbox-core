@@ -445,6 +445,8 @@ enum Companion {
         /// Put on the Desk: the new chat carries a task, in the place it's made, named from
         /// its first message (DeskTaskRequest.follow). Older services ignore it.
         var desk: Bool? = nil
+        /// Combined goal for the Desk task when `desk == true` (what done looks like together).
+        var deskGoal: String? = nil
     }
 
     /// A model preset, for agents: its nickname and what it switches to.
@@ -513,6 +515,8 @@ enum Companion {
         var place: String? = nil
         var chatID: UUID? = nil
         var note: String? = nil
+        /// Combined goal for this task (what done looks like together).
+        var goal: String? = nil
         /// Why it's held: "response" when waiting for someone's reply; nil for a plain hold.
         var reason: String? = nil
         var isWaitingForResponse: Bool { reason == "response" }
@@ -647,6 +651,8 @@ enum Companion {
         var id: UUID
         var text: String
         var chatID: UUID
+        /// Combined goal for this task (what done looks like together).
+        var goal: String? = nil
         /// When it was marked complete (its thread archived); nil while open.
         var completedAt: Date? = nil
     }
@@ -676,6 +682,8 @@ enum Companion {
         /// (shown here only because it needs you), or a service older than tasks.
         var task: UUID? = nil
         var taskText: String? = nil
+        /// Combined goal for this task (what done looks like together).
+        var goal: String? = nil
         /// Where it came from (a ClickUp task, an email) and whether that agrees with the board
         /// (plans/source-linked-tasks.md). Nil when it has no source, or from an older service.
         var origin: DeskOrigin? = nil
@@ -747,6 +755,8 @@ enum Companion {
         var proposed: DeskPlace?
         /// A line from the asker (why that place, or the plan).
         var note: String? = nil
+        /// Combined goal for this task (what done looks like together—not an autonomous agent prompt).
+        var goal: String? = nil
         /// Where it came from (a ClickUp task, an email) and whether that agrees with the board
         /// (plans/source-linked-tasks.md). Nil when it has no source, or from an older service.
         var origin: DeskOrigin? = nil
@@ -782,6 +792,8 @@ enum Companion {
         /// The task it's doing (Working shows only threads that carry one).
         var task: UUID? = nil
         var taskText: String? = nil
+        /// Combined goal for this task (what done looks like together).
+        var goal: String? = nil
         /// Where it came from (a ClickUp task, an email) and whether that agrees with the board
         /// (plans/source-linked-tasks.md). Nil when it has no source, or from an older service.
         var origin: DeskOrigin? = nil
@@ -806,6 +818,8 @@ enum Companion {
         var finishedAt: Date
         var task: UUID? = nil
         var taskText: String? = nil
+        /// Combined goal for this task (what done looks like together).
+        var goal: String? = nil
         /// What its last reply made or points to, for review: images and files it names or
         /// attached, and web links (a published page, a ClickUp task). At most six.
         var assets: [DeskAsset]? = nil
@@ -839,6 +853,8 @@ enum Companion {
         var completedAt: Date
         var task: UUID? = nil
         var taskText: String? = nil
+        /// Combined goal for this task (what done looks like together).
+        var goal: String? = nil
         /// Where it came from (a ClickUp task, an email) and whether that agrees with the board
         /// (plans/source-linked-tasks.md). Nil when it has no source, or from an older service.
         var origin: DeskOrigin? = nil
@@ -966,12 +982,20 @@ enum Companion {
         var follow: Bool? = nil
         /// Optional context line (links, IDs, deadlines) attached to the linked task.
         var note: String? = nil
+        /// Combined goal for this task (what done looks like together).
+        var goal: String? = nil
         /// Optional Studio or project name to tag the task with (defaults to the thread's own place).
         var place: String? = nil
         /// Optional source reference ("clickup:<id or url>" or "email:<message id>").
         var origin: String? = nil
         var originTitle: String? = nil
         var originURL: String? = nil
+    }
+
+    /// POST /v1/desk/<task id>/goal (socket: action "setGoal", with `id`): sets or clears the
+    /// combined goal on an open Desk task. Answers the Desk.
+    struct DeskGoalRequest: Codable {
+        var goal: String? = nil
     }
 
     /// POST /v1/desk: a new request. `place` names a Studio or project to propose instead of
@@ -983,6 +1007,8 @@ enum Companion {
         var placeID: UUID? = nil
         var placeKind: String? = nil
         var note: String? = nil
+        /// Combined goal for this task (what done looks like together—never auto-starts without Shelby).
+        var goal: String? = nil
         /// Where it came from: "clickup:<id or url>", "email:<message id>", or a ClickUp link.
         var origin: String? = nil
         /// The ClickUp task's name or the email's subject.

@@ -319,8 +319,14 @@ struct MobileAboutPanel: View {
         card(.work, "Actions") {
                 if let task = carriedTask {
                     row(icon: "checklist") {
-                        VStack(alignment: .leading, spacing: 1) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text(task.text).lineLimit(2)
+                            if let goal = task.goal, !goal.isEmpty {
+                                Label("Goal: \(goal)", systemImage: "target")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.accentColor)
+                                    .lineLimit(3)
+                            }
                             Text("On the Desk \u{00B7} \(taskColumn.title)").font(.caption).foregroundStyle(Color.metadata)
                         }
                     }

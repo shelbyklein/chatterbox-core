@@ -2252,6 +2252,8 @@ private struct NewSessionSheet: View {
     @State private var name = ""
     /// Put on the Desk: the new thread carries a task there, named from the first message.
     @State private var putOnDesk = false
+    /// Combined goal for that Desk task (what done looks like together).
+    @State private var deskGoal = ""
     @FocusState private var focused: Bool
 
     private var parent: ChatSession? { request.sidechatOf.flatMap { id in model.sessions.first { $0.id == id } } }
@@ -2285,6 +2287,17 @@ private struct NewSessionSheet: View {
             }
             .toggleStyle(.checkbox)
             .accessibilityIdentifier("new-session-desk")
+            if putOnDesk {
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField("Our goal (optional — what does done look like together?)", text: $deskGoal)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(start)
+                        .accessibilityLabel("Combined goal")
+                        .accessibilityIdentifier("new-session-desk-goal")
+                    Text("Your shared goal for this task, shown on its Desk card.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -2297,7 +2310,7 @@ private struct NewSessionSheet: View {
     }
 
     private func start() {
-        model.startNewSession(request, name: name, putOnDesk: putOnDesk)
+        model.startNewSession(request, name: name, putOnDesk: putOnDesk, deskGoal: putOnDesk ? deskGoal : nil)
         dismiss()
     }
 }
