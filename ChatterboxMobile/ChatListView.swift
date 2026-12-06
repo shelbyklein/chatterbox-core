@@ -1397,25 +1397,20 @@ struct ChatCard: View {
         Button(action: open) {
             if showsThumbnail { studioCard } else {
             let hasBottomMeta = activity != nil || status != nil
-            let cardHeight: CGFloat = activity != nil ? 96 : 78
+            let cardHeight: CGFloat = activity != nil ? 90 : 72
             VStack(alignment: .leading, spacing: hasBottomMeta ? 5 : 8) {
                 HStack(alignment: .center, spacing: 6) {
-                    HStack(spacing: 6) {
-                        if let icon = resolvedProjectIcon {
+                    if let icon = resolvedProjectIcon {
+                        HStack(spacing: 6) {
                             Image(uiImage: icon).resizable().scaledToFit()
-                                .frame(width: 28, height: 28)
-                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                                .frame(width: 22, height: 22)
+                                .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 5.5, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                             agentGlyph(size: 14)
-                        } else {
-                            agentGlyph(size: 18)
-                                .frame(height: 28, alignment: .center)
                         }
-                        if !chat.isRunning {
-                            Text(Self.shortAge(since: chat.updatedAt))
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
+                    } else {
+                        agentGlyph(size: 20)
+                            .frame(height: 22, alignment: .center)
                     }
                     Spacer(minLength: 0)
                     if chat.isWaitingOnYou {
@@ -1424,6 +1419,10 @@ struct ChatCard: View {
                         MobileWorkingMark(size: .mini).accessibilityLabel("Working")
                     } else if isNew {
                         Circle().fill(.blue).frame(width: 8, height: 8).accessibilityLabel("New reply")
+                    } else {
+                        Text(Self.shortAge(since: chat.updatedAt))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
                 Text(chat.worktreeBranch ?? chat.project ?? chat.title)
@@ -1506,12 +1505,7 @@ struct ChatCard: View {
                             .overlay(RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                         agentGlyph(size: 11)
                     } else {
-                        agentGlyph(size: 12)
-                    }
-                    if !chat.isRunning {
-                        Text(Self.shortAge(since: chat.updatedAt))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                        agentGlyph(size: 14)
                     }
                     Spacer(minLength: 0)
                     if chat.isWaitingOnYou {
@@ -1520,6 +1514,10 @@ struct ChatCard: View {
                         MobileWorkingMark(size: .mini, tint: MobileConversationStyle.accent(for: chat.displayBackend))
                     } else if isNew {
                         Circle().fill(.blue).frame(width: 7, height: 7)
+                    } else {
+                        Text(Self.shortAge(since: chat.updatedAt))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .frame(height: 16)

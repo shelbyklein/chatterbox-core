@@ -84,9 +84,12 @@ struct ThreadCard: View {
     @Environment(AppModel.self) private var model
     private let appearance = ReaderStyleSettings()
     private var compactCardHeight: CGFloat {
-        if showsTagPills && !model.allTags.isEmpty { return 104 * scale }
-        if inPinnedSection || showsTodayTurns { return 88 * scale }
-        return 74 * scale
+        if showsTagPills && !model.allTags.isEmpty { return 98 * scale }
+        if inPinnedSection || showsTodayTurns { return 82 * scale }
+        return 68 * scale
+    }
+    private var hasActiveStatus: Bool {
+        session.isWaitingOnYou || session.isRunning || session.hasBackgroundWork || Attention.shared.unread.contains(session.id)
     }
 
     private var title: String { session.record.projectFolder != nil ? session.projectName : session.title }
@@ -115,31 +118,34 @@ struct ThreadCard: View {
         return nil
     }
 
-    /// Hero logo header for compact cards without a thumbnail: 28pt project logo with the model icon
-    /// and time since last turn to its right (or bare 18pt model icon + time), and active status top-right.
+    /// Hero logo header for compact cards without a thumbnail: 22pt project logo with the model icon
+    /// to its right (or 20pt model icon matching its height), and one status/time slot on the right.
     private var heroHeader: some View {
-        let iconSide: CGFloat = (expanded ? 36 : 28) * scale
-        let radius: CGFloat = (expanded ? 9 : 7) * scale
+        let iconSide: CGFloat = (expanded ? 32 : 22) * scale
+        let radius: CGFloat = (expanded ? 8 : 5.5) * scale
         return HStack(alignment: .center, spacing: 6) {
-            HStack(spacing: 6 * scale) {
-                if let icon = projectIcon {
+            if let icon = projectIcon {
+                HStack(spacing: 6 * scale) {
                     Image(nsImage: icon).resizable().scaledToFit()
                         .frame(width: iconSide, height: iconSide)
                         .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                    SessionProviderIcon(session: session, size: (expanded ? 18 : 14) * scale)
-                } else {
-                    SessionProviderIcon(session: session, size: (expanded ? 24 : 18) * scale)
-                        .frame(height: iconSide, alignment: .center)
+                    SessionProviderIcon(session: session, size: (expanded ? 16 : 14) * scale)
                 }
-                if !expanded, !session.isRunning, !session.hasBackgroundWork { ageText }
+            } else {
+                SessionProviderIcon(session: session, size: (expanded ? 24 : 20) * scale)
+                    .frame(height: iconSide, alignment: .center)
             }
             Spacer(minLength: 0)
             HStack(spacing: 5) {
                 if expanded {
                     Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
+                    activityIndicator
+                } else if hasActiveStatus {
+                    activityIndicator
+                } else {
+                    ageText
                 }
-                activityIndicator
             }
         }
         .task(id: session.record.projectFolder) { ProjectIcons.shared.load(session.record.projectFolder) }
@@ -263,15 +269,18 @@ struct ThreadCard: View {
                                         .overlay(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                                     SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
                                 } else {
-                                    SessionProviderIcon(session: session, size: (expanded ? 19 : 13) * scale)
+                                    SessionProviderIcon(session: session, size: (expanded ? 19 : 14) * scale)
                                 }
-                                if !expanded, !session.isRunning, !session.hasBackgroundWork { ageText }
                             }
                             Spacer(minLength: 0)
                             if expanded {
                                 Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
+                                activityIndicator
+                            } else if hasActiveStatus {
+                                activityIndicator
+                            } else {
+                                ageText
                             }
-                            activityIndicator
                         }
                         .frame(height: (expanded ? 24 : 16) * scale)
                         .task(id: session.record.projectFolder) { ProjectIcons.shared.load(session.record.projectFolder) }
