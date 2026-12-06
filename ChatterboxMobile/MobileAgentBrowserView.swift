@@ -112,6 +112,10 @@ struct MobileAgentBrowserView: View {
             }
             .background(Color(uiColor: .systemBackground))
         }
+        // The open Duo reserves a tall status area. In this full-screen workspace the
+        // browser owns it; compact phones retain their status bar and notch protection.
+        .ignoresSafeArea(.container, edges: sizeClass == .regular ? .top : [])
+        .statusBarHidden(sizeClass == .regular)
         .background { BrowserDivisionProbe(division: $division).allowsHitTesting(false) }
         .sheet(isPresented: $showingTabs) {
             tabsSheet

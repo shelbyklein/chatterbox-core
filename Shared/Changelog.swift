@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
+            "Agent Browser on the open Duo moves its address bar to the top and hides the clock and Wi-Fi while open, leaving more room for the page.",
             "Agent Browser in portrait on an open iPhone Duo now opens in laptop mode: the browser window fills the top half with a live pointer, and the bottom half becomes a full multi-touch Mac keyboard and glass trackpad (tap to click, 2-finger scroll and right-click, hold-to-drag, and Copy/Paste/AutoFill controls).",
             "The ↑ button in iPhone and iPad chats now jumps to the top of the response you are currently viewing and steps back through earlier turns one response at a time.",
             "Messages with multiple images on iPhone and iPad now display in a clean multi-column grid (2 columns for 2 or 4 images, up to 3 columns on wide screens) instead of stacking vertically.",
