@@ -554,7 +554,6 @@ struct ChatDetailView: View {
                             MobileQueuedMessagesTray(
                                 items: queuedItems,
                                 isRunning: summary.isRunning,
-                                accent: agentAccent,
                                 onSend: { item in perform { try await store.sendQueuedNow(item, in: chat.id) } },
                                 onSendAll: { perform { try await store.sendAllQueued(in: chat.id) } },
                                 onEdit: { recallQueuedItem($0) },
@@ -1761,15 +1760,16 @@ private struct MobileTranscriptRows: View {
 private struct MobileQueuedMessagesTray: View {
     let items: [Companion.Item]
     let isRunning: Bool
-    let accent: Color
     let onSend: (UUID) -> Void
     let onSendAll: () -> Void
     let onEdit: (Companion.Item) -> Void
     let onRemove: (UUID) -> Void
     let onClearAll: () -> Void
 
+    @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
     @State private var expanded = false
 
+    private var accent: Color { ReaderStyle.bubbleColor(queuedColorID) }
     private var sendLabel: String { isRunning ? "Send Now" : "Send" }
 
     var body: some View {
@@ -1793,9 +1793,13 @@ private struct MobileQueuedMessagesTray: View {
     private func singleCard(_ item: Companion.Item) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Label(isRunning ? "Queued" : "Queued · ready to send", systemImage: "clock")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Image(systemName: "clock")
+                        .foregroundStyle(accent)
+                    Text(isRunning ? "Queued" : "Queued · ready to send")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption.weight(.medium))
                 Spacer(minLength: 4)
                 Button { onRemove(item.id) } label: {
                     Image(systemName: "xmark")

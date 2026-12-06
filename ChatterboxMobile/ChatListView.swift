@@ -1337,7 +1337,7 @@ struct ChatRow: View {
                     }
                     Spacer(minLength: 0)
                     if let queued = chat.queuedCount, queued > 0 {
-                        MobileQueuedBadge(count: queued, isRunning: chat.isRunning, accent: MobileConversationStyle.accent(for: chat.displayBackend))
+                        MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
                     }
                     if chat.isWaitingOnYou {
                         Circle().fill(Color.attention).frame(width: 8, height: 8)
@@ -1504,7 +1504,7 @@ struct ChatCard: View {
                     }
                     Spacer(minLength: 0)
                     if let queued = chat.queuedCount, queued > 0 {
-                        MobileQueuedBadge(count: queued, isRunning: chat.isRunning, accent: MobileConversationStyle.accent(for: chat.displayBackend))
+                        MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
                     }
                     if chat.isWaitingOnYou {
                         Circle().fill(Color.attention).frame(width: 8, height: 8).accessibilityLabel("Waiting on you")
@@ -1602,7 +1602,7 @@ struct ChatCard: View {
                     }
                     Spacer(minLength: 0)
                     if let queued = chat.queuedCount, queued > 0 {
-                        MobileQueuedBadge(count: queued, isRunning: chat.isRunning, accent: MobileConversationStyle.accent(for: chat.displayBackend))
+                        MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
                     }
                     if chat.isWaitingOnYou {
                         Circle().fill(.orange).frame(width: 7, height: 7)
@@ -2009,13 +2009,13 @@ struct ActivityLine: View {
     }
 }
 
-/// Compact top-right queued prompt pill on cards and rows: agent-tinted while running,
-/// amber once the turn finishes and queued prompts are ready to send.
+/// Compact top-right queued prompt pill on cards and rows, styled with the Queued Messages
+/// color chosen in Appearance (stronger fill and outline once the turn finishes and prompts are ready).
 struct MobileQueuedBadge: View {
     let count: Int
     let isRunning: Bool
-    let accent: Color
-    private var tint: Color { isRunning ? accent : Color.orange }
+    @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
+    private var tint: Color { ReaderStyle.bubbleColor(queuedColorID) }
     var body: some View {
         HStack(spacing: 2.5) {
             Image(systemName: "clock")
@@ -2026,7 +2026,8 @@ struct MobileQueuedBadge: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 6)
         .padding(.vertical, 2)
-        .background(tint.opacity(isRunning ? 0.16 : 0.22), in: Capsule())
+        .background(tint.opacity(isRunning ? 0.16 : 0.26), in: Capsule())
+        .overlay(Capsule().strokeBorder(tint.opacity(isRunning ? 0 : 0.55), lineWidth: 1))
         .fixedSize()
         .accessibilityLabel("\(count) queued prompt\(count == 1 ? "" : "s")\(isRunning ? "" : ", ready to send")")
         .accessibilityIdentifier("card-queued-badge")

@@ -18,6 +18,8 @@ struct ReaderStyle: Equatable {
     var codexColor: Color = ReaderStyle.bubbleColor(ReaderStyle.codexDefault)
     var geminiColor: Color = ReaderStyle.bubbleColor(ReaderStyle.geminiDefault)
     var bedrockColor: Color = ReaderStyle.bubbleColor(ReaderStyle.bedrockDefault)
+    /// Accent for queued message trays and queued card pills, distinct from the agent's color.
+    var queuedColor: Color = ReaderStyle.bubbleColor(ReaderStyle.queuedDefault)
     var bubbleStrength: Double = 0.18
     /// Tighter spacing for step rows, notes, and thinking.
     var compactSteps = false
@@ -28,6 +30,7 @@ struct ReaderStyle: Equatable {
     static let codexDefault = "#10A37F"
     static let geminiDefault = "#4C8DF6"
     static let bedrockDefault = "#FF9900"
+    static let queuedDefault = "teal"
     func color(for backend: Backend) -> Color {
         switch backend {
         case .claude: claudeColor
@@ -122,6 +125,7 @@ struct ReaderStyleSettings: DynamicProperty {
     @AppStorage("readerCodexColor") var codexColor = ReaderStyle.codexDefault
     @AppStorage("readerGeminiColor") var geminiColor = ReaderStyle.geminiDefault
     @AppStorage("readerBedrockColor") var bedrockColor = ReaderStyle.bedrockDefault
+    @AppStorage("readerQueuedColor") var queuedColor = ReaderStyle.queuedDefault
     @AppStorage("readerBubbleStrength") var bubbleStrength = ReaderStyle.defaults.bubbleStrength
     @AppStorage("readerCompactSteps") var compactSteps = false
     @AppStorage("readerShowThinking") var showThinking = true
@@ -131,6 +135,7 @@ struct ReaderStyleSettings: DynamicProperty {
                     codeSize: codeSize, contentWidth: contentWidth, design: ReaderStyle.design(design),
                     claudeColor: ReaderStyle.bubbleColor(claudeColor), codexColor: ReaderStyle.bubbleColor(codexColor),
                     geminiColor: ReaderStyle.bubbleColor(geminiColor), bedrockColor: ReaderStyle.bubbleColor(bedrockColor),
+                    queuedColor: ReaderStyle.bubbleColor(queuedColor),
                     bubbleStrength: bubbleStrength,
                     compactSteps: compactSteps, showThinking: showThinking)
     }
@@ -147,6 +152,7 @@ struct ReaderStyleSettings: DynamicProperty {
         codexColor = ReaderStyle.codexDefault
         geminiColor = ReaderStyle.geminiDefault
         bedrockColor = ReaderStyle.bedrockDefault
+        queuedColor = ReaderStyle.queuedDefault
         bubbleStrength = d.bubbleStrength
         compactSteps = false
         showThinking = true

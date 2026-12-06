@@ -139,7 +139,7 @@ struct ThreadCard: View {
             Spacer(minLength: 0)
             HStack(spacing: 5) {
                 if !session.queuedItems.isEmpty {
-                    QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: tint, scale: scale)
+                    QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.queuedColor, scale: scale)
                 }
                 if expanded {
                     Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
@@ -277,7 +277,7 @@ struct ThreadCard: View {
                             }
                             Spacer(minLength: 0)
                             if !session.queuedItems.isEmpty {
-                                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: tint, scale: scale)
+                                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.queuedColor, scale: scale)
                             }
                             if expanded {
                                 Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)

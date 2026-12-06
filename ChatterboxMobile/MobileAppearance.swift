@@ -8,11 +8,14 @@ enum MobileAppearance {
     static let codexKey = "readerCodexColor"
     static let geminiKey = "readerGeminiColor"
     static let bedrockKey = "readerBedrockColor"
+    static let queuedKey = "readerQueuedColor"
 
     static var claudeColor: String { AppPreferences.defaults.string(forKey: claudeKey) ?? ReaderStyle.claudeDefault }
     static var codexColor: String { AppPreferences.defaults.string(forKey: codexKey) ?? ReaderStyle.codexDefault }
     static var geminiColor: String { AppPreferences.defaults.string(forKey: geminiKey) ?? ReaderStyle.geminiDefault }
     static var bedrockColor: String { AppPreferences.defaults.string(forKey: bedrockKey) ?? ReaderStyle.bedrockDefault }
+    static var queuedColor: String { AppPreferences.defaults.string(forKey: queuedKey) ?? ReaderStyle.queuedDefault }
+    static var queuedTint: Color { ReaderStyle.bubbleColor(queuedColor) }
 
     /// The color you picked for an agent, or nil for its built-in one.
     static func chosen(for backend: String) -> Color? {
@@ -36,6 +39,7 @@ struct MobileAppearanceSettings: View {
     @State private var codex = MobileAppearance.codexColor
     @State private var gemini = MobileAppearance.geminiColor
     @State private var bedrock = MobileAppearance.bedrockColor
+    @State private var queued = MobileAppearance.queuedColor
     /// Pushed inside Settings: no stack or Cancel/Done of its own; each choice is kept as made.
     var embedded = false
 
@@ -47,6 +51,7 @@ struct MobileAppearanceSettings: View {
                 .onChange(of: codex) { save() }
                 .onChange(of: gemini) { save() }
                 .onChange(of: bedrock) { save() }
+                .onChange(of: queued) { save() }
         } else {
             NavigationStack {
                 form
@@ -73,6 +78,7 @@ struct MobileAppearanceSettings: View {
                 Section("Codex") { swatches($codex, icon: "AgentCodex") }
                 Section("Gemini") { swatches($gemini, icon: "AgentGemini") }
                 Section("Bedrock") { swatches($bedrock, systemImage: "cloud.fill") }
+                Section("Queued Messages") { swatches($queued, systemImage: "clock") }
                 Section {
                     Button("Restore Defaults") {
                         scheme = "system"
@@ -80,9 +86,10 @@ struct MobileAppearanceSettings: View {
                         codex = ReaderStyle.codexDefault
                         gemini = ReaderStyle.geminiDefault
                         bedrock = ReaderStyle.bedrockDefault
+                        queued = ReaderStyle.queuedDefault
                     }
                 } footer: {
-                    Text("Agent colors mark each agent's messages, icons and presets. These settings are kept on this \(UIDevice.current.model).")
+                    Text("Agent colors mark each agent's messages, icons and presets. Queued Messages colors the queued tray and card pills. These settings are kept on this \(UIDevice.current.model).")
                 }
             }
             .navigationTitle("Appearance")
@@ -122,5 +129,6 @@ struct MobileAppearanceSettings: View {
         defaults.set(codex, forKey: MobileAppearance.codexKey)
         defaults.set(gemini, forKey: MobileAppearance.geminiKey)
         defaults.set(bedrock, forKey: MobileAppearance.bedrockKey)
+        defaults.set(queued, forKey: MobileAppearance.queuedKey)
     }
 }

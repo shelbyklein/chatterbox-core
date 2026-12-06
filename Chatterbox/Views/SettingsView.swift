@@ -664,12 +664,13 @@ private struct AppearanceSettingsView: View {
                     colorRow("Codex", selection: settings.$codexColor)
                     colorRow("Gemini", selection: settings.$geminiColor)
                     colorRow("Bedrock", selection: settings.$bedrockColor)
+                    colorRow("Queued messages", selection: settings.$queuedColor)
                     slider("Bubble strength", value: Binding(get: { settings.bubbleStrength * 100 }, set: { settings.bubbleStrength = $0 / 100 }),
                            range: 5...60, step: 1, unit: "%")
                 } header: {
-                    Text("Agent colors")
+                    Text("Colors")
                 } footer: {
-                    Text("Your messages take the color of the agent they went to. The message box and model line use the current agent's color.")
+                    Text("Your messages take the color of the agent they went to. Queued messages and their card badges use their own color so they stand out.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Steps and thinking") {
@@ -706,6 +707,21 @@ private struct AppearanceSettingsView: View {
                     ItemView(item: DisplayItem(kind: .user, text: "Bedrock, summarize these notes."), agent: .claude)
                         .environment(\.bubbleTint, settings.style.bedrockColor)
                         .padding(.vertical, settings.style.paragraphSpacing / 2)
+                    HStack(spacing: 8) {
+                        Image(systemName: "clock")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(settings.style.queuedColor)
+                        Text("Queued: run the tests after this finishes.")
+                            .font(.callout)
+                        Spacer(minLength: 8)
+                        QueuedCountBadge(count: 2, isRunning: true, accent: settings.style.queuedColor)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(settings.style.queuedColor.opacity(0.08)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(settings.style.queuedColor.opacity(0.32), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                    .padding(.vertical, settings.style.paragraphSpacing / 2)
                     ItemView(item: DisplayItem(kind: .tool, text: "Reading MarkdownText.swift", toolState: .done))
                         .padding(.vertical, settings.compactSteps ? 1 : settings.style.paragraphSpacing / 2)
                     if settings.showThinking {

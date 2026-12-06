@@ -167,7 +167,7 @@ struct ChatView: View {
                 QueuedMessagesTray(
                     items: session.queuedItems,
                     isRunning: session.isRunning,
-                    accent: session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : appearance.style.color(for: session.record.backend),
+                    accent: appearance.style.queuedColor,
                     onSend: { session.sendQueuedNow($0) },
                     onSendAll: { session.sendAllQueued() },
                     onEdit: { recallQueuedItem($0) },
@@ -1691,9 +1691,13 @@ private struct QueuedMessagesTray: View {
     private func singleCard(_ item: DisplayItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                Label(isRunning ? "Queued" : "Queued · ready to send", systemImage: "clock")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Image(systemName: "clock")
+                        .foregroundStyle(accent)
+                    Text(isRunning ? "Queued" : "Queued · ready to send")
+                        .foregroundStyle(.secondary)
+                }
+                .font(.caption.weight(.medium))
                 Spacer(minLength: 8)
                 Button(sendLabel) { onSend(item.id) }
                     .buttonStyle(.borderedProminent)

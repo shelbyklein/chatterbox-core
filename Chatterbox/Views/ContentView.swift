@@ -1145,7 +1145,7 @@ struct SidebarRow: View {
             }
             Spacer(minLength: 0)
             if !session.queuedItems.isEmpty {
-                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.color(for: session))
+                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.queuedColor)
             }
             PendingSaveLabel(session: session, compact: true)
             // Waiting on you, or a finished reply you haven't seen.
@@ -1200,14 +1200,13 @@ struct SidebarRow: View {
     }
 }
 
-/// Compact queued prompt pill on Mac cards and sidebar rows (Option B):
-/// agent-tinted while running, amber once the turn finishes and prompts are ready to send.
+/// Compact queued prompt pill on Mac cards and sidebar rows, styled with the Queued Messages
+/// color chosen in Appearance (stronger fill and outline once the turn finishes and prompts are ready).
 struct QueuedCountBadge: View {
     let count: Int
     let isRunning: Bool
     let accent: Color
     var scale: CGFloat = 1
-    private var tint: Color { isRunning ? accent : Color.orange }
     var body: some View {
         HStack(spacing: 2.5 * scale) {
             Image(systemName: "clock")
@@ -1215,10 +1214,11 @@ struct QueuedCountBadge: View {
             Text("\(count)")
                 .font(.system(size: 10 * scale, weight: .bold).monospacedDigit())
         }
-        .foregroundStyle(tint)
+        .foregroundStyle(accent)
         .padding(.horizontal, 5.5 * scale)
         .padding(.vertical, 1.5 * scale)
-        .background(tint.opacity(isRunning ? 0.16 : 0.22), in: Capsule())
+        .background(accent.opacity(isRunning ? 0.16 : 0.26), in: Capsule())
+        .overlay(Capsule().strokeBorder(accent.opacity(isRunning ? 0 : 0.55), lineWidth: 1))
         .fixedSize()
         .help(isRunning
               ? "\(count) queued prompt\(count == 1 ? "" : "s") waiting behind this turn"
