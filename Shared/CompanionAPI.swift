@@ -1186,6 +1186,8 @@ enum Companion {
         var attachments: [File]
         /// Queued while the agent works, not yet picked up.
         var isQueued: Bool
+        /// Armed to auto-send as soon as the active turn finishes.
+        var sendNext: Bool? = nil
         /// Approval rows: the decision asked for, and what was decided.
         var approval: Approval? = nil
         /// Question rows: what the agent asked, and the answers once sent.
@@ -1265,6 +1267,8 @@ enum Companion {
         var now: Bool? = nil
         /// Add directly to the waiting queue without starting a turn (even if idle).
         var queue: Bool? = nil
+        /// When adding to the queue while working, arm this message to auto-send once the turn finishes.
+        var sendNext: Bool? = nil
     }
 
     struct Upload: Codable {

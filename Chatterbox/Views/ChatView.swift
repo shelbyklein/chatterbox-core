@@ -169,6 +169,7 @@ struct ChatView: View {
                     isRunning: session.isRunning,
                     accent: appearance.style.queuedColor,
                     onSend: { session.sendQueuedNow($0) },
+                    onSendNext: { session.toggleSendNext($0) },
                     onSendAll: { session.sendAllQueued() },
                     onEdit: { recallQueuedItem($0) },
                     onRemove: { session.removeQueued($0) },
@@ -357,11 +358,14 @@ struct ChatView: View {
             titleVisibility: .visible
         ) {
             Button("Do Now") { submit(now: session.isRunning, queue: false, bypassQueuePrompt: true) }
+            if session.isRunning {
+                Button("Send Next") { submit(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) }
+            }
             Button("Add to Queue") { submit(now: false, queue: true, bypassQueuePrompt: true) }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(session.isRunning
-                 ? "Run this prompt right away (stopping the current turn) or add it to the queue?"
+                 ? "Run this prompt right away (stopping the current turn), send it automatically right after this turn finishes, or add it to the queue?"
                  : "Run this prompt now or add it to the queue?")
         }
         .onChange(of: issuesPanel.isOpen) { _, open in if open { preview = nil } }
@@ -1202,7 +1206,7 @@ struct ChatView: View {
     private func submit() { submit(now: false) }
 
     /// `now`: ⌘↩ while the agent works stops it and sends this message right away.
-    private func submit(now: Bool, queue: Bool = false, bypassQueuePrompt: Bool = false, requiresActiveTile: Bool = true) {
+    private func submit(now: Bool, queue: Bool = false, sendNext: Bool = false, bypassQueuePrompt: Bool = false, requiresActiveTile: Bool = true) {
         guard (!requiresActiveTile || tileActive), !isMainChat || (!switchingChats && model.selectedID == session.id) else { return }
         if !canSend {
             if now, model.delayedPrompts[session.id] != nil {
@@ -1221,7 +1225,7 @@ struct ChatView: View {
         attachments = []
         attachError = nil
         if queue {
-            session.enqueue(text, attachments: files)
+            session.enqueue(text, attachments: files, sendNext: sendNext)
         } else if !now, SendDelayPreference.isEnabled, !trimmed.hasPrefix("!") {
             model.stageDelayedPrompt(for: session, text: text, attachments: files, seconds: SendDelayPreference.seconds)
             composerFocused = true
@@ -1662,6 +1666,7 @@ private struct QueuedMessagesTray: View {
     let isRunning: Bool
     let accent: Color
     let onSend: (UUID) -> Void
+    let onSendNext: (UUID) -> Void
     let onSendAll: () -> Void
     let onEdit: (DisplayItem) -> Void
     let onRemove: (UUID) -> Void
@@ -1670,6 +1675,7 @@ private struct QueuedMessagesTray: View {
     @State private var expanded = false
 
     private var sendLabel: String { isRunning ? "Send Now" : "Send" }
+    private var armedItem: DisplayItem? { items.first { $0.sendNext == true } }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
@@ -1689,20 +1695,43 @@ private struct QueuedMessagesTray: View {
     }
 
     private func singleCard(_ item: DisplayItem) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let isNext = isRunning && item.sendNext == true
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 HStack(spacing: 5) {
-                    Image(systemName: "clock")
+                    Image(systemName: isNext ? "arrow.turn.down.right" : "clock")
                         .foregroundStyle(accent)
-                    Text(isRunning ? "Queued" : "Queued · ready to send")
-                        .foregroundStyle(.secondary)
+                    Text(isNext ? "Sending next" : (isRunning ? "Queued" : "Queued · ready to send"))
+                        .foregroundStyle(isNext ? accent : .secondary)
                 }
-                .font(.caption.weight(.medium))
+                .font(.caption.weight(isNext ? .semibold : .medium))
                 Spacer(minLength: 8)
-                Button(sendLabel) { onSend(item.id) }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .tint(accent)
+                if isRunning {
+                    if isNext {
+                        Button { onSendNext(item.id) } label: {
+                            Label("Sending Next", systemImage: "checkmark")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(accent)
+                        .help("Will auto-send as soon as this turn finishes (click to cancel)")
+                    } else {
+                        Button("Send Next") { onSendNext(item.id) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(accent)
+                            .help("Auto-send right after the current turn finishes")
+                    }
+                    Button("Send Now") { onSend(item.id) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Stop the current turn and send immediately")
+                } else {
+                    Button("Send") { onSend(item.id) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(accent)
+                }
                 Button("Edit") { onEdit(item) }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -1729,16 +1758,19 @@ private struct QueuedMessagesTray: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(accent.opacity(0.08))
+                .fill(accent.opacity(isNext ? 0.12 : 0.08))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(accent.opacity(0.32), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .strokeBorder(accent.opacity(isNext ? 0.55 : 0.32),
+                              style: isNext ? StrokeStyle(lineWidth: 1.25) : StrokeStyle(lineWidth: 1, dash: [4, 3]))
         )
     }
 
     private var foldedStack: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let target = armedItem ?? items.first
+        let isNextArmed = isRunning && armedItem != nil
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Button {
                     withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
@@ -1751,10 +1783,10 @@ private struct QueuedMessagesTray: View {
                             Text("\(items.count) queued messages")
                                 .font(.callout.weight(.semibold))
                                 .foregroundStyle(.primary)
-                            if !expanded, let first = items.first {
-                                Text(previewText(for: first))
+                            if !expanded, let preview = target {
+                                Text((isNextArmed ? "Up next: " : "") + previewText(for: preview))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(isNextArmed ? accent : .secondary)
                                     .lineLimit(1)
                             }
                         }
@@ -1767,11 +1799,29 @@ private struct QueuedMessagesTray: View {
                 }
                 .buttonStyle(.plain)
 
-                if let first = items.first, !expanded {
-                    Button(isRunning ? "Send Next Now" : "Send Next") { onSend(first.id) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .tint(accent)
+                if let target, !expanded {
+                    if isRunning {
+                        if isNextArmed {
+                            Button { onSendNext(target.id) } label: {
+                                Label("Sending Next", systemImage: "checkmark")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .tint(accent)
+                            .help("Will auto-send right after this turn finishes (click to cancel)")
+                        } else {
+                            Button("Send Next") { onSendNext(target.id) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .tint(accent)
+                                .help("Auto-send the first queued message once this turn finishes")
+                        }
+                    } else {
+                        Button("Send Next") { onSend(target.id) }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .tint(accent)
+                    }
                 }
                 Button(isRunning ? "Send All Now" : "Send All") { onSendAll() }
                     .buttonStyle(.bordered)
@@ -1789,12 +1839,13 @@ private struct QueuedMessagesTray: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            let isNext = isRunning && item.sendNext == true
                             HStack(alignment: .top, spacing: 8) {
                                 Text("\(idx + 1)")
                                     .font(.caption2.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(isNext ? .white : .secondary)
                                     .frame(width: 18, height: 18)
-                                    .background(Circle().fill(Color.primary.opacity(0.08)))
+                                    .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.08)))
                                     .padding(.top, 2)
                                 VStack(alignment: .leading, spacing: 4) {
                                     if !item.text.isEmpty {
@@ -1811,10 +1862,25 @@ private struct QueuedMessagesTray: View {
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 HStack(spacing: 6) {
+                                    if isRunning {
+                                        if isNext {
+                                            Button { onSendNext(item.id) } label: {
+                                                Label("Sending Next", systemImage: "checkmark")
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.mini)
+                                            .tint(accent)
+                                        } else {
+                                            Button("Send Next") { onSendNext(item.id) }
+                                                .buttonStyle(.bordered)
+                                                .controlSize(.mini)
+                                                .tint(accent)
+                                        }
+                                    }
                                     Button(sendLabel) { onSend(item.id) }
                                         .buttonStyle(.bordered)
                                         .controlSize(.mini)
-                                        .tint(accent)
+                                        .tint(isRunning ? nil : accent)
                                     Button { onEdit(item) } label: {
                                         Image(systemName: "pencil")
                                             .font(.caption)

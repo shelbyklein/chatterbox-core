@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Added a Send Next option for queued messages on both Mac and iPhone/iPad: tap Send Next while a turn is running to arm a queued prompt (or choose Send Next when submitting a new prompt) so it automatically starts right after the current turn finishes without interrupting it (tap Sending Next again to cancel).",
             "Queued messages and their card pills now use their own distinct color (defaulting to Teal) instead of the agent's color, and you can customize it under Settings → Appearance on both Mac and iPhone/iPad.",
             "Agent Browser on iPhone and iPad now shows the session's title with a drag handle above the URL bar (swipe down from the title to dismiss) and uses crisp white icons throughout.",
             "Submitting a new prompt when a session already has queued messages now asks whether to Do Now or Add to Queue (on both Mac and iPhone/iPad).",

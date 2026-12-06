@@ -449,7 +449,7 @@ final class CompanionServer {
             guard !body.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else {
                 return .error(400, "Nothing to send.")
             }
-            if body.queue == true { session.enqueue(body.text, attachments: images) }
+            if body.queue == true { session.enqueue(body.text, attachments: images, sendNext: body.sendNext == true) }
             else if body.now == true { session.sendNow(body.text, attachments: images) }
             else { session.send(body.text, attachments: images) }
             model.markChatSeen(session.id)
@@ -783,6 +783,11 @@ final class CompanionServer {
             guard let session = session(parts[2]), let itemID = UUID(uuidString: parts[4]) else { return .error(404, "That session is gone.") }
             guard !session.isRestartingThread else { return .error(409, "This thread is reconnecting. That message wasn't sent; try again when it's ready.") }
             session.sendQueuedNow(itemID)
+            return .json(CompanionMapper.detail(session, model: model))
+        case ("POST", 6) where parts[1] == "chats" && parts[3] == "queued" && parts[5] == "next":
+            guard let session = session(parts[2]), let itemID = UUID(uuidString: parts[4]) else { return .error(404, "That session is gone.") }
+            guard !session.isRestartingThread else { return .error(409, "This thread is reconnecting. That message wasn't updated; try again when it's ready.") }
+            session.toggleSendNext(itemID)
             return .json(CompanionMapper.detail(session, model: model))
         case ("DELETE", 5) where parts[1] == "chats" && parts[3] == "queued":
             guard let session = session(parts[2]), let itemID = UUID(uuidString: parts[4]) else { return .error(404, "That session is gone.") }
@@ -1716,6 +1721,7 @@ enum CompanionMapper {
                      isPending: item.approvalState == .pending,
                      attachments: (item.attachments ?? []).map { .init(id: $0.id, name: $0.name, mediaType: $0.mediaType, isImage: $0.kind == .image) },
                      isQueued: item.queued == true,
+                     sendNext: item.sendNext == true ? true : nil,
                      approval: item.kind == .approval
                         ? .init(isPlan: item.approvalStyle == .plan, state: (item.approvalState ?? .expired).rawValue) : nil,
                      questions: item.questions?.map { q in

@@ -430,20 +430,40 @@ final class ChatSession: Identifiable {
     }
 
     /// Adds a message directly to the waiting queue without starting a turn (even when idle).
-    func enqueue(_ raw: String, attachments: [Attachment] = []) {
+    /// When `sendNext` is true while running, arms it to auto-send once the active turn finishes.
+    func enqueue(_ raw: String, attachments: [Attachment] = [], sendNext: Bool = false) {
         guard !isRestartingThread else { return }
         let message = UserMessage(text: raw.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
         guard !message.text.isEmpty || !attachments.isEmpty else { return }
         if let remoteCommand {
-            echoSent(raw, attachments: attachments, forceQueued: true)
-            remoteCommand("enqueue", ["text": .string(raw), "attachments": (try? .value(attachments)) ?? []])
+            if sendNext, var projected = projectedQueuedItems {
+                for i in projected.indices { projected[i].sendNext = nil }
+                projectedQueuedItems = projected
+            }
+            echoSent(raw, attachments: attachments, forceQueued: true, sendNext: sendNext)
+            var body: [String: JSON] = ["text": .string(raw), "attachments": (try? .value(attachments)) ?? []]
+            if sendNext { body["sendNext"] = .bool(true) }
+            remoteCommand("enqueue", .object(body))
             return
         }
         ensureHistory()
         RuntimeHooks.clearSuggestions(self)
         record.updatedAt = Date()
         if record.archivedAt != nil { setArchived(false) }
-        _ = appendUserItem(message, steered: true)
+        if sendNext && !isRunning {
+            switch record.backend {
+            case .codex: codexSend(message)
+            case .claude: claudeSend(message)
+            case .gemini: geminiSend(message)
+            }
+            return
+        }
+        if sendNext {
+            for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+                record.items[i].sendNext = nil
+            }
+        }
+        _ = appendUserItem(message, steered: true, sendNext: sendNext)
         onChange?(self)
     }
 
@@ -563,13 +583,56 @@ final class ChatSession: Identifiable {
         onChange?(self)
     }
 
-    /// Runs ONLY the item(s) explicitly requested via Send Now / ⌘↩ once the stopped turn ends.
-    /// Normal turn completion leaves all other queued items waiting for the user.
-    func dispatchPendingSendNowIfNeeded() {
+    /// Toggles "Send Next" on a queued message: when armed while a turn is running, it automatically
+    /// dispatches as soon as that turn completes (without interrupting it). If idle, sends right away.
+    func toggleSendNext(_ itemID: UUID) {
+        guard !isRestartingThread else { return }
+        if let remoteCommand {
+            if var projected = projectedQueuedItems, let idx = projected.firstIndex(where: { $0.id == itemID }) {
+                let nextValue: Bool? = projected[idx].sendNext == true ? nil : true
+                for i in projected.indices { projected[i].sendNext = nil }
+                projected[idx].sendNext = nextValue
+                projectedQueuedItems = projected
+            }
+            if let idx = record.items.firstIndex(where: { $0.id == itemID && $0.kind == .user && $0.queued == true }) {
+                let nextValue: Bool? = record.items[idx].sendNext == true ? nil : true
+                for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+                    record.items[i].sendNext = nil
+                }
+                record.items[idx].sendNext = nextValue
+            }
+            remoteCommand("toggleSendNext", ["itemID": .string(itemID.uuidString)])
+            return
+        }
+        ensureHistory()
+        guard let idx = record.items.firstIndex(where: { $0.id == itemID && $0.kind == .user && $0.queued == true }) else { return }
+        if !isRunning {
+            dispatchQueuedItems([itemID])
+            return
+        }
+        let arming = record.items[idx].sendNext != true
+        for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+            record.items[i].sendNext = nil
+        }
+        record.items[idx].sendNext = arming ? true : nil
+        onChange?(self)
+    }
+
+    /// Runs any item(s) explicitly requested via Send Now / ⌘↩ once the stopped turn ends,
+    /// or (after a normal turn completion) a queued item armed with "Send Next".
+    /// Manual Stop or errors leave all other queued items waiting for the user.
+    func dispatchPendingSendNowIfNeeded(allowSendNext: Bool = true) {
         let ids = pendingSendNowIDs
         pendingSendNowIDs.removeAll()
-        guard !ids.isEmpty, !isRunning, !isRestartingThread else { return }
-        dispatchQueuedItems(ids)
+        guard !isRunning, !isRestartingThread else { return }
+        if !ids.isEmpty {
+            dispatchQueuedItems(ids)
+            return
+        }
+        guard allowSendNext else { return }
+        if let next = record.items.first(where: { $0.kind == .user && $0.queued == true && $0.sendNext == true }) {
+            dispatchQueuedItems([next.id])
+        }
     }
 
     func dispatchQueuedItems(_ ids: [UUID]) {
@@ -697,15 +760,16 @@ final class ChatSession: Identifiable {
         geminiProcess = nil
     }
 
-    @discardableResult
     /// Sent through the background service: the message shows here at once, as typing does in
     /// a terminal, instead of after the service has added it and told the app (which waits on
     /// the agent starting). The service's own row replaces it when it arrives.
-    func echoSent(_ raw: String, attachments: [Attachment], forceQueued: Bool = false) {
+    func echoSent(_ raw: String, attachments: [Attachment], forceQueued: Bool = false, sendNext: Bool = false) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // "!" commands come back as a command row, not this message.
         guard !text.isEmpty || !attachments.isEmpty, !(text.hasPrefix("!") && attachments.isEmpty) else { return }
-        let item = DisplayItem(kind: .user, text: text, queued: (forceQueued || isRunning) ? true : nil,
+        let isQueued = forceQueued || isRunning
+        let item = DisplayItem(kind: .user, text: text, queued: isQueued ? true : nil,
+                               sendNext: (isQueued && sendNext) ? true : nil,
                                attachments: attachments.isEmpty ? nil : attachments, agent: record.backend)
         record.items.append(item)
         sentEchoes.append(SentEcho(item: item, sentAt: Date()))
@@ -742,9 +806,11 @@ final class ChatSession: Identifiable {
         }
     }
 
-    func appendUserItem(_ message: UserMessage, steered: Bool = false) -> UUID {
+    @discardableResult
+    func appendUserItem(_ message: UserMessage, steered: Bool = false, sendNext: Bool = false) -> UUID {
         // A message sent mid-turn waits until the agent picks it up (see ChatSession+Status).
         appendItem(DisplayItem(kind: .user, text: message.text, steered: steered, queued: steered ? true : nil,
+                               sendNext: (steered && sendNext) ? true : nil,
                                attachments: message.attachments.isEmpty ? nil : message.attachments,
                                agent: record.backend))
     }

@@ -93,6 +93,8 @@ struct DisplayItem: Identifiable, Codable, Equatable {
     var steered = false
     /// A steered message the agent hasn't picked up yet. Optional so older chats still load.
     var queued: Bool?
+    /// Armed by the user to auto-send as soon as the current turn finishes (without interrupting it).
+    var sendNext: Bool? = nil
     var toolState: ToolState = .running
     var planSteps: [PlanStep] = []
     /// Approval rows: extra detail (command, files), the pending server request, and its outcome.

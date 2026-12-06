@@ -461,6 +461,7 @@ extension ChatSession {
             ($0.kind == .assistant || $0.kind == .thought) && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         let isError = result["is_error"]?.bool == true || result["subtype"]?.string != "success"
+        let allowSendNext = !claudeStopRequested && !isError
         if claudeStopRequested {
             notice(stoppingToSend ? "Stopped to take your message." : "Stopped.")
             stoppingToSend = false
@@ -481,7 +482,7 @@ extension ChatSession {
         record.updatedAt = Date()
         turnEnded()
         onChange?(self)
-        dispatchPendingSendNowIfNeeded()
+        dispatchPendingSendNowIfNeeded(allowSendNext: allowSendNext)
     }
 
     private func claudeProcessExited(status: Int32, detail: String) {

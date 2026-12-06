@@ -493,6 +493,7 @@ extension ChatSession {
         record.items.removeAll {
             ($0.kind == .assistant || $0.kind == .thought) && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
+        let allowSendNext = !geminiStopRequested && stopReason != "cancelled" && stopReason != "error" && stopReason != "refusal"
         if geminiStopRequested || stopReason == "cancelled" {
             notice(stoppingToSend ? "Stopped to take your message." : "Stopped.")
             stoppingToSend = false
@@ -510,7 +511,7 @@ extension ChatSession {
         turnEnded()
         onChange?(self)
         GeminiUsage.shared.refreshIfStale()
-        dispatchPendingSendNowIfNeeded()
+        dispatchPendingSendNowIfNeeded(allowSendNext: allowSendNext)
     }
 
     private func geminiProcessExited(status: Int32, detail: String) {

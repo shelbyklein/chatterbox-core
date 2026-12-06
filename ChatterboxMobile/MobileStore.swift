@@ -417,14 +417,33 @@ final class MobileStore {
         Task { _ = try? await raw("/v1/chats/\(id.uuidString)/seen", method: "POST", body: Data("{}".utf8)) }
     }
 
-    /// `now` stops the agent and sends right away ("Send Now"); `queue` appends to the waiting queue even when idle.
-    func send(_ text: String, images: [Companion.Upload] = [], now: Bool = false, queue: Bool = false, to id: UUID) async throws -> Companion.ChatDetail {
-        let body = try JSONEncoder().encode(Companion.SendRequest(text: text, images: images.isEmpty ? nil : images, now: now ? true : nil, queue: queue ? true : nil))
-        return try await call("/v1/chats/\(id.uuidString)/messages", method: "POST", body: body)
+    /// Patches a single chat's summary in `chatList` immediately after a mutation returns fresh
+    /// detail, so Activity cards reflect `isRunning` and `queuedCount` without waiting for the next poll.
+    private func applySummary(_ summary: Companion.ChatSummary) {
+        guard var list = chatList else { return }
+        var updated = false
+        for g in list.groups.indices {
+            if let idx = list.groups[g].chats.firstIndex(where: { $0.id == summary.id }) {
+                list.groups[g].chats[idx] = summary
+                updated = true
+            }
+        }
+        if updated { chatList = list }
+    }
+
+    /// `now` stops the agent and sends right away ("Send Now"); `queue` appends to the waiting queue even when idle;
+    /// `sendNext` arms the newly queued message to auto-send as soon as the active turn finishes.
+    func send(_ text: String, images: [Companion.Upload] = [], now: Bool = false, queue: Bool = false, sendNext: Bool = false, to id: UUID) async throws -> Companion.ChatDetail {
+        let body = try JSONEncoder().encode(Companion.SendRequest(text: text, images: images.isEmpty ? nil : images, now: now ? true : nil, queue: queue ? true : nil, sendNext: sendNext ? true : nil))
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(id.uuidString)/messages", method: "POST", body: body)
+        applySummary(detail.summary)
+        return detail
     }
 
     func stop(_ id: UUID) async throws -> Companion.ChatDetail {
-        try await call("/v1/chats/\(id.uuidString)/stop", method: "POST", body: Data("{}".utf8))
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(id.uuidString)/stop", method: "POST", body: Data("{}".utf8))
+        applySummary(detail.summary)
+        return detail
     }
 
     func retryRateLimit(_ offer: Companion.RateLimitRetry, in chat: UUID) async throws -> Companion.ChatDetail {
@@ -614,19 +633,33 @@ final class MobileStore {
     }
 
     func sendQueuedNow(_ item: UUID, in chat: UUID) async throws -> Companion.ChatDetail {
-        try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)/now", method: "POST", body: Data("{}".utf8))
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)/now", method: "POST", body: Data("{}".utf8))
+        applySummary(detail.summary)
+        return detail
+    }
+
+    func toggleSendNext(_ item: UUID, in chat: UUID) async throws -> Companion.ChatDetail {
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)/next", method: "POST", body: Data("{}".utf8))
+        applySummary(detail.summary)
+        return detail
     }
 
     func removeQueued(_ item: UUID, in chat: UUID) async throws -> Companion.ChatDetail {
-        try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)", method: "DELETE")
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)", method: "DELETE")
+        applySummary(detail.summary)
+        return detail
     }
 
     func sendAllQueued(in chat: UUID) async throws -> Companion.ChatDetail {
-        try await call("/v1/chats/\(chat.uuidString)/queued/send-all", method: "POST", body: Data("{}".utf8))
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/send-all", method: "POST", body: Data("{}".utf8))
+        applySummary(detail.summary)
+        return detail
     }
 
     func clearAllQueued(in chat: UUID) async throws -> Companion.ChatDetail {
-        try await call("/v1/chats/\(chat.uuidString)/queued", method: "DELETE")
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued", method: "DELETE")
+        applySummary(detail.summary)
+        return detail
     }
 
     /// A project's logo/icon, small, for its card or row (kept on this phone: MobileImageCache).

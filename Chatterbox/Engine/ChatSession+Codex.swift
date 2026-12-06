@@ -411,7 +411,7 @@ extension ChatSession {
         for (message, item) in queued { Task { await codexSteer(message, turn: turn, item: item) } }
     }
 
-    private func codexFinish(startQueued: Bool, preserveQueued: Bool = false) {
+    private func codexFinish(startQueued: Bool, allowSendNext: Bool = false, preserveQueued: Bool = false) {
         record.items.removeAll {
             ($0.kind == .assistant || $0.kind == .thought) && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
@@ -445,7 +445,7 @@ extension ChatSession {
         }
         onChange?(self)
         if startQueued, !isRestartingThread {
-            dispatchPendingSendNowIfNeeded()
+            dispatchPendingSendNowIfNeeded(allowSendNext: allowSendNext)
         } else {
             pendingSendNowIDs.removeAll()
         }
@@ -640,12 +640,12 @@ extension ChatSession {
             // "Send Now": the queued message starts the next turn right away.
             let sendQueued = stoppingToSend
             stoppingToSend = false
-            codexFinish(startQueued: sendQueued)
+            codexFinish(startQueued: sendQueued, allowSendNext: false)
         case "failed":
             notice("Codex hit an error: \(turn?["error"]?["message"]?.string ?? "unknown error")")
-            codexFinish(startQueued: false)
+            codexFinish(startQueued: false, allowSendNext: false)
         default:
-            codexFinish(startQueued: false)
+            codexFinish(startQueued: true, allowSendNext: true)
         }
     }
 
