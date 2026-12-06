@@ -58,11 +58,19 @@ struct MobileAgentBrowserView: View {
     @State private var scrollAccumulator = CGSize.zero
     @State private var lastScrollSend = Date.distantPast
     @State private var lastDragLocation: CGPoint?
+    @State private var dismissDragY: CGFloat = 0
 
     private var isRunning: Bool { status?.isRunning == true }
     private var activeTabID: String? {
         if let pending = pendingTabID, pending != "__new__" { return pending }
         return status?.selectedTabID
+    }
+    private var sessionTitle: String {
+        if let id = store.agentBrowserChatID,
+           let chat = store.chatList?.groups.flatMap(\.chats).first(where: { $0.id == id }) {
+            return chat.worktreeBranch ?? chat.project ?? chat.title
+        }
+        return "Agent Browser"
     }
 
     var body: some View {
@@ -76,20 +84,25 @@ struct MobileAgentBrowserView: View {
             let regularFullBleed = sizeClass == .regular
             // On open Duo, hide the status bar and pull the bar right up to the top bezel,
             // keeping clean clearance for the rounded corners and top-right camera cutout.
-            let topPad: CGFloat = regularFullBleed ? 12 : (insets.top + 4)
+            let topPad: CGFloat = regularFullBleed ? 8 : (insets.top + 2)
             let leadingPad: CGFloat = regularFullBleed ? 14 : 8
             let trailingPad: CGFloat = regularFullBleed ? (insets.top >= 40 ? 64 : 14) : 10
-            let headerHeight: CGFloat = topPad + 36
+            let titleRowHeight: CGFloat = 28
+            let headerHeight: CGFloat = topPad + titleRowHeight + 36
             let deckBottomPad = max(10, insets.bottom * 0.45)
 
             VStack(spacing: 0) {
-                topBar(
-                    laptopMode: isPortraitDuo,
-                    deckShown: showDeck,
-                    topPadding: topPad,
-                    leadingPadding: leadingPad,
-                    trailingPadding: trailingPad
-                )
+                VStack(spacing: 0) {
+                    sessionTitleBar(topPadding: topPad, leadingPadding: leadingPad, trailingPadding: trailingPad)
+                        .frame(height: topPad + titleRowHeight, alignment: .bottom)
+                    topBar(
+                        laptopMode: isPortraitDuo,
+                        deckShown: showDeck,
+                        leadingPadding: leadingPad,
+                        trailingPadding: trailingPad
+                    )
+                    .frame(height: 36, alignment: .center)
+                }
                 .frame(height: headerHeight, alignment: .top)
                 .background(Color(uiColor: .secondarySystemBackground))
                 Divider()
@@ -137,6 +150,8 @@ struct MobileAgentBrowserView: View {
                 }
             }
             .background(Color(uiColor: .systemBackground))
+            .offset(y: dismissDragY)
+            .background(Color.black.opacity(max(0, 1 - Double(dismissDragY / 420))).ignoresSafeArea())
         }
         .background { BrowserDivisionProbe(division: $division).allowsHitTesting(false) }
         .ignoresSafeArea(.container, edges: [.top, .bottom])
@@ -171,7 +186,42 @@ struct MobileAgentBrowserView: View {
 
     // MARK: - Top Bar
 
-    private func topBar(laptopMode: Bool, deckShown: Bool, topPadding: CGFloat, leadingPadding: CGFloat, trailingPadding: CGFloat) -> some View {
+    private func sessionTitleBar(topPadding: CGFloat, leadingPadding: CGFloat, trailingPadding: CGFloat) -> some View {
+        VStack(spacing: 3) {
+            Capsule()
+                .fill(Color.white.opacity(0.35))
+                .frame(width: 34, height: 3.5)
+            Text(sessionTitle)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, topPadding)
+        .padding(.bottom, 2)
+        .padding(.leading, leadingPadding)
+        .padding(.trailing, trailingPadding)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(sessionTitle)
+        .accessibilityHint("Swipe down to close Agent Browser")
+        .accessibilityIdentifier("browser-session-title")
+        .gesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { value in
+                    dismissDragY = max(0, value.translation.height)
+                }
+                .onEnded { value in
+                    if value.translation.height > 75 || value.predictedEndTranslation.height > 140 {
+                        dismiss()
+                    } else {
+                        withAnimation(.snappy(duration: 0.22)) { dismissDragY = 0 }
+                    }
+                }
+        )
+    }
+
+    private func topBar(laptopMode: Bool, deckShown: Bool, leadingPadding: CGFloat, trailingPadding: CGFloat) -> some View {
         HStack(spacing: laptopMode ? 5 : 8) {
             Button {
                 dismiss()
@@ -200,9 +250,10 @@ struct MobileAgentBrowserView: View {
             HStack(spacing: 6) {
                 Image(systemName: urlDraft.hasPrefix("https://") ? "lock.fill" : "globe")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.75))
                 TextField("URL or search…", text: $urlDraft)
                     .font(.subheadline)
+                    .foregroundStyle(.white)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
@@ -215,7 +266,7 @@ struct MobileAgentBrowserView: View {
                     }
                 if urlFocused, !urlDraft.isEmpty {
                     Button { urlDraft = "" } label: {
-                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.7))
                     }
                 }
             }
@@ -265,7 +316,7 @@ struct MobileAgentBrowserView: View {
                 Button { tabsExpanded.toggle() } label: {
                     ZStack {
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(.primary, lineWidth: 1.5)
+                            .strokeBorder(.white, lineWidth: 1.5)
                             .frame(width: 20, height: 20)
                         Text("\(max(0, status?.tabs.count ?? 0))")
                             .font(.system(size: 10, weight: .bold).monospacedDigit())
@@ -285,15 +336,16 @@ struct MobileAgentBrowserView: View {
                 } label: {
                     Image(systemName: deckShown ? "keyboard.chevron.compact.down" : "keyboard")
                         .font(.body)
-                        .foregroundStyle(deckShown ? Color.accentColor : .primary)
+                        .foregroundStyle(.white)
                         .frame(width: 28, height: 30)
                 }
                 .accessibilityLabel(deckShown ? "Hide keyboard and trackpad" : "Show keyboard and trackpad")
             }
         }
+        .foregroundStyle(.white)
+        .tint(.white)
         .padding(.leading, leadingPadding)
         .padding(.trailing, trailingPadding)
-        .padding(.top, topPadding)
         .padding(.bottom, 4)
     }
 
@@ -650,10 +702,10 @@ struct MobileAgentBrowserView: View {
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
                 .background(
-                    showingKeyboardBar ? Color.accentColor.opacity(0.2) : Color(uiColor: .tertiarySystemFill),
+                    showingKeyboardBar ? Color.white.opacity(0.22) : Color(uiColor: .tertiarySystemFill),
                     in: Capsule()
                 )
-                .foregroundStyle(showingKeyboardBar ? Color.accentColor : .primary)
+                .foregroundStyle(.white)
             }
             .buttonStyle(.plain)
             .disabled(!isRunning)
@@ -677,7 +729,7 @@ struct MobileAgentBrowserView: View {
             Button { tabsExpanded.toggle() } label: {
                 ZStack {
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(.primary, lineWidth: 1.5)
+                        .strokeBorder(.white, lineWidth: 1.5)
                         .frame(width: 22, height: 22)
                     Text("\(max(0, status?.tabs.count ?? 0))")
                         .font(.system(size: 11, weight: .bold).monospacedDigit())
@@ -687,6 +739,8 @@ struct MobileAgentBrowserView: View {
             .disabled(!isRunning)
             .accessibilityLabel("Tabs")
         }
+        .foregroundStyle(.white)
+        .tint(.white)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(Color(uiColor: .secondarySystemBackground))
@@ -768,8 +822,8 @@ struct MobileAgentBrowserView: View {
                                 .accessibilityIdentifier("browser-tab-close-" + tab.id)
                             }
                         }
-                        .foregroundStyle(active ? Color.accentColor : .primary)
-                        .background(active ? Color.accentColor.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                        .foregroundStyle(active ? .white : .white.opacity(0.75))
+                        .background(active ? Color.white.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
@@ -786,6 +840,8 @@ struct MobileAgentBrowserView: View {
             .accessibilityLabel("New Tab")
             .accessibilityIdentifier("browser-tab-new")
         }
+        .foregroundStyle(.white)
+        .tint(.white)
         .buttonStyle(.plain)
         .padding(.horizontal, 6)
         .background(Color(uiColor: .secondarySystemBackground))

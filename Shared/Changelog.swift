@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Agent Browser on iPhone and iPad now shows the session's title with a drag handle above the URL bar (swipe down from the title to dismiss) and uses crisp white icons throughout.",
             "Submitting a new prompt when a session already has queued messages now asks whether to Do Now or Add to Queue (on both Mac and iPhone/iPad).",
             "Session cards and rows on iPhone/iPad and Mac now show a compact top-right clock + count pill when prompts are queued (agent-tinted while working, amber when finished and ready to send), and finished chats with queued prompts stay visible in Activity until handled.",
             "Tapping any web link on iPhone/iPad now offers Open in Agent Browser (and local Mac file/HTML links open straight in Agent Browser); on Mac, Agent Browser is now the top option in the link preview chooser.",
