@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Each Chatterbox session (Claude, Codex, and Gemini) now automatically gets its own dedicated Agent Browser tab while sharing persistent logins, and opening Agent Browser from a chat on Mac or iPhone/iPad jumps straight to that chat's tab.",
             "Fixed the sidebar header in portrait on an open iPhone Duo (and iPad) so the page title stays cleanly left-aligned with flat, evenly spaced New Chat, menu, and Feedback icons instead of colliding with a floating toolbar pill.",
         ]),
         Day(id: "2026-12-05", changes: [

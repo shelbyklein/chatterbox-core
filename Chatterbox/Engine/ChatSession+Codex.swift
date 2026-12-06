@@ -329,13 +329,12 @@ extension ChatSession {
             for (key, value) in tools { config[key] = value }
             params["config"] = .object(config)
         }
-        // Saved secrets in scope, as variables for the commands this thread runs.
-        let secrets = SecretVault.shared.environment(for: self)
-        if !secrets.isEmpty {
-            var config = params["config"]?.object ?? [:]
-            config["shell_environment_policy.set"] = .object(secrets.mapValues { .string($0) })
-            params["config"] = .object(config)
-        }
+        // Saved secrets in scope + this session's ID (for sidequest/tell/agent-browser per-session tabs).
+        var shellEnv = SecretVault.shared.environment(for: self)
+        shellEnv["CHATTERBOX_CHAT_ID"] = id.uuidString
+        var config = params["config"]?.object ?? [:]
+        config["shell_environment_policy.set"] = .object(shellEnv.mapValues { .string($0) })
+        params["config"] = .object(config)
         return params
     }
 

@@ -65,6 +65,13 @@ final class MobileStore {
     @ObservationIgnored private var delayedPromptFailed: [UUID: (String) -> Void] = [:]
     var showingUsage = false
     var showingAgentBrowser = false
+    /// Session that opened Agent Browser, so it jumps straight to that session's dedicated tab.
+    var agentBrowserChatID: UUID? = nil
+
+    func openAgentBrowser(for chatID: UUID? = nil) {
+        agentBrowserChatID = chatID
+        showingAgentBrowser = true
+    }
     /// One widget-created chat may request the keyboard after its composer mounts.
     var pendingComposerFocus: UUID?
     /// Feedback (top bar): the app's screenshot open in Mark Up.
@@ -653,12 +660,13 @@ final class MobileStore {
         var viewportHeight: Int
     }
 
-    func browserStatus() async throws -> Companion.BrowserStatus {
-        try await call("/v1/browser/status")
+    func browserStatus(chat: UUID? = nil) async throws -> Companion.BrowserStatus {
+        let path = chat.map { "/v1/browser/status?chat=\($0.uuidString)" } ?? "/v1/browser/status"
+        return try await call(path)
     }
 
-    func browserStart(url: String? = nil) async throws -> Companion.BrowserStatus {
-        try await call("/v1/browser/start", method: "POST", body: try Companion.encoder.encode(Companion.BrowserStartRequest(url: url)))
+    func browserStart(url: String? = nil, chat: UUID? = nil) async throws -> Companion.BrowserStatus {
+        try await call("/v1/browser/start", method: "POST", body: try Companion.encoder.encode(Companion.BrowserStartRequest(url: url, chatID: chat?.uuidString)))
     }
 
     func browserDetach() async {

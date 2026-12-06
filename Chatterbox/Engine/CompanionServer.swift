@@ -1987,6 +1987,16 @@ final class DaemonBrowserBridge {
 
     private var stateFileURL: URL { browserRoot.appendingPathComponent("state.json") }
     private var sitesFileURL: URL { browserRoot.appendingPathComponent("sites.json") }
+    private var sessionTabsFileURL: URL { browserRoot.appendingPathComponent("session-tabs.json") }
+
+    private func tabID(forSession chatID: String) -> String? {
+        guard !chatID.isEmpty,
+              let data = try? Data(contentsOf: sessionTabsFileURL),
+              let raw = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        if let exact = raw[chatID] { return exact }
+        let lower = chatID.lowercased()
+        return raw.first { $0.key.lowercased() == lower }?.value
+    }
 
     private var activePort: UInt16 {
         if let env = ProcessInfo.processInfo.environment["CHATTERBOX_BROWSER_PORT"], let p = UInt16(env) { return p }
@@ -2007,7 +2017,7 @@ final class DaemonBrowserBridge {
         }
         switch (request.method, parts[2]) {
         case ("GET", "status"):
-            return .json(await buildStatus())
+            return .json(await buildStatus(preferredChatID: request.query["chat"]))
         case ("GET", "frame"):
             let after = request.query["after"].flatMap(Int.init) ?? 0
             let wantedTab = request.query["tab"]
@@ -2015,8 +2025,8 @@ final class DaemonBrowserBridge {
         case ("POST", "start"):
             let body = try? Companion.decoder.decode(Companion.BrowserStartRequest.self, from: request.body)
             do {
-                try await runAgentBrowser(arguments: ["open", body?.url ?? "about:blank"])
-                let status = await buildStatus()
+                try await runAgentBrowser(arguments: ["open", body?.url ?? "about:blank"], chatID: body?.chatID)
+                let status = await buildStatus(preferredChatID: body?.chatID)
                 return .json(status)
             } catch {
                 return .error(500, error.localizedDescription)
@@ -2071,7 +2081,7 @@ final class DaemonBrowserBridge {
         return "headless"
     }
 
-    private func buildStatus() async -> Companion.BrowserStatus {
+    private func buildStatus(preferredChatID: String? = nil) async -> Companion.BrowserStatus {
         let saved = loadSavedSites()
         guard let rawTabs = await fetchRawTabs() else {
             if wsTask != nil { detach() }
@@ -2082,9 +2092,20 @@ final class DaemonBrowserBridge {
             )
         }
         let tabs = rawTabs.map { Companion.BrowserTab(id: $0.id, title: $0.title, url: $0.url) }
-        let activeTab = rawTabs.first(where: { $0.id == selectedTabID }) ?? rawTabs.first
+        let sessionMatch: RawTab? = {
+            guard let preferredChatID, let mapped = tabID(forSession: preferredChatID) else { return nil }
+            return rawTabs.first(where: { $0.id == mapped })
+        }()
+        let activeTab = sessionMatch ?? rawTabs.first(where: { $0.id == selectedTabID }) ?? rawTabs.first
         if let activeTab {
-            selectedTabID = activeTab.id
+            if sessionMatch != nil && selectedTabID != activeTab.id {
+                selectedTabID = activeTab.id
+                if connectedTabID != nil && connectedTabID != activeTab.id {
+                    _ = await ensureConnected(preferredTabID: activeTab.id)
+                }
+            } else {
+                selectedTabID = activeTab.id
+            }
             if connectedTabID != activeTab.id {
                 currentURL = activeTab.url
                 currentTitle = activeTab.title
@@ -2612,7 +2633,7 @@ final class DaemonBrowserBridge {
         return nil
     }
 
-    private func runAgentBrowser(arguments: [String]) async throws {
+    private func runAgentBrowser(arguments: [String], chatID: String? = nil) async throws {
         guard let script = Self.bundledScriptURL() else {
             throw NSError(domain: "DaemonBrowserBridge", code: -1, userInfo: [NSLocalizedDescriptionKey: "Couldn't find bundled agent-browser script."])
         }
@@ -2623,6 +2644,7 @@ final class DaemonBrowserBridge {
             proc.arguments = arguments
             var env = ProcessInfo.processInfo.environment
             if env["CHATTERBOX_DATA_DIR"] == nil { env["CHATTERBOX_DATA_DIR"] = dataDir }
+            if let chatID, !chatID.isEmpty { env["CHATTERBOX_CHAT_ID"] = chatID }
             env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
             proc.environment = env
             let errPipe = Pipe()

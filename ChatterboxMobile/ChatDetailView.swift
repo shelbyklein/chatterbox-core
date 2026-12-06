@@ -298,12 +298,12 @@ struct ChatDetailView: View {
         .onChange(of: aboutColumn?.request?.number) {
             if let action = aboutColumn?.request?.action { handleAbout(action) }
         }
-        .environment(\.openAgentBrowser) { store.showingAgentBrowser = true }
+        .environment(\.openAgentBrowser) { store.openAgentBrowser(for: chat.id) }
         .environment(\.openURL, OpenURLAction { url in
             if let scheme = url.scheme?.lowercased(),
                (scheme == "chatterbox" || scheme == Flavor.current.urlScheme),
                url.host?.lowercased() == "browser" {
-                store.showingAgentBrowser = true
+                store.openAgentBrowser(for: chat.id)
                 return .handled
             }
             guard url.scheme == "chatterbox-document" else { return .systemAction(url) }
@@ -748,7 +748,7 @@ struct ChatDetailView: View {
 
     /// Permanent shortcut to the Mac's persistent Agent Browser, directly left of the provider icon.
     private var browserButton: some View {
-        Button { store.showingAgentBrowser = true } label: {
+        Button { store.openAgentBrowser(for: chat.id) } label: {
             Image(systemName: "globe")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.primary)

@@ -108,7 +108,7 @@ struct MobileRailColumn: View {
                 }
                 .accessibilityLabel(session == nil ? "Menu" : "Session Menu")
                 .accessibilityIdentifier("rail-menu")
-                railButton("globe", label: "Agent Browser", id: "rail-browser") { store.showingAgentBrowser = true }
+                railButton("globe", label: "Agent Browser", id: "rail-browser") { store.openAgentBrowser(for: session?.chat) }
                 FeedbackButton()
                     .font(.title3)
                     .frame(width: 44, height: 48)

@@ -146,6 +146,7 @@ struct MobileAgentBrowserView: View {
             await runSessionLoop()
         }
         .onDisappear {
+            store.agentBrowserChatID = nil
             Task { await store.browserDetach() }
         }
         .onChange(of: status?.currentURL ?? "") { _, next in
@@ -1014,7 +1015,7 @@ struct MobileAgentBrowserView: View {
     // MARK: - Networking & Loops
 
     private func runSessionLoop() async {
-        await loadStatus()
+        await loadStatus(preferredChat: store.agentBrowserChatID)
         await withTaskGroup(of: Void.self) { group in
             // Frame long-poll stream
             group.addTask { @MainActor in
@@ -1049,9 +1050,9 @@ struct MobileAgentBrowserView: View {
         }
     }
 
-    private func loadStatus() async {
+    private func loadStatus(preferredChat: UUID? = nil) async {
         do {
-            let next = try await store.browserStatus()
+            let next = try await store.browserStatus(chat: preferredChat)
             status = next
             errorMessage = nil
             if !next.isRunning {
@@ -1074,7 +1075,7 @@ struct MobileAgentBrowserView: View {
         Task {
             defer { starting = false }
             do {
-                let next = try await store.browserStart()
+                let next = try await store.browserStart(chat: store.agentBrowserChatID)
                 status = next
                 frameSeq = 0
             } catch {

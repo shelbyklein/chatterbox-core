@@ -126,7 +126,27 @@ final class AgentBrowserClient {
 
     var stateFileURL: URL { browserRoot.appendingPathComponent("state.json") }
     var sitesFileURL: URL { browserRoot.appendingPathComponent("sites.json") }
+    var sessionTabsFileURL: URL { browserRoot.appendingPathComponent("session-tabs.json") }
     var downloadsDirectoryURL: URL { browserRoot.appendingPathComponent("Downloads", isDirectory: true) }
+
+    /// Looks up the dedicated CDP tab ID assigned to a Chatterbox session, if any.
+    func tabID(forSession chatID: UUID) -> String? {
+        guard let data = try? Data(contentsOf: sessionTabsFileURL),
+              let raw = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        let target = chatID.uuidString
+        if let exact = raw[target] { return exact }
+        let lower = target.lowercased()
+        return raw.first { $0.key.lowercased() == lower }?.value
+    }
+
+    /// Selects the dedicated tab owned by `chatID` (when one exists) before/while showing the browser.
+    func selectSessionTab(_ chatID: UUID) {
+        guard let tabID = tabID(forSession: chatID) else { return }
+        selectedTabID = tabID
+        if isAttached {
+            Task { await refreshTabs(autoConnect: true) }
+        }
+    }
 
     var activePort: UInt16 {
         if let env = ProcessInfo.processInfo.environment["CHATTERBOX_BROWSER_PORT"], let parsed = UInt16(env) {

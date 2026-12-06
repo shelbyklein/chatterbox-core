@@ -410,7 +410,13 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     @objc private func toggleSettings() { model.showingSettings.toggle() }
     @objc private func sendFeedback() { model.startFeedback(from: toolbar.items.first?.view?.window ?? NSApp.keyWindow ?? NSApp.mainWindow) }
     @objc private func toggleAutomations() { model.showingAutomations.toggle(); apply() }
-    @objc private func toggleAgentBrowser() { model.showingAgentBrowser.toggle(); apply() }
+    @objc private func toggleAgentBrowser() {
+        if !model.showingAgentBrowser, let sid = model.selected?.id {
+            AgentBrowserClient.shared.selectSessionTab(sid)
+        }
+        model.showingAgentBrowser.toggle()
+        apply()
+    }
     @objc private func showImages() { bridge.showImages() }
     @objc private func toggleTerminal() { bridge.toggleTerminal() }
     @objc private func toggleThreadSidebar() { model.threadSidebarToggleRequest += 1 }

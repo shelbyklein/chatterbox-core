@@ -1391,6 +1391,7 @@ extension Companion {
 
     struct BrowserStartRequest: Codable, Sendable {
         var url: String? = nil
+        var chatID: String? = nil
     }
 
     struct BrowserActionRequest: Codable, Sendable {
