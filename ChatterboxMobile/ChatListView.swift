@@ -350,7 +350,8 @@ struct ChatListView: View {
     /// Shared list controls; only the surrounding navigation changes on a closed phone. The bar
     /// holds the list's tools (•••, Feedback, New Chat); an open session's bar holds its own.
     private var configuredSidebar: some View {
-        sidebar
+        let useWideHeader = sizeClass == .regular || MobileRail.shared.isDrawn
+        return sidebar
             .safeAreaInset(edge: .top, spacing: 0) {
                 if fixedPage == nil { pagePicker } else if scopes.count > 1, scope != nil { scopePicker }
             }
@@ -361,13 +362,30 @@ struct ChatListView: View {
             // opened into a field running off the column's left edge (Shelby, 2026-11-20), and
             // the bar's drawer stopped short of the column. Narrow, iOS's drawer.
             .modifier(ListSearch(wide: sizeClass == .regular, text: $search, prompt: fixedPage.map { "Search \($0.title)" } ?? "Search sessions"))
-            // The open Duo: our own header at the chat bar's height, so the page's name lines up
-            // with the session's (Shelby, 2026-11-20); iOS's bar is taller.
-            .modifier(WideListHeader(on: MobileRail.shared.isDrawn) {
-                HStack(spacing: 10) {
+            // Wide layouts (open Duo in both landscape and portrait, iPad): use our own flat
+            // 54pt header matching the chat bar so the page title stays left-aligned and toolbar
+            // buttons never crowd into a centered iOS pill.
+            .modifier(WideListHeader(on: useWideHeader) {
+                HStack(spacing: 6) {
                     pageTitle
                     Spacer(minLength: 8)
                     newChatMenu
+                        .font(.system(size: 18, weight: .medium))
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                    if !MobileRail.shared.isDrawn {
+                        pageMenu
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                        FeedbackButton()
+                            .buttonStyle(.plain)
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(.primary)
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
                 }
             })
             .sheet(item: $editingStudio) { group in
@@ -379,17 +397,14 @@ struct ChatListView: View {
                 // Sort and layout live in the menu, so the bar keeps to three buttons:
                 // on a closed iPhone Duo it runs down the side, and more would push
                 // New Chat into an overflow menu.
-                // One ⋯, not two: while the open Duo's rail shows its own, the list's goes.
-                if !MobileRail.shared.isDrawn { ToolbarItem(placement: .topBarTrailing) { pageMenu } }
-                // The rail has Feedback too on the open Duo: one, not two.
-                if !MobileRail.shared.isDrawn { ToolbarItem(placement: .topBarTrailing) { FeedbackButton() } }
-                // New Chat beside the title, in the title's own place: on a closed iPhone Duo
-                // every bar button (leading or trailing) runs down the side rail, leaving the
-                // title row empty; this one stays up top, by the page's name.
-                // The name is a control of its own that does nothing: with New Chat the only
-                // control in the item, iOS made the whole item New Chat, name included.
-                // The open Duo draws its own header (WideListHeader): name left, New Chat right.
-                if !MobileRail.shared.isDrawn {
+                if !useWideHeader {
+                    ToolbarItem(placement: .topBarTrailing) { pageMenu }
+                    ToolbarItem(placement: .topBarTrailing) { FeedbackButton() }
+                    // New Chat beside the title, in the title's own place: on a closed iPhone Duo
+                    // every bar button (leading or trailing) runs down the side rail, leaving the
+                    // title row empty; this one stays up top, by the page's name.
+                    // The name is a control of its own that does nothing: with New Chat the only
+                    // control in the item, iOS made the whole item New Chat, name included.
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 10) {
                             pageTitle

@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-06", changes: [
+            "Fixed the sidebar header in portrait on an open iPhone Duo (and iPad) so the page title stays cleanly left-aligned with flat, evenly spaced New Chat, menu, and Feedback icons instead of colliding with a floating toolbar pill.",
+        ]),
         Day(id: "2026-12-05", changes: [
             "Added a permanent Agent Browser globe icon right to the left of the provider icon in iOS chat headers, and responses can now include a reusable Open Agent Browser button (in ```actions blocks or chatterbox://browser links) that opens the browser directly on both Mac and iPhone/iPad.",
             "Matched the portrait Duo Agent Browser keyboard to the exact size, spacing, and 4-row ABC / 123 / #+= layout of the native iOS Duo keyboard, with a compact trackpad right below it.",
