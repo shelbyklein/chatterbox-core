@@ -1109,10 +1109,10 @@ struct SidebarRow: View {
                     // Sorted by Most Active: today's turns, the number the order is based on.
                     if projectSort == ProjectSort.active.rawValue {
                         let today = session.activityRank.day
-                        Label(today == 0 ? "No turns today" : "\(today) turn\(today == 1 ? "" : "s") today", systemImage: "flame")
-                            .font(.caption2)
+                        Label("\(today)", systemImage: "flame")
+                            .font(.caption2.monospacedDigit())
                             .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
-                            .help("Turns started in the last 24 hours")
+                            .help(today == 0 ? "No turns in the last 24 hours" : "\(today) turn\(today == 1 ? "" : "s") in the last 24 hours")
                     }
                     // What happened last, rather than the chat's title.
                     if let summary = session.lastActionSummary ?? (session.title != "New chat" ? session.title : nil) {

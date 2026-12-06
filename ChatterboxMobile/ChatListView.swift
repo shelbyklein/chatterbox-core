@@ -605,11 +605,11 @@ struct ChatListView: View {
         }
     }
 
-    /// "12 turns today", shown on each thread while sorting by activity.
+    /// Turn count shown beside the flame while sorting by activity.
     static func activityLine(_ chat: Companion.ChatSummary) -> String? {
-        if let day = chat.turnsToday, day > 0 { return "\(day) turn\(day == 1 ? "" : "s") today" }
-        if let week = chat.turnsThisWeek, week > 0 { return "\(week) this week" }
-        if let rate = chat.turnsPerDay, rate > 0 { return rate >= 1 ? "about \(Int(rate.rounded())) a day" : "less than 1 a day" }
+        if let day = chat.turnsToday, day > 0 { return "\(day)" }
+        if let week = chat.turnsThisWeek, week > 0 { return "\(week)" }
+        if let rate = chat.turnsPerDay, rate > 0 { return rate >= 1 ? "\(Int(rate.rounded()))" : "<1" }
         return nil
     }
 
@@ -1985,14 +1985,14 @@ private struct MobileMenuCustomizationView: View {
     }
 }
 
-/// "12 turns today", with the flame right beside it (a Label in a sidebar list puts the icon in
+/// Flame and turn count beside it (a Label in a sidebar list puts the icon in
 /// a wide column of its own).
 struct ActivityLine: View {
     let text: String
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             Image(systemName: "flame")
-            Text(text)
+            Text(text).monospacedDigit()
         }
         .font(.caption2)
         .foregroundStyle(.orange)
