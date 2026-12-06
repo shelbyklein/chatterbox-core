@@ -1411,9 +1411,11 @@ struct ChatCard: View {
                             agentGlyph(size: 18)
                                 .frame(height: 28, alignment: .center)
                         }
-                        Text(Self.shortAge(since: chat.updatedAt))
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                        if !chat.isRunning {
+                            Text(Self.shortAge(since: chat.updatedAt))
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer(minLength: 0)
                     if chat.isWaitingOnYou {
@@ -1506,9 +1508,11 @@ struct ChatCard: View {
                     } else {
                         agentGlyph(size: 12)
                     }
-                    Text(Self.shortAge(since: chat.updatedAt))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                    if !chat.isRunning {
+                        Text(Self.shortAge(since: chat.updatedAt))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer(minLength: 0)
                     if chat.isWaitingOnYou {
                         Circle().fill(.orange).frame(width: 7, height: 7)

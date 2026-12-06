@@ -132,7 +132,7 @@ struct ThreadCard: View {
                     SessionProviderIcon(session: session, size: (expanded ? 24 : 18) * scale)
                         .frame(height: iconSide, alignment: .center)
                 }
-                if !expanded { ageText }
+                if !expanded, !session.isRunning, !session.hasBackgroundWork { ageText }
             }
             Spacer(minLength: 0)
             HStack(spacing: 5) {
@@ -265,7 +265,7 @@ struct ThreadCard: View {
                                 } else {
                                     SessionProviderIcon(session: session, size: (expanded ? 19 : 13) * scale)
                                 }
-                                if !expanded { ageText }
+                                if !expanded, !session.isRunning, !session.hasBackgroundWork { ageText }
                             }
                             Spacer(minLength: 0)
                             if expanded {
