@@ -111,7 +111,7 @@ struct MobileAgentBrowserView: View {
                             .frame(height: 1)
                     }
 
-                    laptopDeck(bottomPadding: deckBottomPad)
+                    laptopDeck(totalHeight: outer.size.height, bottomPadding: deckBottomPad)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     viewportArea(alignTop: false)
@@ -428,26 +428,32 @@ struct MobileAgentBrowserView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Portrait Duo Laptop Deck (Full Keyboard + Trackpad)
+    // MARK: - Portrait Duo Laptop Deck (Native-Size Keyboard + Small Trackpad)
 
-    private func laptopDeck(bottomPadding: CGFloat) -> some View {
+    private func laptopDeck(totalHeight: CGFloat, bottomPadding: CGFloat) -> some View {
         GeometryReader { deckGeo in
             let stripH: CGFloat = 30
-            let bodyH = max(190, deckGeo.size.height - stripH - bottomPadding - 8)
-            let keyboardH = min(248, max(188, bodyH * 0.52))
-            let trackpadW = min(deckGeo.size.width - 14, max(420, deckGeo.size.width * 0.88))
+            // Match the exact measured native iOS Duo keyboard height (505 / 2000 = 25.25% of screen height).
+            let nativeKeyboardH = totalHeight * 0.253
+            let minTrackpadH: CGFloat = 104
+            let availableForKeyboard = max(180, deckGeo.size.height - stripH - bottomPadding - 16 - minTrackpadH)
+            let keyboardH = min(nativeKeyboardH, availableForKeyboard)
+            let trackpadW = min(deckGeo.size.width - 28, max(320, deckGeo.size.width * 0.72))
 
-            VStack(spacing: 5) {
+            VStack(spacing: 8) {
                 deckUtilityBar
                     .frame(height: stripH)
 
                 MultiTouchKeyboardView(
                     enabled: isRunning,
-                    onKey: { event in handleDeckKey(event) }
+                    onKey: { event in handleDeckKey(event) },
+                    onDictate: {
+                        showingSystemInput = true
+                        inputFocused = true
+                    }
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: keyboardH)
-                .padding(.horizontal, 6)
 
                 BrowserTrackpadView(
                     enabled: isRunning,
@@ -464,12 +470,12 @@ struct MobileAgentBrowserView: View {
                 .padding(.bottom, bottomPadding)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(white: 0.085))
+            .background(Color(white: 0.095))
         }
     }
 
     private var deckUtilityBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             deckPill("Copy", icon: "doc.on.doc") { copyFromPage() }
             deckPill("Paste", icon: "doc.on.clipboard") { pasteToPage() }
             deckPill("Select All", icon: nil) {
@@ -481,12 +487,23 @@ struct MobileAgentBrowserView: View {
 
             Spacer(minLength: 4)
 
-            deckPill("AutoFill / Dictate", icon: "text.cursor") {
-                showingSystemInput = true
-                inputFocused = true
+            deckPill("Esc", icon: nil) {
+                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "Escape", code: "Escape", vk: 27))
+            }
+            deckIconPill("arrow.left", label: "Left") {
+                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "ArrowLeft", code: "ArrowLeft", vk: 37))
+            }
+            deckIconPill("arrow.up", label: "Up") {
+                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "ArrowUp", code: "ArrowUp", vk: 38))
+            }
+            deckIconPill("arrow.down", label: "Down") {
+                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "ArrowDown", code: "ArrowDown", vk: 40))
+            }
+            deckIconPill("arrow.right", label: "Right") {
+                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "ArrowRight", code: "ArrowRight", vk: 39))
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.top, 4)
         .disabled(!isRunning)
     }
@@ -497,12 +514,24 @@ struct MobileAgentBrowserView: View {
                 if let icon { Image(systemName: icon).font(.system(size: 11, weight: .medium)) }
                 Text(title).font(.system(size: 11.5, weight: .medium))
             }
-            .foregroundStyle(Color.white.opacity(0.88))
-            .padding(.horizontal, 9)
+            .foregroundStyle(Color.white.opacity(0.86))
+            .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+
+    private func deckIconPill(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.86))
+                .frame(width: 26, height: 24)
+                .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     // MARK: - Keyboard & Quick Keys Bar (Compact / System AutoFill Fallback)
@@ -755,6 +784,11 @@ struct MobileAgentBrowserView: View {
             default:
                 break
             }
+        }
+
+        if !cmd && !ctrl && !alt && event.vk == 0, let text = event.text, !text.isEmpty {
+            sendAction(.init(kind: "insertText", tabID: status?.selectedTabID, text: text))
+            return
         }
 
         sendAction(.init(
@@ -1167,7 +1201,7 @@ private struct BrowserDivisionProbe: UIViewRepresentable {
     }
 }
 
-// MARK: - Full Multi-Touch Mac Keyboard
+// MARK: - Native-Matched Multi-Touch Duo Keyboard
 
 private struct DeckKeyEvent {
     let key: String
@@ -1177,48 +1211,15 @@ private struct DeckKeyEvent {
     let modifiers: Int
 }
 
-private enum DeckModifier: Hashable {
-    case shift, control, option, command
-
-    var cdpBit: Int {
-        switch self {
-        case .option: return 1
-        case .control: return 2
-        case .command: return 4
-        case .shift: return 8
-        }
-    }
-}
-
-private struct DeckKeySpec {
-    enum Kind {
-        case char(normal: String, shifted: String, code: String, vk: Int, isLetter: Bool)
-        case special(label: String, key: String, code: String, vk: Int, text: String?, repeatable: Bool, accent: Bool)
-        case modifier(label: String, mod: DeckModifier)
-        case caps
-        case arrowStack // stacked Up / Down half-keys like a MacBook
-    }
-    let id: String
-    let width: CGFloat
-    let kind: Kind
-
-    static func letter(_ lower: String, vk: Int) -> DeckKeySpec {
-        let upper = lower.uppercased()
-        return DeckKeySpec(id: "Key\(upper)", width: 1.0, kind: .char(normal: lower, shifted: upper, code: "Key\(upper)", vk: vk, isLetter: true))
-    }
-
-    static func symbol(_ normal: String, _ shifted: String, code: String, vk: Int, width: CGFloat = 1.0) -> DeckKeySpec {
-        DeckKeySpec(id: code, width: width, kind: .char(normal: normal, shifted: shifted, code: code, vk: vk, isLetter: false))
-    }
-}
-
 private struct MultiTouchKeyboardView: UIViewRepresentable {
     let enabled: Bool
     let onKey: (DeckKeyEvent) -> Void
+    let onDictate: () -> Void
 
     func makeUIView(context: Context) -> KeyboardSurfaceView {
         let view = KeyboardSurfaceView()
         view.onKey = onKey
+        view.onDictate = onDictate
         view.isUserInteractionEnabled = enabled
         view.alpha = enabled ? 1.0 : 0.45
         return view
@@ -1226,6 +1227,7 @@ private struct MultiTouchKeyboardView: UIViewRepresentable {
 
     func updateUIView(_ uiView: KeyboardSurfaceView, context: Context) {
         uiView.onKey = onKey
+        uiView.onDictate = onDictate
         uiView.isUserInteractionEnabled = enabled
         uiView.alpha = enabled ? 1.0 : 0.45
     }
@@ -1233,77 +1235,70 @@ private struct MultiTouchKeyboardView: UIViewRepresentable {
 
 private final class KeyboardSurfaceView: UIView {
     var onKey: (DeckKeyEvent) -> Void = { _ in }
+    var onDictate: () -> Void = {}
 
-    private struct PlacedKey {
-        let keyID: String
-        let rect: CGRect
-        let spec: DeckKeySpec
-        let subArrowUp: Bool? // non-nil only for stacked up/down arrow halves
+    private enum Page { case letters, numbers, symbols }
+
+    private enum KeyKind {
+        case letter(String, vk: Int)
+        case symbol(String, code: String, vk: Int)
+        case shift
+        case backspace
+        case switchPage(label: String, to: Page)
+        case tab
+        case space
+        case dictate
+        case enter
     }
 
-    private static let rows: [[DeckKeySpec]] = [
-        [
-            .symbol("`", "~", code: "Backquote", vk: 192),
-            .symbol("1", "!", code: "Digit1", vk: 49),
-            .symbol("2", "@", code: "Digit2", vk: 50),
-            .symbol("3", "#", code: "Digit3", vk: 51),
-            .symbol("4", "$", code: "Digit4", vk: 52),
-            .symbol("5", "%", code: "Digit5", vk: 53),
-            .symbol("6", "^", code: "Digit6", vk: 54),
-            .symbol("7", "&", code: "Digit7", vk: 55),
-            .symbol("8", "*", code: "Digit8", vk: 56),
-            .symbol("9", "(", code: "Digit9", vk: 57),
-            .symbol("0", ")", code: "Digit0", vk: 48),
-            .symbol("-", "_", code: "Minus", vk: 189),
-            .symbol("=", "+", code: "Equal", vk: 187),
-            DeckKeySpec(id: "Backspace", width: 1.65, kind: .special(label: "⌫", key: "Backspace", code: "Backspace", vk: 8, text: nil, repeatable: true, accent: false)),
-        ],
-        [
-            DeckKeySpec(id: "Tab", width: 1.5, kind: .special(label: "tab", key: "Tab", code: "Tab", vk: 9, text: nil, repeatable: false, accent: false)),
-            .letter("q", vk: 81), .letter("w", vk: 87), .letter("e", vk: 69), .letter("r", vk: 82),
-            .letter("t", vk: 84), .letter("y", vk: 89), .letter("u", vk: 85), .letter("i", vk: 73),
-            .letter("o", vk: 79), .letter("p", vk: 80),
-            .symbol("[", "{", code: "BracketLeft", vk: 219),
-            .symbol("]", "}", code: "BracketRight", vk: 221),
-            .symbol("\\", "|", code: "Backslash", vk: 220, width: 1.15),
-        ],
-        [
-            DeckKeySpec(id: "CapsLock", width: 1.75, kind: .caps),
-            .letter("a", vk: 65), .letter("s", vk: 83), .letter("d", vk: 68), .letter("f", vk: 70),
-            .letter("g", vk: 71), .letter("h", vk: 72), .letter("j", vk: 74), .letter("k", vk: 75),
-            .letter("l", vk: 76),
-            .symbol(";", ":", code: "Semicolon", vk: 186),
-            .symbol("'", "\"", code: "Quote", vk: 222),
-            DeckKeySpec(id: "Enter", width: 1.9, kind: .special(label: "return", key: "Enter", code: "Enter", vk: 13, text: "\r", repeatable: false, accent: true)),
-        ],
-        [
-            DeckKeySpec(id: "ShiftLeft", width: 2.3, kind: .modifier(label: "⇧", mod: .shift)),
-            .letter("z", vk: 90), .letter("x", vk: 88), .letter("c", vk: 67), .letter("v", vk: 86),
-            .letter("b", vk: 66), .letter("n", vk: 78), .letter("m", vk: 77),
-            .symbol(",", "<", code: "Comma", vk: 188),
-            .symbol(".", ">", code: "Period", vk: 190),
-            .symbol("/", "?", code: "Slash", vk: 191),
-            DeckKeySpec(id: "ShiftRight", width: 2.35, kind: .modifier(label: "⇧", mod: .shift)),
-        ],
-        [
-            DeckKeySpec(id: "Escape", width: 1.2, kind: .special(label: "esc", key: "Escape", code: "Escape", vk: 27, text: nil, repeatable: false, accent: false)),
-            DeckKeySpec(id: "ControlLeft", width: 1.1, kind: .modifier(label: "⌃", mod: .control)),
-            DeckKeySpec(id: "AltLeft", width: 1.1, kind: .modifier(label: "⌥", mod: .option)),
-            DeckKeySpec(id: "MetaLeft", width: 1.35, kind: .modifier(label: "⌘", mod: .command)),
-            DeckKeySpec(id: "Space", width: 5.55, kind: .special(label: "", key: " ", code: "Space", vk: 32, text: " ", repeatable: true, accent: false)),
-            DeckKeySpec(id: "MetaRight", width: 1.25, kind: .modifier(label: "⌘", mod: .command)),
-            DeckKeySpec(id: "ArrowLeft", width: 1.05, kind: .special(label: "◀", key: "ArrowLeft", code: "ArrowLeft", vk: 37, text: nil, repeatable: true, accent: false)),
-            DeckKeySpec(id: "ArrowStack", width: 1.05, kind: .arrowStack),
-            DeckKeySpec(id: "ArrowRight", width: 1.05, kind: .special(label: "▶", key: "ArrowRight", code: "ArrowRight", vk: 39, text: nil, repeatable: true, accent: false)),
-        ],
+    private struct PlacedKey {
+        let id: String
+        let rect: CGRect
+        let kind: KeyKind
+    }
+
+    private static let letterRow1: [(String, Int)] = [
+        ("q", 81), ("w", 87), ("e", 69), ("r", 82), ("t", 84),
+        ("y", 89), ("u", 85), ("i", 73), ("o", 79), ("p", 80),
+    ]
+    private static let letterRow2: [(String, Int)] = [
+        ("a", 65), ("s", 83), ("d", 68), ("f", 70), ("g", 71),
+        ("h", 72), ("j", 74), ("k", 75), ("l", 76),
+    ]
+    private static let letterRow3: [(String, Int)] = [
+        ("z", 90), ("x", 88), ("c", 67), ("v", 86), ("b", 66), ("n", 78), ("m", 77),
     ]
 
+    private static let numberRow1: [(String, String, Int)] = [
+        ("1", "Digit1", 49), ("2", "Digit2", 50), ("3", "Digit3", 51), ("4", "Digit4", 52), ("5", "Digit5", 53),
+        ("6", "Digit6", 54), ("7", "Digit7", 55), ("8", "Digit8", 56), ("9", "Digit9", 57), ("0", "Digit0", 48),
+    ]
+    private static let numberRow2: [(String, String, Int)] = [
+        ("-", "Minus", 189), ("/", "Slash", 191), (":", "Semicolon", 186), (";", "Semicolon", 186),
+        ("(", "Digit9", 57), (")", "Digit0", 48), ("$", "Digit4", 52), ("&", "Digit7", 55),
+        ("@", "Digit2", 50), ("\"", "Quote", 222),
+    ]
+    private static let symbolRow1: [(String, String, Int)] = [
+        ("[", "BracketLeft", 219), ("]", "BracketRight", 221), ("{", "BracketLeft", 219), ("}", "BracketRight", 221),
+        ("#", "Digit3", 51), ("%", "Digit5", 53), ("^", "Digit6", 54), ("*", "Digit8", 56),
+        ("+", "Equal", 187), ("=", "Equal", 187),
+    ]
+    private static let symbolRow2: [(String, String, Int)] = [
+        ("_", "Minus", 189), ("\\", "Backslash", 220), ("|", "Backslash", 220), ("~", "Backquote", 192),
+        ("<", "Comma", 188), (">", "Period", 190), ("€", "Euro", 0), ("£", "Pound", 0),
+        ("¥", "Yen", 0), ("•", "Bullet", 0),
+    ]
+    private static let punctRow3: [(String, String, Int)] = [
+        (".", "Period", 190), (",", "Comma", 188), ("?", "Slash", 191), ("!", "Digit1", 49), ("'", "Quote", 222),
+    ]
+
+    private var page: Page = .letters
     private var placed: [PlacedKey] = []
     private var activeTouches: [UITouch: String] = [:]
-    private var heldModifiers: Set<DeckModifier> = []
-    private var stickyModifiers: Set<DeckModifier> = []
+    private var shiftHeld = false
+    private var shiftSticky = false
+    private var shiftUsedWhileHeld = false
     private var capsLock = false
-    private var modifierUsedWhileHeld: Set<DeckModifier> = []
     private var lastShiftTapAt = Date.distantPast
 
     private var repeatDelayTimer: Timer?
@@ -1322,20 +1317,8 @@ private final class KeyboardSurfaceView: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private var isShiftActive: Bool {
-        heldModifiers.contains(.shift) || stickyModifiers.contains(.shift)
-    }
-
-    private func isModActive(_ mod: DeckModifier) -> Bool {
-        heldModifiers.contains(mod) || stickyModifiers.contains(mod)
-    }
-
-    private func currentModifierMask() -> Int {
-        var mask = 0
-        for mod in heldModifiers.union(stickyModifiers) {
-            mask |= mod.cdpBit
-        }
-        return mask
+    private var isUppercase: Bool {
+        shiftHeld || shiftSticky || capsLock
     }
 
     override func layoutSubviews() {
@@ -1344,33 +1327,82 @@ private final class KeyboardSurfaceView: UIView {
         setNeedsDisplay()
     }
 
+    /// Replicates the exact measured native iOS 27 Duo portrait keyboard geometry:
+    /// 4 equal rows (103px keys / 31px gaps), 2.77% side margins, 8.12% key width, 1.47% gap.
     private func rebuildLayout() {
         placed.removeAll()
-        let gapX: CGFloat = 5
-        let gapY: CGFloat = 5
-        let rowCount = CGFloat(Self.rows.count)
-        let rowH = max(24, (bounds.height - gapY * (rowCount - 1)) / rowCount)
+        let W = bounds.width
+        let H = bounds.height
+        guard W > 10, H > 10 else { return }
 
-        for (rIdx, row) in Self.rows.enumerated() {
-            let totalWeight = row.reduce(CGFloat(0)) { $0 + $1.width }
-            let usableW = max(1, bounds.width - gapX * CGFloat(row.count - 1))
-            let unitW = usableW / totalWeight
-            let y = CGFloat(rIdx) * (rowH + gapY)
-            var x: CGFloat = 0
+        let gapY = H * (31.0 / 505.0)
+        let rowH = (H - gapY * 3.0) / 4.0
+        let y0: CGFloat = 0
+        let y1 = rowH + gapY
+        let y2 = (rowH + gapY) * 2
+        let y3 = (rowH + gapY) * 3
 
-            for spec in row {
-                let w = spec.width * unitW
-                if case .arrowStack = spec.kind {
-                    let halfGap: CGFloat = 3
-                    let halfH = (rowH - halfGap) / 2
-                    placed.append(PlacedKey(keyID: "ArrowUp", rect: CGRect(x: x, y: y, width: w, height: halfH), spec: spec, subArrowUp: true))
-                    placed.append(PlacedKey(keyID: "ArrowDown", rect: CGRect(x: x, y: y + halfH + halfGap, width: w, height: halfH), spec: spec, subArrowUp: false))
-                } else {
-                    placed.append(PlacedKey(keyID: spec.id, rect: CGRect(x: x, y: y, width: w, height: rowH), spec: spec, subArrowUp: nil))
-                }
-                x += w + gapX
+        let marginX = W * 0.0277
+        let gapX = W * 0.0147
+        let keyW = (W - 2 * marginX - 9 * gapX) / 10.0
+        let pitch = keyW + gapX
+
+        switch page {
+        case .letters:
+            // Row 1: q..p (10 keys)
+            for (i, (ch, vk)) in Self.letterRow1.enumerated() {
+                let x = marginX + CGFloat(i) * pitch
+                placed.append(PlacedKey(id: "L_\(ch)", rect: CGRect(x: x, y: y0, width: keyW, height: rowH), kind: .letter(ch, vk: vk)))
             }
+            // Row 2: a..l (9 keys, exact half-pitch inset)
+            let row2Start = marginX + pitch * 0.5
+            for (i, (ch, vk)) in Self.letterRow2.enumerated() {
+                let x = row2Start + CGFloat(i) * pitch
+                placed.append(PlacedKey(id: "L_\(ch)", rect: CGRect(x: x, y: y1, width: keyW, height: rowH), kind: .letter(ch, vk: vk)))
+            }
+            // Row 3: Shift + z..m + Backspace (exact native alignment: z directly under s, m under k)
+            let actionW = W * 0.1098
+            placed.append(PlacedKey(id: "Shift", rect: CGRect(x: marginX, y: y2, width: actionW, height: rowH), kind: .shift))
+            let row3Start = marginX + pitch * 1.5
+            for (i, (ch, vk)) in Self.letterRow3.enumerated() {
+                let x = row3Start + CGFloat(i) * pitch
+                placed.append(PlacedKey(id: "L_\(ch)", rect: CGRect(x: x, y: y2, width: keyW, height: rowH), kind: .letter(ch, vk: vk)))
+            }
+            placed.append(PlacedKey(id: "Backspace", rect: CGRect(x: W - marginX - actionW, y: y2, width: actionW, height: rowH), kind: .backspace))
+
+        case .numbers, .symbols:
+            let r1 = (page == .numbers) ? Self.numberRow1 : Self.symbolRow1
+            let r2 = (page == .numbers) ? Self.numberRow2 : Self.symbolRow2
+            for (i, (ch, code, vk)) in r1.enumerated() {
+                let x = marginX + CGFloat(i) * pitch
+                placed.append(PlacedKey(id: "S1_\(i)", rect: CGRect(x: x, y: y0, width: keyW, height: rowH), kind: .symbol(ch, code: code, vk: vk)))
+            }
+            for (i, (ch, code, vk)) in r2.enumerated() {
+                let x = marginX + CGFloat(i) * pitch
+                placed.append(PlacedKey(id: "S2_\(i)", rect: CGRect(x: x, y: y1, width: keyW, height: rowH), kind: .symbol(ch, code: code, vk: vk)))
+            }
+            let actionW = W * 0.1098
+            let toggleLabel = (page == .numbers) ? "#+=" : "123"
+            let toggleTarget: Page = (page == .numbers) ? .symbols : .numbers
+            placed.append(PlacedKey(id: "SubPage", rect: CGRect(x: marginX, y: y2, width: actionW, height: rowH), kind: .switchPage(label: toggleLabel, to: toggleTarget)))
+            let innerLeft = marginX + actionW + gapX * 1.6
+            let innerRight = W - marginX - actionW - gapX * 1.6
+            let punctW = (innerRight - innerLeft - gapX * 4.0) / 5.0
+            for (i, (ch, code, vk)) in Self.punctRow3.enumerated() {
+                let x = innerLeft + CGFloat(i) * (punctW + gapX)
+                placed.append(PlacedKey(id: "P_\(i)", rect: CGRect(x: x, y: y2, width: punctW, height: rowH), kind: .symbol(ch, code: code, vk: vk)))
+            }
+            placed.append(PlacedKey(id: "Backspace", rect: CGRect(x: W - marginX - actionW, y: y2, width: actionW, height: rowH), kind: .backspace))
         }
+
+        // Row 4: exact native 5-key bottom row (123/ABC | Tab | Space | Mic | Return)
+        let pageLabel = (page == .letters) ? "123" : "ABC"
+        let pageTarget: Page = (page == .letters) ? .numbers : .letters
+        placed.append(PlacedKey(id: "Page", rect: CGRect(x: W * 0.0277, y: y3, width: W * 0.1194, height: rowH), kind: .switchPage(label: pageLabel, to: pageTarget)))
+        placed.append(PlacedKey(id: "Tab", rect: CGRect(x: W * 0.1620, y: y3, width: W * 0.0753, height: rowH), kind: .tab))
+        placed.append(PlacedKey(id: "Space", rect: CGRect(x: W * 0.2516, y: y3, width: W * 0.4961, height: rowH), kind: .space))
+        placed.append(PlacedKey(id: "Dictate", rect: CGRect(x: W * 0.7626, y: y3, width: W * 0.0746, height: rowH), kind: .dictate))
+        placed.append(PlacedKey(id: "Enter", rect: CGRect(x: W * 0.8522, y: y3, width: W * 0.1201, height: rowH), kind: .enter))
     }
 
     override func draw(_ rect: CGRect) {
@@ -1378,81 +1410,66 @@ private final class KeyboardSurfaceView: UIView {
         let pressedIDs = Set(activeTouches.values)
 
         for item in placed {
-            let pressed = pressedIDs.contains(item.keyID)
-            let radius: CGFloat = item.subArrowUp != nil ? 5 : 7
+            let pressed = pressedIDs.contains(item.id)
+            let radius = min(13.0, item.rect.height * 0.24)
             let path = UIBezierPath(roundedRect: item.rect, cornerRadius: radius)
 
             let fillColor: UIColor
-            let textColor: UIColor
-            switch item.spec.kind {
-            case .char:
-                fillColor = pressed ? UIColor(white: 0.34, alpha: 1) : UIColor(white: 0.18, alpha: 1)
-                textColor = .white
-            case .special(_, _, _, _, _, _, let accent):
-                if accent {
-                    fillColor = pressed ? UIColor.systemBlue.withAlphaComponent(0.75) : UIColor.systemBlue
-                    textColor = .white
-                } else if item.keyID == "Space" {
-                    fillColor = pressed ? UIColor(white: 0.32, alpha: 1) : UIColor(white: 0.18, alpha: 1)
-                    textColor = .white
+            let fgColor: UIColor
+            switch item.kind {
+            case .letter, .symbol, .space:
+                fillColor = pressed ? UIColor(white: 0.44, alpha: 1) : UIColor(white: 0.275, alpha: 1)
+                fgColor = .white
+            case .shift:
+                if isUppercase {
+                    fillColor = pressed ? UIColor(white: 0.80, alpha: 1) : UIColor(white: 0.94, alpha: 1)
+                    fgColor = .black
                 } else {
-                    fillColor = pressed ? UIColor(white: 0.30, alpha: 1) : UIColor(white: 0.135, alpha: 1)
-                    textColor = UIColor(white: 0.88, alpha: 1)
+                    fillColor = pressed ? UIColor(white: 0.36, alpha: 1) : UIColor(white: 0.19, alpha: 1)
+                    fgColor = .white
                 }
-            case .modifier(_, let mod):
-                let lit = pressed || isModActive(mod)
-                fillColor = lit ? UIColor.systemBlue.withAlphaComponent(0.82) : UIColor(white: 0.135, alpha: 1)
-                textColor = lit ? .white : UIColor(white: 0.88, alpha: 1)
-            case .caps:
-                let lit = pressed || capsLock
-                fillColor = lit ? UIColor(white: 0.25, alpha: 1) : UIColor(white: 0.135, alpha: 1)
-                textColor = lit ? .white : UIColor(white: 0.88, alpha: 1)
-            case .arrowStack:
-                fillColor = pressed ? UIColor(white: 0.30, alpha: 1) : UIColor(white: 0.135, alpha: 1)
-                textColor = UIColor(white: 0.88, alpha: 1)
+            case .backspace, .switchPage, .tab, .dictate, .enter:
+                fillColor = pressed ? UIColor(white: 0.36, alpha: 1) : UIColor(white: 0.19, alpha: 1)
+                fgColor = .white
             }
 
             ctx.saveGState()
+            // Subtle iOS keycap drop shadow
+            ctx.setShadow(offset: CGSize(width: 0, height: 1), blur: 0.5, color: UIColor.black.withAlphaComponent(0.45).cgColor)
             fillColor.setFill()
             path.fill()
+            ctx.setShadow(offset: .zero, blur: 0, color: nil)
 
-            // Crisp hairline keycap edge
-            UIColor.white.withAlphaComponent(pressed ? 0.22 : 0.08).setStroke()
+            // Crisp hairline glass rim
+            UIColor.white.withAlphaComponent(pressed ? 0.22 : 0.07).setStroke()
             path.lineWidth = 0.75
             path.stroke()
 
-            // Draw legend
-            switch item.spec.kind {
-            case .char(let normal, let shifted, _, _, let isLetter):
-                if isLetter {
-                    let display = (isShiftActive != capsLock) ? shifted : normal
-                    drawCentered(display, in: item.rect, font: .systemFont(ofSize: 16, weight: .medium), color: textColor)
-                } else {
-                    let shiftOn = isShiftActive
-                    let main = shiftOn ? shifted : normal
-                    let alt = shiftOn ? normal : shifted
-                    let altRect = CGRect(x: item.rect.minX + 4, y: item.rect.minY + 2, width: item.rect.width - 8, height: 12)
-                    drawText(alt, in: altRect, font: .systemFont(ofSize: 9.5, weight: .regular), color: UIColor.white.withAlphaComponent(0.42), alignment: .left)
-                    let mainRect = CGRect(x: item.rect.minX, y: item.rect.minY + 6, width: item.rect.width, height: item.rect.height - 6)
-                    drawCentered(main, in: mainRect, font: .systemFont(ofSize: 15, weight: .medium), color: textColor)
-                }
+            let rowH = item.rect.height
+            let letterFont = UIFont.systemFont(ofSize: max(20, rowH * 0.47), weight: .regular)
+            let labelFont = UIFont.systemFont(ofSize: max(15, rowH * 0.33), weight: .regular)
+            let symbolSize = max(17, rowH * 0.38)
 
-            case .special(let label, _, _, _, _, _, _):
-                let size: CGFloat = label.count > 2 ? 12.5 : (label == "◀" || label == "▶" ? 10 : 15)
-                drawCentered(label, in: item.rect, font: .systemFont(ofSize: size, weight: .medium), color: textColor)
-
-            case .modifier(let label, _):
-                drawCentered(label, in: item.rect, font: .systemFont(ofSize: 15, weight: .medium), color: textColor)
-
-            case .caps:
-                let dotRect = CGRect(x: item.rect.minX + 6, y: item.rect.minY + 6, width: 5, height: 5)
-                (capsLock ? UIColor.systemGreen : UIColor.white.withAlphaComponent(0.20)).setFill()
-                UIBezierPath(ovalIn: dotRect).fill()
-                drawCentered("caps", in: item.rect, font: .systemFont(ofSize: 12, weight: .medium), color: textColor)
-
-            case .arrowStack:
-                let symbol = (item.subArrowUp == true) ? "▲" : "▼"
-                drawCentered(symbol, in: item.rect, font: .systemFont(ofSize: 9, weight: .semibold), color: textColor)
+            switch item.kind {
+            case .letter(let ch, _):
+                drawCentered(isUppercase ? ch.uppercased() : ch, in: item.rect, font: letterFont, color: fgColor)
+            case .symbol(let ch, _, _):
+                drawCentered(ch, in: item.rect, font: letterFont, color: fgColor)
+            case .shift:
+                let name = capsLock ? "capslock.fill" : (isUppercase ? "shift.fill" : "shift")
+                drawSymbol(name, in: item.rect, pointSize: symbolSize, color: fgColor)
+            case .backspace:
+                drawSymbol(pressed ? "delete.left.fill" : "delete.left", in: item.rect, pointSize: symbolSize, color: fgColor)
+            case .switchPage(let label, _):
+                drawCentered(label, in: item.rect, font: labelFont, color: fgColor)
+            case .tab:
+                drawSymbol("arrow.right.to.line", in: item.rect, pointSize: symbolSize * 0.88, color: fgColor)
+            case .space:
+                break
+            case .dictate:
+                drawSymbol("mic", in: item.rect, pointSize: symbolSize * 0.92, color: fgColor)
+            case .enter:
+                drawSymbol("return.left", in: item.rect, pointSize: symbolSize * 0.95, color: fgColor)
             }
             ctx.restoreGState()
         }
@@ -1465,19 +1482,19 @@ private final class KeyboardSurfaceView: UIView {
         (string as NSString).draw(at: origin, withAttributes: attrs)
     }
 
-    private func drawText(_ string: String, in rect: CGRect, font: UIFont, color: UIColor, alignment: NSTextAlignment) {
-        let para = NSMutableParagraphStyle()
-        para.alignment = alignment
-        let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: para]
-        (string as NSString).draw(in: rect, withAttributes: attrs)
+    private func drawSymbol(_ name: String, in rect: CGRect, pointSize: CGFloat, color: UIColor) {
+        let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
+        guard let img = UIImage(systemName: name, withConfiguration: cfg)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return }
+        let s = img.size
+        img.draw(in: CGRect(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2, width: s.width, height: s.height))
     }
 
     private func key(at point: CGPoint) -> PlacedKey? {
         if let exact = placed.first(where: { $0.rect.contains(point) }) { return exact }
-        // Nearest key within 6pt forgiving hit margin (gaps between keys)
+        // Generous forgiving hit area across inter-key gaps, matching native iOS touch snapping.
         var best: (PlacedKey, CGFloat)?
         for item in placed {
-            let expanded = item.rect.insetBy(dx: -4, dy: -4)
+            let expanded = item.rect.insetBy(dx: -10, dy: -10)
             guard expanded.contains(point) else { continue }
             let d = hypot(point.x - item.rect.midX, point.y - item.rect.midY)
             if best == nil || d < best!.1 { best = (item, d) }
@@ -1488,22 +1505,25 @@ private final class KeyboardSurfaceView: UIView {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             guard let item = key(at: touch.location(in: self)) else { continue }
-            activeTouches[touch] = item.keyID
+            activeTouches[touch] = item.id
             haptic.impactOccurred(intensity: 0.65)
             haptic.prepare()
 
-            switch item.spec.kind {
-            case .modifier(_, let mod):
-                heldModifiers.insert(mod)
-                modifierUsedWhileHeld.remove(mod)
-            case .caps:
-                capsLock.toggle()
-            case .char, .special, .arrowStack:
-                modifierUsedWhileHeld.formUnion(heldModifiers)
+            switch item.kind {
+            case .shift:
+                shiftHeld = true
+                shiftUsedWhileHeld = false
+            case .switchPage(_, let target):
+                page = target
+                shiftHeld = false
+                shiftSticky = false
+                rebuildLayout()
+            case .dictate:
+                onDictate()
+            case .letter, .symbol, .backspace, .tab, .space, .enter:
+                if shiftHeld { shiftUsedWhileHeld = true }
                 fire(item)
-                if isRepeatable(item) {
-                    startAutoRepeat(for: item)
-                }
+                if isRepeatable(item) { startAutoRepeat(for: item) }
             }
         }
         setNeedsDisplay()
@@ -1521,58 +1541,45 @@ private final class KeyboardSurfaceView: UIView {
         for touch in touches {
             guard let keyID = activeTouches.removeValue(forKey: touch) else { continue }
             if repeatingKeyID == keyID { stopAutoRepeat() }
-            guard let item = placed.first(where: { $0.keyID == keyID }) else { continue }
-            if case .modifier(_, let mod) = item.spec.kind {
-                // Only remove from held if no other active touch holds the same modifier (e.g. Left + Right Shift)
-                let stillHeld = activeTouches.values.contains { id in
-                    if let other = placed.first(where: { $0.keyID == id }),
-                       case .modifier(_, let otherMod) = other.spec.kind {
-                        return otherMod == mod
+            if keyID == "Shift" {
+                shiftHeld = false
+                if !cancelled && !shiftUsedWhileHeld {
+                    let now = Date()
+                    if capsLock {
+                        capsLock = false
+                        shiftSticky = false
+                        lastShiftTapAt = .distantPast
+                    } else if now.timeIntervalSince(lastShiftTapAt) < 0.34 {
+                        capsLock = true
+                        shiftSticky = false
+                        lastShiftTapAt = .distantPast
+                    } else {
+                        shiftSticky.toggle()
+                        lastShiftTapAt = now
                     }
-                    return false
                 }
-                if !stillHeld {
-                    heldModifiers.remove(mod)
-                    if !cancelled && !modifierUsedWhileHeld.contains(mod) {
-                        // Single tap toggles sticky one-shot modifier; quick double-tap Shift toggles Caps Lock.
-                        let now = Date()
-                        if mod == .shift, now.timeIntervalSince(lastShiftTapAt) < 0.32 {
-                            capsLock.toggle()
-                            stickyModifiers.remove(.shift)
-                            lastShiftTapAt = .distantPast
-                        } else {
-                            if stickyModifiers.contains(mod) {
-                                stickyModifiers.remove(mod)
-                            } else {
-                                stickyModifiers.insert(mod)
-                            }
-                            if mod == .shift { lastShiftTapAt = now }
-                        }
-                    }
-                    modifierUsedWhileHeld.remove(mod)
-                }
+                shiftUsedWhileHeld = false
             }
         }
         setNeedsDisplay()
     }
 
     private func isRepeatable(_ item: PlacedKey) -> Bool {
-        switch item.spec.kind {
-        case .special(_, _, _, _, _, let repeatable, _): return repeatable
-        case .arrowStack: return true
+        switch item.kind {
+        case .backspace, .space: return true
         default: return false
         }
     }
 
     private func startAutoRepeat(for item: PlacedKey) {
         stopAutoRepeat()
-        repeatingKeyID = item.keyID
+        repeatingKeyID = item.id
         repeatDelayTimer = Timer.scheduledTimer(withTimeInterval: 0.36, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.repeatingKeyID == item.keyID else { return }
+                guard let self, self.repeatingKeyID == item.id else { return }
                 self.repeatTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
                     MainActor.assumeIsolated {
-                        guard let self, self.repeatingKeyID == item.keyID else { return }
+                        guard let self, self.repeatingKeyID == item.id else { return }
                         self.fire(item)
                     }
                 }
@@ -1589,28 +1596,38 @@ private final class KeyboardSurfaceView: UIView {
     }
 
     private func fire(_ item: PlacedKey) {
-        let mods = currentModifierMask()
-        switch item.spec.kind {
-        case .char(let normal, let shifted, let code, let vk, let isLetter):
-            let useUpper = isLetter ? (isShiftActive != capsLock) : isShiftActive
-            let ch = useUpper ? shifted : normal
-            onKey(DeckKeyEvent(key: ch, code: code, vk: vk, text: ch, modifiers: mods))
+        switch item.kind {
+        case .letter(let ch, let vk):
+            let upper = isUppercase
+            let out = upper ? ch.uppercased() : ch
+            onKey(DeckKeyEvent(key: out, code: "Key\(ch.uppercased())", vk: vk, text: out, modifiers: upper ? 8 : 0))
+            if shiftSticky {
+                shiftSticky = false
+                setNeedsDisplay()
+            }
 
-        case .special(_, let key, let code, let vk, let text, _, _):
-            onKey(DeckKeyEvent(key: key, code: code, vk: vk, text: text, modifiers: mods))
+        case .symbol(let ch, let code, let vk):
+            onKey(DeckKeyEvent(key: ch, code: code, vk: vk, text: ch, modifiers: 0))
 
-        case .arrowStack:
-            let up = item.subArrowUp == true
-            onKey(DeckKeyEvent(key: up ? "ArrowUp" : "ArrowDown", code: up ? "ArrowUp" : "ArrowDown", vk: up ? 38 : 40, text: nil, modifiers: mods))
+        case .backspace:
+            onKey(DeckKeyEvent(key: "Backspace", code: "Backspace", vk: 8, text: nil, modifiers: 0))
 
-        case .modifier, .caps:
+        case .tab:
+            onKey(DeckKeyEvent(key: "Tab", code: "Tab", vk: 9, text: nil, modifiers: 0))
+
+        case .space:
+            onKey(DeckKeyEvent(key: " ", code: "Space", vk: 32, text: " ", modifiers: 0))
+            if page != .letters {
+                page = .letters
+                rebuildLayout()
+                setNeedsDisplay()
+            }
+
+        case .enter:
+            onKey(DeckKeyEvent(key: "Enter", code: "Enter", vk: 13, text: "\r", modifiers: 0))
+
+        case .shift, .switchPage, .dictate:
             break
-        }
-
-        // Clear one-shot sticky modifiers after firing a non-modifier key.
-        if !stickyModifiers.isEmpty {
-            stickyModifiers.removeAll()
-            setNeedsDisplay()
         }
     }
 }
@@ -1656,7 +1673,7 @@ private final class TrackpadSurfaceView: UIView {
     var onScroll: (CGSize) -> Void = { _ in }
     var onLeftButtonChanged: (Bool) -> Void = { _ in }
 
-    private let clickBarHeight: CGFloat = 36
+    private let clickBarHeight: CGFloat = 30
     private let hintLabel = UILabel()
     private let dividerLine = UIView()
     private let clickSplitLine = UIView()
