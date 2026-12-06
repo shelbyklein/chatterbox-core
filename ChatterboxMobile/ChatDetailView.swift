@@ -865,7 +865,7 @@ struct ChatDetailView: View {
                 // model text opens Session Settings.
                 ToolbarItem(placement: .topBarTrailing) { sidebarButton }
                 ToolbarItem(placement: .topBarTrailing) { chatMenu }
-                ToolbarItem(placement: .topBarTrailing) { FeedbackButton() }
+                ToolbarItem(placement: .topBarTrailing) { UsageButton() }
             }
     }
 

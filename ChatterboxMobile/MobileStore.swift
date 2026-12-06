@@ -74,9 +74,11 @@ final class MobileStore {
     }
     /// One widget-created chat may request the keyboard after its composer mounts.
     var pendingComposerFocus: UUID?
-    /// Feedback (top bar): the app's screenshot open in Mark Up.
+    /// Feedback (shake or menu): the app's screenshot open in Mark Up.
     var feedbackSketch: SketchRequest?
     var feedbackProblem: String?
+    /// Incremented when shake-to-screenshot needs open sheets to dismiss before presenting Mark Up.
+    var dismissSheetsToken = 0
 
     /// The Chatterbox project's session (one per project): where feedback goes.
     var feedbackChat: Companion.ChatSummary? {
@@ -86,12 +88,32 @@ final class MobileStore {
 
     /// Feedback, step 1: a picture of the app as it looks now, opened in Mark Up.
     func startFeedback() {
-        guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-            .flatMap(\.windows).first(where: \.isKeyWindow) else { return }
+        guard feedbackSketch == nil else { return }
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+        guard let window = windows.first(where: { $0.isKeyWindow && !$0.isHidden })
+            ?? windows.first(where: { !$0.isHidden }) else { return }
         let shot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
         }
-        feedbackSketch = SketchRequest(background: shot)
+        let hadModal = showingAgentBrowser || showingUsage || window.rootViewController?.presentedViewController != nil
+        if hadModal {
+            showingAgentBrowser = false
+            showingUsage = false
+            dismissSheetsToken &+= 1
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(380))
+                guard let self, self.feedbackSketch == nil else { return }
+                if window.rootViewController?.presentedViewController != nil {
+                    window.rootViewController?.dismiss(animated: false)
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                self.feedbackSketch = SketchRequest(background: shot)
+            }
+        } else {
+            feedbackSketch = SketchRequest(background: shot)
+        }
     }
 
     /// Feedback, step 2: the marked-up screenshot waits in the Chatterbox session's message

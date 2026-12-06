@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Replaced the Report a Problem button on iPhone and iPad top bars and the Duo rail with Usage, added Settings → ⋯ Menu Items to customize which shortcuts appear in the ⋯ menu, and added shake-to-screenshot so shaking your phone captures the current screen for Mark Up and drops it into the Chatterbox session.",
             "Queued messages now stay pinned at the bottom of the chat on Mac and iPhone/iPad (folding into a collapsible stack when there are two or more) and wait for you after a turn finishes instead of auto-sending, so you can Send, Send All, Edit, or Remove them.",
             "Fixed tab switching in mobile Agent Browser so in-flight frame polls no longer snap back to the old tab and background tabs render immediately on switch.",
             "Agent Browser on the phone has a visible left tab rail: expand for names and close buttons, switch tabs directly, or tap + for a new tab.",

@@ -269,3 +269,87 @@ struct FeedbackButton: View {
     }
 }
 
+/// Top bar & open Duo rail: opens Usage directly.
+struct UsageButton: View {
+    @Environment(MobileStore.self) private var store
+    var body: some View {
+        Button { store.showingUsage = true } label: { Image(systemName: "gauge.with.dots.needle.50percent") }
+            .accessibilityLabel("Usage")
+            .accessibilityIdentifier("toolbar-usage")
+    }
+}
+
+/// Customizable items for the mobile ⋯ menu (Settings always stays in the menu).
+enum MobileMenuOption: String, CaseIterable, Identifiable {
+    case agentBrowser
+    case automations
+    case archived
+    case usage
+    case secrets
+    case notifications
+    case appearance
+    case whatsNew
+    case screenshot
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .agentBrowser: "Agent Browser"
+        case .automations: "Automations"
+        case .archived: "Archived"
+        case .usage: "Usage"
+        case .secrets: "Secrets"
+        case .notifications: "Notifications"
+        case .appearance: "Appearance"
+        case .whatsNew: "What's New"
+        case .screenshot: "Screenshot to Chatterbox"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .agentBrowser: "globe"
+        case .automations: "clock.arrow.circlepath"
+        case .archived: "archivebox"
+        case .usage: "gauge.with.dots.needle.50percent"
+        case .secrets: "key"
+        case .notifications: "bell"
+        case .appearance: "paintbrush"
+        case .whatsNew: "sparkles"
+        case .screenshot: "camera.viewfinder"
+        }
+    }
+
+    static let defaults: [MobileMenuOption] = [.agentBrowser, .automations, .archived, .usage]
+}
+
+enum MobileMenuPreferences {
+    static let itemsKey = "mobileMenuItems"
+    static let shakeToScreenshotKey = "mobileShakeToScreenshot"
+    static let defaultRaw = MobileMenuOption.defaults.map(\.rawValue).joined(separator: ",")
+
+    static func enabledSet(from raw: String) -> Set<MobileMenuOption> {
+        if raw == "none" { return [] }
+        return Set(raw.split(separator: ",").compactMap { MobileMenuOption(rawValue: String($0)) })
+    }
+
+    static func encode(_ set: Set<MobileMenuOption>) -> String {
+        let ordered = MobileMenuOption.allCases.filter { set.contains($0) }.map(\.rawValue)
+        return ordered.isEmpty ? "none" : ordered.joined(separator: ",")
+    }
+}
+
+extension Notification.Name {
+    static let chatterboxDeviceDidShake = Notification.Name("chatterboxDeviceDidShake")
+}
+
+extension UIWindow {
+    open override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
+        super.motionEnded(motion, with: event)
+        if motion == .motionShake {
+            NotificationCenter.default.post(name: .chatterboxDeviceDidShake, object: self)
+        }
+    }
+}
+

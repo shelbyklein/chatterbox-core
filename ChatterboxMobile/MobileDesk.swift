@@ -161,8 +161,14 @@ struct MobileDeskView: View {
                         .accessibilityLabel("Automations")
                         .accessibilityIdentifier("desk-automations")
                 }
-                ToolbarItem(placement: .topBarTrailing) { FeedbackButton() }
+                ToolbarItem(placement: .topBarTrailing) { UsageButton() }
             }
+        }
+        .onChange(of: store.dismissSheetsToken) {
+            showingAutomations = false
+            choosing = nil
+            linking = nil
+            starting = nil
         }
         .sheet(isPresented: $showingAutomations, onDismiss: {
             if let id = automationPick { automationPick = nil; open(id) }

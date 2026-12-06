@@ -35,6 +35,7 @@ struct ChatListView: View {
     /// List rows, or cards two to a row.
     @AppStorage("mobileChatListCards") private var showsCards = false
     @AppStorage("mobileStudioListMode") private var studioListMode = false
+    @AppStorage(MobileMenuPreferences.itemsKey, store: AppPreferences.defaults) private var menuItemsRaw = MobileMenuPreferences.defaultRaw
     /// How each page orders its threads. Recent is the Mac's order (latest first).
     enum Sort: String, CaseIterable, Identifiable {
         case recent, name, active, tag
@@ -61,6 +62,7 @@ struct ChatListView: View {
     }
     /// Settings: Notifications, Appearance and Unpair, in one sheet.
     @State private var showingSettings = false
+    @State private var menuSheet: MobileMenuOption?
     @State private var showingAutomations = false
     /// A run's session picked in Automations: opened once the sheet has closed.
     @State private var automationPick: UUID?
@@ -149,10 +151,44 @@ struct ChatListView: View {
                                newProject: newChatStudio == nil && page == .projects).environment(store)
         }
         .sheet(isPresented: $showingSettings) { MobileSettingsSheet().environment(store) }
+        .sheet(item: $menuSheet) { option in
+            switch option {
+            case .secrets:
+                NavigationStack {
+                    MobileSecretsView().environment(store)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { menuSheet = nil } } }
+                }
+            case .notifications:
+                NavigationStack {
+                    MobileNotificationSettings().environment(store)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { menuSheet = nil } } }
+                }
+            case .appearance:
+                MobileAppearanceSettings()
+            case .whatsNew:
+                NavigationStack {
+                    ChangelogList()
+                        .navigationTitle("What's New")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { menuSheet = nil } } }
+                }
+            default:
+                EmptyView()
+            }
+        }
+        .onChange(of: store.dismissSheetsToken) {
+            showingSettings = false
+            showingAutomations = false
+            showingArchived = false
+            startingNewChat = false
+            editingStudio = nil
+            promoting = nil
+            menuSheet = nil
+        }
         // This tab's ⋯ menu for the open Duo's rail (MobileRail.swift), kept current as the
-        // page, its Studio or its layout changes.
+        // page, its Studio, its layout or its menu preferences change.
         .onAppear { registerRailMenu() }
-        .onChange(of: "\(page)|\(isSelected)|\(showsCards)|\(studioListMode)|\(visibleStudios.first?.id ?? "")") { registerRailMenu() }
+        .onChange(of: "\(page)|\(isSelected)|\(showsCards)|\(studioListMode)|\(visibleStudios.first?.id ?? "")|\(menuItemsRaw)") { registerRailMenu() }
         .sheet(isPresented: $showingArchived, onDismiss: {
             if let chat = archivedPick { archivedPick = nil; open(chat) }
         }) { MobileArchivedSheet { archivedPick = $0 }.environment(store) }
@@ -379,7 +415,7 @@ struct ChatListView: View {
                             .foregroundStyle(.primary)
                             .frame(width: 34, height: 34)
                             .contentShape(Rectangle())
-                        FeedbackButton()
+                        UsageButton()
                             .buttonStyle(.plain)
                             .font(.system(size: 18, weight: .medium))
                             .foregroundStyle(.primary)
@@ -399,7 +435,7 @@ struct ChatListView: View {
                 // New Chat into an overflow menu.
                 if !useWideHeader {
                     ToolbarItem(placement: .topBarTrailing) { pageMenu }
-                    ToolbarItem(placement: .topBarTrailing) { FeedbackButton() }
+                    ToolbarItem(placement: .topBarTrailing) { UsageButton() }
                     // New Chat beside the title, in the title's own place: on a closed iPhone Duo
                     // every bar button (leading or trailing) runs down the side rail, leaving the
                     // title row empty; this one stays up top, by the page's name.
@@ -991,15 +1027,51 @@ struct ChatListView: View {
 
     @ViewBuilder
     private var connectionItems: some View {
+        let enabled = MobileMenuPreferences.enabledSet(from: menuItemsRaw)
         if let connection = store.connection { Text("Connected to \(connection.macName)") }
-        Button { store.showingAgentBrowser = true } label: { Label("Agent Browser", systemImage: "globe") }
-            .accessibilityIdentifier("menu-browser")
-        Button { showingAutomations = true } label: { Label("Automations", systemImage: "clock.arrow.circlepath") }
-        Button { showingArchived = true } label: { Label("Archived", systemImage: "archivebox") }
+        if enabled.contains(.agentBrowser) {
+            Button { store.openAgentBrowser(for: selectedChat?.id) } label: { Label("Agent Browser", systemImage: "globe") }
+                .accessibilityIdentifier("menu-browser")
+        }
+        if enabled.contains(.automations) {
+            Button { showingAutomations = true } label: { Label("Automations", systemImage: "clock.arrow.circlepath") }
+                .accessibilityIdentifier("menu-automations")
+        }
+        if enabled.contains(.archived) {
+            Button { showingArchived = true } label: { Label("Archived", systemImage: "archivebox") }
+                .accessibilityIdentifier("menu-archived")
+        }
+        if enabled.contains(.secrets) {
+            Button { menuSheet = .secrets } label: { Label("Secrets", systemImage: "key") }
+                .accessibilityIdentifier("menu-secrets")
+        }
+        if enabled.contains(.notifications) {
+            Button { menuSheet = .notifications } label: { Label("Notifications", systemImage: "bell") }
+                .accessibilityIdentifier("menu-notifications")
+        }
+        if enabled.contains(.appearance) {
+            Button { menuSheet = .appearance } label: { Label("Appearance", systemImage: "paintbrush") }
+                .accessibilityIdentifier("menu-appearance")
+        }
+        if enabled.contains(.whatsNew) {
+            Button { menuSheet = .whatsNew } label: { Label("What's New", systemImage: "sparkles") }
+                .accessibilityIdentifier("menu-whats-new")
+        }
+        if enabled.contains(.screenshot) {
+            Button {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(250))
+                    store.startFeedback()
+                }
+            } label: { Label("Screenshot to Chatterbox", systemImage: "camera.viewfinder") }
+                .accessibilityIdentifier("menu-screenshot")
+        }
         Button { showingSettings = true } label: { Label("Settings", systemImage: "gearshape") }
-        // Feedback has its own button (the bar's, or the open Duo's rail).
-        Button { store.showingUsage = true } label: { Label("Usage", systemImage: "gauge.with.dots.needle.50percent") }
-            .accessibilityIdentifier("menu-usage")
+            .accessibilityIdentifier("menu-settings")
+        if enabled.contains(.usage) {
+            Button { store.showingUsage = true } label: { Label("Usage", systemImage: "gauge.with.dots.needle.50percent") }
+                .accessibilityIdentifier("menu-usage")
+        }
     }
 
     /// About the open session, as a column on its right: its sections, and Close.
@@ -1772,6 +1844,8 @@ struct MobileSettingsSheet: View {
     @AppStorage(SendDelayPreference.enabledKey) private var sendDelayEnabled = false
     @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
     @AppStorage(SendDelayPreference.styleKey) private var sendDelayStyleRaw = SendDelayPreference.defaultStyle.rawValue
+    @AppStorage(MobileMenuPreferences.itemsKey, store: AppPreferences.defaults) private var menuItemsRaw = MobileMenuPreferences.defaultRaw
+    @AppStorage(MobileMenuPreferences.shakeToScreenshotKey, store: AppPreferences.defaults) private var shakeToScreenshot = true
 
     var body: some View {
         NavigationStack {
@@ -1784,6 +1858,25 @@ struct MobileSettingsSheet: View {
                     NavigationLink { MobileAppearanceSettings(embedded: true) } label: { Label("Appearance", systemImage: "paintbrush") }
                     NavigationLink { MobileSecretsView().environment(store) } label: { Label("Secrets", systemImage: "key") }
                         .accessibilityIdentifier("settings-secrets")
+                }
+                Section {
+                    NavigationLink { MobileMenuCustomizationView() } label: {
+                        LabeledContent {
+                            Text("\(MobileMenuPreferences.enabledSet(from: menuItemsRaw).count + 1) items")
+                                .foregroundStyle(.secondary)
+                        } label: {
+                            Label("⋯ Menu Items", systemImage: "ellipsis.circle")
+                        }
+                    }
+                    .accessibilityIdentifier("settings-menu-items")
+                    Toggle(isOn: $shakeToScreenshot) {
+                        Label("Shake to Screenshot", systemImage: "iphone.radiowaves.left.and.right")
+                    }
+                    .accessibilityIdentifier("settings-shake-screenshot")
+                } header: {
+                    Text("Menu & Gestures")
+                } footer: {
+                    Text("Choose which items appear in the ⋯ menu. Shake your \(UIDevice.current.model) anywhere in Chatterbox to screenshot the page, mark it up, and place it into the Chatterbox session.")
                 }
                 Section {
                     Toggle("Delay sending prompts", isOn: $sendDelayEnabled)
@@ -1836,6 +1929,59 @@ struct MobileSettingsSheet: View {
                 Button("Cancel", role: .cancel) {}
             }
         }
+    }
+}
+
+/// Lets you choose which shortcuts appear in the mobile ⋯ menu.
+private struct MobileMenuCustomizationView: View {
+    @AppStorage(MobileMenuPreferences.itemsKey, store: AppPreferences.defaults) private var menuItemsRaw = MobileMenuPreferences.defaultRaw
+
+    private var enabled: Set<MobileMenuOption> {
+        MobileMenuPreferences.enabledSet(from: menuItemsRaw)
+    }
+
+    private func binding(for option: MobileMenuOption) -> Binding<Bool> {
+        Binding(
+            get: { enabled.contains(option) },
+            set: { on in
+                var next = enabled
+                if on { next.insert(option) } else { next.remove(option) }
+                menuItemsRaw = MobileMenuPreferences.encode(next)
+            }
+        )
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(MobileMenuOption.allCases) { option in
+                    Toggle(isOn: binding(for: option)) {
+                        Label(option.title, systemImage: option.systemImage)
+                    }
+                    .accessibilityIdentifier("menu-option-\(option.rawValue)")
+                }
+                HStack {
+                    Label("Settings", systemImage: "gearshape")
+                    Spacer()
+                    Text("Always shown")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .foregroundStyle(.secondary)
+            } footer: {
+                Text("Controls what appears in the ⋯ menu on session lists and the open Duo rail. Settings always stays available.")
+            }
+            if menuItemsRaw != MobileMenuPreferences.defaultRaw {
+                Section {
+                    Button("Reset to Defaults") {
+                        menuItemsRaw = MobileMenuPreferences.defaultRaw
+                    }
+                    .accessibilityIdentifier("menu-options-reset")
+                }
+            }
+        }
+        .navigationTitle("⋯ Menu Items")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
