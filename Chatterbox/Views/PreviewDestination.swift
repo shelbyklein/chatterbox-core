@@ -7,10 +7,11 @@ struct PreviewLink: Identifiable {
 }
 
 enum PreviewDestination: String, CaseIterable, Identifiable {
-    case sidebar, fullScreen, window, chrome, chromium, safari
+    case agentBrowser, sidebar, fullScreen, window, chrome, chromium, safari
     var id: Self { self }
     var title: String {
         switch self {
+        case .agentBrowser: "Agent Browser"
         case .sidebar: "Sidebar"
         case .fullScreen: "Full Screen"
         case .window: "New Chatterbox Window"
@@ -21,6 +22,7 @@ enum PreviewDestination: String, CaseIterable, Identifiable {
     }
     var icon: String {
         switch self {
+        case .agentBrowser: "globe"
         case .sidebar: "sidebar.right"
         case .fullScreen: "arrow.up.left.and.arrow.down.right"
         case .window: "macwindow"
@@ -39,6 +41,7 @@ enum PreviewDestination: String, CaseIterable, Identifiable {
     var available: Bool { bundleID == nil || application != nil }
     var detail: String {
         switch self {
+        case .agentBrowser: "In this session's persistent browser tab"
         case .sidebar: "Beside this session"
         case .fullScreen: "A full-screen preview window"
         case .window: "A separate resizable preview"

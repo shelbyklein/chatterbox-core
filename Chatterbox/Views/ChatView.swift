@@ -301,7 +301,12 @@ struct ChatView: View {
             if let scheme = url.scheme?.lowercased(),
                (scheme == "chatterbox" || scheme == Flavor.current.urlScheme),
                url.host?.lowercased() == "browser" {
-                AgentBrowserClient.shared.selectSessionTab(session.id)
+                if let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "url" })?.value, !target.isEmpty {
+                    AgentBrowserClient.shared.openURL(target, forSession: session.id)
+                } else {
+                    AgentBrowserClient.shared.selectSessionTab(session.id)
+                }
                 model.showingAgentBrowser = true
                 return .handled
             }
@@ -1323,6 +1328,9 @@ struct ChatView: View {
         guard let (url, destination) = selectedPreview else { return }
         selectedPreview = nil
         switch destination {
+        case .agentBrowser:
+            AgentBrowserClient.shared.openURL(url.absoluteString, forSession: session.id)
+            model.showingAgentBrowser = true
         case .sidebar:
             if let preview, preview.url == url { preview.reload() }
             else { withAnimation(.easeOut(duration: 0.2)) { preview = WebPage(url: url) } }

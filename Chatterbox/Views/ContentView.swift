@@ -1144,6 +1144,9 @@ struct SidebarRow: View {
                     .help("A sidechat sharing its parent's folder. End Sidechat archives its history.")
             }
             Spacer(minLength: 0)
+            if !session.queuedItems.isEmpty {
+                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.color(for: session))
+            }
             PendingSaveLabel(session: session, compact: true)
             // Waiting on you, or a finished reply you haven't seen.
             if Attention.shared.unread.contains(session.id)
@@ -1194,6 +1197,32 @@ struct SidebarRow: View {
         .task(id: session.record.studioID == nil ? "" : ThreadThumbnails.key(session)) {
             if session.record.studioID != nil { ThreadThumbnails.shared.refresh(session) }
         }
+    }
+}
+
+/// Compact queued prompt pill on Mac cards and sidebar rows (Option B):
+/// agent-tinted while running, amber once the turn finishes and prompts are ready to send.
+struct QueuedCountBadge: View {
+    let count: Int
+    let isRunning: Bool
+    let accent: Color
+    var scale: CGFloat = 1
+    private var tint: Color { isRunning ? accent : Color.orange }
+    var body: some View {
+        HStack(spacing: 2.5 * scale) {
+            Image(systemName: "clock")
+                .font(.system(size: 8.5 * scale, weight: .bold))
+            Text("\(count)")
+                .font(.system(size: 10 * scale, weight: .bold).monospacedDigit())
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 5.5 * scale)
+        .padding(.vertical, 1.5 * scale)
+        .background(tint.opacity(isRunning ? 0.16 : 0.22), in: Capsule())
+        .fixedSize()
+        .help(isRunning
+              ? "\(count) queued prompt\(count == 1 ? "" : "s") waiting behind this turn"
+              : "\(count) queued prompt\(count == 1 ? "" : "s") ready to send")
     }
 }
 

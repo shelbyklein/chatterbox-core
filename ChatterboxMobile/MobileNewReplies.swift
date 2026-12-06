@@ -176,7 +176,7 @@ struct MobileNewReplies: View {
         }, limit: dedicated ? .max : 3)
     }
     private var working: [Companion.ChatSummary] {
-        chats.filter { ($0.isRunning || (dedicated && $0.isWaitingOnYou)) && $0.workOf == nil && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity) }
+        chats.filter { ($0.isRunning || (dedicated && ($0.isWaitingOnYou || ($0.queuedCount ?? 0) > 0))) && $0.workOf == nil && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity) }
     }
     /// Work threads waiting on you: one row each, under their front thread's name.
     private var workNeedingYou: [Companion.ChatSummary] {

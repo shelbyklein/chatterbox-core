@@ -1358,6 +1358,8 @@ enum CompanionMapper {
         }
         summary.pinnedRank = (pinned ?? AppPreferences.defaults.stringArray(forKey: "macPinnedThreads") ?? []).firstIndex(of: session.id.uuidString)
         summary.projectIcon = CompanionProjectIconCache.shared.iconInfo(for: session.record.projectFolder)?.key
+        let queued = session.queuedItems.count
+        summary.queuedCount = queued > 0 ? queued : nil
         return summary
     }
 
@@ -1381,7 +1383,8 @@ enum CompanionMapper {
                      projectIcon: CompanionProjectIconCache.shared.iconInfo(for: session.record.projectFolder)?.key,
                      turnStartedAt: session.isRunning ? session.record.turnStartedAt : nil,
                      canPromote: ChatPromotion.eligible(session), brief: session.record.brief,
-                     workOf: session.record.workOf, bedrockModel: session.record.bedrockModel)
+                     workOf: session.record.workOf, bedrockModel: session.record.bedrockModel,
+                     queuedCount: session.queuedItems.isEmpty ? nil : session.queuedItems.count)
     }
 
     private static func thumbnail(_ session: ChatSession) -> Companion.File? {

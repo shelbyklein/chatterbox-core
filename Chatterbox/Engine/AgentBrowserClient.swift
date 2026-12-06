@@ -148,6 +148,27 @@ final class AgentBrowserClient {
         }
     }
 
+    @ObservationIgnored private var pendingNavigationURL: String?
+
+    /// Opens a web or local `file://` URL in Agent Browser (starting it automatically if stopped).
+    func openURL(_ urlString: String, forSession chatID: UUID? = nil) {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let chatID { selectSessionTab(chatID) }
+        refreshLocalStatus()
+        if !isRunning {
+            pendingNavigationURL = trimmed
+            startBrowser(url: trimmed)
+            return
+        }
+        if isAttached, connectedTabID != nil, wsTask != nil {
+            pendingNavigationURL = nil
+            navigate(to: trimmed)
+        } else {
+            pendingNavigationURL = trimmed
+        }
+    }
+
     var activePort: UInt16 {
         if let env = ProcessInfo.processInfo.environment["CHATTERBOX_BROWSER_PORT"], let parsed = UInt16(env) {
             return parsed
@@ -354,6 +375,10 @@ final class AgentBrowserClient {
             await refreshNavigationHistory()
             if isAttached, connectedTabID == tab.id {
                 state = .connected
+                if let pending = pendingNavigationURL {
+                    pendingNavigationURL = nil
+                    navigate(to: pending)
+                }
                 // Seed an immediate frame for static background tabs so switching tabs never stalls.
                 if let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "jpeg", "quality": 75]),
                    isAttached, connectedTabID == tab.id,

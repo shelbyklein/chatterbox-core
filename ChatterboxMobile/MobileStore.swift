@@ -67,9 +67,14 @@ final class MobileStore {
     var showingAgentBrowser = false
     /// Session that opened Agent Browser, so it jumps straight to that session's dedicated tab.
     var agentBrowserChatID: UUID? = nil
+    /// Optional URL to open immediately once Agent Browser attaches (web URL or local Mac file:// URL).
+    var agentBrowserPendingURL: String? = nil
 
-    func openAgentBrowser(for chatID: UUID? = nil) {
+    func openAgentBrowser(for chatID: UUID? = nil, url: String? = nil) {
         agentBrowserChatID = chatID
+        if let url, !url.isEmpty {
+            agentBrowserPendingURL = url
+        }
         showingAgentBrowser = true
     }
     /// One widget-created chat may request the keyboard after its composer mounts.

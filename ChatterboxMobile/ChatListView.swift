@@ -1336,6 +1336,9 @@ struct ChatRow: View {
                         if let activity { ActivityLine(text: activity) }
                     }
                     Spacer(minLength: 0)
+                    if let queued = chat.queuedCount, queued > 0 {
+                        MobileQueuedBadge(count: queued, isRunning: chat.isRunning, accent: MobileConversationStyle.accent(for: chat.displayBackend))
+                    }
                     if chat.isWaitingOnYou {
                         Circle().fill(Color.attention).frame(width: 8, height: 8)
                     } else if chat.isRunning {
@@ -1500,6 +1503,9 @@ struct ChatCard: View {
                             .frame(height: 22, alignment: .center)
                     }
                     Spacer(minLength: 0)
+                    if let queued = chat.queuedCount, queued > 0 {
+                        MobileQueuedBadge(count: queued, isRunning: chat.isRunning, accent: MobileConversationStyle.accent(for: chat.displayBackend))
+                    }
                     if chat.isWaitingOnYou {
                         Circle().fill(Color.attention).frame(width: 8, height: 8).accessibilityLabel("Waiting on you")
                     } else if chat.isRunning {
@@ -1595,6 +1601,9 @@ struct ChatCard: View {
                         agentGlyph(size: 14)
                     }
                     Spacer(minLength: 0)
+                    if let queued = chat.queuedCount, queued > 0 {
+                        MobileQueuedBadge(count: queued, isRunning: chat.isRunning, accent: MobileConversationStyle.accent(for: chat.displayBackend))
+                    }
                     if chat.isWaitingOnYou {
                         Circle().fill(.orange).frame(width: 7, height: 7)
                     } else if chat.isRunning {
@@ -1997,6 +2006,30 @@ struct ActivityLine: View {
         .font(.caption2)
         .foregroundStyle(.orange)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Compact top-right queued prompt pill on cards and rows: agent-tinted while running,
+/// amber once the turn finishes and queued prompts are ready to send.
+struct MobileQueuedBadge: View {
+    let count: Int
+    let isRunning: Bool
+    let accent: Color
+    private var tint: Color { isRunning ? accent : Color.orange }
+    var body: some View {
+        HStack(spacing: 2.5) {
+            Image(systemName: "clock")
+                .font(.system(size: 9, weight: .bold))
+            Text("\(count)")
+                .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(tint.opacity(isRunning ? 0.16 : 0.22), in: Capsule())
+        .fixedSize()
+        .accessibilityLabel("\(count) queued prompt\(count == 1 ? "" : "s")\(isRunning ? "" : ", ready to send")")
+        .accessibilityIdentifier("card-queued-badge")
     }
 }
 

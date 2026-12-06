@@ -231,6 +231,8 @@ struct ChatDetailView: View {
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
     @State private var reviewingPDF: Companion.File?
+    /// Web link tapped in the transcript: lets you open in Agent Browser or Safari.
+    @State private var pendingWebLink: URL?
     @State private var showingSettings = false
     @State private var renaming = false
     @State private var newTitle = ""
@@ -300,19 +302,53 @@ struct ChatDetailView: View {
         }
         .environment(\.openAgentBrowser) { store.openAgentBrowser(for: chat.id) }
         .environment(\.openURL, OpenURLAction { url in
-            if let scheme = url.scheme?.lowercased(),
-               (scheme == "chatterbox" || scheme == Flavor.current.urlScheme),
+            let scheme = url.scheme?.lowercased() ?? ""
+            if (scheme == "chatterbox" || scheme == Flavor.current.urlScheme),
                url.host?.lowercased() == "browser" {
-                store.openAgentBrowser(for: chat.id)
+                let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "url" })?.value
+                store.openAgentBrowser(for: chat.id, url: target)
                 return .handled
             }
-            guard url.scheme == "chatterbox-document" else { return .systemAction(url) }
-            if let id = url.host.flatMap(UUID.init(uuidString:)),
-               let file = detail?.items.flatMap(\.attachments).first(where: { $0.id == id }) {
-                reviewingPDF = file
-            } else { error = "That PDF is no longer listed in this chat. Refresh the chat and try again." }
-            return .handled
+            if scheme == "chatterbox-document" {
+                if let id = url.host.flatMap(UUID.init(uuidString:)),
+                   let file = detail?.items.flatMap(\.attachments).first(where: { $0.id == id }) {
+                    reviewingPDF = file
+                } else { error = "That PDF is no longer listed in this chat. Refresh the chat and try again." }
+                return .handled
+            }
+            if scheme == "file" || scheme == "chatterbox-path" {
+                let target = scheme == "file" ? url.absoluteString : URL(fileURLWithPath: url.path).absoluteString
+                store.openAgentBrowser(for: chat.id, url: target)
+                return .handled
+            }
+            if scheme == "http" || scheme == "https" {
+                pendingWebLink = url
+                return .handled
+            }
+            return .systemAction(url)
         })
+        .confirmationDialog(
+            pendingWebLink.map { link in link.host.map { host in "\(host)\(link.path == "/" ? "" : link.path)" } ?? link.absoluteString } ?? "Open Link",
+            isPresented: Binding(get: { pendingWebLink != nil }, set: { if !$0 { pendingWebLink = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let link = pendingWebLink {
+                Button("Open in Agent Browser") {
+                    pendingWebLink = nil
+                    store.openAgentBrowser(for: chat.id, url: link.absoluteString)
+                }
+                Button("Open in Safari") {
+                    pendingWebLink = nil
+                    UIApplication.shared.open(link)
+                }
+                Button("Copy Link") {
+                    UIPasteboard.general.string = link.absoluteString
+                    pendingWebLink = nil
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingWebLink = nil }
+        }
         .fullScreenCover(item: $reviewingPDF) { file in MobilePDFViewer(file: file, chat: chat.id) }
         .fullScreenCover(item: $sketch) { request in
             SketchView(request: request) { image, notes in

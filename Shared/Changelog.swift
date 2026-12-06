@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Session cards and rows on iPhone/iPad and Mac now show a compact top-right clock + count pill when prompts are queued (agent-tinted while working, amber when finished and ready to send), and finished chats with queued prompts stay visible in Activity until handled.",
+            "Tapping any web link on iPhone/iPad now offers Open in Agent Browser (and local Mac file/HTML links open straight in Agent Browser); on Mac, Agent Browser is now the top option in the link preview chooser.",
             "Fixed queued messages disappearing on Mac after a long turn (the background service now always sends every queued item alongside the transcript tail, and the queued tray stays pinned directly above the message box).",
             "Viewing an image from a multi-image series on iPhone and iPad now adds Previous and Next buttons so you can step through the series while zoomed in (keeping marks per image), and both Image Review and Mark Up now have Undo and Redo buttons for your marks.",
             "Activity counts on session cards and rows (Mac and iPhone/iPad) now show just the flame icon and number.",

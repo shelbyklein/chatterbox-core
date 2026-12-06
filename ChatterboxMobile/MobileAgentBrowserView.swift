@@ -150,7 +150,13 @@ struct MobileAgentBrowserView: View {
         }
         .onDisappear {
             store.agentBrowserChatID = nil
+            store.agentBrowserPendingURL = nil
             Task { await store.browserDetach() }
+        }
+        .onChange(of: store.agentBrowserPendingURL) { _, target in
+            guard let target, !target.isEmpty else { return }
+            store.agentBrowserPendingURL = nil
+            Task { await openPendingURL(target) }
         }
         .onChange(of: status?.currentURL ?? "") { _, next in
             if !urlFocused, !next.isEmpty { urlDraft = next }
@@ -1104,6 +1110,10 @@ struct MobileAgentBrowserView: View {
 
     private func runSessionLoop() async {
         await loadStatus(preferredChat: store.agentBrowserChatID)
+        if let target = store.agentBrowserPendingURL, !target.isEmpty {
+            store.agentBrowserPendingURL = nil
+            await openPendingURL(target)
+        }
         await withTaskGroup(of: Void.self) { group in
             // Frame long-poll stream
             group.addTask { @MainActor in
@@ -1165,6 +1175,36 @@ struct MobileAgentBrowserView: View {
             return
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func openPendingURL(_ targetURL: String) async {
+        urlDraft = targetURL
+        if !isRunning {
+            starting = true
+            defer { starting = false }
+            do {
+                let next = try await store.browserStart(chat: store.agentBrowserChatID)
+                status = next
+                frameSeq = 0
+            } catch {
+                errorMessage = error.localizedDescription
+                return
+            }
+        }
+        guard isRunning else { return }
+        let action: Companion.BrowserActionRequest
+        if let tabID = status?.selectedTabID, !tabID.isEmpty {
+            action = .init(kind: "navigate", tabID: tabID, url: targetURL)
+        } else {
+            action = .init(kind: "newTab", url: targetURL)
+        }
+        do {
+            let resp = try await store.browserAction(action)
+            if let next = resp.status { status = next }
+            frameSeq = 0
+        } catch {
+            showToast(error.localizedDescription)
         }
     }
 

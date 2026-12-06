@@ -255,6 +255,8 @@ enum Companion {
         var workOf: UUID? = nil
         /// Amazon Bedrock model ID when this session runs on Bedrock. Older Macs omit it.
         var bedrockModel: String? = nil
+        /// Queued user prompts waiting at the bottom of this session; nil/0 when none.
+        var queuedCount: Int? = nil
 
         /// Effective provider identity for colors and icons ("bedrock" when on Bedrock).
         var displayBackend: String { bedrockModel != nil ? "bedrock" : backend }
