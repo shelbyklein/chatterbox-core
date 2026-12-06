@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Asking an agent in an ongoing conversation to add the current work to the Desk now links that existing thread onto the Desk (`desk track`) instead of creating an unlinked task that auto-starts a duplicate thread.",
             "You can now tag any task on the Desk to a Studio or project right when adding it (or re-tag To do and On hold tasks, persisted across Mac and phone), and filter the whole Desk board by Studio/project tag with the new filter strip below the ask box.",
             "Aligned the linked Studio palette icon with the session title on Mac cards, and gave cards with a worktree/branch drift line proper bottom padding so it no longer touches the card border.",
             "Pixel art and small sprites on iPhone and iPad now render crisp with nearest-neighbor scaling (like CSS pixelated) in chats, galleries, and the image viewer (and when sending marked-up copies), and removed the floating instruction pill from the top of the image viewer.",

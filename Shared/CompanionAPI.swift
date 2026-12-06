@@ -964,6 +964,14 @@ enum Companion {
         /// A new thread put on the Desk as it's made: the task keeps the thread's name, named
         /// from its first message (and renamed with the thread). Older services ignore it.
         var follow: Bool? = nil
+        /// Optional context line (links, IDs, deadlines) attached to the linked task.
+        var note: String? = nil
+        /// Optional Studio or project name to tag the task with (defaults to the thread's own place).
+        var place: String? = nil
+        /// Optional source reference ("clickup:<id or url>" or "email:<message id>").
+        var origin: String? = nil
+        var originTitle: String? = nil
+        var originURL: String? = nil
     }
 
     /// POST /v1/desk: a new request. `place` names a Studio or project to propose instead of

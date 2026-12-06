@@ -905,7 +905,7 @@ final class DeskStore {
     }
 
     /// Make this a task (from a thread): a new task, already linked, named `text` or else the
-    /// thread's title, in the thread's place.
+    /// thread's title, in `body.place` or else the thread's place. Never spawns a new thread.
     @discardableResult
     func makeTask(_ body: Companion.DeskTaskRequest, source: String = "you") throws -> UUID {
         guard let session = model?.sessions.first(where: { $0.id == body.chatID }), session.record.archivedAt == nil else {
@@ -914,7 +914,34 @@ final class DeskStore {
         try canCarry(session, replacing: false)
         let follow = body.follow == true
         let text = Self.clean(body.text).map { String($0.prefix(4_000)) } ?? (follow ? Self.threadName(session) : nil) ?? session.title
-        var task = TaskRecord(.init(id: UUID(), text: text, source: source, createdAt: Self.wholeSeconds(), proposed: place(of: session)))
+        let note = Self.clean(body.note).map { String($0.prefix(4_000)) }
+        let proposed: Companion.DeskPlace?
+        if let name = Self.clean(body.place) {
+            if ["loose", "loose session", "none", "no place"].contains(name.lowercased()) {
+                proposed = Self.loose
+            } else if let match = PlaceSuggestion.named(name, among: choices()) {
+                proposed = Self.place(match)
+            } else {
+                throw Failure(status: 404, message: "No single Studio or project is called \(name).")
+            }
+        } else {
+            proposed = place(of: session)
+        }
+        var origin: Companion.DeskOrigin?
+        if let ref = Self.clean(body.origin) {
+            guard let parsed = DeskOriginRules.parse(ref) else {
+                throw Failure(status: 400, message: "A source is clickup:<task id or link> or email:<message id>.")
+            }
+            origin = parsed
+        } else {
+            origin = DeskOriginRules.clickUp(in: (note ?? "") + "\n" + text)
+        }
+        if let title = Self.clean(body.originTitle) { origin?.title = String(title.prefix(200)) }
+        if let url = Self.clean(body.originURL) {
+            guard origin != nil else { throw Failure(status: 400, message: "Give the source reference with its link.") }
+            origin?.url = try DeskOriginRules.sourceURL(url)
+        }
+        var task = TaskRecord(.init(id: UUID(), text: text, source: source, createdAt: Self.wholeSeconds(), proposed: proposed, note: note, origin: origin))
         task.chatID = session.id
         task.linkedAt = task.createdAt
         if follow { task.followsThread = true }
@@ -1244,8 +1271,11 @@ final class DeskStore {
             return try .value(snapshot())
         case "makeTask":
             guard let request = try? body.decode(Companion.DeskTaskRequest.self) else { throw Failure(status: 400, message: "Say which thread.") }
-            try makeTask(request)
-            return try .value(snapshot())
+            let who = agent ? (model?.sessions.first(where: { $0.id == request.chatID })?.record.backend.rawValue ?? "claude") : "you"
+            let id = try makeTask(request, source: who)
+            var result = try JSON.value(snapshot()).object ?? [:]
+            result["addition"] = ["id": .string(id.uuidString), "created": .bool(true)]
+            return .object(result)
         case "start":
             let id = try Self.requestID(body)
             guard let start = try? body.decode(Companion.DeskStartRequest.self) else { throw Failure(status: 400, message: "Bad place.") }
