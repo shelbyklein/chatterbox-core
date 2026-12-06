@@ -329,7 +329,6 @@ final class AgentBrowserClient {
 
         do {
             _ = try await sendCDP("Page.enable")
-            _ = try? await sendCDP("Page.bringToFront")
             try await applyViewportMode()
             await refreshNavigationHistory()
             if isAttached, connectedTabID == tab.id {
@@ -712,12 +711,16 @@ final class AgentBrowserClient {
 
     func startBrowser(url initialURL: String = "about:blank") {
         guard busyAction == nil else { return }
+        let wasActive = NSApp.isActive
         busyAction = "Starting headless Chrome…"
         state = .starting
         Task {
             defer { busyAction = nil }
             do {
                 try await runAgentBrowser(arguments: ["open", initialURL])
+                if wasActive, !NSApp.isActive {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
                 refreshLocalStatus()
                 await refreshTabs(autoConnect: true)
             } catch {

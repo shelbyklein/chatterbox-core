@@ -2158,7 +2158,6 @@ final class DaemonBrowserBridge {
 
         do {
             _ = try await sendCDP("Page.enable")
-            _ = try? await sendCDP("Page.bringToFront")
             _ = try await sendCDP("Page.startScreencast", params: [
                 "format": "jpeg",
                 "quality": 70,

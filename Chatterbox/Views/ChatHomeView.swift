@@ -84,9 +84,9 @@ struct ThreadCard: View {
     @Environment(AppModel.self) private var model
     private let appearance = ReaderStyleSettings()
     private var compactCardHeight: CGFloat {
-        if showsTagPills && !model.allTags.isEmpty { return 96 * scale }
-        if inPinnedSection || showsTodayTurns { return 80 * scale }
-        return 72 * scale
+        if showsTagPills && !model.allTags.isEmpty { return 104 * scale }
+        if inPinnedSection || showsTodayTurns { return 88 * scale }
+        return 74 * scale
     }
 
     private var title: String { session.record.projectFolder != nil ? session.projectName : session.title }
@@ -373,7 +373,9 @@ struct ThreadCard: View {
                     }
                 }
             }
-            .padding((expanded ? 16 : showsStudioStage ? 8 : 9) * scale)
+            .padding(.horizontal, (expanded ? 16 : showsStudioStage ? 8 : 10) * scale)
+            .padding(.top, (expanded ? 16 : showsStudioStage ? 8 : 9) * scale)
+            .padding(.bottom, (expanded ? 16 : showsStudioStage ? 8 : 11) * scale)
             .frame(
                 maxWidth: .infinity,
                 minHeight: expanded ? 140 * scale : showsStudioStage ? nil : compactCardHeight,
