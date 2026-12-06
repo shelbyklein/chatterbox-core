@@ -298,6 +298,7 @@ final class ChatSession: Identifiable {
     /// A projected, unopened session has navigation data, not an empty conversation.
     var listSummary: SessionListSummary?
     var projectedPendingItems: [DisplayItem]?
+    var projectedQueuedItems: [DisplayItem]?
     var transcriptTotalCount: Int?
     var transcriptStart = 0
     var transcriptLoaded = true
@@ -380,6 +381,7 @@ final class ChatSession: Identifiable {
         self.historyLoader = nil
         self.listSummary = nil
         self.projectedPendingItems = nil
+        self.projectedQueuedItems = nil
         self.transcriptTotalCount = nil
         self.indexedUserTurnCount = nil
         self.thumbnailLookupKey = nil
@@ -428,8 +430,22 @@ final class ChatSession: Identifiable {
     }
 
     /// Queued user messages currently waiting at the bottom of this chat for the user's decision.
+    /// Uses `projectedQueuedItems` from the daemon when connected so queued messages stay visible
+    /// even after long turns push them past the 40-item tail window, plus any unconfirmed local echoes.
     var queuedItems: [DisplayItem] {
-        record.items.filter { $0.kind == .user && $0.queued == true }
+        if remoteCommand != nil, let projected = projectedQueuedItems {
+            var seen = Set(projected.map(\.id))
+            var result = projected
+            for echo in sentEchoes where echo.item.queued == true && !seen.contains(echo.item.id) {
+                let since = echo.sentAt.addingTimeInterval(-2)
+                if !projected.contains(where: { $0.text == echo.item.text && ($0.timestamp ?? .distantFuture) >= since }) {
+                    seen.insert(echo.item.id)
+                    result.append(echo.item)
+                }
+            }
+            return result
+        }
+        return record.items.filter { $0.kind == .user && $0.queued == true }
     }
 
     /// ⌘↩ while the agent works: stop what it's doing and take this message right away,
@@ -493,7 +509,13 @@ final class ChatSession: Identifiable {
 
     /// Removes a single queued message without sending it (also used by Edit/Recall into composer).
     func removeQueued(_ itemID: UUID) {
-        if let remoteCommand { remoteCommand("removeQueued", ["itemID": .string(itemID.uuidString)]); return }
+        if let remoteCommand {
+            projectedQueuedItems?.removeAll { $0.id == itemID }
+            sentEchoes.removeAll { $0.item.id == itemID }
+            record.items.removeAll { $0.id == itemID && $0.kind == .user && $0.queued == true }
+            remoteCommand("removeQueued", ["itemID": .string(itemID.uuidString)])
+            return
+        }
         ensureHistory()
         record.items.removeAll { $0.id == itemID && $0.kind == .user && $0.queued == true }
         pendingSendNowIDs.removeAll { $0 == itemID }
@@ -507,7 +529,13 @@ final class ChatSession: Identifiable {
 
     /// Discards all waiting queued messages without sending them.
     func clearAllQueued() {
-        if let remoteCommand { remoteCommand("clearAllQueued", [:]); return }
+        if let remoteCommand {
+            projectedQueuedItems = []
+            sentEchoes.removeAll { $0.item.queued == true }
+            record.items.removeAll { $0.kind == .user && $0.queued == true }
+            remoteCommand("clearAllQueued", [:])
+            return
+        }
         ensureHistory()
         record.items.removeAll { $0.kind == .user && $0.queued == true }
         pendingSendNowIDs.removeAll()
@@ -674,6 +702,10 @@ final class ChatSession: Identifiable {
         // Oldest first, each of the service's rows standing for one sent message (the same
         // text sent twice shows twice).
         var unclaimed = Array(record.items.suffix(24))
+        if let projectedQueuedItems {
+            let ids = Set(unclaimed.map(\.id))
+            unclaimed.append(contentsOf: projectedQueuedItems.filter { !ids.contains($0.id) })
+        }
         sentEchoes.removeAll { echo in
             if now.timeIntervalSince(echo.sentAt) > 30 { return true }
             guard let index = Self.row(for: echo, in: unclaimed) else { return false }

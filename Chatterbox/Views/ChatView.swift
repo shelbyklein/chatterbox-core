@@ -163,6 +163,23 @@ struct ChatView: View {
                         }
                     }
                 }
+            if !session.queuedItems.isEmpty {
+                QueuedMessagesTray(
+                    items: session.queuedItems,
+                    isRunning: session.isRunning,
+                    accent: session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : appearance.style.color(for: session.record.backend),
+                    onSend: { session.sendQueuedNow($0) },
+                    onSendAll: { session.sendAllQueued() },
+                    onEdit: { recallQueuedItem($0) },
+                    onRemove: { session.removeQueued($0) },
+                    onClearAll: { session.clearAllQueued() }
+                )
+                .padding(.horizontal, compact ? 14 : 24)
+                .padding(.bottom, 6)
+                .frame(maxWidth: appearance.style.contentWidth)
+                .frame(maxWidth: .infinity)
+                .id("queued-tray")
+            }
             ThreadRestartStatus(session: session).padding(.horizontal, 20)
             if let stopStatus { Text(stopStatus).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20) }
             composer
@@ -623,19 +640,6 @@ struct ChatView: View {
                         }
                         if session.isRunning && !isVisiblyWorking {
                             TypingIndicator()
-                        }
-                        if !session.queuedItems.isEmpty {
-                            QueuedMessagesTray(
-                                items: session.queuedItems,
-                                isRunning: session.isRunning,
-                                accent: session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : appearance.style.color(for: session.record.backend),
-                                onSend: { session.sendQueuedNow($0) },
-                                onSendAll: { session.sendAllQueued() },
-                                onEdit: { recallQueuedItem($0) },
-                                onRemove: { session.removeQueued($0) },
-                                onClearAll: { session.clearAllQueued() }
-                            )
-                            .id("queued-tray")
                         }
                         // The transcript's bottom margin is this marker, so scrolling to it reaches the very end
                         // (and the view stays pinned there as the typing dots and replies arrive).
@@ -1647,8 +1651,7 @@ private struct QueuedMessagesTray: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 48)
-        .padding(.top, 10)
+        .padding(.top, 6)
         .onChange(of: items.count) { _, count in
             if count <= 1 { expanded = false }
         }
@@ -1750,54 +1753,57 @@ private struct QueuedMessagesTray: View {
 
             if expanded {
                 Divider().opacity(0.5)
-                VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text("\(idx + 1)")
-                                .font(.caption2.weight(.bold).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                                .frame(width: 18, height: 18)
-                                .background(Circle().fill(Color.primary.opacity(0.08)))
-                                .padding(.top, 2)
-                            VStack(alignment: .leading, spacing: 4) {
-                                if !item.text.isEmpty {
-                                    Text(item.text)
-                                        .font(.callout)
-                                        .textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                            HStack(alignment: .top, spacing: 8) {
+                                Text("\(idx + 1)")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18, height: 18)
+                                    .background(Circle().fill(Color.primary.opacity(0.08)))
+                                    .padding(.top, 2)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if !item.text.isEmpty {
+                                        Text(item.text)
+                                            .font(.callout)
+                                            .textSelection(.enabled)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    if let files = item.attachments, !files.isEmpty {
+                                        Label("\(files.count) attachment\(files.count == 1 ? "" : "s")", systemImage: "paperclip")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
-                                if let files = item.attachments, !files.isEmpty {
-                                    Label("\(files.count) attachment\(files.count == 1 ? "" : "s")", systemImage: "paperclip")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                HStack(spacing: 6) {
+                                    Button(sendLabel) { onSend(item.id) }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                        .tint(accent)
+                                    Button { onEdit(item) } label: {
+                                        Image(systemName: "pencil")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.secondary)
+                                    .help("Move back to message box")
+                                    Button { onRemove(item.id) } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.caption)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.secondary)
+                                    .help("Remove from queue")
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            HStack(spacing: 6) {
-                                Button(sendLabel) { onSend(item.id) }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.mini)
-                                    .tint(accent)
-                                Button { onEdit(item) } label: {
-                                    Image(systemName: "pencil")
-                                        .font(.caption)
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                                .help("Move back to message box")
-                                Button { onRemove(item.id) } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.caption)
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(.secondary)
-                                .help("Remove from queue")
-                            }
+                            if idx + 1 < items.count { Divider().opacity(0.35) }
                         }
-                        if idx + 1 < items.count { Divider().opacity(0.35) }
                     }
+                    .padding(12)
                 }
-                .padding(12)
+                .frame(maxHeight: 220)
             }
         }
         .background(

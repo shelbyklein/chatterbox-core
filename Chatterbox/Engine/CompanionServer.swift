@@ -1421,6 +1421,10 @@ enum CompanionMapper {
             if shown.count < Companion.itemLimit { shown.append(items[index]) }
         }
         shown.reverse()
+        // Never slice off queued user messages even if a long turn generated more than itemLimit rows.
+        let shownIDs = Set(shown.map(\.id))
+        let missingQueued = items.filter { $0.kind == .user && $0.queued == true && !shownIDs.contains($0.id) }
+        if !missingQueued.isEmpty { shown.append(contentsOf: missingQueued) }
         let folder = session.workingFolder
         let revision = model.companionRevision(of: session.id)
         return .init(revision: revision, summary: summary(session, revision: revision),

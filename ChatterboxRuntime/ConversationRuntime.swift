@@ -34,6 +34,7 @@ struct RuntimeChatState: Codable {
     var draft: RuntimeDraft? = nil
     var totalCount: Int? = nil
     var pendingItems:[DisplayItem]? = nil
+    var queuedItems:[DisplayItem]? = nil
     var summary: SessionListSummary? = nil
     var summaryOnly: Bool? = nil
     var historyStart: Int? = nil
@@ -504,7 +505,7 @@ struct CommandReceipt: Codable {
             if summaryOnly { return navigationSnapshot(s) }
             s.ensureHistory()
             var record=s.record;record.items=Array(record.items.suffix(40))
-            return RuntimeChatState(record:record,running:s.isRunning,revision:state.revisions[s.id.uuidString] ?? 0,draft:RuntimeDraft(text:s.draft,attachments:s.draftAttachments),totalCount:s.items.count,pendingItems:s.items.filter{$0.approvalState == .pending})
+            return RuntimeChatState(record:record,running:s.isRunning,revision:state.revisions[s.id.uuidString] ?? 0,draft:RuntimeDraft(text:s.draft,attachments:s.draftAttachments),totalCount:s.items.count,pendingItems:s.items.filter{$0.approvalState == .pending},queuedItems:s.queuedItems)
         }
     }
 
@@ -529,6 +530,7 @@ struct CommandReceipt: Codable {
                 revision: revision,
                 totalCount: s.transcriptTotalCount ?? 0,
                 pendingItems: s.pendingRequests,
+                queuedItems: s.projectedQueuedItems,
                 summary: summary,
                 summaryOnly: true
             )
@@ -561,7 +563,7 @@ struct CommandReceipt: Codable {
             messageCount: messageCount(s.items),
             thumbnailPath: image?.path, imageDate: imageRow?.timestamp)
         let snapshot = RuntimeChatState(record: s.record.navigationMetadata(), running: s.isRunning,
-            revision: revision, totalCount: s.items.count, pendingItems: pending, summary: summary, summaryOnly: true)
+            revision: revision, totalCount: s.items.count, pendingItems: pending, queuedItems: s.queuedItems, summary: summary, summaryOnly: true)
         navigationSnapshots[s.id] = snapshot
         return snapshot
     }

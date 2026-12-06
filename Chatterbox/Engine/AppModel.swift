@@ -1338,7 +1338,7 @@ final class AppModel {
         if let summary = state.summary {
             navigationStates[id] = RuntimeChatState(record: state.record.navigationMetadata(), running: state.running,
                 revision: state.revision, totalCount: state.totalCount, pendingItems: state.pendingItems,
-                summary: summary, summaryOnly: true)
+                queuedItems: state.queuedItems, summary: summary, summaryOnly: true)
         }
         projecting = true; defer { projecting = false }
         let session: ChatSession
@@ -1372,6 +1372,8 @@ final class AppModel {
         session.record = record; session.isRunning = state.running
         session.listSummary = state.summary
         session.projectedPendingItems = state.pendingItems
+        if let queued = state.queuedItems { session.projectedQueuedItems = queued }
+        else if state.summaryOnly != true { session.projectedQueuedItems = nil }
         session.transcriptTotalCount = state.totalCount
         // Summary replies have no message acknowledgements. Never match a local sent echo
         // against itself in the transcript preserved above.
