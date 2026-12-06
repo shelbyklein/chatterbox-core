@@ -35,22 +35,98 @@ final class ScrollWork {
     var towardNewest = false
 }
 
+/// Tracks scroll position and each reply start's vertical offset so tapping ↑ jumps to the top
+/// of the reply currently being read, then steps back turn by turn. Reference-typed so scrolling
+/// never triggers SwiftUI view redraws.
+final class ReplyScrollTracker {
+    var viewportTopY: CGFloat = 0
+    var hasViewport = false
+    var rowY: [UUID: CGFloat] = [:]
+    private var lastJumpTarget: UUID?
+    private var lastJumpAt: Date = .distantPast
+
+    func clearPendingJump() {
+        lastJumpTarget = nil
+    }
+
+    func prune(keeping ids: Set<UUID>) {
+        if rowY.count > ids.count {
+            rowY = rowY.filter { ids.contains($0.key) }
+        }
+    }
+
+    func nextTarget(in starts: [UUID], firstItem: UUID?, now: Date = .now) -> UUID? {
+        guard !starts.isEmpty else { return nil }
+        let tolerance: CGFloat = 24
+
+        let target: UUID?
+        if hasViewport, !rowY.isEmpty {
+            // Newest reply whose start sits above the top edge of the visible transcript.
+            let measured = starts.last { id in
+                guard let y = rowY[id] else { return false }
+                return y < viewportTopY - tolerance
+            }
+            // Rapid repeated taps while a 0.3s scroll animation is still in flight: step one turn
+            // earlier rather than re-targeting the same reply.
+            if let last = lastJumpTarget,
+               now.timeIntervalSince(lastJumpAt) < 0.6,
+               let lastIdx = starts.lastIndex(of: last) {
+                let measuredIdx = measured.flatMap { starts.lastIndex(of: $0) }
+                if measuredIdx == nil || measuredIdx! >= lastIdx {
+                    target = lastIdx > 0 ? starts[lastIdx - 1] : (firstItem ?? starts.first)
+                } else {
+                    target = measured
+                }
+            } else if let measured {
+                target = measured
+            } else {
+                // Already at or above the first reply start: jump to the very top of the transcript.
+                target = firstItem ?? starts.first
+            }
+        } else {
+            // Fallback before geometry settles or on iOS < 18: walk backwards from the newest reply.
+            if let last = lastJumpTarget, let idx = starts.lastIndex(of: last) {
+                target = idx > 0 ? starts[idx - 1] : (firstItem ?? starts.first)
+            } else {
+                target = starts.last
+            }
+        }
+
+        if let target {
+            lastJumpTarget = target
+            lastJumpAt = now
+        }
+        return target
+    }
+}
+
 /// Reports whether the visible part of a scroll view is within a couple of lines of its end,
 /// measured from the scroll geometry (iOS 18 and later).
 private struct NearBottom: ViewModifier {
     var report: (Bool) -> Void
     var settled: (Bool) -> Void
+    var onViewportTop: (CGFloat) -> Void = { _ in }
     @available(iOS 18, *)
     private func nearBottom(_ geometry: ScrollGeometry) -> Bool {
         geometry.contentSize.height - geometry.visibleRect.maxY < 40
+    }
+    @available(iOS 18, *)
+    private func viewportTop(_ geometry: ScrollGeometry) -> CGFloat {
+        (geometry.contentOffset.y + geometry.contentInsets.top).rounded()
     }
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
             content.onScrollGeometryChange(for: Bool.self) { nearBottom($0) } action: { _, near in
                 report(near)
             }
+            .onScrollGeometryChange(for: CGFloat.self) { viewportTop($0) } action: { _, topY in
+                onViewportTop(topY)
+            }
             .onScrollPhaseChange { _, phase, context in
-                if phase == .idle { settled(nearBottom(context.geometry)) }
+                if phase == .idle {
+                    onViewportTop(viewportTop(context.geometry))
+                    settled(nearBottom(context.geometry))
+                }
             }
         } else {
             content
@@ -132,6 +208,8 @@ struct ChatDetailView: View {
     @State private var followingNewest = true
     /// Counts the reader's drags: scroll work queued before one is dropped.
     @State private var scrollWork = ScrollWork()
+    @State private var replyScroll = ReplyScrollTracker()
+    private static let transcriptSpace = "chatTranscriptContent"
     @State private var pinRequests = 0
     @State private var layoutRequests = 0
     /// Whether the transcript has been scrolled to the end since it opened with messages in it.
@@ -383,7 +461,16 @@ struct ChatDetailView: View {
                                 .font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity)
                         }
-                        MobileTranscriptRows(items: detail.items, chat: chat.id, backend: colorBackend, actions: actions)
+                        MobileTranscriptRows(
+                            items: detail.items,
+                            chat: chat.id,
+                            backend: colorBackend,
+                            actions: actions,
+                            replyStartIDs: Set(replyStarts),
+                            transcriptSpace: Self.transcriptSpace
+                        ) { id, y in
+                            replyScroll.rowY[id] = y
+                        }
                         if let offer = detail.rateLimitRetry, !summary.isRunning {
                             rateLimitRetry(offer)
                         }
@@ -427,6 +514,7 @@ struct ChatDetailView: View {
                 // A readable width on iPad, centered.
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
+                .coordinateSpace(name: Self.transcriptSpace)
             }
             .accessibilityIdentifier("chatTranscript")
             .modifier(NearBottom(report: { near in
@@ -438,6 +526,9 @@ struct ChatDetailView: View {
                 // A drag toward older messages means "let me read", even if it ends inside
                 // the bottom tolerance. Resume only when the reader deliberately returns.
                 followingNewest = near && scrollWork.towardNewest
+            }, onViewportTop: { topY in
+                replyScroll.viewportTopY = topY
+                replyScroll.hasViewport = true
             }))
             // Reading takes over until the reader returns to the end or explicitly jumps there.
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
@@ -445,6 +536,7 @@ struct ChatDetailView: View {
                 scrollWork.dragging = true
                 scrollWork.towardNewest = drag.translation.height < 0
                 followingNewest = false
+                replyScroll.clearPendingJump()
             }.onEnded { _ in
                 // On modern iOS use the actual settled geometry, after deceleration. The
                 // last Boolean delivered during a drag can still describe the old viewport.
@@ -459,6 +551,7 @@ struct ChatDetailView: View {
             // New messages follow only if you're at the end (or it's just opened), so scrolling
             // up to read isn't undone by the next update.
             .onChange(of: detail?.revision) {
+                replyScroll.prune(keeping: Set(replyStarts))
                 if !pinnedLoaded, detail != nil {
                     pinnedLoaded = true
                     pin(proxy, for: 1.5)
@@ -502,13 +595,16 @@ struct ChatDetailView: View {
                 }
                 .animation(.easeOut(duration: 0.18), value: atBottom)
             }
-            // Its counterpart on the left: up to the start of the latest reply (Shelby, 2026-11-20).
+            // Its counterpart on the left: jump to the start of the current reply, then step back
+            // through earlier turns one reply at a time (Shelby, 2026-11-20 & 2026-12-05).
             .overlay(alignment: .bottomLeading) {
-                if let start = latestReplyStart {
+                let starts = replyStarts
+                if !starts.isEmpty {
                     Button {
+                        guard let target = replyScroll.nextTarget(in: starts, firstItem: detail?.items.first?.id) else { return }
                         followingNewest = false
                         scrollWork.generation += 1
-                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(start, anchor: .top) }
+                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .top) }
                     } label: {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 16, weight: .semibold))
@@ -520,7 +616,8 @@ struct ChatDetailView: View {
                     .buttonStyle(.plain)
                     .padding(.leading, 16)
                     .padding(.bottom, 12)
-                    .accessibilityLabel("Start of the latest reply")
+                    .accessibilityLabel("Start of reply")
+                    .accessibilityHint("Jumps to the top of this reply, or the previous reply")
                     .accessibilityIdentifier("scroll-reply-start")
                 }
             }
@@ -531,6 +628,7 @@ struct ChatDetailView: View {
                 revealRequest = nil
                 followingNewest = false
                 scrollWork.generation += 1
+                replyScroll.clearPendingJump()
                 withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
             }
             // The message box resizing the list: keep a reader at the end there, not one above it.
@@ -561,6 +659,7 @@ struct ChatDetailView: View {
     /// newest request can run; a reader drag cancels the whole batch.
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
         followingNewest = true
+        replyScroll.clearPendingJump()
         scrollWork.request += 1
         let work = scrollWork, generation = work.generation
         let request = work.request
@@ -1018,11 +1117,36 @@ struct ChatDetailView: View {
                                      backend: colorBackend, menu: AnyView(chatMenuItems.environment(store))), in: railTab)
     }
 
-    /// The first part of the latest reply (what follows the last message you sent).
-    private var latestReplyStart: UUID? {
-        guard let items = detail?.items, let lastUser = items.lastIndex(where: { $0.kind == .user }),
-              lastUser + 1 < items.count else { return nil }
-        return items[(lastUser + 1)...].first { $0.kind == .assistant }?.id ?? items[lastUser + 1].id
+    /// Ordered start IDs (oldest → newest) for every assistant reply turn in the loaded transcript.
+    private var replyStarts: [UUID] {
+        guard let items = detail?.items else { return [] }
+        return Self.replyStarts(in: items)
+    }
+
+    static func replyStarts(in items: [Companion.Item]) -> [UUID] {
+        var starts: [UUID] = []
+        let userIndices = items.indices.filter { items[$0].kind == .user }
+        // If earlier messages were trimmed off the top, keep any leading assistant reply reachable.
+        if let firstUser = userIndices.first, firstUser > 0 {
+            if let leading = items[..<firstUser].first(where: { $0.kind == .assistant })?.id {
+                starts.append(leading)
+            }
+        } else if userIndices.isEmpty {
+            if let leading = items.first(where: { $0.kind == .assistant })?.id {
+                starts.append(leading)
+            }
+        }
+        for (offset, u) in userIndices.enumerated() {
+            let end = (offset + 1 < userIndices.count) ? userIndices[offset + 1] : items.count
+            let slice = items[(u + 1)..<end]
+            guard !slice.isEmpty else { continue }
+            if let assistant = slice.first(where: { $0.kind == .assistant })?.id {
+                starts.append(assistant)
+            } else if let first = slice.first(where: { $0.kind != .notice })?.id ?? slice.first?.id {
+                starts.append(first)
+            }
+        }
+        return starts
     }
 
     private func markChatSeen() {
@@ -1462,17 +1586,46 @@ private extension UIImage {
     }
 }
 
+/// Reports a reply-start row's top Y within the transcript content space (fires only on layout,
+/// not while scrolling).
+private struct ReplyStartMeasurement: ViewModifier {
+    let active: Bool
+    let space: String
+    let report: (CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        if active, !space.isEmpty {
+            content.onGeometryChange(for: CGFloat.self) {
+                $0.frame(in: .named(space)).minY.rounded()
+            } action: { y in
+                report(y)
+            }
+        } else {
+            content
+        }
+    }
+}
+
 /// Isolates transcript layout from the screen's navigation and attachment presentation.
 private struct MobileTranscriptRows: View {
     let items: [Companion.Item]
     let chat: UUID
     let backend: String
     let actions: ItemActions
+    var replyStartIDs: Set<UUID> = []
+    var transcriptSpace: String = ""
+    var onReplyStartY: (UUID, CGFloat) -> Void = { _, _ in }
 
     var body: some View {
         ForEach(items) { item in
             ItemRow(item: item, chat: chat, backend: backend, actions: actions,
                     replyActions: item.kind == .assistant && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil)
+                .modifier(ReplyStartMeasurement(
+                    active: replyStartIDs.contains(item.id),
+                    space: transcriptSpace
+                ) { y in
+                    onReplyStartY(item.id, y)
+                })
                 .id(item.id)
         }
     }
