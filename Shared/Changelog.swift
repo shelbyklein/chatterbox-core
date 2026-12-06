@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Fixed What's New not opening on new installs (including multiple installs on the same day) by tracking the exact newest changelog entry seen and giving the sheet its own presentation host on Mac and iPhone/iPad.",
             "Replaced the Report a Problem button on iPhone and iPad top bars and the Duo rail with Usage, added Settings → ⋯ Menu Items to customize which shortcuts appear in the ⋯ menu, and added shake-to-screenshot so shaking your phone captures the current screen for Mark Up and drops it into the Chatterbox session.",
             "Queued messages now stay pinned at the bottom of the chat on Mac and iPhone/iPad (folding into a collapsible stack when there are two or more) and wait for you after a turn finishes instead of auto-sending, so you can Send, Send All, Edit, or Remove them.",
             "Fixed tab switching in mobile Agent Browser so in-flight frame polls no longer snap back to the old tab and background tabs render immediately on switch.",
@@ -252,14 +253,52 @@ enum Changelog {
         ]),
     ]
 
-    static var latest: String { days.first?.id ?? "" }
-
-    /// Days newer than `seen` (all of them when nothing was seen yet, up to `limit`).
-    static func since(_ seen: String?, limit: Int = 3) -> [Day] {
-        Array(days.filter { seen == nil || seen!.isEmpty || $0.id > seen! }.prefix(limit))
+    /// Token identifying the newest entry already seen: "<day-id>\n<newest-change-text>".
+    /// Older installs stored only "<day-id>" (e.g. "2026-12-06"); `since(_:)` handles both.
+    static var latest: String {
+        guard let first = days.first else { return "" }
+        guard let top = first.changes.first else { return first.id }
+        return "\(first.id)\n\(top)"
     }
 
-    /// The preference that remembers the newest day already shown.
+    /// Unseen entries since `seen`, up to `limit` days.
+    /// Tracks exact entries within a day so multiple installs on the same day each show their new lines.
+    static func since(_ seen: String?, in days: [Day] = Self.days, limit: Int = 3) -> [Day] {
+        guard let seen, !seen.isEmpty else {
+            return Array(days.prefix(1))
+        }
+        let parts = seen.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        let seenDate = String(parts[0])
+        let seenTopLine = parts.count > 1 ? String(parts[1]) : nil
+
+        var result: [Day] = []
+        for day in days {
+            if day.id > seenDate {
+                result.append(day)
+            } else if day.id == seenDate {
+                if let seenTopLine {
+                    if let idx = day.changes.firstIndex(of: seenTopLine) {
+                        if idx > 0 {
+                            result.append(Day(id: day.id, changes: Array(day.changes.prefix(idx))))
+                        }
+                    } else if !day.changes.isEmpty {
+                        result.append(day)
+                    }
+                } else if day.id == days.first?.id, !day.changes.isEmpty {
+                    // Legacy date-only marker matching today's day: show today once to migrate
+                    // to per-entry tracking without missing same-day updates.
+                    result.append(day)
+                }
+                break
+            } else {
+                break
+            }
+            if result.count >= limit { break }
+        }
+        return Array(result.prefix(limit))
+    }
+
+    /// The preference that remembers the newest entry already shown.
     static let seenKey = "changelogSeen"
 }
 
@@ -286,9 +325,19 @@ struct WhatsNewNote: View {
     let days: [Changelog.Day]
     var seeAll: (() -> Void)? = nil
     let close: () -> Void
+    @State private var showingAll = false
+
+    private var displayedDays: [Changelog.Day] {
+        showingAll ? Changelog.days : days
+    }
+
+    private var hasMore: Bool {
+        !showingAll && displayedDays != Changelog.days
+    }
+
     var body: some View {
         NavigationStack {
-            ChangelogList(days: days)
+            ChangelogList(days: displayedDays)
                 .navigationTitle("What's New")
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -297,6 +346,8 @@ struct WhatsNewNote: View {
                     ToolbarItem(placement: .confirmationAction) { Button("Done", action: close) }
                     if let seeAll {
                         ToolbarItem(placement: .cancellationAction) { Button("See All", action: seeAll) }
+                    } else if hasMore {
+                        ToolbarItem(placement: .cancellationAction) { Button("See All") { showingAll = true } }
                     }
                 }
         }
@@ -314,23 +365,34 @@ extension View {
 
 private struct WhatsNewOnUpdate: ViewModifier {
     var seeAll: (() -> Void)?
-    @AppStorage(Changelog.seenKey) private var seen = ""
+    @AppStorage(Changelog.seenKey, store: AppPreferences.defaults) private var seen = ""
     @State private var showing: [Changelog.Day]?
+    @State private var checkedThisLaunch = false
 
     func body(content: Content) -> some View {
         content
+            .background {
+                // Dedicated presentation host so sibling .sheet / .fullScreenCover modifiers
+                // on the root view (Mac ContentView, iOS ChatterboxTabs) never collide with it.
+                Color.clear
+                    .sheet(isPresented: Binding(get: { showing != nil }, set: { if !$0 { done() } })) {
+                        WhatsNewNote(days: showing ?? [], seeAll: seeAll.map { action in { done(); action() } }, close: done)
+                    }
+            }
             .task {
+                guard !checkedThisLaunch else { return }
                 // Not in tests: a sheet over the app would hide what they tap. That's the phone's
                 // UI tests, and the Mac's test harnesses, which run the app's views in a plain
                 // executable (no .app bundle, with fresh preferences that never saw the note).
                 if ProcessInfo.processInfo.environment["CHATTERBOX_TEST_HOST"] != nil
                     || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
                     || Bundle.main.bundleURL.pathExtension != "app" { return }
-                let new = seen.isEmpty ? Array(Changelog.days.prefix(1)) : Changelog.since(seen)
+                // Wait briefly so the window / TabView finishes mounting before presenting.
+                try? await Task.sleep(for: .milliseconds(450))
+                guard !Task.isCancelled else { return }
+                checkedThisLaunch = true
+                let new = Changelog.since(seen)
                 if !new.isEmpty { showing = new }
-            }
-            .sheet(isPresented: Binding(get: { showing != nil }, set: { if !$0 { done() } })) {
-                WhatsNewNote(days: showing ?? [], seeAll: seeAll.map { action in { done(); action() } }, close: done)
             }
     }
 
