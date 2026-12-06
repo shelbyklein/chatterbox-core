@@ -233,6 +233,8 @@ struct ChatDetailView: View {
     @State private var reviewingPDF: Companion.File?
     /// Web link tapped in the transcript: lets you open in Agent Browser or Safari.
     @State private var pendingWebLink: URL?
+    /// Shown when submitting a new prompt while a queue already exists, letting the user choose Do Now vs Add to Queue.
+    @State private var confirmingQueueChoice = false
     @State private var showingSettings = false
     @State private var renaming = false
     @State private var newTitle = ""
@@ -251,6 +253,10 @@ struct ChatDetailView: View {
     @Environment(\.railTab) private var railTab
     /// A message About asked to see (a file or draft in it).
     @State private var revealRequest: UUID?
+
+    private var queuedItems: [Companion.Item] {
+        (detail?.items ?? []).filter { $0.kind == .user && $0.isQueued == true }
+    }
 
     private var summary: Companion.ChatSummary { detail?.summary ?? chat }
     #if DEBUG
@@ -348,6 +354,23 @@ struct ChatDetailView: View {
                 }
             }
             Button("Cancel", role: .cancel) { pendingWebLink = nil }
+        }
+        .confirmationDialog(
+            "You have \(queuedItems.count) queued message\(queuedItems.count == 1 ? "" : "s")",
+            isPresented: $confirmingQueueChoice,
+            titleVisibility: .visible
+        ) {
+            Button("Do Now") {
+                Task { await send(now: summary.isRunning, queue: false, bypassQueuePrompt: true) }
+            }
+            Button("Add to Queue") {
+                Task { await send(now: false, queue: true, bypassQueuePrompt: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(summary.isRunning
+                 ? "Run this prompt right away (stopping the current turn) or add it to the queue?"
+                 : "Run this prompt now or add it to the queue?")
         }
         .fullScreenCover(item: $reviewingPDF) { file in MobilePDFViewer(file: file, chat: chat.id) }
         .fullScreenCover(item: $sketch) { request in
@@ -1255,14 +1278,20 @@ struct ChatDetailView: View {
     }
 
     /// `now`: stop the agent and send this right away, instead of adding it to the reply.
-    private func send(now: Bool = false) async {
+    /// `queue`: append directly to the waiting queue without starting a turn.
+    private func send(now: Bool = false, queue: Bool = false, bypassQueuePrompt: Bool = false) async {
         guard !retryingRateLimit else { return }
         let state = composerState
         let rawText = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawImages = state.images
         guard !rawText.isEmpty || !rawImages.isEmpty else { return }
 
-        if !now, SendDelayPreference.isEnabled, !rawText.hasPrefix("!") {
+        if !now, !queue, !bypassQueuePrompt, !queuedItems.isEmpty, !rawText.hasPrefix("!") {
+            confirmingQueueChoice = true
+            return
+        }
+
+        if !now, !queue, SendDelayPreference.isEnabled, !rawText.hasPrefix("!") {
             state.text = ""
             state.images = []
             let generation = scrollWork.generation
@@ -1282,7 +1311,7 @@ struct ChatDetailView: View {
             return
         }
 
-        if store.delayedPrompts[chat.id] != nil {
+        if !queue, store.delayedPrompts[chat.id] != nil {
             state.text = ""
             state.images = []
             let generation = scrollWork.generation
@@ -1305,7 +1334,7 @@ struct ChatDetailView: View {
         let generation = scrollWork.generation
         do {
             let result = try await store.send(submission.text.trimmingCharacters(in: .whitespacesAndNewlines),
-                                              images: submission.images.map(\.upload), now: now, to: chat.id)
+                                              images: submission.images.map(\.upload), now: now, queue: queue, to: chat.id)
             state.finish(submission)
             history.apply(result)
             // Follow the actual message, after it exists. A reader who dragged while the send

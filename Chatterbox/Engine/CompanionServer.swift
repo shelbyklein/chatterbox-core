@@ -449,7 +449,9 @@ final class CompanionServer {
             guard !body.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty else {
                 return .error(400, "Nothing to send.")
             }
-            if body.now == true { session.sendNow(body.text, attachments: images) } else { session.send(body.text, attachments: images) }
+            if body.queue == true { session.enqueue(body.text, attachments: images) }
+            else if body.now == true { session.sendNow(body.text, attachments: images) }
+            else { session.send(body.text, attachments: images) }
             model.markChatSeen(session.id)
             return .json(CompanionMapper.detail(session, model: model))
         case ("POST", 2) where parts[1] == "chats":

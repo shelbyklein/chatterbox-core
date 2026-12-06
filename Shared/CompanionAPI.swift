@@ -1263,6 +1263,8 @@ enum Companion {
         /// Stop the agent and send this right away ("Send Now"), rather than adding it to
         /// the reply in progress.
         var now: Bool? = nil
+        /// Add directly to the waiting queue without starting a turn (even if idle).
+        var queue: Bool? = nil
     }
 
     struct Upload: Codable {

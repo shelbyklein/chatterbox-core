@@ -429,6 +429,24 @@ final class ChatSession: Identifiable {
         }
     }
 
+    /// Adds a message directly to the waiting queue without starting a turn (even when idle).
+    func enqueue(_ raw: String, attachments: [Attachment] = []) {
+        guard !isRestartingThread else { return }
+        let message = UserMessage(text: raw.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
+        guard !message.text.isEmpty || !attachments.isEmpty else { return }
+        if let remoteCommand {
+            echoSent(raw, attachments: attachments, forceQueued: true)
+            remoteCommand("enqueue", ["text": .string(raw), "attachments": (try? .value(attachments)) ?? []])
+            return
+        }
+        ensureHistory()
+        RuntimeHooks.clearSuggestions(self)
+        record.updatedAt = Date()
+        if record.archivedAt != nil { setArchived(false) }
+        _ = appendUserItem(message, steered: true)
+        onChange?(self)
+    }
+
     /// Queued user messages currently waiting at the bottom of this chat for the user's decision.
     /// Uses `projectedQueuedItems` from the daemon when connected so queued messages stay visible
     /// even after long turns push them past the 40-item tail window, plus any unconfirmed local echoes.
@@ -683,11 +701,11 @@ final class ChatSession: Identifiable {
     /// Sent through the background service: the message shows here at once, as typing does in
     /// a terminal, instead of after the service has added it and told the app (which waits on
     /// the agent starting). The service's own row replaces it when it arrives.
-    func echoSent(_ raw: String, attachments: [Attachment]) {
+    func echoSent(_ raw: String, attachments: [Attachment], forceQueued: Bool = false) {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         // "!" commands come back as a command row, not this message.
         guard !text.isEmpty || !attachments.isEmpty, !(text.hasPrefix("!") && attachments.isEmpty) else { return }
-        let item = DisplayItem(kind: .user, text: text, queued: isRunning ? true : nil,
+        let item = DisplayItem(kind: .user, text: text, queued: (forceQueued || isRunning) ? true : nil,
                                attachments: attachments.isEmpty ? nil : attachments, agent: record.backend)
         record.items.append(item)
         sentEchoes.append(SentEcho(item: item, sentAt: Date()))

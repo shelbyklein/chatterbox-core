@@ -417,9 +417,9 @@ final class MobileStore {
         Task { _ = try? await raw("/v1/chats/\(id.uuidString)/seen", method: "POST", body: Data("{}".utf8)) }
     }
 
-    /// `now` stops the agent and sends right away ("Send Now").
-    func send(_ text: String, images: [Companion.Upload] = [], now: Bool = false, to id: UUID) async throws -> Companion.ChatDetail {
-        let body = try JSONEncoder().encode(Companion.SendRequest(text: text, images: images.isEmpty ? nil : images, now: now ? true : nil))
+    /// `now` stops the agent and sends right away ("Send Now"); `queue` appends to the waiting queue even when idle.
+    func send(_ text: String, images: [Companion.Upload] = [], now: Bool = false, queue: Bool = false, to id: UUID) async throws -> Companion.ChatDetail {
+        let body = try JSONEncoder().encode(Companion.SendRequest(text: text, images: images.isEmpty ? nil : images, now: now ? true : nil, queue: queue ? true : nil))
         return try await call("/v1/chats/\(id.uuidString)/messages", method: "POST", body: body)
     }
 

@@ -200,6 +200,8 @@ struct ChatView: View {
     @State private var stopStatus: String?
     @State private var requestingStop = false
     @State private var attachError: String?
+    /// Shown when submitting a new prompt while a queue already exists, letting the user choose Do Now vs Add to Queue.
+    @State private var confirmingQueueChoice = false
     @State private var isDropTargeted = false
     @State private var pasteMonitor: Any?
     @State private var windowNumber: Int?
@@ -349,6 +351,19 @@ struct ChatView: View {
         .alert("Couldn't open preview", isPresented: Binding(get: { previewOpenError != nil }, set: { if !$0 { previewOpenError = nil } })) {
             Button("OK") { previewOpenError = nil }
         } message: { Text(previewOpenError ?? "") }
+        .confirmationDialog(
+            "You have \(session.queuedItems.count) queued message\(session.queuedItems.count == 1 ? "" : "s")",
+            isPresented: $confirmingQueueChoice,
+            titleVisibility: .visible
+        ) {
+            Button("Do Now") { submit(now: session.isRunning, queue: false, bypassQueuePrompt: true) }
+            Button("Add to Queue") { submit(now: false, queue: true, bypassQueuePrompt: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(session.isRunning
+                 ? "Run this prompt right away (stopping the current turn) or add it to the queue?"
+                 : "Run this prompt now or add it to the queue?")
+        }
         .onChange(of: issuesPanel.isOpen) { _, open in if open { preview = nil } }
         // Re-read git when the chat opens, its folder changes, or a turn ends (the agent may have committed).
         .task(id: "\(session.record.projectFolder ?? "")|\(session.isRunning)") {
@@ -1187,7 +1202,7 @@ struct ChatView: View {
     private func submit() { submit(now: false) }
 
     /// `now`: ⌘↩ while the agent works stops it and sends this message right away.
-    private func submit(now: Bool, requiresActiveTile: Bool = true) {
+    private func submit(now: Bool, queue: Bool = false, bypassQueuePrompt: Bool = false, requiresActiveTile: Bool = true) {
         guard (!requiresActiveTile || tileActive), !isMainChat || (!switchingChats && model.selectedID == session.id) else { return }
         if !canSend {
             if now, model.delayedPrompts[session.id] != nil {
@@ -1195,13 +1210,19 @@ struct ChatView: View {
             }
             return
         }
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !now, !queue, !bypassQueuePrompt, !session.queuedItems.isEmpty, !trimmed.hasPrefix("!") {
+            confirmingQueueChoice = true
+            return
+        }
         let text = draft
         let files = attachments
         draft = ""
         attachments = []
         attachError = nil
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !now, SendDelayPreference.isEnabled, !trimmed.hasPrefix("!") {
+        if queue {
+            session.enqueue(text, attachments: files)
+        } else if !now, SendDelayPreference.isEnabled, !trimmed.hasPrefix("!") {
             model.stageDelayedPrompt(for: session, text: text, attachments: files, seconds: SendDelayPreference.seconds)
             composerFocused = true
         } else if model.delayedPrompts[session.id] != nil {
