@@ -87,18 +87,24 @@ struct MobileAgentBrowserView: View {
             let isPortraitDuo = fold != nil || (sizeClass == .regular && totalH > totalW)
             let showDeck = isPortraitDuo && deckEnabled && !urlFocused && !showingSystemInput
             let regularFullBleed = sizeClass == .regular
-            // On open Duo, hide the status bar and pull the bar right up to the top bezel,
-            // keeping clean clearance for the rounded corners and top-right camera cutout.
-            let topPad: CGFloat = regularFullBleed ? 8 : (insets.top + 2)
-            let leadingPad: CGFloat = regularFullBleed ? 14 : 8
-            let trailingPad: CGFloat = regularFullBleed ? (insets.top >= 40 ? 64 : 14) : 10
+            // Fill the screen edge to edge (including across the Duo's trailing rail strip) and
+            // hide the status bar, while keeping top header controls clear of rounded corners and
+            // any hardware camera cutout.
+            let topPad: CGFloat = regularFullBleed ? 8 : max(8, insets.top + 2)
+            let leadingPad: CGFloat = max(regularFullBleed ? 14 : 8, insets.leading)
+            let trailingPad: CGFloat = regularFullBleed
+                ? max(insets.top >= 40 ? 64 : 14, insets.trailing)
+                : max(10, insets.trailing)
+            let titleSidePad = min(max(leadingPad, trailingPad), totalW * 0.22)
+            let bottomLeadingPad: CGFloat = insets.leading >= 40 ? 14 : max(10, insets.leading)
+            let bottomTrailingPad: CGFloat = insets.trailing >= 40 ? 14 : max(10, insets.trailing)
             let titleRowHeight: CGFloat = 28
             let headerHeight: CGFloat = topPad + titleRowHeight + 36
             let deckBottomPad = max(10, insets.bottom * 0.45)
 
             VStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    sessionTitleBar(topPadding: topPad, leadingPadding: leadingPad, trailingPadding: trailingPad)
+                    sessionTitleBar(topPadding: topPad, leadingPadding: titleSidePad, trailingPadding: titleSidePad)
                         .frame(height: topPad + titleRowHeight, alignment: .bottom)
                     topBar(
                         laptopMode: isPortraitDuo,
@@ -121,7 +127,7 @@ struct MobileAgentBrowserView: View {
                         return availableH * 0.50
                     }()
 
-                    tabbedViewport(alignTop: true)
+                    tabbedViewport(alignTop: true, leadingInset: insets.leading)
                         .frame(height: browserH)
 
                     if let fold, fold.height > 0 {
@@ -137,14 +143,14 @@ struct MobileAgentBrowserView: View {
                     laptopDeck(totalHeight: outer.size.height, bottomPadding: deckBottomPad)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    tabbedViewport(alignTop: false)
+                    tabbedViewport(alignTop: false, leadingInset: insets.leading)
                     if showingSystemInput || showingKeyboardBar {
                         Divider()
                         keyboardInputBar
                     }
                     if !isPortraitDuo {
                         Divider()
-                        bottomBar
+                        bottomBar(leadingPadding: bottomLeadingPad, trailingPadding: bottomTrailingPad)
                             .padding(.bottom, insets.bottom)
                             .background(Color(uiColor: .secondarySystemBackground))
                     } else {
@@ -157,8 +163,8 @@ struct MobileAgentBrowserView: View {
             .background(Color.black.opacity(max(0, 1 - Double(dismissDragY / 420))).ignoresSafeArea())
         }
         .background { BrowserDivisionProbe(division: $division).allowsHitTesting(false) }
-        .ignoresSafeArea(.container, edges: [.top, .bottom])
-        .statusBarHidden(sizeClass == .regular)
+        .ignoresSafeArea(.container, edges: .all)
+        .statusBarHidden(true)
         .task(id: scenePhase == .active) {
             guard scenePhase == .active else {
                 lastSentViewport = nil
@@ -709,7 +715,7 @@ struct MobileAgentBrowserView: View {
 
     // MARK: - Bottom Bar (Compact / Landscape)
 
-    private var bottomBar: some View {
+    private func bottomBar(leadingPadding: CGFloat, trailingPadding: CGFloat) -> some View {
         HStack {
             Button { sendAction(.init(kind: "back", tabID: status?.selectedTabID)) } label: {
                 Image(systemName: "chevron.left").frame(width: 40, height: 34)
@@ -776,14 +782,15 @@ struct MobileAgentBrowserView: View {
         }
         .foregroundStyle(.white)
         .tint(.white)
-        .padding(.horizontal, 10)
+        .padding(.leading, leadingPadding)
+        .padding(.trailing, trailingPadding)
         .padding(.vertical, 6)
         .background(Color(uiColor: .secondarySystemBackground))
     }
 
     // MARK: - Full-width viewport + slide-over tabs drawer
 
-    private func tabbedViewport(alignTop: Bool) -> some View {
+    private func tabbedViewport(alignTop: Bool, leadingInset: CGFloat = 0) -> some View {
         GeometryReader { area in
             ZStack(alignment: .leading) {
                 viewportArea(alignTop: alignTop)
@@ -793,7 +800,7 @@ struct MobileAgentBrowserView: View {
                         .onTapGesture {
                             withAnimation(.snappy(duration: 0.2)) { tabsExpanded = false }
                         }
-                    tabRail(expanded: true, overlay: true)
+                    tabRail(expanded: true, overlay: true, leadingInset: leadingInset)
                         .frame(width: min(272, max(220, area.size.width * 0.72)))
                         .shadow(color: .black.opacity(0.35), radius: 12, x: 4, y: 0)
                         .transition(.move(edge: .leading))
@@ -868,7 +875,7 @@ struct MobileAgentBrowserView: View {
         }
     }
 
-    private func tabRail(expanded: Bool, overlay: Bool = false) -> some View {
+    private func tabRail(expanded: Bool, overlay: Bool = false, leadingInset: CGFloat = 0) -> some View {
         VStack(spacing: 4) {
             Button { tabsExpanded.toggle() } label: {
                 HStack {
@@ -941,7 +948,8 @@ struct MobileAgentBrowserView: View {
         .foregroundStyle(.white)
         .tint(.white)
         .buttonStyle(.plain)
-        .padding(.horizontal, 6)
+        .padding(.leading, 6 + leadingInset)
+        .padding(.trailing, 6)
         .background(Color(uiColor: .secondarySystemBackground))
         .disabled(!isRunning)
     }
