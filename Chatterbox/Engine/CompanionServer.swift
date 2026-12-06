@@ -2398,9 +2398,58 @@ final class DaemonBrowserBridge {
                 return .error(400, "Missing coordinates")
             }
             let count = max(1, action.clickCount ?? 1)
-            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0])
-            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": count])
-            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": count])
+            let btn = action.button ?? "left"
+            let buttons = btn == "right" ? 2 : 1
+            let mods = action.modifiers ?? 0
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0, "modifiers": mods])
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mousePressed", "x": x, "y": y, "button": btn, "buttons": buttons, "clickCount": count, "modifiers": mods])
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseReleased", "x": x, "y": y, "button": btn, "buttons": 0, "clickCount": count, "modifiers": mods])
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        case "move":
+            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+                return .error(400, "Missing coordinates")
+            }
+            let btn = action.button ?? "none"
+            let buttons = btn == "left" ? 1 : (btn == "right" ? 2 : 0)
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: [
+                "type": "mouseMoved", "x": x, "y": y, "button": btn, "buttons": buttons, "modifiers": action.modifiers ?? 0,
+            ])
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        case "mouseDown":
+            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+                return .error(400, "Missing coordinates")
+            }
+            let btn = action.button ?? "left"
+            let buttons = btn == "right" ? 2 : 1
+            let count = max(1, action.clickCount ?? 1)
+            let mods = action.modifiers ?? 0
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0, "modifiers": mods])
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: [
+                "type": "mousePressed", "x": x, "y": y, "button": btn, "buttons": buttons, "clickCount": count, "modifiers": mods,
+            ])
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        case "mouseUp":
+            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+                return .error(400, "Missing coordinates")
+            }
+            let btn = action.button ?? "left"
+            let count = max(1, action.clickCount ?? 1)
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: [
+                "type": "mouseReleased", "x": x, "y": y, "button": btn, "buttons": 0, "clickCount": count, "modifiers": action.modifiers ?? 0,
+            ])
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        case "rightClick":
+            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+                return .error(400, "Missing coordinates")
+            }
+            let mods = action.modifiers ?? 0
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0, "modifiers": mods])
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mousePressed", "x": x, "y": y, "button": "right", "buttons": 2, "clickCount": 1, "modifiers": mods])
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseReleased", "x": x, "y": y, "button": "right", "buttons": 0, "clickCount": 1, "modifiers": mods])
             return .json(Companion.BrowserActionResponse(ok: true))
 
         case "scroll":
@@ -2437,6 +2486,9 @@ final class DaemonBrowserBridge {
             if let t = action.text ?? (key == "Enter" ? "\r" : nil) {
                 down["text"] = t
                 down["unmodifiedText"] = t
+            }
+            if let commands = action.commands, !commands.isEmpty {
+                down["commands"] = commands
             }
             sendCDPFireAndForget("Input.dispatchKeyEvent", params: down)
             if key == "Enter" && mods == 0 {

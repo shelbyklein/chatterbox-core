@@ -1402,11 +1402,13 @@ extension Companion {
         var deltaX: Double? = nil
         var deltaY: Double? = nil
         var clickCount: Int? = nil
+        var button: String? = nil
         var text: String? = nil
         var key: String? = nil
         var code: String? = nil
         var vk: Int? = nil
         var modifiers: Int? = nil
+        var commands: [String]? = nil
     }
 
     struct BrowserActionResponse: Codable, Sendable {
