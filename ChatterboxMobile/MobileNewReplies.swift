@@ -115,9 +115,9 @@ final class MobileActivityDismissals {
 
     /// Older Macs omit turnStartedAt: observing an idle chat clears the running dismissal.
     func reconcile(_ chats: [Companion.ChatSummary]) {
-        let running = Set(chats.filter(\.isRunning).map { $0.id.uuidString })
+        let active = Set(chats.filter { $0.isRunning || ($0.queuedCount ?? 0) > 0 }.map { $0.id.uuidString })
         var changed = false
-        for id in Array(records.keys) where !running.contains(id) && records[id]?.running != nil {
+        for id in Array(records.keys) where !active.contains(id) && records[id]?.running != nil {
             records[id]?.running = nil
             changed = true
         }
@@ -176,7 +176,13 @@ struct MobileNewReplies: View {
         }, limit: dedicated ? .max : 3)
     }
     private var working: [Companion.ChatSummary] {
-        chats.filter { ($0.isRunning || (dedicated && ($0.isWaitingOnYou || ($0.queuedCount ?? 0) > 0))) && $0.workOf == nil && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity) }
+        chats.filter { ($0.isRunning || (dedicated && $0.isWaitingOnYou)) && $0.workOf == nil && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity) }
+    }
+    /// Idle sessions that still have queued prompts waiting to be sent (dedicated Activity only;
+    /// never counted as working/turning and never shown with a spinner).
+    private var queuedReady: [Companion.ChatSummary] {
+        guard dedicated else { return [] }
+        return chats.filter { !$0.isRunning && !$0.isWaitingOnYou && ($0.queuedCount ?? 0) > 0 && $0.workOf == nil && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity) }
     }
     /// Work threads waiting on you: one row each, under their front thread's name.
     private var workNeedingYou: [Companion.ChatSummary] {
@@ -193,8 +199,10 @@ struct MobileNewReplies: View {
         let working = working
         let active = dedicated ? working.sorted { $0.isWaitingOnYou && !$1.isWaitingOnYou } : working
         let activeIDs = Set(active.map(\.id))
-        let entries = workNeedingYou.map(needsYouEntry) + active.map { entry($0, reply: nil) }
-            + replies.filter { !dedicated || !activeIDs.contains($0.chatID) }.compactMap { reply in summary(reply.chatID).map { entry($0, reply: reply) } }
+        let replyEntries = replies.filter { !dedicated || !activeIDs.contains($0.chatID) }.compactMap { reply in summary(reply.chatID).map { entry($0, reply: reply) } }
+        let shownIDs = activeIDs.union(replyEntries.map { $0.chat.id })
+        let queuedEntries = queuedReady.filter { !shownIDs.contains($0.id) }.map { entry($0, reply: nil) }
+        let entries = workNeedingYou.map(needsYouEntry) + active.map { entry($0, reply: nil) } + replyEntries + queuedEntries
         // How hard the Mac is working, when it's under pressure (MobilePressure.swift).
         let pressure = store.chatList?.pressure.flatMap { $0.isOK ? nil : $0 }
         Group {
@@ -435,7 +443,13 @@ struct MobileNewReplies: View {
         if let needs = entry.needsYouIn { display.subtitle = "Needs you in " + needs + (entry.subtitle.map { " · " + $0 } ?? "") }
         if store.isStale { display.isRunning = false }
         let needsYou = entry.needsYouIn != nil || (entry.reply == nil && entry.chat.isWaitingOnYou)
-        let state = needsYou ? "Needs you" : entry.reply != nil ? "New reply" : store.isStale ? "Last seen working" : "Working"
+        let isWorking = entry.reply == nil && !needsYou && entry.chat.isRunning
+        let hasQueued = (entry.chat.queuedCount ?? 0) > 0
+        let state = needsYou ? "Needs you"
+            : entry.reply != nil ? "New reply"
+            : isWorking ? (store.isStale ? "Last seen working" : "Working")
+            : hasQueued ? "Queued"
+            : "Ready"
         let label = state + ": " + (entry.reply != nil ? entry.chat.title : entry.title)
         return TimelineView(.periodic(from: .now, by: 60)) { context in
             let rowStatus = entry.reply.map { reply in
@@ -450,7 +464,7 @@ struct MobileNewReplies: View {
                 "Needs you in \(needs)"
             } else if needsYou {
                 "Needs you"
-            } else if entry.reply == nil, store.isStale {
+            } else if isWorking, store.isStale {
                 "Last seen working"
             } else {
                 nil
@@ -593,7 +607,10 @@ private struct MobileActivityEntry: Identifiable, Equatable {
         return needsYouIn.map { name + " · needs you in " + $0 } ?? name
     }
     var subtitle: String? { needsYouIn != nil ? chat.subtitle : chat.isSidequest ? chat.sidequestTask ?? chat.subtitle : chat.subtitle }
-    var id: String { reply.map { "reply:\($0.id)" } ?? (needsYouIn != nil ? "needs:\(chat.id)" : "working:\(chat.id)") }
+    var id: String {
+        reply.map { "reply:\($0.id)" }
+            ?? (needsYouIn != nil ? "needs:\(chat.id)" : chat.isRunning ? "working:\(chat.id)" : "queued:\(chat.id)")
+    }
     var backend: String { chat.bedrockModel != nil ? "bedrock" : (reply?.backend ?? chat.backend) }
 }
 
@@ -800,7 +817,8 @@ private final class MobileActivityCell: UITableViewCell {
         // New reply: blue. A work thread waiting on you: the attention color.
         dot.isHidden = entry.reply == nil && !needsYou
         dot.backgroundColor = needsYou ? UIColor(Color.attention) : .systemBlue
-        let working = entry.reply == nil && !needsYou
+        let working = entry.reply == nil && !needsYou && chat.isRunning
+        let hasQueued = (chat.queuedCount ?? 0) > 0
         lastSeen.isHidden = !(working && stale)
         if working && !stale { spinner.startAnimating() } else { spinner.stopAnimating() }
         if busy { time.text = "Updating…" }
@@ -808,9 +826,14 @@ private final class MobileActivityCell: UITableViewCell {
             let formatter = RelativeDateTimeFormatter(); formatter.unitsStyle = .short
             time.text = formatter.localizedString(for: reply.endedAt, relativeTo: now)
         } else if needsYou { time.text = "Needs you" }
-        else { time.text = stale ? "Last seen working" : "Working" }
+        else if working { time.text = stale ? "Last seen working" : "Working" }
+        else if hasQueued { time.text = "Queued" }
+        else { time.text = "" }
         if needsYou { accessibilityLabel = "Needs you: \(entry.title)" }
-        else { accessibilityLabel = "\(working ? (stale ? "Last seen working" : "Working") : "New reply"): \(chat.isSidequest ? entry.title + " · Sidequest" : chat.title)" }
+        else {
+            let kind = working ? (stale ? "Last seen working" : "Working") : (entry.reply != nil ? "New reply" : (hasQueued ? "Queued" : "Ready"))
+            accessibilityLabel = "\(kind): \(chat.isSidequest ? entry.title + " · Sidequest" : chat.title)"
+        }
         accessibilityValue = [entry.subtitle, time.text].compactMap { $0 }.joined(separator: ", ")
         accessibilityHint = "Opens the chat. Swipe left to clear it from Activity, right to archive or delete."
         accessibilityTraits = busy ? [.button, .notEnabled] : .button
@@ -835,8 +858,11 @@ private struct MobileQuestIcon: View {
         return chat.title.hasPrefix("Sidequest · ") ? String(chat.title.dropFirst("Sidequest · ".count)) : chat.title
     }
     private var state: String {
-        entry.reply == nil && chat.isWaitingOnYou ? "Needs you" : entry.reply != nil ? "New reply"
-            : stale ? "Last seen working" : "Working"
+        entry.reply == nil && chat.isWaitingOnYou ? "Needs you"
+            : entry.reply != nil ? "New reply"
+            : chat.isRunning ? (stale ? "Last seen working" : "Working")
+            : (chat.queuedCount ?? 0) > 0 ? "Queued"
+            : "Ready"
     }
 
     var body: some View {
