@@ -1989,6 +1989,15 @@ final class DaemonBrowserBridge {
     private var canGoForward = false
     private var viewportWidth = 1440
     private var viewportHeight = 960
+    private struct ViewportEmulation: Equatable {
+        var width: Int
+        var height: Int
+        var mobile: Bool
+        var dpr: Double
+    }
+    private var desiredViewport: ViewportEmulation?
+    private var appliedModeByTab: [String: Bool] = [:]
+    private static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
     private var latestFrame: Data?
     private var frameSeq = 0
     private var lastActivity = Date.distantPast
@@ -2062,6 +2071,11 @@ final class DaemonBrowserBridge {
         case ("POST", "detach"):
             detach()
             return .json(Companion.BrowserActionResponse(ok: true))
+        case ("POST", "viewport"):
+            guard let req = try? Companion.decoder.decode(Companion.BrowserViewportRequest.self, from: request.body) else {
+                return .error(400, "Bad browser viewport.")
+            }
+            return await handleViewport(req)
         case ("POST", "action"):
             guard let action = try? Companion.decoder.decode(Companion.BrowserActionRequest.self, from: request.body) else {
                 return .error(400, "Bad browser action.")
@@ -2152,6 +2166,7 @@ final class DaemonBrowserBridge {
             canGoForward: canGoForward,
             viewportWidth: viewportWidth,
             viewportHeight: viewportHeight,
+            isMobileViewport: desiredViewport?.mobile,
             savedSites: saved,
             frameSeq: frameSeq
         )
@@ -2208,13 +2223,17 @@ final class DaemonBrowserBridge {
         do {
             _ = try await sendCDP("Page.enable")
             _ = try? await sendCDP("Emulation.setFocusEmulationEnabled", params: ["enabled": true])
-            _ = try await sendCDP("Page.startScreencast", params: [
-                "format": "jpeg",
-                "quality": 70,
-                "maxWidth": 1440,
-                "maxHeight": 960,
-                "everyNthFrame": 1,
-            ])
+            if desiredViewport != nil {
+                await applyViewportEmulation(reloadIfModeChanged: true)
+            } else {
+                _ = try await sendCDP("Page.startScreencast", params: [
+                    "format": "jpeg",
+                    "quality": 70,
+                    "maxWidth": 1440,
+                    "maxHeight": 960,
+                    "everyNthFrame": 1,
+                ])
+            }
             await refreshNavigationHistory()
             // Capture an immediate initial frame so static background tabs render right away on switch
             // without calling Page.bringToFront (which would pop a desktop Chrome window on macOS).
@@ -2225,6 +2244,88 @@ final class DaemonBrowserBridge {
         } catch {
             tearDownSocket(clearFrame: true)
             return false
+        }
+    }
+
+    private func handleViewport(_ req: Companion.BrowserViewportRequest) async -> HTTPResponse {
+        touchActivity()
+        let w = min(1920, max(280, req.width))
+        let h = min(2200, max(240, req.height))
+        let dpr = min(3.0, max(1.0, req.deviceScaleFactor ?? (req.mobile ? 2.0 : 1.0)))
+        let next = ViewportEmulation(width: w, height: h, mobile: req.mobile, dpr: dpr)
+        let changed = desiredViewport != next
+        desiredViewport = next
+        viewportWidth = w
+        viewportHeight = h
+        guard await ensureConnected() else {
+            return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
+        }
+        if changed || appliedModeByTab[connectedTabID ?? ""] != next.mobile {
+            await applyViewportEmulation(reloadIfModeChanged: req.reloadIfModeChanged ?? true)
+        }
+        return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
+    }
+
+    private func applyViewportEmulation(reloadIfModeChanged: Bool) async {
+        guard let vp = desiredViewport, let tabID = connectedTabID, wsTask != nil else { return }
+        let previousMobile = appliedModeByTab[tabID]
+        viewportWidth = vp.width
+        viewportHeight = vp.height
+        _ = try? await sendCDP("Emulation.setDeviceMetricsOverride", params: [
+            "width": vp.width,
+            "height": vp.height,
+            "deviceScaleFactor": vp.dpr,
+            "mobile": vp.mobile,
+            "screenWidth": vp.width,
+            "screenHeight": vp.height,
+        ])
+        _ = try? await sendCDP("Emulation.setTouchEmulationEnabled", params: [
+            "enabled": vp.mobile,
+            "maxTouchPoints": vp.mobile ? 5 : 1,
+        ])
+        if vp.mobile {
+            _ = try? await sendCDP("Emulation.setUserAgentOverride", params: [
+                "userAgent": Self.mobileUserAgent,
+                "platform": "iPhone",
+                "userAgentMetadata": [
+                    "mobile": true,
+                    "platform": "iOS",
+                    "platformVersion": "18.3.0",
+                    "model": "iPhone",
+                    "architecture": "",
+                ],
+            ])
+        } else {
+            _ = try? await sendCDP("Emulation.setUserAgentOverride", params: [
+                "userAgent": "",
+                "platform": "MacIntel",
+            ])
+        }
+        appliedModeByTab[tabID] = vp.mobile
+
+        let maxW = min(1600, max(vp.width, Int((Double(vp.width) * vp.dpr).rounded())))
+        let maxH = min(1600, max(vp.height, Int((Double(vp.height) * vp.dpr).rounded())))
+        _ = try? await sendCDP("Page.stopScreencast")
+        _ = try? await sendCDP("Page.startScreencast", params: [
+            "format": "jpeg",
+            "quality": 75,
+            "maxWidth": maxW,
+            "maxHeight": maxH,
+            "everyNthFrame": 1,
+        ])
+
+        let modeChanged = previousMobile != vp.mobile
+        let url = currentURL.lowercased()
+        let reloadable = !url.isEmpty && !url.hasPrefix("about:") && !url.hasPrefix("chrome:")
+        if reloadIfModeChanged && modeChanged && reloadable {
+            _ = try? await sendCDP("Page.reload", params: ["ignoreCache": false])
+        }
+        // Force a fresh frame quickly after resize so static pages redraw at the new viewport immediately.
+        let seqBefore = frameSeq
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard let self, self.connectedTabID == tabID, self.frameSeq == seqBefore else { return }
+            await self.captureInitialFrame(forTabID: tabID)
         }
     }
 
@@ -2303,13 +2404,26 @@ final class DaemonBrowserBridge {
     func detach() {
         idleWatchTask?.cancel()
         idleWatchTask = nil
+        let hadEmulation = desiredViewport != nil
+        desiredViewport = nil
+        appliedModeByTab.removeAll()
+        viewportWidth = 1440
+        viewportHeight = 960
         let taskToClose = wsTask
         tearDownSocket(clearFrame: true)
         if let taskToClose {
             Task.detached(priority: .utility) {
+                if hadEmulation {
+                    let clearMetrics = #"{"id":999994,"method":"Emulation.clearDeviceMetricsOverride","params":{}}"#
+                    let clearTouch = #"{"id":999995,"method":"Emulation.setTouchEmulationEnabled","params":{"enabled":false}}"#
+                    let clearUA = #"{"id":999996,"method":"Emulation.setUserAgentOverride","params":{"userAgent":""}}"#
+                    try? await taskToClose.send(.string(clearMetrics))
+                    try? await taskToClose.send(.string(clearTouch))
+                    try? await taskToClose.send(.string(clearUA))
+                }
                 let stop = #"{"id":999999,"method":"Page.stopScreencast","params":{}}"#
                 try? await taskToClose.send(.string(stop))
-                try? await Task.sleep(for: .milliseconds(30))
+                try? await Task.sleep(for: .milliseconds(40))
                 taskToClose.cancel(with: .normalClosure, reason: nil)
             }
         }

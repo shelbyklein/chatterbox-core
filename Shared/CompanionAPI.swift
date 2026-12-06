@@ -1393,8 +1393,17 @@ extension Companion {
         var canGoForward: Bool
         var viewportWidth: Int
         var viewportHeight: Int
+        var isMobileViewport: Bool? = nil
         var savedSites: [BrowserSite]
         var frameSeq: Int
+    }
+
+    struct BrowserViewportRequest: Codable, Sendable {
+        var width: Int
+        var height: Int
+        var mobile: Bool
+        var deviceScaleFactor: Double? = nil
+        var reloadIfModeChanged: Bool? = nil
     }
 
     struct BrowserStartRequest: Codable, Sendable {

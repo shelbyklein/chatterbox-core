@@ -747,6 +747,11 @@ final class MobileStore {
     }
 
     @discardableResult
+    func browserSetViewport(_ request: Companion.BrowserViewportRequest) async throws -> Companion.BrowserActionResponse {
+        try await call("/v1/browser/viewport", method: "POST", body: try Companion.encoder.encode(request))
+    }
+
+    @discardableResult
     func browserAction(_ action: Companion.BrowserActionRequest) async throws -> Companion.BrowserActionResponse {
         try await call("/v1/browser/action", method: "POST", body: try Companion.encoder.encode(action))
     }

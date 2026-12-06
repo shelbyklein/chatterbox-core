@@ -27,6 +27,11 @@ struct MobileAgentBrowserView: View {
     @FocusState private var urlFocused: Bool
 
     @State private var tabsExpanded = false
+    /// Requests mobile websites (iPhone UA, touch, mobile CSS width) by default on iOS/Duo; toggleable to Desktop.
+    @AppStorage("mobileAgentBrowserMobileSite") private var mobileSiteMode = true
+    @State private var viewportContainerSize: CGSize = .zero
+    @State private var lastSentViewport: String?
+    @State private var viewportSyncTask: Task<Void, Never>?
     @State private var showingKeyboardBar = false
     @State private var textInput = ""
     @FocusState private var inputFocused: Bool
@@ -109,13 +114,11 @@ struct MobileAgentBrowserView: View {
 
                 if showDeck {
                     let availableH = max(240, outer.size.height - headerHeight - 1)
-                    let aspect = max(0.5, viewportSize.width / max(1, viewportSize.height))
-                    let idealBrowserH = outer.size.width / aspect
                     let browserH: CGFloat = {
                         if let fold {
                             return max(160, fold.minY - headerHeight)
                         }
-                        return min(max(availableH * 0.46, idealBrowserH), availableH * 0.56)
+                        return availableH * 0.50
                     }()
 
                     tabbedViewport(alignTop: true)
@@ -158,12 +161,17 @@ struct MobileAgentBrowserView: View {
         .statusBarHidden(sizeClass == .regular)
         .task(id: scenePhase == .active) {
             guard scenePhase == .active else {
+                lastSentViewport = nil
                 await store.browserDetach()
                 return
             }
+            lastSentViewport = nil
             await runSessionLoop()
         }
         .onDisappear {
+            viewportSyncTask?.cancel()
+            viewportSyncTask = nil
+            lastSentViewport = nil
             store.agentBrowserChatID = nil
             store.agentBrowserPendingURL = nil
             Task { await store.browserDetach() }
@@ -276,6 +284,19 @@ struct MobileAgentBrowserView: View {
             .disabled(!isRunning)
 
             Button {
+                mobileSiteMode.toggle()
+                showToast(mobileSiteMode ? "Mobile site" : "Desktop site")
+                scheduleViewportSync(immediate: true)
+            } label: {
+                Image(systemName: mobileSiteMode ? "iphone" : "desktopcomputer")
+                    .font(.body)
+                    .frame(width: 28, height: 30)
+            }
+            .disabled(!isRunning)
+            .accessibilityLabel(mobileSiteMode ? "Switch to Desktop Site" : "Switch to Mobile Site")
+            .accessibilityIdentifier("browser-viewport-mode")
+
+            Button {
                 sendAction(.init(kind: "reload", tabID: status?.selectedTabID))
             } label: {
                 Image(systemName: "arrow.clockwise")
@@ -325,6 +346,7 @@ struct MobileAgentBrowserView: View {
                 }
                 .disabled(!isRunning)
                 .accessibilityLabel("Tabs")
+                .accessibilityIdentifier("browser-tabs-toggle")
 
                 Button {
                     urlFocused = false
@@ -421,6 +443,18 @@ struct MobileAgentBrowserView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .clipped()
+                    .onAppear {
+                        updateViewportContainer(geo.size)
+                    }
+                    .onChange(of: geo.size) { _, next in
+                        updateViewportContainer(next)
+                    }
+                    .onChange(of: isRunning) { _, running in
+                        if running {
+                            lastSentViewport = nil
+                            scheduleViewportSync(immediate: true)
+                        }
+                    }
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
@@ -738,6 +772,7 @@ struct MobileAgentBrowserView: View {
             }
             .disabled(!isRunning)
             .accessibilityLabel("Tabs")
+            .accessibilityIdentifier("browser-tabs-toggle")
         }
         .foregroundStyle(.white)
         .tint(.white)
@@ -746,26 +781,89 @@ struct MobileAgentBrowserView: View {
         .background(Color(uiColor: .secondarySystemBackground))
     }
 
-    // MARK: - Visible vertical tabs
+    // MARK: - Full-width viewport + slide-over tabs drawer
 
     private func tabbedViewport(alignTop: Bool) -> some View {
         GeometryReader { area in
-            let inline = area.size.width >= 600
             ZStack(alignment: .leading) {
-                HStack(spacing: 0) {
-                    tabRail(expanded: inline && tabsExpanded)
-                        .frame(width: inline && tabsExpanded ? 224 : 48)
-                        .accessibilityHidden(tabsExpanded && !inline)
-                    Divider()
-                    viewportArea(alignTop: alignTop)
-                }
-                if tabsExpanded && !inline {
-                    Color.black.opacity(0.2)
-                        .onTapGesture { tabsExpanded = false }
+                viewportArea(alignTop: alignTop)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if tabsExpanded {
+                    Color.black.opacity(0.32)
+                        .onTapGesture {
+                            withAnimation(.snappy(duration: 0.2)) { tabsExpanded = false }
+                        }
                     tabRail(expanded: true, overlay: true)
-                        .frame(width: min(260, area.size.width - 48))
-                        .shadow(color: .black.opacity(0.2), radius: 8, x: 4, y: 0)
+                        .frame(width: min(272, max(220, area.size.width * 0.72)))
+                        .shadow(color: .black.opacity(0.35), radius: 12, x: 4, y: 0)
+                        .transition(.move(edge: .leading))
                 }
+            }
+            .animation(.snappy(duration: 0.2), value: tabsExpanded)
+        }
+    }
+
+    private func updateViewportContainer(_ size: CGSize) {
+        guard size.width >= 120, size.height >= 120 else { return }
+        if abs(viewportContainerSize.width - size.width) < 2,
+           abs(viewportContainerSize.height - size.height) < 2 {
+            return
+        }
+        viewportContainerSize = size
+        scheduleViewportSync(immediate: lastSentViewport == nil)
+    }
+
+    /// Computes CSS pixel dimensions that match the container's exact aspect ratio so the page
+    /// fills 100% of the width and height with zero letterboxing, while keeping a mobile CSS width
+    /// when Mobile Site mode is active.
+    private func targetViewportSpec(for container: CGSize, mobile: Bool) -> Companion.BrowserViewportRequest? {
+        guard container.width >= 120, container.height >= 120 else { return nil }
+        let ratio = container.height / container.width
+        if mobile {
+            let maxMobileWidth: CGFloat = container.height >= container.width ? 480 : 560
+            let cssW = Int(min(container.width, maxMobileWidth).rounded())
+            let cssH = max(240, Int((CGFloat(cssW) * ratio).rounded()))
+            return Companion.BrowserViewportRequest(
+                width: max(280, cssW),
+                height: min(2200, cssH),
+                mobile: true,
+                deviceScaleFactor: 2.0,
+                reloadIfModeChanged: true
+            )
+        } else {
+            let cssW = 1280
+            let cssH = max(480, Int((CGFloat(cssW) * ratio).rounded()))
+            return Companion.BrowserViewportRequest(
+                width: cssW,
+                height: min(2200, cssH),
+                mobile: false,
+                deviceScaleFactor: 1.0,
+                reloadIfModeChanged: true
+            )
+        }
+    }
+
+    private func scheduleViewportSync(immediate: Bool = false) {
+        guard isRunning, let spec = targetViewportSpec(for: viewportContainerSize, mobile: mobileSiteMode) else { return }
+        let key = "\(spec.width)x\(spec.height)@\(spec.mobile ? "m" : "d")"
+        guard key != lastSentViewport else { return }
+        viewportSyncTask?.cancel()
+        viewportSyncTask = Task { @MainActor in
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+            guard !Task.isCancelled, isRunning else { return }
+            lastSentViewport = key
+            viewportSize = CGSize(width: spec.width, height: spec.height)
+            cursorCDP = CGPoint(
+                x: min(max(0, cursorCDP.x), viewportSize.width),
+                y: min(max(0, cursorCDP.y), viewportSize.height)
+            )
+            do {
+                let resp = try await store.browserSetViewport(spec)
+                if let next = resp.status { status = next }
+            } catch {
+                lastSentViewport = nil
             }
         }
     }
@@ -1166,6 +1264,7 @@ struct MobileAgentBrowserView: View {
 
     private func runSessionLoop() async {
         await loadStatus(preferredChat: store.agentBrowserChatID)
+        if isRunning { scheduleViewportSync(immediate: true) }
         if let target = store.agentBrowserPendingURL, !target.isEmpty {
             store.agentBrowserPendingURL = nil
             await openPendingURL(target)
