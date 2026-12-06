@@ -297,7 +297,12 @@ final class DeskStore {
         let source = Self.clean(body.source).map { String($0.lowercased().prefix(32)) } ?? fallback
         let choices = choices()
         var proposed: Companion.DeskPlace?
-        if let name = Self.clean(body.place) {
+        if body.placeKind?.lowercased() == "loose" {
+            proposed = Self.loose
+        } else if let pid = body.placeID,
+                  let match = choices.first(where: { $0.id == pid && (body.placeKind == nil || $0.kind.rawValue == body.placeKind?.lowercased()) }) {
+            proposed = Self.place(match)
+        } else if let name = Self.clean(body.place) {
             if ["loose", "loose session", "none", "no place"].contains(name.lowercased()) {
                 proposed = Self.loose
             } else if let match = PlaceSuggestion.named(name, among: choices) {
@@ -956,6 +961,33 @@ final class DeskStore {
         changed()
     }
 
+    /// Saves a Studio or project tag on an open Desk task (To do or On hold) so it persists across devices.
+    func setPlace(_ id: UUID, _ place: Companion.DeskPlace?) throws {
+        guard let index = tasks.firstIndex(where: { $0.id == id && $0.isOpen }) else {
+            throw Failure(status: 404, message: "That open task is gone.")
+        }
+        let resolved: Companion.DeskPlace?
+        if let place {
+            if place.kind == "loose" {
+                resolved = Self.loose
+            } else {
+                let all = choices()
+                if let pid = place.id, let match = all.first(where: { $0.id == pid && $0.kind.rawValue == place.kind }) ?? all.first(where: { $0.id == pid }) {
+                    resolved = Self.place(match)
+                } else if let match = PlaceSuggestion.named(place.name, among: all) {
+                    resolved = Self.place(match)
+                } else {
+                    throw Failure(status: 404, message: "That Studio or project is gone.")
+                }
+            }
+        } else {
+            resolved = nil
+        }
+        guard tasks[index].proposed != resolved else { return }
+        tasks[index].proposed = resolved
+        changed()
+    }
+
     private var heldItems: [Companion.DeskHeld] {
         tasks.filter { $0.isOpen && $0.heldAt != nil }.map { task in
             let session = task.chatID.flatMap { id in model?.sessions.first { $0.id == id } }
@@ -1197,6 +1229,15 @@ final class DeskStore {
             guard !agent else { throw Failure(status: 403, message: "Only Shelby can put tasks on hold or resume them.") }
             let id = try Self.requestID(body)
             if body["action"]?.string == "hold" { try hold(id, reason: body["reason"]?.string) } else { try resume(id) }
+            return try .value(snapshot())
+        case "setPlace":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can re-tag a task's place.") }
+            let id = try Self.requestID(body)
+            let place = try body["place"].flatMap { value -> Companion.DeskPlace? in
+                if case .null = value { return nil }
+                return try value.decode(Companion.DeskPlace.self)
+            }
+            try setPlace(id, place)
             return try .value(snapshot())
         case "unlink":
             try unlink(try Self.requestID(body))

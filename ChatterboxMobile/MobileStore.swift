@@ -873,9 +873,16 @@ final class MobileStore {
 
     /// Puts a request on the Desk; the answer shows where the Desk proposes it goes.
     @discardableResult
-    func addToDesk(_ text: String, source: String = "you", place: String? = nil, note: String? = nil) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskAddRequest(text: text, source: source, place: place, note: note))
+    func addToDesk(_ text: String, source: String = "you", place: String? = nil, placeID: UUID? = nil, placeKind: String? = nil, note: String? = nil) async throws -> Companion.Desk {
+        let body = try JSONEncoder().encode(Companion.DeskAddRequest(text: text, source: source, place: place, placeID: placeID, placeKind: placeKind, note: note))
         return try await changeDesk { try await self.call("/v1/desk", method: "POST", body: body) }
+    }
+
+    /// Persists a Studio or project tag on an open Desk task (To do or On hold).
+    @discardableResult
+    func setDeskPlace(_ task: UUID, place: Companion.DeskPlace) async throws -> Companion.Desk {
+        let body = try JSONEncoder().encode(place)
+        return try await changeDesk { try await self.call("/v1/desk/\(task.uuidString)/place", method: "POST", body: body) }
     }
 
     /// Starts a request where it was proposed, or in `body.place` instead, on the model chosen;

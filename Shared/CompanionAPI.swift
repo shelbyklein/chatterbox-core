@@ -695,6 +695,47 @@ enum Companion {
         var detail: String? = nil
     }
 
+    /// Filtering the Desk board by a Studio or project tag (or Untagged).
+    enum DeskTagFilter: Hashable {
+        case all
+        case place(String)
+        case untagged
+
+        static func tag(for place: DeskPlace?) -> String? {
+            guard let place, place.kind != "loose" else { return nil }
+            let trimmed = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
+        static func tag(for placeName: String?) -> String? {
+            guard let placeName else { return nil }
+            let trimmed = placeName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Loose session") == .orderedSame { return nil }
+            return trimmed
+        }
+
+        func matches(_ placeName: String?) -> Bool {
+            let normalized = Self.tag(for: placeName)
+            switch self {
+            case .all: return true
+            case .place(let target): return normalized?.caseInsensitiveCompare(target) == .orderedSame
+            case .untagged: return normalized == nil
+            }
+        }
+
+        func matches(_ place: DeskPlace?) -> Bool {
+            matches(Self.tag(for: place))
+        }
+
+        var title: String {
+            switch self {
+            case .all: "All"
+            case .place(let name): name
+            case .untagged: "Untagged"
+            }
+        }
+    }
+
     /// Work waiting to be placed and started.
     struct DeskRequest: Codable, Identifiable, Hashable {
         var id: UUID
@@ -926,11 +967,13 @@ enum Companion {
     }
 
     /// POST /v1/desk: a new request. `place` names a Studio or project to propose instead of
-    /// the Desk's own guess.
+    /// the Desk's own guess; `placeID`/`placeKind` pin the exact Studio or project when chosen from a picker.
     struct DeskAddRequest: Codable {
         var text: String
         var source: String? = nil
         var place: String? = nil
+        var placeID: UUID? = nil
+        var placeKind: String? = nil
         var note: String? = nil
         /// Where it came from: "clickup:<id or url>", "email:<message id>", or a ClickUp link.
         var origin: String? = nil

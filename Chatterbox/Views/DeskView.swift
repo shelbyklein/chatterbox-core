@@ -132,6 +132,78 @@ struct DeskSections: Equatable {
         if ready > 0 { parts.append("\(ready) ready") }
         return parts.isEmpty ? "All clear" : parts.joined(separator: " · ")
     }
+
+    struct TagSummary: Identifiable, Hashable {
+        var id: String { name.lowercased() }
+        var name: String
+        var kind: String?
+        var openCount: Int
+        var totalCount: Int
+    }
+
+    func filtered(by filter: Companion.DeskTagFilter, placeForRequest: (Companion.DeskRequest) -> Companion.DeskPlace?) -> DeskSections {
+        guard filter != .all else { return self }
+        return DeskSections(
+            needsYou: needsYou.filter { filter.matches($0.waiting.place) },
+            incoming: incoming.filter { filter.matches(placeForRequest($0)) },
+            working: working.filter { filter.matches($0.place) },
+            ready: ready.filter { filter.matches($0.place) },
+            onHold: onHold.filter { filter.matches($0.place) },
+            done: done.filter { filter.matches($0.place) },
+            silenced: silenced.filter { filter.matches($0.place) }
+        )
+    }
+
+    func tagSummaries(knownPlaces: [Companion.DeskPlace], placeForRequest: (Companion.DeskRequest) -> Companion.DeskPlace?) -> (tags: [TagSummary], untaggedOpen: Int, untaggedTotal: Int, totalOpen: Int) {
+        var kindsByKey: [String: (name: String, kind: String)] = [:]
+        for place in knownPlaces where place.kind != "loose" {
+            kindsByKey[place.name.lowercased()] = (place.name, place.kind)
+        }
+        var openCounts: [String: Int] = [:]
+        var totalCounts: [String: Int] = [:]
+        var names: [String: String] = [:]
+        var untaggedOpen = 0
+        var untaggedTotal = 0
+        var totalOpen = 0
+
+        func record(_ raw: String?, kind: String? = nil, isOpen: Bool) {
+            if isOpen { totalOpen += 1 }
+            guard let tag = Companion.DeskTagFilter.tag(for: raw) else {
+                if isOpen { untaggedOpen += 1 }
+                untaggedTotal += 1
+                return
+            }
+            let key = tag.lowercased()
+            if names[key] == nil { names[key] = kindsByKey[key]?.name ?? tag }
+            if let kind, kind != "loose", kindsByKey[key] == nil { kindsByKey[key] = (tag, kind) }
+            if isOpen { openCounts[key, default: 0] += 1 }
+            totalCounts[key, default: 0] += 1
+        }
+
+        for req in incoming {
+            let p = placeForRequest(req)
+            record(Companion.DeskTagFilter.tag(for: p), kind: p?.kind, isOpen: true)
+        }
+        for item in working { record(item.place, isOpen: true) }
+        for need in needsYou { record(need.waiting.place, isOpen: true) }
+        for item in ready { record(item.place, isOpen: true) }
+        for item in onHold { record(item.place, isOpen: true) }
+        for item in done { record(item.place, isOpen: false) }
+
+        let tags = totalCounts.keys.map { key in
+            TagSummary(
+                name: names[key] ?? key,
+                kind: kindsByKey[key]?.kind,
+                openCount: openCounts[key] ?? 0,
+                totalCount: totalCounts[key] ?? 0
+            )
+        }
+        .sorted { lhs, rhs in
+            if lhs.openCount != rhs.openCount { return lhs.openCount > rhs.openCount }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        return (tags, untaggedOpen, untaggedTotal, totalOpen)
+    }
 }
 
 /// The Desk's state: the service's Desk, and the Desk's actions. One for the app (`shared`);
@@ -596,14 +668,20 @@ final class DeskModel {
         if !Attention.shared.openWorkingChat(chatID, in: model) { open(chatID, in: model) }
     }
 
-    /// The ask box: a new request from you, for the Desk to propose a place for.
-    @discardableResult func add(_ text: String) async -> Bool {
+    /// The ask box: a new request from you, tagged to `place` when chosen or proposed by the Desk otherwise.
+    @discardableResult func add(_ text: String, place: Companion.DeskPlace? = nil) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !adding else { return false }
         adding = true
         defer { adding = false }
+        var body: [String: JSON] = ["action": "add", "text": .string(text), "source": "you"]
+        if let place {
+            body["place"] = .string(place.name)
+            body["placeKind"] = .string(place.kind)
+            if let id = place.id { body["placeID"] = .string(id.uuidString) }
+        }
         do {
-            load(try await send(["action": "add", "text": .string(text), "source": "you"]).decode(Companion.Desk.self))
+            load(try await send(body).decode(Companion.Desk.self))
             problem = nil
             return true
         } catch {
@@ -615,7 +693,28 @@ final class DeskModel {
     /// Where a request goes: the place chosen for it, else the Desk's proposal.
     func place(for request: Companion.DeskRequest) -> Companion.DeskPlace? { chosen[request.id] ?? request.proposed }
 
-    func choose(_ place: Companion.DeskPlace, for request: Companion.DeskRequest) { chosen[request.id] = place }
+    func choose(_ place: Companion.DeskPlace, for request: Companion.DeskRequest) {
+        chosen[request.id] = place
+    }
+
+    /// Persists a Studio/project tag on an open Desk task (To do or On hold) on the background service.
+    func persistPlace(_ place: Companion.DeskPlace?, for taskID: UUID) async {
+        guard canReachService, !unsupported else { return }
+        var body: [String: JSON] = ["action": "setPlace", "id": .string(taskID.uuidString)]
+        if let place, let encoded = try? JSON.value(place) {
+            body["place"] = encoded
+        } else {
+            body["place"] = .null
+        }
+        do {
+            load(try await send(body).decode(Companion.Desk.self))
+            problem = nil
+        } catch let error where error.localizedDescription.contains("unsupported_operation") {
+            // Older service: keep local `chosen` fallback without surfacing an error.
+        } catch {
+            note(error, "update its place")
+        }
+    }
 
     /// Start, as its step chose: the service starts a session in the place shown (its
     /// first message is the request's text), or sends the request to `continuing`, a session
@@ -715,11 +814,15 @@ final class DeskModel {
 
     /// Done outside Chatterbox: straight to Done, no thread.
     func markDone(_ request: Companion.DeskRequest) async {
-        guard !busy.contains(request.id) else { return }
-        busy.insert(request.id)
-        defer { busy.remove(request.id) }
+        await markDone(request.id)
+    }
+
+    func markDone(_ taskID: UUID) async {
+        guard !busy.contains(taskID) else { return }
+        busy.insert(taskID)
+        defer { busy.remove(taskID) }
         do {
-            load(try await send(["action": "markDone", "id": .string(request.id.uuidString)]).decode(Companion.Desk.self))
+            load(try await send(["action": "markDone", "id": .string(taskID.uuidString)]).decode(Companion.Desk.self))
             problem = nil
         } catch { note(error, "mark it done") }
     }
@@ -874,6 +977,9 @@ struct DeskView: View {
     @Environment(AppModel.self) private var model
     var desk: DeskModel = .shared
     @State private var ask = ""
+    @State private var askPlace: Companion.DeskPlace?
+    @State private var pickingAskPlace = false
+    @State private var tagFilter: Companion.DeskTagFilter = .all
     @AppStorage(DeskColumnFolds.key) private var columnFolds = ""
     /// The board has been scrolled to Needs you once.
     @State private var showedNeedsYou = false
@@ -882,10 +988,32 @@ struct DeskView: View {
     static let columnWidth: CGFloat = 320
     static let collapsedColumnWidth: CGFloat = 46
 
+    /// Known Studios & projects from the service (falling back to the Mac's own list before places load).
+    private var knownPlaces: [Companion.DeskPlace] {
+        if !desk.places.isEmpty { return desk.places }
+        let studios = model.activeStudios.map { Companion.DeskPlace(kind: "studio", id: $0.id, name: $0.name, detail: $0.trimmedInstructions) }
+        let projects = model.activeSessions
+            .filter { $0.record.projectFolder != nil && $0.record.worktreeOf == nil && $0.record.sidechatOf == nil && $0.record.workOf == nil && $0.record.sidequestOf == nil && $0.record.automationID == nil }
+            .map { Companion.DeskPlace(kind: "project", id: $0.id, name: $0.projectName, detail: $0.record.brief) }
+        return studios + projects
+    }
+
+    /// Tag applied when submitting from the ask box: explicit pick, else the active filter's Studio/project.
+    private var effectiveAskPlace: Companion.DeskPlace? {
+        if let askPlace { return askPlace }
+        if case .place(let name) = tagFilter {
+            return knownPlaces.first { $0.kind != "loose" && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                ?? Companion.DeskPlace(kind: "studio", id: nil, name: name, detail: nil)
+        }
+        return nil
+    }
+
     var body: some View {
-        let sections = desk.sections(in: model)
+        let allSections = desk.sections(in: model)
+        let tagsInfo = allSections.tagSummaries(knownPlaces: knownPlaces, placeForRequest: desk.place(for:))
+        let sections = allSections.filtered(by: tagFilter, placeForRequest: desk.place(for:))
         VStack(spacing: 0) {
-            header(sections).padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 16)
+            header(sections, tagsInfo: tagsInfo).padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 16)
             Divider()
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
@@ -909,7 +1037,7 @@ struct DeskView: View {
         .accessibilityLabel("Desk, \(sections.summary)")
     }
 
-    private func header(_ sections: DeskSections) -> some View {
+    private func header(_ sections: DeskSections, tagsInfo: (tags: [DeskSections.TagSummary], untaggedOpen: Int, untaggedTotal: Int, totalOpen: Int)) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("Desk").font(.largeTitle.weight(.bold)).lineLimit(1)
@@ -927,6 +1055,9 @@ struct DeskView: View {
                 .deskFrame("checkSources")
             }
             askField.frame(maxWidth: 760, alignment: .leading)
+            if !tagsInfo.tags.isEmpty || tagsInfo.untaggedTotal > 0 || tagFilter != .all {
+                filterBar(tagsInfo)
+            }
             if let watch = desk.snapshot?.watch {
                 // The always-on Desk: what it watches, when it last looked, any problem.
                 let problem = watch.sources.first { $0.problem != nil }
@@ -996,12 +1127,41 @@ struct DeskView: View {
     }
 
     private var askField: some View {
-        HStack(spacing: 8) {
+        let selectedPlace = effectiveAskPlace
+        return HStack(spacing: 8) {
             Image(systemName: "plus.bubble").foregroundStyle(Color.metadata)
             TextField("What needs doing?", text: $ask).textFieldStyle(.plain)
                 .onSubmit(submit)
                 .disabled(desk.adding)
                 .accessibilityLabel("What needs doing?")
+            Button { pickingAskPlace = true } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: selectedPlace.map(DeskText.icon(place:)) ?? "tag")
+                        .font(.caption)
+                    Text(selectedPlace?.name ?? "Tag")
+                        .font(.caption.weight(.medium))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Color.metadata)
+                }
+                .foregroundStyle(selectedPlace != nil ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(
+                    Capsule().fill(selectedPlace != nil ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(desk.adding)
+            .help(selectedPlace.map { "Tagged to \($0.name). Click to change Studio or project." } ?? "Tag to a Studio or project (or let the Desk suggest one)")
+            .popover(isPresented: $pickingAskPlace, arrowEdge: .bottom) {
+                DeskAskPlacePicker(current: selectedPlace, desk: desk, fallbackPlaces: knownPlaces) { picked in
+                    askPlace = picked
+                    pickingAskPlace = false
+                }
+            }
+            .deskFrame("askPlace")
             if desk.adding {
                 ProgressView().controlSize(.small)
             } else if !ask.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -1009,13 +1169,69 @@ struct DeskView: View {
             }
         }
         .padding(9).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-        .help("Type what needs doing. The Desk suggests a Studio or project for it before anything starts.")
+        .help("Type what needs doing and tag it to a Studio or project (or let the Desk suggest one).")
         .deskFrame("ask")
+    }
+
+    private func filterBar(_ info: (tags: [DeskSections.TagSummary], untaggedOpen: Int, untaggedTotal: Int, totalOpen: Int)) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                filterChip(title: "All", icon: nil, count: info.totalOpen, filter: .all, key: "all")
+                ForEach(info.tags) { tag in
+                    let icon = tag.kind == "studio" ? "paintpalette" : tag.kind == "project" ? "folder" : "tag"
+                    filterChip(title: tag.name, icon: icon, count: tag.openCount, filter: .place(tag.name), key: tag.name.lowercased())
+                }
+                if case .place(let activeName) = tagFilter,
+                   !info.tags.contains(where: { $0.name.caseInsensitiveCompare(activeName) == .orderedSame }) {
+                    filterChip(title: activeName, icon: "tag", count: 0, filter: .place(activeName), key: activeName.lowercased())
+                }
+                if info.untaggedTotal > 0 || tagFilter == .untagged {
+                    filterChip(title: "Untagged", icon: "tag.slash", count: info.untaggedOpen, filter: .untagged, key: "untagged")
+                }
+            }
+            .padding(.vertical, 1)
+        }
+        .deskFrame("tagFilterBar")
+    }
+
+    private func filterChip(title: String, icon: String?, count: Int, filter: Companion.DeskTagFilter, key: String) -> some View {
+        let selected = tagFilter == filter
+        return Button {
+            withAnimation(.easeOut(duration: 0.16)) {
+                tagFilter = (selected && filter != .all) ? .all : filter
+                askPlace = nil
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.caption2.weight(.medium))
+                }
+                Text(title)
+                    .font(.caption.weight(selected ? .semibold : .medium))
+                    .lineLimit(1)
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(selected ? Color.white.opacity(0.9) : Color.metadata)
+                }
+            }
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.065)))
+            .overlay(Capsule().strokeBorder(selected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+        .deskFrame("filter:" + key)
     }
 
     private func submit() {
         let text = ask
-        Task { if await desk.add(text), ask == text { ask = "" } }
+        let place = effectiveAskPlace
+        Task { if await desk.add(text, place: place), ask == text { ask = "" } }
     }
 
     /// A column, or its narrow strip when collapsed: an empty column closes by itself, and any
@@ -1088,7 +1304,7 @@ struct DeskView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if count == 0 {
-                        Text(section.empty).font(.callout).foregroundStyle(Color.metadata)
+                        Text(tagFilter == .all ? section.empty : "No \(tagFilter.title) tasks here.").font(.callout).foregroundStyle(Color.metadata)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 4).padding(.vertical, 6)
                             .deskFrame("empty:" + section.key)
@@ -1697,6 +1913,70 @@ private struct DeskStartChoice: View {
 }
 
 /// The place chip's list: every Studio and project, with what belongs in each.
+struct DeskAskPlacePicker: View {
+    let current: Companion.DeskPlace?
+    let desk: DeskModel
+    let fallbackPlaces: [Companion.DeskPlace]
+    let pick: (Companion.DeskPlace?) -> Void
+    @State private var filter = ""
+
+    private var options: [Companion.DeskPlace] {
+        let base = desk.places.isEmpty ? fallbackPlaces : desk.places
+        return base.filter { $0.kind != "loose" && DeskText.matches($0, filter) }
+    }
+
+    var body: some View {
+        let places = options
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Tag to Studio or project").font(.headline).padding(.horizontal, 14).padding(.top, 12)
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Filter Studios & projects", text: $filter).textFieldStyle(.plain)
+            }
+            .padding(7).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+            .padding(10)
+            Divider()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if filter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Button { pick(nil) } label: {
+                            HStack(alignment: .center, spacing: 10) {
+                                Image(systemName: "sparkles").frame(width: 18).foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Auto-detect").font(.body.weight(.medium))
+                                    Text("Let the Desk suggest a Studio or project").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 6)
+                                if current == nil { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                            }
+                            .padding(.horizontal, 8).padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Divider().padding(.vertical, 4)
+                    }
+                    if desk.loadingPlaces && places.isEmpty {
+                        ProgressView().frame(maxWidth: .infinity).padding(24)
+                    } else if places.isEmpty {
+                        Text("No matching Studios or projects").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(24)
+                    } else {
+                        ForEach(places, id: \.self) { place in
+                            DeskPlaceOption(place: place, selected: place.name.caseInsensitiveCompare(current?.name ?? "") == .orderedSame && (current?.id == nil || place.id == current?.id)) {
+                                pick(place)
+                            }
+                        }
+                    }
+                }
+                .padding(6)
+            }
+            .frame(maxHeight: 380)
+        }
+        .frame(width: 360)
+        .task { await desk.loadPlaces() }
+    }
+}
+
 struct DeskPlacePicker: View {
     let request: Companion.DeskRequest
     let desk: DeskModel
@@ -1725,6 +2005,7 @@ struct DeskPlacePicker: View {
                         ForEach(places, id: \.self) { place in
                             DeskPlaceOption(place: place, selected: place == current) {
                                 desk.choose(place, for: request)
+                                Task { await desk.persistPlace(place, for: request.id) }
                                 done()
                             }
                         }
@@ -2347,6 +2628,19 @@ private struct DeskHeldRow: View {
                 Button("Just On Hold", systemImage: "pause.circle") { Task { await desk.hold(item.id) } }
             } else {
                 Button("Waiting for Response", systemImage: "ellipsis.bubble") { Task { await desk.hold(item.id, waiting: true) } }
+            }
+            if item.chatID == nil {
+                Divider()
+                Menu("Tag Studio or Project", systemImage: "tag") {
+                    ForEach(desk.places.filter { $0.kind != "loose" }, id: \.self) { place in
+                        Button {
+                            Task { await desk.persistPlace(place, for: item.id) }
+                        } label: {
+                            Label(place.name, systemImage: DeskText.icon(place: place))
+                        }
+                    }
+                }
+                Button("Mark Done", systemImage: "checkmark.circle") { Task { await desk.markDone(item.id) } }
             }
         }
         .disabled(desk.busy.contains(item.id))

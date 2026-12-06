@@ -48,6 +48,11 @@ struct MobileDeskView: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @State private var ask = ""
+    @State private var askPlace: Companion.DeskPlace?
+    @State private var pickingAskPlace = false
+    @State private var tagFilter: Companion.DeskTagFilter = .all
+    @State private var cachedPlaces: [Companion.DeskPlace] = []
+    @State private var retaggingHeld: Companion.DeskHeld?
     @State private var adding = false
     @FocusState private var asking: Bool
     /// Waiting items and requests acted on here, hidden until the Desk stops listing them.
@@ -110,20 +115,121 @@ struct MobileDeskView: View {
     }
 
     private var desk: Companion.Desk? { store.latestDesk }
-    private var needsYou: [Companion.DeskWaiting] {
+    private var allNeedsYou: [Companion.DeskWaiting] {
         (desk?.needsYou ?? []).filter { !settled.contains($0.id) && !silencing.contains(Self.silenceKey($0)) }
     }
-    private var incoming: [Companion.DeskRequest] { (desk?.incoming ?? []).filter { !settled.contains($0.id) } }
-    private var working: [Companion.DeskWorking] { desk?.working ?? [] }
-    private var ready: [Companion.DeskReady] {
+    private var allIncoming: [Companion.DeskRequest] { (desk?.incoming ?? []).filter { !settled.contains($0.id) } }
+    private var allWorking: [Companion.DeskWorking] { desk?.working ?? [] }
+    private var allReady: [Companion.DeskReady] {
         (desk?.ready ?? []).filter { !completing.contains($0.id) && !silencing.contains(Self.silenceKey($0)) }
     }
-    private var held: [Companion.DeskHeld] { desk?.onHold ?? [] }
+    private var allHeld: [Companion.DeskHeld] { desk?.onHold ?? [] }
     private var supportsHold: Bool { desk?.onHold != nil }
     private var columns: [MobileDeskColumn] { MobileDeskColumn.allCases.filter { $0 != .onHold || supportsHold } }
-    private var done: [Companion.DeskDone] { (desk?.done ?? []).filter { !reopening.contains($0.id) } }
+    private var allDone: [Companion.DeskDone] { (desk?.done ?? []).filter { !reopening.contains($0.id) } }
     /// Silenced, still waiting in their sessions: the quiet row at the foot of Needs you.
-    private var silenced: [Companion.DeskWaiting] { (desk?.silenced ?? []).filter { !unsilencing.contains(Self.silenceKey($0)) } }
+    private var allSilenced: [Companion.DeskWaiting] { (desk?.silenced ?? []).filter { !unsilencing.contains(Self.silenceKey($0)) } }
+
+    private var needsYou: [Companion.DeskWaiting] {
+        tagFilter == .all ? allNeedsYou : allNeedsYou.filter { tagFilter.matches($0.place) }
+    }
+    private var incoming: [Companion.DeskRequest] {
+        tagFilter == .all ? allIncoming : allIncoming.filter { tagFilter.matches(place(for: $0)) }
+    }
+    private var working: [Companion.DeskWorking] {
+        tagFilter == .all ? allWorking : allWorking.filter { tagFilter.matches($0.place) }
+    }
+    private var ready: [Companion.DeskReady] {
+        tagFilter == .all ? allReady : allReady.filter { tagFilter.matches($0.place) }
+    }
+    private var held: [Companion.DeskHeld] {
+        tagFilter == .all ? allHeld : allHeld.filter { tagFilter.matches($0.place) }
+    }
+    private var done: [Companion.DeskDone] {
+        tagFilter == .all ? allDone : allDone.filter { tagFilter.matches($0.place) }
+    }
+    private var silenced: [Companion.DeskWaiting] {
+        tagFilter == .all ? allSilenced : allSilenced.filter { tagFilter.matches($0.place) }
+    }
+
+    private struct TagSummary: Identifiable, Hashable {
+        var id: String { name.lowercased() }
+        var name: String
+        var kind: String?
+        var openCount: Int
+        var totalCount: Int
+    }
+
+    private var tagSummaries: (tags: [TagSummary], untaggedOpen: Int, untaggedTotal: Int, totalOpen: Int) {
+        var kindsByKey: [String: (name: String, kind: String)] = [:]
+        for place in cachedPlaces where place.kind != "loose" {
+            kindsByKey[place.name.lowercased()] = (place.name, place.kind)
+        }
+        for group in store.chatList?.groups ?? [] {
+            if group.kind == .studio {
+                kindsByKey[group.title.lowercased()] = (group.title, "studio")
+            } else if group.kind == .projects {
+                for chat in group.chats {
+                    if let project = chat.project, !project.isEmpty {
+                        kindsByKey[project.lowercased()] = (project, "project")
+                    }
+                }
+            }
+        }
+        var openCounts: [String: Int] = [:]
+        var totalCounts: [String: Int] = [:]
+        var names: [String: String] = [:]
+        var untaggedOpen = 0
+        var untaggedTotal = 0
+        var totalOpen = 0
+
+        func record(_ raw: String?, kind: String? = nil, isOpen: Bool) {
+            if isOpen { totalOpen += 1 }
+            guard let tag = Companion.DeskTagFilter.tag(for: raw) else {
+                if isOpen { untaggedOpen += 1 }
+                untaggedTotal += 1
+                return
+            }
+            let key = tag.lowercased()
+            if names[key] == nil { names[key] = kindsByKey[key]?.name ?? tag }
+            if let kind, kind != "loose", kindsByKey[key] == nil { kindsByKey[key] = (tag, kind) }
+            if isOpen { openCounts[key, default: 0] += 1 }
+            totalCounts[key, default: 0] += 1
+        }
+
+        for req in allIncoming {
+            let p = place(for: req)
+            record(Companion.DeskTagFilter.tag(for: p), kind: p?.kind, isOpen: true)
+        }
+        for item in allWorking { record(item.place, isOpen: true) }
+        for item in allNeedsYou { record(item.place, isOpen: true) }
+        for item in allReady { record(item.place, isOpen: true) }
+        for item in allHeld { record(item.place, isOpen: true) }
+        for item in allDone { record(item.place, isOpen: false) }
+
+        let tags = totalCounts.keys.map { key in
+            TagSummary(
+                name: names[key] ?? key,
+                kind: kindsByKey[key]?.kind,
+                openCount: openCounts[key] ?? 0,
+                totalCount: totalCounts[key] ?? 0
+            )
+        }
+        .sorted { lhs, rhs in
+            if lhs.openCount != rhs.openCount { return lhs.openCount > rhs.openCount }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        return (tags, untaggedOpen, untaggedTotal, totalOpen)
+    }
+
+    private var effectiveAskPlace: Companion.DeskPlace? {
+        if let askPlace { return askPlace }
+        if case .place(let name) = tagFilter {
+            return cachedPlaces.first { $0.kind != "loose" && $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                ?? Companion.DeskPlace(kind: "studio", id: nil, name: name, detail: nil)
+        }
+        return nil
+    }
 
     private func count(_ column: MobileDeskColumn) -> Int {
         switch column {
@@ -167,6 +273,8 @@ struct MobileDeskView: View {
         .onChange(of: store.dismissSheetsToken) {
             showingAutomations = false
             choosing = nil
+            pickingAskPlace = false
+            retaggingHeld = nil
             linking = nil
             starting = nil
         }
@@ -176,8 +284,31 @@ struct MobileDeskView: View {
         .sheet(item: $choosing, onDismiss: {
             if let request = startAfterChoosing { startAfterChoosing = nil; if place(for: request) != nil { start(request) } }
         }) { request in
-            MobileDeskPlacePicker(current: place(for: request)) { chosen[request.id] = $0 }
-                .environment(store)
+            MobileDeskPlacePicker(current: place(for: request)) { picked in
+                chosen[request.id] = picked
+                Task { _ = try? await store.setDeskPlace(request.id, place: picked) }
+            }
+            .environment(store)
+        }
+        .sheet(isPresented: $pickingAskPlace) {
+            MobileDeskPlacePicker(current: effectiveAskPlace, allowAuto: true, includeLoose: false, onAuto: {
+                askPlace = nil
+            }) { picked in
+                askPlace = picked
+            }
+            .environment(store)
+        }
+        .sheet(item: $retaggingHeld) { item in
+            let current = item.place.flatMap { name in
+                cachedPlaces.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            }
+            MobileDeskPlacePicker(current: current, includeLoose: false) { picked in
+                Task {
+                    do { _ = try await store.setDeskPlace(item.id, place: picked) }
+                    catch { actionProblem = Self.describe(error) }
+                }
+            }
+            .environment(store)
         }
         .sheet(item: $linking) { request in
             if let place = place(for: request) {
@@ -187,7 +318,10 @@ struct MobileDeskView: View {
         }
         .sheet(item: $starting) { request in
             if let place = place(for: request) {
-                MobileDeskStartSheet(request: request, place: place, changed: { chosen[request.id] = $0 }) { body, name in
+                MobileDeskStartSheet(request: request, place: place, placeChanged: chosen[request.id] != nil, changed: { picked in
+                    chosen[request.id] = picked
+                    Task { _ = try? await store.setDeskPlace(request.id, place: picked) }
+                }) { body, name in
                     begin(request, body, name: name)
                 }
                 .environment(store)
@@ -263,6 +397,10 @@ struct MobileDeskView: View {
             HStack(alignment: .bottom, spacing: 8) {
                 askBox
                 if let desk { checkSourcesButton(desk) }
+            }
+            let tagsInfo = tagSummaries
+            if !tagsInfo.tags.isEmpty || tagsInfo.untaggedTotal > 0 || tagFilter != .all {
+                filterBar(tagsInfo)
             }
             if let watch = desk?.watch { watchLine(watch) }
         }
@@ -528,7 +666,9 @@ struct MobileDeskView: View {
                     resume: { setHold(item.id, resume: true) },
                     open: item.chatID.map { chat in { open(chat) } },
                     sync: { syncTask(item.id) },
-                    setWaiting: supportsHold ? { setHold(item.id, waiting: $0) } : nil)
+                    setWaiting: supportsHold ? { setHold(item.id, waiting: $0) } : nil,
+                    changePlace: item.chatID == nil ? { retaggingHeld = item } : nil,
+                    markDone: item.chatID == nil ? { markDoneTask(item.id) } : nil)
             }
         case .done:
             ForEach(done) { item in
@@ -551,7 +691,7 @@ struct MobileDeskView: View {
 
     /// A column with nothing in it.
     private func empty(_ column: MobileDeskColumn) -> some View {
-        Text(column.empty)
+        Text(tagFilter == .all ? column.empty : "No \(tagFilter.title) tasks here.")
             .font(.subheadline).foregroundStyle(Color.metadata)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4).padding(.vertical, 10)
@@ -568,14 +708,36 @@ struct MobileDeskView: View {
 
     private var trimmedAsk: String { ask.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// Type what needs doing; the Desk proposes where it goes before anything starts.
+    /// Type what needs doing; tag to a Studio or project, or let the Desk propose one.
     private var askBox: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        let selectedPlace = effectiveAskPlace
+        return HStack(alignment: .bottom, spacing: 6) {
             TextField("What needs doing?", text: $ask, axis: .vertical)
                 .lineLimit(1...5)
                 .focused($asking)
                 .padding(.vertical, 6)
                 .accessibilityIdentifier("desk-ask")
+            Button { pickingAskPlace = true } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: selectedPlace.map(MobileDeskPlaces.icon) ?? "tag")
+                        .font(.caption.weight(.semibold))
+                    if let selectedPlace {
+                        Text(selectedPlace.name)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                    }
+                }
+                .foregroundStyle(selectedPlace != nil ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, selectedPlace != nil ? 9 : 8)
+                .frame(height: 28)
+                .background(Capsule().fill(selectedPlace != nil ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06)))
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(adding)
+            .padding(.bottom, 2)
+            .accessibilityLabel(selectedPlace.map { "Tag: \($0.name)" } ?? "Tag Studio or project")
+            .accessibilityIdentifier("desk-ask-place")
             Button(action: add) {
                 Group {
                     if adding { ProgressView().controlSize(.small) }
@@ -593,6 +755,61 @@ struct MobileDeskView: View {
             .strokeBorder(asking ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.06), lineWidth: asking ? 1.5 : 1))
     }
 
+    private func filterBar(_ info: (tags: [TagSummary], untaggedOpen: Int, untaggedTotal: Int, totalOpen: Int)) -> some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                filterChip(title: "All", icon: nil, count: info.totalOpen, filter: .all, id: "all")
+                ForEach(info.tags) { tag in
+                    let icon = tag.kind == "studio" ? "paintpalette" : tag.kind == "project" ? "folder" : "tag"
+                    filterChip(title: tag.name, icon: icon, count: tag.openCount, filter: .place(tag.name), id: tag.name.lowercased())
+                }
+                if case .place(let activeName) = tagFilter,
+                   !info.tags.contains(where: { $0.name.caseInsensitiveCompare(activeName) == .orderedSame }) {
+                    filterChip(title: activeName, icon: "tag", count: 0, filter: .place(activeName), id: activeName.lowercased())
+                }
+                if info.untaggedTotal > 0 || tagFilter == .untagged {
+                    filterChip(title: "Untagged", icon: "tag.slash", count: info.untaggedOpen, filter: .untagged, id: "untagged")
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("desk-tag-filter-bar")
+    }
+
+    private func filterChip(title: String, icon: String?, count: Int, filter: Companion.DeskTagFilter, id: String) -> some View {
+        let selected = tagFilter == filter
+        return Button {
+            withAnimation(.snappy(duration: 0.18)) {
+                tagFilter = (selected && filter != .all) ? .all : filter
+                askPlace = nil
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon).font(.caption2.weight(.semibold))
+                }
+                Text(title)
+                    .font(.caption.weight(selected ? .semibold : .medium))
+                    .lineLimit(1)
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(selected ? Color.white.opacity(0.9) : Color.metadata)
+                }
+            }
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .padding(.horizontal, 11).padding(.vertical, 6)
+            .background(Capsule().fill(selected ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground)))
+            .overlay(Capsule().strokeBorder(selected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityLabel(count > 0 ? "\(title), \(count)" : title)
+        .accessibilityIdentifier("desk-filter-\(id)")
+    }
+
     // MARK: Actions
 
     private func refresh() async {
@@ -602,6 +819,9 @@ struct MobileDeskView: View {
             loadProblem = nil
             // What the Desk no longer lists needn't stay hidden.
             settled = settled.filter { id in fresh.needsYou.contains { $0.id == id } || fresh.incoming.contains { $0.id == id } }
+            if cachedPlaces.isEmpty, let loaded = try? await store.deskPlaces() {
+                cachedPlaces = loaded
+            }
         } catch is CancellationError {
         } catch {
             if !Task.isCancelled { loadProblem = Self.describe(error) }
@@ -622,11 +842,12 @@ struct MobileDeskView: View {
     private func add() {
         let text = trimmedAsk
         guard !text.isEmpty, !adding else { return }
+        let selectedPlace = effectiveAskPlace
         adding = true
         Task {
             defer { adding = false }
             do {
-                _ = try await store.addToDesk(text)
+                _ = try await store.addToDesk(text, place: selectedPlace?.name, placeID: selectedPlace?.id, placeKind: selectedPlace?.kind)
                 ask = ""
                 asking = false
                 // On a phone, the new request shows in To do.
@@ -790,13 +1011,17 @@ struct MobileDeskView: View {
     }
 
     private func markDone(_ request: Companion.DeskRequest) {
-        guard busy.insert(request.id).inserted else { return }
+        markDoneTask(request.id)
+    }
+
+    private func markDoneTask(_ id: UUID) {
+        guard busy.insert(id).inserted else { return }
         Task {
-            defer { busy.remove(request.id) }
+            defer { busy.remove(id) }
             do {
-                _ = try await store.markDeskDone(request.id)
-                settled.insert(request.id)
-                chosen[request.id] = nil
+                _ = try await store.markDeskDone(id)
+                settled.insert(id)
+                chosen[id] = nil
             } catch { actionProblem = Self.describe(error) }
         }
     }
@@ -1609,6 +1834,7 @@ private struct DeskRequestCard: View {
 private struct MobileDeskStartSheet: View {
     let request: Companion.DeskRequest
     @State var place: Companion.DeskPlace
+    var placeChanged = false
     /// A place picked here, for the card too.
     let changed: (Companion.DeskPlace) -> Void
     let start: (Companion.DeskStartRequest, String) -> Void
@@ -1827,8 +2053,8 @@ private struct MobileDeskStartSheet: View {
     private func begin() {
         var body = Companion.DeskStartRequest()
         if let renamed = name?.trimmingCharacters(in: .whitespacesAndNewlines), !renamed.isEmpty, renamed != request.text { body.title = renamed }
-        // The place shown goes along when it isn't where the Desk proposed.
-        if !MobileDeskPlaces.same(request.proposed, place) { body.place = place }
+        // The place shown goes along when it was changed or differs from what the Desk proposed.
+        if placeChanged || !MobileDeskPlaces.same(request.proposed, place) { body.place = place }
         if let continued {
             body.continueChat = continued.id
             // Its row said so: the task it carries goes back to To do.
@@ -1851,6 +2077,9 @@ private struct MobileDeskStartSheet: View {
 /// The place chip's list: every Studio and project, with what belongs there.
 private struct MobileDeskPlacePicker: View {
     let current: Companion.DeskPlace?
+    var allowAuto = false
+    var includeLoose = true
+    var onAuto: (() -> Void)? = nil
     let pick: (Companion.DeskPlace) -> Void
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -1861,7 +2090,8 @@ private struct MobileDeskPlacePicker: View {
     private var groups: [(title: String, places: [Companion.DeskPlace])] {
         let words = search.split(whereSeparator: \.isWhitespace).map(String.init)
         let shown = (places ?? []).filter { place in
-            words.allSatisfy { "\(place.name) \(place.detail ?? "")".localizedStandardContains($0) }
+            (includeLoose || place.kind != "loose")
+                && words.allSatisfy { "\(place.name) \(place.detail ?? "")".localizedStandardContains($0) }
         }
         return [("Studios", "studio"), ("Projects", "project"), ("Other", nil)].compactMap { title, kind in
             let matching = shown.filter { place in kind.map { place.kind == $0 } ?? !["studio", "project"].contains(place.kind) }
@@ -1872,6 +2102,26 @@ private struct MobileDeskPlacePicker: View {
     var body: some View {
         NavigationStack {
             List {
+                if allowAuto, search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Section {
+                        Button { onAuto?(); dismiss() } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Image(systemName: "sparkles").foregroundStyle(.secondary).frame(width: 22)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Auto-detect").foregroundStyle(.primary)
+                                    Text("Let the Desk suggest a Studio or project").font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer(minLength: 0)
+                                if current == nil {
+                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityLabel("Current")
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("desk-place-option-auto")
+                    }
+                }
                 if let problem {
                     Text(problem).foregroundStyle(.secondary)
                 } else if places == nil {
@@ -2156,6 +2406,8 @@ private struct MobileDeskHeldCard: View {
     var sync: (() -> Void)? = nil
     /// Switches why it's held: true for waiting for a response.
     var setWaiting: ((Bool) -> Void)? = nil
+    var changePlace: (() -> Void)? = nil
+    var markDone: (() -> Void)? = nil
     @AppStorage(Companion.DeskCardExpansion.key) private var openCards = ""
     private var expanded: Bool { Companion.DeskCardExpansion.isOpen(item.id, in: openCards) }
 
@@ -2200,6 +2452,13 @@ private struct MobileDeskHeldCard: View {
             if let setWaiting {
                 if item.isWaitingForResponse { Button("Just On Hold", systemImage: "pause.circle") { setWaiting(false) } }
                 else { Button("Waiting for Response", systemImage: "ellipsis.bubble") { setWaiting(true) } }
+            }
+            if let changePlace {
+                Divider()
+                Button("Tag Studio or Project", systemImage: "tag", action: changePlace)
+            }
+            if let markDone {
+                Button("Mark Done", systemImage: "checkmark.circle", action: markDone)
             }
         }
         .disabled(busy)
