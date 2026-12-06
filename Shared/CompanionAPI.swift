@@ -1354,6 +1354,68 @@ extension Companion.ChatList {
     }
 }
 
+extension Companion {
+    struct BrowserTab: Codable, Identifiable, Equatable, Sendable {
+        var id: String
+        var title: String
+        var url: String
+
+        var displayTitle: String {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            if let host = URL(string: url)?.host, !host.isEmpty { return host }
+            return url.isEmpty ? "New Tab" : url
+        }
+    }
+
+    struct BrowserSite: Codable, Identifiable, Equatable, Sendable {
+        var id: String
+        var name: String
+        var url: String
+    }
+
+    struct BrowserStatus: Codable, Equatable, Sendable {
+        var isRunning: Bool
+        var mode: String
+        var tabs: [BrowserTab]
+        var selectedTabID: String?
+        var currentURL: String
+        var currentTitle: String
+        var canGoBack: Bool
+        var canGoForward: Bool
+        var viewportWidth: Int
+        var viewportHeight: Int
+        var savedSites: [BrowserSite]
+        var frameSeq: Int
+    }
+
+    struct BrowserStartRequest: Codable, Sendable {
+        var url: String? = nil
+    }
+
+    struct BrowserActionRequest: Codable, Sendable {
+        var kind: String
+        var tabID: String? = nil
+        var url: String? = nil
+        var x: Double? = nil
+        var y: Double? = nil
+        var deltaX: Double? = nil
+        var deltaY: Double? = nil
+        var clickCount: Int? = nil
+        var text: String? = nil
+        var key: String? = nil
+        var code: String? = nil
+        var vk: Int? = nil
+        var modifiers: Int? = nil
+    }
+
+    struct BrowserActionResponse: Codable, Sendable {
+        var ok: Bool
+        var text: String? = nil
+        var status: BrowserStatus? = nil
+    }
+}
+
 /// A thread family's card (a session with its Sidechats and work threads inside), on the Mac
 /// and the phone, in list and card view: most recent first, at most `collapsedLimit` shown until
 /// it's expanded ("Show N more"). One that needs you or is working is always among the shown.

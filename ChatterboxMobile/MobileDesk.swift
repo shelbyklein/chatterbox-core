@@ -150,6 +150,11 @@ struct MobileDeskView: View {
             .navigationTitle("Desk")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { store.showingAgentBrowser = true } label: { Image(systemName: "globe") }
+                        .accessibilityLabel("Agent Browser")
+                        .accessibilityIdentifier("desk-browser")
+                }
                 // Every project's routines, to change or run (MobileAutomations.swift).
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showingAutomations = true } label: { Image(systemName: "clock.arrow.circlepath") }

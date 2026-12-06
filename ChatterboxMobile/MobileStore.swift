@@ -64,6 +64,7 @@ final class MobileStore {
     @ObservationIgnored private var delayedPromptDelivered: [UUID: (Companion.ChatDetail) -> Void] = [:]
     @ObservationIgnored private var delayedPromptFailed: [UUID: (String) -> Void] = [:]
     var showingUsage = false
+    var showingAgentBrowser = false
     /// One widget-created chat may request the keyboard after its composer mounts.
     var pendingComposerFocus: UUID?
     /// Feedback (top bar): the app's screenshot open in Mark Up.
@@ -504,6 +505,7 @@ final class MobileStore {
 
     private func resetWidgetUsage() {
         showingUsage = false
+        showingAgentBrowser = false
         pairingID = UUID()
         widgetUsageTask?.cancel()
         widgetUsageTask = nil
@@ -640,6 +642,72 @@ final class MobileStore {
         }
         await MobileImageGate.shared.release()
         return await MobileImageCache.shared.store(data, as: key)
+    }
+
+    // MARK: Remote Agent Browser (proxied through Mac chatterboxd)
+
+    struct BrowserFrameResult: Sendable {
+        var image: UIImage?
+        var seq: Int
+        var viewportWidth: Int
+        var viewportHeight: Int
+    }
+
+    func browserStatus() async throws -> Companion.BrowserStatus {
+        try await call("/v1/browser/status")
+    }
+
+    func browserStart(url: String? = nil) async throws -> Companion.BrowserStatus {
+        try await call("/v1/browser/start", method: "POST", body: try Companion.encoder.encode(Companion.BrowserStartRequest(url: url)))
+    }
+
+    func browserDetach() async {
+        _ = try? await raw("/v1/browser/detach", method: "POST", body: Data("{}".utf8))
+    }
+
+    @discardableResult
+    func browserAction(_ action: Companion.BrowserActionRequest) async throws -> Companion.BrowserActionResponse {
+        try await call("/v1/browser/action", method: "POST", body: try Companion.encoder.encode(action))
+    }
+
+    /// Long-polls `/v1/browser/frame`: returns the new JPEG frame + sequence/viewport on 200,
+    /// or `image == nil` on 204 (static page unchanged). Uses the current Mac host with failover.
+    func browserFrame(after seq: Int, tab: String?) async throws -> BrowserFrameResult {
+        guard let connection, let token else { throw MobileError(message: "Pair with your Mac first.") }
+        var path = "/v1/browser/frame?after=\(seq)"
+        if let tab, let enc = tab.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            path += "&tab=\(enc)"
+        }
+        var lastError: Error?
+        for host in connection.hosts {
+            let req = request(host: host, path: path, method: "GET", body: nil, token: token)
+            do {
+                let (data, response) = try await URLSession.shared.data(for: req)
+                guard let http = response as? HTTPURLResponse else { continue }
+                if http.statusCode == 401 {
+                    forget()
+                    throw MobileError(message: "This device was removed from Chatterbox on the Mac. Pair it again.")
+                }
+                lastAnswered = (host, Date())
+                if host != connection.hosts.first { moveToFront(host) }
+                if problem != nil { problem = nil }
+                let nextSeq = http.value(forHTTPHeaderField: "X-Frame-Seq").flatMap(Int.init) ?? seq
+                let vw = http.value(forHTTPHeaderField: "X-Viewport-Width").flatMap(Int.init) ?? 1440
+                let vh = http.value(forHTTPHeaderField: "X-Viewport-Height").flatMap(Int.init) ?? 960
+                if http.statusCode == 204 {
+                    return BrowserFrameResult(image: nil, seq: nextSeq, viewportWidth: vw, viewportHeight: vh)
+                }
+                try checkStatus(data, response)
+                let decoded = await Task.detached(priority: .userInitiated) { UIImage(data: data) }.value
+                return BrowserFrameResult(image: decoded, seq: nextSeq, viewportWidth: vw, viewportHeight: vh)
+            } catch let err as MobileError {
+                throw err
+            } catch {
+                try Task.checkCancellation()
+                lastError = error
+            }
+        }
+        throw lastError ?? MobileError(message: "Can't reach \(connection.macName).")
     }
 
     // MARK: Project issue boards (plans/project-issues.md, I3)
@@ -973,6 +1041,8 @@ final class MobileStore {
         // So do files coming back, such as an original image over a slow connection.
         // The quick check that an address answers at all: a dead one fails in seconds.
         request.timeoutInterval = path == "/v1/addresses" ? 4
+            : path.hasPrefix("/v1/browser/start") ? 25
+            : path.hasPrefix("/v1/browser/frame") ? 8
             : (body?.count ?? 0) > 5_000_000 ? 180
             : path.hasSuffix("/restart") || path.contains("/files/") ? 60 : (body?.count ?? 0) > 200_000 ? 60 : 6
         if let token { request.setValue(token, forHTTPHeaderField: Companion.tokenHeader) }

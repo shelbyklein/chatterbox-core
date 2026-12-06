@@ -63,6 +63,7 @@ struct MobileRailColumn: View {
     static let width: CGFloat = 48
     static let nudge: CGFloat = 6
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(MobileStore.self) private var store
     private var rail: MobileRail { .shared }
 
     var body: some View {
@@ -107,6 +108,7 @@ struct MobileRailColumn: View {
                 }
                 .accessibilityLabel(session == nil ? "Menu" : "Session Menu")
                 .accessibilityIdentifier("rail-menu")
+                railButton("globe", label: "Agent Browser", id: "rail-browser") { store.showingAgentBrowser = true }
                 FeedbackButton()
                     .font(.title3)
                     .frame(width: 44, height: 48)

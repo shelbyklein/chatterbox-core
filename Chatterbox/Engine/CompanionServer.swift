@@ -249,6 +249,10 @@ final class CompanionServer {
     // MARK: - Routes
 
     func respondAsync(to request:HTTPRequest) async -> HTTPResponse {
+        if request.path == "/v1/browser" || request.path.hasPrefix("/v1/browser/") {
+            guard authorize(request) != nil else { return .error(401, "Pair this device again.") }
+            return await DaemonBrowserBridge.shared.handle(request)
+        }
         if request.method == "GET", request.path == "/v1/project-folders" {
             guard authorize(request) != nil else { return .error(401, "Pair this device again.") }
             let path = request.query["path"]
@@ -1771,7 +1775,7 @@ struct HTTPResponse {
     }
 
     var data: Data {
-        let reason = [200: "OK", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
+        let reason = [200: "OK", 204: "No Content", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
                       409: "Conflict", 410: "Gone", 503: "Service Unavailable"][status] ?? "Error"
         let extra = headers.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)\r\n" }.joined()
         let head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\(extra)\r\n"
@@ -1916,5 +1920,670 @@ final class CompanionProjectIconCache {
             return (url, key)
         }
         return nil
+    }
+}
+
+/// Headless-safe CDP proxy inside `chatterboxd` / `CompanionServer` so paired iPhones and iPads
+/// can view and control the persistent headless `agent-browser` over Wi-Fi or Tailscale without
+/// ever exposing Chrome's loopback CDP port to the network. Streams only while a phone polls
+/// `/v1/browser/frame`, and automatically stops screencasting on detach or 15 s idle.
+@MainActor
+final class DaemonBrowserBridge {
+    static let shared = DaemonBrowserBridge()
+
+    private struct RawTab: Decodable {
+        let id: String
+        let title: String
+        let url: String
+        let type: String?
+        let webSocketDebuggerUrl: String?
+    }
+
+    private struct StateFile: Decodable {
+        let pid: Int32?
+        let port: UInt16?
+        let mode: String?
+    }
+
+    private struct SiteRecord: Decodable {
+        let name: String?
+        let url: String?
+    }
+
+    private var wsTask: URLSessionWebSocketTask?
+    private var receiveTask: Task<Void, Never>?
+    private var idleWatchTask: Task<Void, Never>?
+    private var connectedTabID: String?
+    private var selectedTabID: String?
+    private var currentURL = ""
+    private var currentTitle = ""
+    private var canGoBack = false
+    private var canGoForward = false
+    private var viewportWidth = 1440
+    private var viewportHeight = 960
+    private var latestFrame: Data?
+    private var frameSeq = 0
+    private var lastActivity = Date.distantPast
+    private var nextMessageID = 1
+    private var pendingCalls: [Int: CheckedContinuation<[String: Any], Error>] = [:]
+    private var frameWaiters: [(id: UUID, after: Int, cont: CheckedContinuation<Bool, Never>)] = []
+
+    private let urlSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 4
+        cfg.timeoutIntervalForResource = 10
+        return URLSession(configuration: cfg)
+    }()
+
+    private var browserRoot: URL {
+        if let dir = ProcessInfo.processInfo.environment["CHATTERBOX_BROWSER_DIR"], !dir.isEmpty {
+            return URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        if let dataDir = ProcessInfo.processInfo.environment["CHATTERBOX_DATA_DIR"], !dataDir.isEmpty {
+            return URL(fileURLWithPath: dataDir, isDirectory: true).appendingPathComponent("AgentBrowser", isDirectory: true)
+        }
+        return Flavor.current.agentBrowserDirectory
+    }
+
+    private var stateFileURL: URL { browserRoot.appendingPathComponent("state.json") }
+    private var sitesFileURL: URL { browserRoot.appendingPathComponent("sites.json") }
+
+    private var activePort: UInt16 {
+        if let env = ProcessInfo.processInfo.environment["CHATTERBOX_BROWSER_PORT"], let p = UInt16(env) { return p }
+        if let data = try? Data(contentsOf: stateFileURL),
+           let parsed = try? JSONDecoder().decode(StateFile.self, from: data),
+           let port = parsed.port {
+            return port
+        }
+        return Flavor.current.agentBrowserPort
+    }
+
+    private var baseHTTPURL: String { "http://127.0.0.1:\(activePort)" }
+
+    func handle(_ request: HTTPRequest) async -> HTTPResponse {
+        let parts = request.path.split(separator: "/").map(String.init)
+        guard parts.count >= 3, parts[0] == "v1", parts[1] == "browser" else {
+            return .error(404, "Not found")
+        }
+        switch (request.method, parts[2]) {
+        case ("GET", "status"):
+            return .json(await buildStatus())
+        case ("GET", "frame"):
+            let after = request.query["after"].flatMap(Int.init) ?? 0
+            let wantedTab = request.query["tab"]
+            return await serveFrame(after: after, wantedTab: wantedTab)
+        case ("POST", "start"):
+            let body = try? Companion.decoder.decode(Companion.BrowserStartRequest.self, from: request.body)
+            do {
+                try await runAgentBrowser(arguments: ["open", body?.url ?? "about:blank"])
+                let status = await buildStatus()
+                return .json(status)
+            } catch {
+                return .error(500, error.localizedDescription)
+            }
+        case ("POST", "detach"):
+            detach()
+            return .json(Companion.BrowserActionResponse(ok: true))
+        case ("POST", "action"):
+            guard let action = try? Companion.decoder.decode(Companion.BrowserActionRequest.self, from: request.body) else {
+                return .error(400, "Bad browser action.")
+            }
+            return await handleAction(action)
+        default:
+            return .error(404, "Not found")
+        }
+    }
+
+    private func loadSavedSites() -> [Companion.BrowserSite] {
+        var merged: [String: Companion.BrowserSite] = [
+            "reviewstudio": Companion.BrowserSite(id: "reviewstudio", name: "ReviewStudio", url: "https://app.reviewstudio.com"),
+        ]
+        if let data = try? Data(contentsOf: sitesFileURL),
+           let raw = try? JSONDecoder().decode([String: SiteRecord].self, from: data) {
+            for (id, rec) in raw {
+                guard let url = rec.url, !url.isEmpty else { continue }
+                let label = (rec.name?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? id
+                merged[id] = Companion.BrowserSite(id: id, name: label, url: url)
+            }
+        }
+        return merged.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    private func fetchRawTabs() async -> [RawTab]? {
+        guard let url = URL(string: "\(baseHTTPURL)/json/list") else { return nil }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2.0
+        guard let (data, resp) = try? await urlSession.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode([RawTab].self, from: data) else {
+            return nil
+        }
+        return decoded.filter { ($0.type ?? "page") == "page" && $0.webSocketDebuggerUrl != nil }
+    }
+
+    private func readBrowserMode(running: Bool) -> String {
+        guard running else { return "stopped" }
+        if let data = try? Data(contentsOf: stateFileURL),
+           let parsed = try? JSONDecoder().decode(StateFile.self, from: data),
+           let mode = parsed.mode, !mode.isEmpty {
+            return mode
+        }
+        return "headless"
+    }
+
+    private func buildStatus() async -> Companion.BrowserStatus {
+        let saved = loadSavedSites()
+        guard let rawTabs = await fetchRawTabs() else {
+            if wsTask != nil { detach() }
+            return Companion.BrowserStatus(
+                isRunning: false, mode: "stopped", tabs: [], selectedTabID: nil,
+                currentURL: "", currentTitle: "", canGoBack: false, canGoForward: false,
+                viewportWidth: 1440, viewportHeight: 960, savedSites: saved, frameSeq: frameSeq
+            )
+        }
+        let tabs = rawTabs.map { Companion.BrowserTab(id: $0.id, title: $0.title, url: $0.url) }
+        let activeTab = rawTabs.first(where: { $0.id == selectedTabID }) ?? rawTabs.first
+        if let activeTab {
+            selectedTabID = activeTab.id
+            if connectedTabID != activeTab.id {
+                currentURL = activeTab.url
+                currentTitle = activeTab.title
+            }
+        } else {
+            selectedTabID = nil
+        }
+        return Companion.BrowserStatus(
+            isRunning: true,
+            mode: readBrowserMode(running: true),
+            tabs: tabs,
+            selectedTabID: selectedTabID,
+            currentURL: currentURL,
+            currentTitle: currentTitle,
+            canGoBack: canGoBack,
+            canGoForward: canGoForward,
+            viewportWidth: viewportWidth,
+            viewportHeight: viewportHeight,
+            savedSites: saved,
+            frameSeq: frameSeq
+        )
+    }
+
+    private func touchActivity() {
+        lastActivity = Date()
+        if idleWatchTask == nil {
+            idleWatchTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    guard !Task.isCancelled, let self else { break }
+                    if self.wsTask != nil, Date().timeIntervalSince(self.lastActivity) > 15 {
+                        self.detach()
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private func ensureConnected(preferredTabID: String? = nil) async -> Bool {
+        touchActivity()
+        guard let rawTabs = await fetchRawTabs() else {
+            detach()
+            return false
+        }
+        let target = preferredTabID.flatMap { id in rawTabs.first { $0.id == id } }
+            ?? selectedTabID.flatMap { id in rawTabs.first { $0.id == id } }
+            ?? rawTabs.first
+        guard let target, let wsString = target.webSocketDebuggerUrl, let wsURL = URL(string: wsString) else {
+            detach()
+            return false
+        }
+        if connectedTabID == target.id, wsTask != nil { return true }
+
+        if let old = wsTask {
+            let stop = #"{"id":999997,"method":"Page.stopScreencast","params":{}}"#
+            try? await old.send(.string(stop))
+        }
+        tearDownSocket(clearFrame: true)
+
+        selectedTabID = target.id
+        connectedTabID = target.id
+        currentURL = target.url
+        currentTitle = target.title
+
+        let task = urlSession.webSocketTask(with: wsURL)
+        task.maximumMessageSize = 32 * 1024 * 1024
+        wsTask = task
+        task.resume()
+        startReceiveLoop(for: task, tabID: target.id)
+
+        do {
+            _ = try await sendCDP("Page.enable")
+            _ = try? await sendCDP("Page.bringToFront")
+            _ = try await sendCDP("Page.startScreencast", params: [
+                "format": "jpeg",
+                "quality": 70,
+                "maxWidth": 1440,
+                "maxHeight": 960,
+                "everyNthFrame": 1,
+            ])
+            await refreshNavigationHistory()
+            return true
+        } catch {
+            tearDownSocket(clearFrame: true)
+            return false
+        }
+    }
+
+    private func serveFrame(after: Int, wantedTab: String?) async -> HTTPResponse {
+        guard await ensureConnected(preferredTabID: wantedTab) else {
+            return .error(404, "Agent Browser is stopped.")
+        }
+        if let frame = latestFrame, frameSeq > after {
+            return frameResponse(frame)
+        }
+        let gotFrame = await waitForFrame(after: after, timeoutSeconds: 2.2)
+        if gotFrame, let frame = latestFrame, frameSeq > after {
+            return frameResponse(frame)
+        }
+        return HTTPResponse(status: 204, contentType: "application/octet-stream", body: Data(), headers: [
+            "X-Frame-Seq": "\(frameSeq)",
+            "X-Viewport-Width": "\(viewportWidth)",
+            "X-Viewport-Height": "\(viewportHeight)",
+        ])
+    }
+
+    private func frameResponse(_ data: Data) -> HTTPResponse {
+        HTTPResponse(status: 200, contentType: "image/jpeg", body: data, headers: [
+            "X-Frame-Seq": "\(frameSeq)",
+            "X-Viewport-Width": "\(viewportWidth)",
+            "X-Viewport-Height": "\(viewportHeight)",
+            "Cache-Control": "no-store",
+        ])
+    }
+
+    private func waitForFrame(after: Int, timeoutSeconds: Double) async -> Bool {
+        if frameSeq > after, latestFrame != nil { return true }
+        let token = UUID()
+        return await withCheckedContinuation { cont in
+            frameWaiters.append((token, after, cont))
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(Int(timeoutSeconds * 1000)))
+                guard let self else { return }
+                if let idx = self.frameWaiters.firstIndex(where: { $0.id == token }) {
+                    let waiter = self.frameWaiters.remove(at: idx)
+                    waiter.cont.resume(returning: false)
+                }
+            }
+        }
+    }
+
+    private func notifyFrameWaiters() {
+        var remaining: [(id: UUID, after: Int, cont: CheckedContinuation<Bool, Never>)] = []
+        for waiter in frameWaiters {
+            if frameSeq > waiter.after {
+                waiter.cont.resume(returning: true)
+            } else {
+                remaining.append(waiter)
+            }
+        }
+        frameWaiters = remaining
+    }
+
+    func detach() {
+        idleWatchTask?.cancel()
+        idleWatchTask = nil
+        let taskToClose = wsTask
+        tearDownSocket(clearFrame: true)
+        if let taskToClose {
+            Task.detached(priority: .utility) {
+                let stop = #"{"id":999999,"method":"Page.stopScreencast","params":{}}"#
+                try? await taskToClose.send(.string(stop))
+                try? await Task.sleep(for: .milliseconds(30))
+                taskToClose.cancel(with: .normalClosure, reason: nil)
+            }
+        }
+    }
+
+    private func tearDownSocket(clearFrame: Bool) {
+        receiveTask?.cancel()
+        receiveTask = nil
+        wsTask?.cancel(with: .normalClosure, reason: nil)
+        wsTask = nil
+        connectedTabID = nil
+        let pending = pendingCalls
+        pendingCalls.removeAll()
+        for (_, cont) in pending { cont.resume(throwing: CancellationError()) }
+        let waiters = frameWaiters
+        frameWaiters.removeAll()
+        for w in waiters { w.cont.resume(returning: false) }
+        if clearFrame { latestFrame = nil }
+    }
+
+    private func startReceiveLoop(for task: URLSessionWebSocketTask, tabID: String) {
+        receiveTask?.cancel()
+        receiveTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    let msg = try await task.receive()
+                    guard !Task.isCancelled, let self, self.wsTask === task else { break }
+                    let raw: Data
+                    switch msg {
+                    case .string(let s): raw = Data(s.utf8)
+                    case .data(let d): raw = d
+                    @unknown default: continue
+                    }
+                    self.handleCDPMessage(raw, tabID: tabID)
+                } catch {
+                    guard !Task.isCancelled, let self, self.wsTask === task else { break }
+                    self.tearDownSocket(clearFrame: false)
+                    break
+                }
+            }
+        }
+    }
+
+    private func handleCDPMessage(_ data: Data, tabID: String) {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        if let id = obj["id"] as? Int, let cont = pendingCalls.removeValue(forKey: id) {
+            if let err = obj["error"] as? [String: Any] {
+                let msg = (err["message"] as? String) ?? "CDP error"
+                cont.resume(throwing: NSError(domain: "DaemonBrowserBridge", code: -1, userInfo: [NSLocalizedDescriptionKey: msg]))
+            } else {
+                cont.resume(returning: (obj["result"] as? [String: Any]) ?? [:])
+            }
+            return
+        }
+        guard let method = obj["method"] as? String else { return }
+        let params = (obj["params"] as? [String: Any]) ?? [:]
+        switch method {
+        case "Page.screencastFrame":
+            guard let sessionId = params["sessionId"] as? Int,
+                  let b64 = params["data"] as? String else { return }
+            sendCDPFireAndForget("Page.screencastFrameAck", params: ["sessionId": sessionId])
+            if let meta = params["metadata"] as? [String: Any] {
+                if let w = meta["deviceWidth"] as? Double, w > 0 { viewportWidth = Int(w.rounded()) }
+                if let h = meta["deviceHeight"] as? Double, h > 0 { viewportHeight = Int(h.rounded()) }
+            }
+            if let jpeg = Data(base64Encoded: b64) {
+                latestFrame = jpeg
+                frameSeq += 1
+                notifyFrameWaiters()
+            }
+        case "Page.frameNavigated":
+            if let frame = params["frame"] as? [String: Any], frame["parentId"] == nil,
+               let url = frame["url"] as? String {
+                currentURL = url
+                Task { await refreshNavigationHistory() }
+            }
+        case "Page.navigatedWithinDocument":
+            if let url = params["url"] as? String {
+                currentURL = url
+                Task { await refreshNavigationHistory() }
+            }
+        case "Page.loadEventFired":
+            Task { await refreshNavigationHistory() }
+        default:
+            break
+        }
+    }
+
+    private func handleAction(_ action: Companion.BrowserActionRequest) async -> HTTPResponse {
+        touchActivity()
+        switch action.kind {
+        case "selectTab":
+            guard let id = action.tabID else { return .error(400, "Missing tabID") }
+            _ = await ensureConnected(preferredTabID: id)
+            return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
+
+        case "newTab":
+            let targetURL = normalizedURL(action.url ?? "about:blank")
+            let encoded = targetURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "about:blank"
+            var createdID: String?
+            if let endpoint = URL(string: "\(baseHTTPURL)/json/new?\(encoded)") {
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "PUT"
+                if let (data, resp) = try? await urlSession.data(for: req),
+                   (resp as? HTTPURLResponse)?.statusCode == 200,
+                   let tab = try? JSONDecoder().decode(RawTab.self, from: data) {
+                    createdID = tab.id
+                }
+            }
+            if createdID == nil, await ensureConnected(),
+               let res = try? await sendCDP("Target.createTarget", params: ["url": targetURL]),
+               let id = res["targetId"] as? String {
+                createdID = id
+            }
+            if let createdID {
+                _ = await ensureConnected(preferredTabID: createdID)
+            }
+            return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
+
+        case "closeTab":
+            guard let id = action.tabID else { return .error(400, "Missing tabID") }
+            let wasSelected = id == selectedTabID
+            if let endpoint = URL(string: "\(baseHTTPURL)/json/close/\(id)") {
+                var req = URLRequest(url: endpoint)
+                req.httpMethod = "GET"
+                _ = try? await urlSession.data(for: req)
+            }
+            if wasSelected {
+                tearDownSocket(clearFrame: true)
+                selectedTabID = nil
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+            _ = await ensureConnected()
+            return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
+
+        case "navigate":
+            guard await ensureConnected(preferredTabID: action.tabID) else { return .error(404, "Agent Browser is stopped.") }
+            let target = normalizedURL(action.url ?? "")
+            guard !target.isEmpty else { return .error(400, "Empty URL") }
+            currentURL = target
+            _ = try? await sendCDP("Page.navigate", params: ["url": target])
+            try? await Task.sleep(for: .milliseconds(200))
+            await refreshNavigationHistory()
+            return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
+
+        case "back", "forward":
+            guard await ensureConnected(preferredTabID: action.tabID) else { return .error(404, "Agent Browser is stopped.") }
+            await navigateHistory(delta: action.kind == "back" ? -1 : 1)
+            return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
+
+        case "reload":
+            guard await ensureConnected(preferredTabID: action.tabID) else { return .error(404, "Agent Browser is stopped.") }
+            sendCDPFireAndForget("Page.reload")
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        case "tap":
+            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+                return .error(400, "Missing coordinates")
+            }
+            let count = max(1, action.clickCount ?? 1)
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0])
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": count])
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": count])
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        case "scroll":
+            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+                return .error(400, "Missing coordinates")
+            }
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: [
+                "type": "mouseWheel",
+                "x": x,
+                "y": y,
+                "deltaX": action.deltaX ?? 0,
+                "deltaY": action.deltaY ?? 0,
+            ])
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        case "insertText":
+            guard await ensureConnected(preferredTabID: action.tabID), let text = action.text, !text.isEmpty else {
+                return .error(400, "Missing text")
+            }
+            sendCDPFireAndForget("Input.insertText", params: ["text": text])
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        case "key":
+            guard await ensureConnected(preferredTabID: action.tabID), let key = action.key else {
+                return .error(400, "Missing key")
+            }
+            let code = action.code ?? key
+            let vk = action.vk ?? 0
+            let mods = action.modifiers ?? 0
+            var down: [String: Any] = [
+                "type": key == "Enter" || action.text == nil ? "rawKeyDown" : "keyDown",
+                "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": mods,
+            ]
+            if let t = action.text ?? (key == "Enter" ? "\r" : nil) {
+                down["text"] = t
+                down["unmodifiedText"] = t
+            }
+            sendCDPFireAndForget("Input.dispatchKeyEvent", params: down)
+            if key == "Enter" && mods == 0 {
+                sendCDPFireAndForget("Input.dispatchKeyEvent", params: [
+                    "type": "char", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r", "unmodifiedText": "\r",
+                ])
+            }
+            sendCDPFireAndForget("Input.dispatchKeyEvent", params: [
+                "type": "keyUp", "key": key, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk, "modifiers": mods,
+            ])
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        case "copy":
+            guard await ensureConnected(preferredTabID: action.tabID) else { return .error(404, "Agent Browser is stopped.") }
+            var copied = ""
+            if let res = try? await sendCDP("Runtime.evaluate", params: ["expression": "window.getSelection()?.toString() || ''", "returnByValue": true]),
+               let inner = res["result"] as? [String: Any],
+               let str = inner["value"] as? String {
+                copied = str
+            }
+            return .json(Companion.BrowserActionResponse(ok: true, text: copied))
+
+        case "selectAll":
+            guard await ensureConnected(preferredTabID: action.tabID) else { return .error(404, "Agent Browser is stopped.") }
+            sendCDPFireAndForget("Input.dispatchKeyEvent", params: [
+                "type": "keyDown", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 4, "commands": ["selectAll"],
+            ])
+            sendCDPFireAndForget("Input.dispatchKeyEvent", params: [
+                "type": "keyUp", "key": "a", "code": "KeyA", "windowsVirtualKeyCode": 65, "modifiers": 4,
+            ])
+            return .json(Companion.BrowserActionResponse(ok: true))
+
+        default:
+            return .error(400, "Unknown browser action: \(action.kind)")
+        }
+    }
+
+    private func normalizedURL(_ rawInput: String) -> String {
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        if trimmed.contains("://") || trimmed.hasPrefix("about:") || trimmed.hasPrefix("data:") { return trimmed }
+        if !trimmed.contains(" ") && (trimmed.contains(".") || trimmed.hasPrefix("localhost")) {
+            return trimmed.hasPrefix("localhost") ? "http://\(trimmed)" : "https://\(trimmed)"
+        }
+        let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? trimmed
+        return "https://www.google.com/search?q=\(encoded)"
+    }
+
+    private func refreshNavigationHistory() async {
+        guard let result = try? await sendCDP("Page.getNavigationHistory"),
+              let idx = result["currentIndex"] as? Int,
+              let entries = result["entries"] as? [[String: Any]] else { return }
+        canGoBack = idx > 0
+        canGoForward = idx + 1 < entries.count
+        if idx >= 0, idx < entries.count {
+            if let url = entries[idx]["url"] as? String { currentURL = url }
+            if let title = entries[idx]["title"] as? String, !title.isEmpty { currentTitle = title }
+        }
+    }
+
+    private func navigateHistory(delta: Int) async {
+        guard let result = try? await sendCDP("Page.getNavigationHistory"),
+              let idx = result["currentIndex"] as? Int,
+              let entries = result["entries"] as? [[String: Any]] else { return }
+        let targetIdx = idx + delta
+        guard targetIdx >= 0, targetIdx < entries.count,
+              let entryID = entries[targetIdx]["id"] as? Int else { return }
+        _ = try? await sendCDP("Page.navigateToHistoryEntry", params: ["entryId": entryID])
+        await refreshNavigationHistory()
+    }
+
+    @discardableResult
+    private func sendCDP(_ method: String, params: [String: Any] = [:]) async throws -> [String: Any] {
+        guard let task = wsTask else {
+            throw NSError(domain: "DaemonBrowserBridge", code: -2, userInfo: [NSLocalizedDescriptionKey: "Not connected to browser tab."])
+        }
+        let id = nextMessageID
+        nextMessageID += 1
+        let payload: [String: Any] = ["id": id, "method": method, "params": params]
+        let data = try JSONSerialization.data(withJSONObject: payload)
+        let text = String(decoding: data, as: UTF8.self)
+        return try await withCheckedThrowingContinuation { cont in
+            pendingCalls[id] = cont
+            task.send(.string(text)) { [weak self] err in
+                if let err {
+                    Task { @MainActor in
+                        if let pending = self?.pendingCalls.removeValue(forKey: id) {
+                            pending.resume(throwing: err)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func sendCDPFireAndForget(_ method: String, params: [String: Any] = [:]) {
+        guard let task = wsTask else { return }
+        let id = nextMessageID
+        nextMessageID += 1
+        let payload: [String: Any] = ["id": id, "method": method, "params": params]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        let text = String(decoding: data, as: UTF8.self)
+        task.send(.string(text)) { _ in }
+    }
+
+    private static func bundledScriptURL() -> URL? {
+        let fm = FileManager.default
+        if let exe = Bundle.main.executableURL {
+            let sibling = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/bin/agent-browser")
+            if fm.isExecutableFile(atPath: sibling.path) { return sibling }
+        }
+        if let res = Bundle.main.resourceURL?.appendingPathComponent("bin/agent-browser"), fm.isExecutableFile(atPath: res.path) {
+            return res
+        }
+        let appRes = URL(fileURLWithPath: "/Applications/\(Flavor.current.appName).app/Contents/Resources/bin/agent-browser")
+        if fm.isExecutableFile(atPath: appRes.path) { return appRes }
+        let homeBin = fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/agent-browser")
+        if fm.isExecutableFile(atPath: homeBin.path) { return homeBin }
+        let cwdBin = URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("bin/agent-browser")
+        if fm.isExecutableFile(atPath: cwdBin.path) { return cwdBin }
+        return nil
+    }
+
+    private func runAgentBrowser(arguments: [String]) async throws {
+        guard let script = Self.bundledScriptURL() else {
+            throw NSError(domain: "DaemonBrowserBridge", code: -1, userInfo: [NSLocalizedDescriptionKey: "Couldn't find bundled agent-browser script."])
+        }
+        let dataDir = Flavor.current.dataDirectory.path
+        try await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = script
+            proc.arguments = arguments
+            var env = ProcessInfo.processInfo.environment
+            if env["CHATTERBOX_DATA_DIR"] == nil { env["CHATTERBOX_DATA_DIR"] = dataDir }
+            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "/usr/bin:/bin")
+            proc.environment = env
+            let errPipe = Pipe()
+            proc.standardOutput = Pipe()
+            proc.standardError = errPipe
+            try proc.run()
+            proc.waitUntilExit()
+            if proc.terminationStatus != 0 {
+                let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Exit code \(proc.terminationStatus)"
+                throw NSError(domain: "DaemonBrowserBridge", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: errText])
+            }
+        }.value
     }
 }

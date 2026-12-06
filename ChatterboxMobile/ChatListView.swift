@@ -977,6 +977,8 @@ struct ChatListView: View {
     @ViewBuilder
     private var connectionItems: some View {
         if let connection = store.connection { Text("Connected to \(connection.macName)") }
+        Button { store.showingAgentBrowser = true } label: { Label("Agent Browser", systemImage: "globe") }
+            .accessibilityIdentifier("menu-browser")
         Button { showingAutomations = true } label: { Label("Automations", systemImage: "clock.arrow.circlepath") }
         Button { showingArchived = true } label: { Label("Archived", systemImage: "archivebox") }
         Button { showingSettings = true } label: { Label("Settings", systemImage: "gearshape") }
