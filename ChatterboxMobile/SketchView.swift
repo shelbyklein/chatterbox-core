@@ -33,13 +33,22 @@ struct SketchView: View {
     /// The spot just tapped, waiting for its note.
     @State private var pending: CGPoint?
     @State private var noteText = ""
+    private struct HistorySnapshot {
+        var drawing: PKDrawing
+        var notes: [SketchNote]
+    }
+    @State private var undoStack: [HistorySnapshot] = []
+    @State private var redoStack: [HistorySnapshot] = []
+    @State private var committedDrawing = PKDrawing()
+    @State private var applyingHistory = false
 
     var body: some View {
         NavigationStack {
             GeometryReader { proxy in
                 let size = fittedSize(in: proxy.size)
                 CanvasHost(canvas: canvas, background: request.background, pencilOnly: pencilOnly,
-                           commenting: commenting, notes: notes) { point in noteText = ""; pending = point }
+                           commenting: commenting, notes: notes,
+                           onDrawingChange: handleDrawingChange) { point in noteText = ""; pending = point }
                     .frame(width: size.width, height: size.height)
                     .background(Color.white)
                     .clipShape(RoundedRectangle(cornerRadius: request.background == nil ? 0 : 6))
@@ -51,7 +60,10 @@ struct SketchView: View {
                 TextField("What about this spot?", text: $noteText, axis: .vertical)
                 Button("Add") {
                     let text = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if let point = pending, !text.isEmpty { notes.append(SketchNote(point: point, text: text)) }
+                    if let point = pending, !text.isEmpty {
+                        recordSnapshot(drawing: canvas.drawing, notes: notes)
+                        notes.append(SketchNote(point: point, text: text))
+                    }
                     pending = nil
                 }
                 Button("Cancel", role: .cancel) { pending = nil }
@@ -62,8 +74,19 @@ struct SketchView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
                 }
-                // Undo and Redo are on PencilKit's own palette, so the bar keeps room for Done.
                 ToolbarItemGroup(placement: .primaryAction) {
+                    Button(action: undo) {
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .disabled(undoStack.isEmpty)
+                    .accessibilityLabel("Undo")
+                    .accessibilityIdentifier("sketch-undo")
+                    Button(action: redo) {
+                        Image(systemName: "arrow.uturn.forward")
+                    }
+                    .disabled(redoStack.isEmpty)
+                    .accessibilityLabel("Redo")
+                    .accessibilityIdentifier("sketch-redo")
                     Button { commenting.toggle() } label: {
                         Image(systemName: commenting ? "text.bubble.fill" : "text.bubble")
                     }
@@ -76,7 +99,8 @@ struct SketchView: View {
                     .accessibilityLabel(pencilOnly ? "Pencil Only: on" : "Pencil Only: off")
                     .accessibilityHint(pencilOnly ? "Fingers draw too" : "Only the Pencil draws; a finger moves the page")
                     .accessibilityIdentifier("sketch-pencil-only")
-                    Button("Clear") { canvas.drawing = PKDrawing(); notes = [] }
+                    Button("Clear") { clearCanvas() }
+                        .disabled(canvas.drawing.strokes.isEmpty && notes.isEmpty)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") {
@@ -87,6 +111,49 @@ struct SketchView: View {
                 }
             }
         }
+    }
+
+    private func recordSnapshot(drawing: PKDrawing, notes: [SketchNote]) {
+        undoStack.append(HistorySnapshot(drawing: drawing, notes: notes))
+        if undoStack.count > 50 { undoStack.removeFirst() }
+        redoStack.removeAll()
+    }
+
+    private func handleDrawingChange(_ newDrawing: PKDrawing) {
+        guard !applyingHistory else { return }
+        guard newDrawing != committedDrawing else { return }
+        recordSnapshot(drawing: committedDrawing, notes: notes)
+        committedDrawing = newDrawing
+    }
+
+    private func clearCanvas() {
+        guard !canvas.drawing.strokes.isEmpty || !notes.isEmpty else { return }
+        recordSnapshot(drawing: canvas.drawing, notes: notes)
+        applyingHistory = true
+        canvas.drawing = PKDrawing()
+        committedDrawing = PKDrawing()
+        notes = []
+        DispatchQueue.main.async { applyingHistory = false }
+    }
+
+    private func undo() {
+        guard let prev = undoStack.popLast() else { return }
+        redoStack.append(HistorySnapshot(drawing: canvas.drawing, notes: notes))
+        applyingHistory = true
+        canvas.drawing = prev.drawing
+        committedDrawing = prev.drawing
+        notes = prev.notes
+        DispatchQueue.main.async { applyingHistory = false }
+    }
+
+    private func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(HistorySnapshot(drawing: canvas.drawing, notes: notes))
+        applyingHistory = true
+        canvas.drawing = next.drawing
+        committedDrawing = next.drawing
+        notes = next.notes
+        DispatchQueue.main.async { applyingHistory = false }
     }
 
     /// A blank sketch fills the screen; an image keeps its shape, as large as fits.
@@ -143,6 +210,7 @@ private struct CanvasHost: UIViewRepresentable {
     var pencilOnly = false
     var commenting = false
     var notes: [SketchNote] = []
+    var onDrawingChange: (PKDrawing) -> Void = { _ in }
     /// A tap in Comment mode: the spot, 0–1 of the page.
     var onTap: (CGPoint) -> Void = { _ in }
 
@@ -150,6 +218,7 @@ private struct CanvasHost: UIViewRepresentable {
         let toolPicker = PKToolPicker()
         var imageView: UIImageView?
         var onTap: (CGPoint) -> Void = { _ in }
+        var onDrawingChange: (PKDrawing) -> Void = { _ in }
         var tap: UITapGestureRecognizer?
         /// The pins, numbered, inside the canvas so they move with the page.
         var pins: [UILabel] = []
@@ -196,6 +265,10 @@ private struct CanvasHost: UIViewRepresentable {
         }
         func scrollViewDidZoom(_ scrollView: UIScrollView) { if let c = scrollView as? PKCanvasView { fit(c) } }
         func scrollViewDidScroll(_ scrollView: UIScrollView) { if let c = scrollView as? PKCanvasView { fit(c) } }
+        func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+            let drawing = canvasView.drawing
+            DispatchQueue.main.async { [weak self] in self?.onDrawingChange(drawing) }
+        }
     }
 
     /// Keeps the page the canvas's size at 1× when the view's size settles or changes.
@@ -250,6 +323,7 @@ private struct CanvasHost: UIViewRepresentable {
         // Comment mode: no drawing; a tap pins a note (zoom and two-finger pan still work).
         canvas.drawingGestureRecognizer.isEnabled = !commenting
         context.coordinator.onTap = onTap
+        context.coordinator.onDrawingChange = onDrawingChange
         if commenting, context.coordinator.tap == nil {
             let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
             canvas.addGestureRecognizer(tap)

@@ -6,9 +6,21 @@ import UIKit
 // The same feedback as the Mac's Image Review (ReviewNotes words it), finished in the
 // session's message box: the notes as text, and marked-up copies as pending images.
 
-/// What a review opens on: an image from the chat, or a PDF at the page being read.
+/// One image in a series (e.g. a multi-image message).
+struct MobileReviewSeriesItem: Identifiable {
+    let id: UUID
+    let name: String
+    /// Already-loaded thumbnail/display copy so switching feels instant.
+    var initialImage: UIImage?
+    /// Loads the full-resolution image when viewed or exported.
+    var load: () async -> UIImage?
+}
+
+/// What a review opens on: an image from the chat, a series of images, or a PDF at the page being read.
 enum MobileReviewSource {
     case image(UIImage, name: String)
+    /// A series of images; `index` is 0-based.
+    case series([MobileReviewSeriesItem], index: Int)
     /// `page` is 0-based: the page the viewer was showing.
     case pdf(PDFDocument, name: String, page: Int)
 }
@@ -16,8 +28,18 @@ enum MobileReviewSource {
 /// A chat picture opened to comment on: what else its bar offers.
 struct MobileReviewExtras {
     let image: UIImage
-    /// Draw on it (Mark Up), when the place it came from allows it.
-    var draw: (() -> Void)?
+    /// Draw on the currently displayed image (Mark Up), when the place it came from allows it.
+    var draw: ((UIImage) -> Void)?
+
+    init(image: UIImage, draw: (() -> Void)? = nil) {
+        self.image = image
+        self.draw = draw.map { action in { _ in action() } }
+    }
+
+    init(image: UIImage, drawImage: ((UIImage) -> Void)?) {
+        self.image = image
+        self.draw = drawImage
+    }
 }
 
 struct MobileReviewRequest: Identifiable {
@@ -62,13 +84,16 @@ struct MobileReviewView: View {
         var comment = ""
     }
     private enum Edit { case added(UUID), removed(Mark, at: Int) }
+    private enum RedoEdit { case added(Mark, at: Int), removed(UUID) }
     private enum Field: Hashable { case mark(UUID), overall }
 
     @Environment(\.dismiss) private var dismiss
     @State private var marks: [Mark] = []
     @State private var edits: [Edit] = []
+    @State private var redoEdits: [RedoEdit] = []
     @State private var pageIndex: Int
     @State private var picture: UIImage?
+    @State private var seriesCache: [Int: UIImage] = [:]
     @State private var overall = ""
     @State private var problem: String?
     @State private var adding = false
@@ -90,9 +115,12 @@ struct MobileReviewView: View {
         self.submitTitle = submitTitle
         self.originalAttached = originalAttached
         self.onAdd = onAdd
-        if case .pdf(let document, _, let page) = source {
+        switch source {
+        case .pdf(let document, _, let page):
             _pageIndex = State(initialValue: min(max(page, 0), max(document.pageCount - 1, 0)))
-        } else {
+        case .series(let items, let index):
+            _pageIndex = State(initialValue: min(max(index, 0), max(items.count - 1, 0)))
+        case .image:
             _pageIndex = State(initialValue: 0)
         }
     }
@@ -100,15 +128,24 @@ struct MobileReviewView: View {
     private var name: String {
         switch source {
         case .image(_, let name), .pdf(_, let name, _): name
+        case .series(let items, _): items.indices.contains(pageIndex) ? items[pageIndex].name : "Image"
         }
     }
     private var document: PDFDocument? {
         if case .pdf(let document, _, _) = source { return document }
         return nil
     }
-    private var pageCount: Int { document?.pageCount ?? 1 }
-    /// The page marks go on: 1-based for a PDF, nil for an image.
-    private var page: Int? { document == nil ? nil : pageIndex + 1 }
+    private var seriesItems: [MobileReviewSeriesItem]? {
+        if case .series(let items, _) = source { return items }
+        return nil
+    }
+    private var pageCount: Int {
+        if let document { return document.pageCount }
+        if let seriesItems { return seriesItems.count }
+        return 1
+    }
+    /// The page/item marks go on: 1-based for a PDF or image series, nil for a single image.
+    private var page: Int? { (document != nil || seriesItems != nil) ? pageIndex + 1 : nil }
     private var pageMarks: [Mark] { marks.filter { $0.page == page } }
     private var hasFeedback: Bool { !marks.isEmpty || !overall.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -122,13 +159,27 @@ struct MobileReviewView: View {
                     Button("Cancel") { if hasFeedback { confirmingCancel = true } else { dismiss() } }
                         .keyboardShortcut(.cancelAction)
                 }
-                // Every note in one list (all pages), with the overall note.
-                ToolbarItem(placement: .primaryAction) {
+                // Every note in one list (all pages/images), plus Prev/Next when viewing an image series.
+                ToolbarItemGroup(placement: .primaryAction) {
                     Button { closeBubble(); showingReview = true } label: {
                         Label(marks.isEmpty ? "Review" : "Review (\(marks.count))", systemImage: "list.bullet.rectangle")
                     }
                     .accessibilityLabel(marks.isEmpty ? "Review notes" : "Review notes, \(marks.count)")
                     .accessibilityIdentifier("reviewList")
+                    if seriesItems != nil, pageCount > 1 {
+                        Button { turn(-1) } label: {
+                            Label("Previous Image", systemImage: "chevron.left")
+                        }
+                        .disabled(pageIndex == 0)
+                        .accessibilityLabel("Previous Image")
+                        .accessibilityIdentifier("reviewPrevImage")
+                        Button { turn(1) } label: {
+                            Label("Next Image", systemImage: "chevron.right")
+                        }
+                        .disabled(pageIndex >= pageCount - 1)
+                        .accessibilityLabel("Next Image")
+                        .accessibilityIdentifier("reviewNextImage")
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(submitTitle) { add() }
@@ -159,6 +210,7 @@ struct MobileReviewView: View {
                 Color(uiColor: .systemGray6)
                 ReviewCanvas(
                     image: picture,
+                    pageKey: pageIndex,
                     marks: pageMarks.map(\.rect),
                     highlighted: pageMarks.firstIndex { editing == $0.id },
                     label: document == nil ? "Image to mark" : "Page \(pageIndex + 1)",
@@ -180,52 +232,74 @@ struct MobileReviewView: View {
         }
     }
 
-    /// Undo, and for a PDF the page arrows.
+    /// Undo & Redo, and page/series indicator or actions.
     private var canvasBar: some View {
-        HStack(spacing: 4) {
+        let currentImage = picture ?? extras?.image
+        return HStack(spacing: 2) {
             Button(action: undo) {
                 Label("Undo", systemImage: "arrow.uturn.backward")
                     .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 38, height: 44)
                     .contentShape(Rectangle())
             }
             .disabled(edits.isEmpty)
             .accessibilityLabel("Undo")
-            Spacer(minLength: 0)
+            .accessibilityIdentifier("reviewUndo")
+            Button(action: redo) {
+                Label("Redo", systemImage: "arrow.uturn.forward")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 38, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(redoEdits.isEmpty)
+            .accessibilityLabel("Redo")
+            .accessibilityIdentifier("reviewRedo")
+            Spacer(minLength: 4)
             if document != nil {
                 Button { turn(-1) } label: {
-                    Image(systemName: "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
+                    Image(systemName: "chevron.left").frame(width: 40, height: 44).contentShape(Rectangle())
                 }
                 .disabled(pageIndex == 0)
                 .accessibilityLabel("Previous Page")
                 Text("Page \(pageIndex + 1) of \(pageCount)")
                     .font(.subheadline.monospacedDigit())
                     .accessibilityIdentifier("reviewPageLabel")
-                    .frame(minWidth: 96)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(minWidth: 88)
                 Button { turn(1) } label: {
-                    Image(systemName: "chevron.right").frame(width: 44, height: 44).contentShape(Rectangle())
+                    Image(systemName: "chevron.right").frame(width: 40, height: 44).contentShape(Rectangle())
                 }
                 .disabled(pageIndex >= pageCount - 1)
                 .accessibilityLabel("Next Page")
+            } else if seriesItems != nil, pageCount > 1 {
+                Text(marks.isEmpty ? "\(pageIndex + 1) of \(pageCount)" : "\(pageIndex + 1) of \(pageCount) \u{00B7} \(marks.count)")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("reviewSeriesLabel")
             } else {
-                Text(marks.isEmpty ? "Tap a spot or drag a box" : "\(marks.count) mark\(marks.count == 1 ? "" : "s")")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                Text(marks.isEmpty ? "Tap or drag" : "\(marks.count) mark\(marks.count == 1 ? "" : "s")")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
-            Spacer(minLength: 0)
-            if let extras {
+            Spacer(minLength: 4)
+            if let extras, let activeImage = currentImage {
                 // A chat picture: draw on it, save, share or copy it, as the viewer did.
                 if let draw = extras.draw {
-                    barButton("pencil.tip.crop.circle", "Draw", action: draw)
+                    barButton("pencil.tip.crop.circle", "Draw") { draw(activeImage) }
                 }
-                barButton("square.and.arrow.down", "Save to Photos") { MobilePhotos.save(extras.image) { extrasNote = $0 } }
-                ShareLink(item: Image(uiImage: extras.image), preview: SharePreview(name, image: Image(uiImage: extras.image))) {
-                    Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44).contentShape(Rectangle())
+                barButton("square.and.arrow.down", "Save to Photos") { MobilePhotos.save(activeImage) { extrasNote = $0 } }
+                ShareLink(item: Image(uiImage: activeImage), preview: SharePreview(name, image: Image(uiImage: activeImage))) {
+                    Image(systemName: "square.and.arrow.up").frame(width: 38, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Share")
-                barButton("doc.on.doc", "Copy") { UIPasteboard.general.image = extras.image; extrasNote = "Copied." }
+                barButton("doc.on.doc", "Copy") { UIPasteboard.general.image = activeImage; extrasNote = "Copied." }
             } else {
-                // Balances Undo, so the page stays centered.
-                Color.clear.frame(width: 44, height: 44)
+                // Balances Undo/Redo, so the page stays centered.
+                Color.clear.frame(width: 76, height: 44)
             }
         }
         .font(.body.weight(.semibold))
@@ -238,7 +312,7 @@ struct MobileReviewView: View {
 
     private func barButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).frame(width: 44, height: 44).contentShape(Rectangle())
+            Image(systemName: symbol).frame(width: 38, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(label)
     }
@@ -247,6 +321,15 @@ struct MobileReviewView: View {
         switch source {
         case .image(let image, _):
             picture = image
+        case .series(let items, _):
+            guard items.indices.contains(pageIndex) else { return }
+            let targetIndex = pageIndex
+            let item = items[targetIndex]
+            picture = seriesCache[targetIndex] ?? item.initialImage
+            if seriesCache[targetIndex] == nil, let loaded = await item.load(), !Task.isCancelled, pageIndex == targetIndex {
+                seriesCache[targetIndex] = loaded
+                picture = loaded
+            }
         case .pdf(let document, _, _):
             picture = nil
             // Let the spinner show; a page renders in a moment.
@@ -258,7 +341,7 @@ struct MobileReviewView: View {
 
     private func turn(_ offset: Int) {
         let target = pageIndex + offset
-        guard document != nil, target >= 0, target < pageCount else { return }
+        guard pageCount > 1, target >= 0, target < pageCount else { return }
         closeBubble()
         pageIndex = target
     }
@@ -269,6 +352,7 @@ struct MobileReviewView: View {
         let mark = Mark(page: page, rect: ReviewNotes.isPoint(rect) ? CGRect(origin: rect.origin, size: .zero) : rect)
         marks.append(mark)
         edits.append(.added(mark.id))
+        redoEdits.removeAll()
         problem = nil
         focusNote(mark.id)
     }
@@ -288,21 +372,43 @@ struct MobileReviewView: View {
         guard let index = marks.firstIndex(where: { $0.id == mark.id }) else { return }
         if editing == mark.id { closeBubble() }
         edits.append(.removed(marks[index], at: index))
+        redoEdits.removeAll()
         marks.remove(at: index)
     }
 
-    /// Takes back the last mark added or removed, on whichever page it was.
+    /// Takes back the last mark added or removed, on whichever image/page it was.
     private func undo() {
         guard let edit = edits.popLast() else { return }
         switch edit {
         case .added(let id):
             guard let index = marks.firstIndex(where: { $0.id == id }) else { return }
-            show(marks[index].page)
+            let removed = marks[index]
+            show(removed.page)
             if editing == id { closeBubble() }
             marks.remove(at: index)
+            redoEdits.append(.added(removed, at: index))
         case .removed(let mark, let index):
             show(mark.page)
             marks.insert(mark, at: min(index, marks.count))
+            redoEdits.append(.removed(mark.id))
+        }
+    }
+
+    /// Re-applies the last undone mark addition or removal.
+    private func redo() {
+        guard let edit = redoEdits.popLast() else { return }
+        switch edit {
+        case .added(let mark, let index):
+            show(mark.page)
+            marks.insert(mark, at: min(index, marks.count))
+            edits.append(.added(mark.id))
+        case .removed(let id):
+            guard let index = marks.firstIndex(where: { $0.id == id }) else { return }
+            let removed = marks[index]
+            show(removed.page)
+            if editing == id { closeBubble() }
+            marks.remove(at: index)
+            edits.append(.removed(removed, at: index))
         }
     }
 
@@ -450,7 +556,13 @@ struct MobileReviewView: View {
                             .swipeActions { Button("Delete", role: .destructive) { remove(mark) } }
                         }
                     } header: {
-                        if let page { Text("Page \(page)") }
+                        if let page {
+                            if let seriesItems, seriesItems.indices.contains(page - 1) {
+                                Text(seriesItems[page - 1].name)
+                            } else {
+                                Text("Page \(page)")
+                            }
+                        }
                     }
                 }
                 Section("Overall note") {
@@ -498,6 +610,44 @@ struct MobileReviewView: View {
             // The original is already in the session (or attached in the prompt when `originalAttached`).
             let text = ReviewNotes.message(file: name, marks: notes, overall: overall, originalAttached: originalAttached)
             finish(MobileReviewResult(text: text, images: images))
+        case .series(let items, _):
+            let pages = Set(marks.compactMap(\.page)).sorted()
+            if pages.isEmpty {
+                let text = ReviewNotes.message(file: name, marks: [], overall: overall, originalAttached: originalAttached)
+                finish(MobileReviewResult(text: text, images: []))
+            } else {
+                Task { @MainActor in
+                    var sections: [String] = []
+                    var builtImages: [PendingImage] = []
+                    for number in pages {
+                        let idx = number - 1
+                        guard items.indices.contains(idx) else { continue }
+                        let item = items[idx]
+                        let loaded: UIImage?
+                        if let cached = seriesCache[idx] {
+                            loaded = cached
+                        } else if let fetched = await item.load() {
+                            loaded = fetched
+                        } else {
+                            loaded = item.initialImage
+                        }
+                        guard let sourceImage = loaded else { failed(); return }
+                        let itemMarks = marks.filter { $0.page == number }
+                        let marked = ReviewRendering.annotated(sourceImage, marks: itemMarks.map(\.rect), maxEdge: 2576)
+                        let itemBase = (item.name as NSString).deletingPathExtension
+                        guard let pending = ReviewRendering.pending(marked, name: "Marked up \(itemBase)") else { failed(); return }
+                        builtImages.append(pending)
+                        let reviewMarks = itemMarks.map { ReviewNotes.Mark(page: nil, rect: $0.rect, comment: Self.oneLine($0.comment)) }
+                        sections.append(ReviewNotes.message(file: item.name, marks: reviewMarks, overall: "", originalAttached: originalAttached))
+                    }
+                    let trimmedOverall = overall.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var combined = sections.joined(separator: "\n\n")
+                    if !trimmedOverall.isEmpty {
+                        combined = combined.isEmpty ? trimmedOverall : combined + "\n\nOverall: " + trimmedOverall
+                    }
+                    finish(MobileReviewResult(text: combined, images: builtImages))
+                }
+            }
         case .pdf(let document, let name, _):
             let pages = Set(marks.compactMap(\.page)).sorted()
             for number in pages {
@@ -529,6 +679,7 @@ struct MobileReviewView: View {
 /// drag an area), two fingers pinch to zoom and move, and a quick two-finger swipe turns a PDF's page.
 private struct ReviewCanvas: UIViewRepresentable {
     let image: UIImage?
+    let pageKey: Int
     let marks: [CGRect]
     let highlighted: Int?
     let label: String
@@ -548,7 +699,7 @@ private struct ReviewCanvas: UIViewRepresentable {
         view.onTurn = onTurn
         view.turnsPages = turnsPages
         view.pictureLabel = label
-        view.show(image)
+        view.show(image, pageKey: pageKey)
         view.marks = marks
         view.highlighted = highlighted
     }
@@ -569,6 +720,7 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     private let imageView = UIImageView()
     private let overlay = ReviewMarksOverlay()
     private var image: UIImage?
+    private var currentPageKey: Int?
     private var fittedFor: CGSize = .zero
     private var drag: UIPanGestureRecognizer!
     private var swipes: [UISwipeGestureRecognizer] = []
@@ -622,13 +774,17 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    func show(_ newImage: UIImage?) {
-        guard newImage !== image else { return }
+    func show(_ newImage: UIImage?, pageKey: Int) {
+        guard newImage !== image || pageKey != currentPageKey else { return }
+        let samePage = (currentPageKey == pageKey && image != nil && newImage != nil)
+        currentPageKey = pageKey
         image = newImage
         imageView.image = newImage
-        dragStart = nil
-        dragRect = nil
-        refit(keepingZoom: false)
+        if !samePage {
+            dragStart = nil
+            dragRect = nil
+        }
+        refit(keepingZoom: samePage)
     }
 
     override func layoutSubviews() {

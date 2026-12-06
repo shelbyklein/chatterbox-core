@@ -137,6 +137,9 @@ struct ImageViewer: View {
     let image: UIImage
     /// The file's name, for Comment's words ("Feedback on …").
     var name = "Image"
+    /// Optional series of images when this image came from a multi-image message.
+    var series: [MobileReviewSeriesItem]? = nil
+    var seriesIndex: Int = 0
     var onMarkUp: ((UIImage) -> Void)? = nil
     var onComment: ((MobileReviewResult) -> Void)? = nil
     @State private var commenting: MobileReviewRequest?
@@ -151,8 +154,13 @@ struct ImageViewer: View {
         if let onComment {
             // Opens ready to comment (Shelby, 2026-11-20): tap to note, with Draw, Save, Share
             // and Copy in its bar; the plain viewer is for places with nothing to comment into.
-            MobileReviewView(source: .image(image, name: name),
-                             extras: MobileReviewExtras(image: image, draw: onMarkUp.map { markUp in { dismiss(); markUp(image) } })) { result in
+            let reviewSource: MobileReviewSource = if let series, series.count > 1 {
+                .series(series, index: seriesIndex)
+            } else {
+                .image(image, name: name)
+            }
+            MobileReviewView(source: reviewSource,
+                             extras: MobileReviewExtras(image: image, drawImage: onMarkUp.map { markUp in { active in dismiss(); markUp(active) } })) { result in
                 onComment(result)
             }
         } else {

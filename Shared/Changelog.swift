@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Viewing an image from a multi-image series on iPhone and iPad now adds Previous and Next buttons so you can step through the series while zoomed in (keeping marks per image), and both Image Review and Mark Up now have Undo and Redo buttons for your marks.",
             "Activity counts on session cards and rows (Mac and iPhone/iPad) now show just the flame icon and number.",
             "Fixed What's New not opening on new installs (including multiple installs on the same day) by tracking the exact newest changelog entry seen and giving the sheet its own presentation host on Mac and iPhone/iPad.",
             "Replaced the Report a Problem button on iPhone and iPad top bars and the Duo rail with Usage, added Settings → ⋯ Menu Items to customize which shortcuts appear in the ⋯ menu, and added shake-to-screenshot so shaking your phone captures the current screen for Mark Up and drops it into the Chatterbox session.",

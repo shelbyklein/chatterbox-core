@@ -2131,8 +2131,8 @@ private struct ItemRow: View {
                 alignment: item.kind == .user ? .trailing : .leading,
                 spacing: 8
             ) {
-                ForEach(stills) { file in
-                    RemoteImage(file: file, chat: chat, inGrid: true, onMarkUp: actions.markUp)
+                ForEach(Array(stills.enumerated()), id: \.element.id) { index, file in
+                    RemoteImage(file: file, chat: chat, series: stills, seriesIndex: index, inGrid: true, onMarkUp: actions.markUp)
                 }
             }
             .frame(maxWidth: .infinity, alignment: item.kind == .user ? .trailing : .leading)
@@ -2189,6 +2189,8 @@ private struct ImageVisibility: ViewModifier {
 private struct RemoteImage: View {
     let file: Companion.File
     let chat: UUID
+    var series: [Companion.File] = []
+    var seriesIndex: Int = 0
     var inGrid = false
     let onMarkUp: (UIImage) -> Void
     @Environment(MobileStore.self) private var store
@@ -2289,7 +2291,16 @@ private struct RemoteImage: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .fullScreenCover(isPresented: $viewing) {
             if let shown = original ?? image {
-                ImageViewer(image: shown, name: file.name, onMarkUp: onMarkUp,
+                let items: [MobileReviewSeriesItem]? = series.count > 1 ? series.map { entry in
+                    let cachedDisplay = MobileImageCache.shared.memoryImage("\(chat.uuidString)/\(entry.id.uuidString)/\(RemoteImage.displayPixels)")
+                    let initial = entry.id == file.id ? shown : cachedDisplay
+                    return MobileReviewSeriesItem(id: entry.id, name: entry.name, initialImage: initial) {
+                        if let full = try? await store.image(entry, in: chat, maxPixels: nil) { return full }
+                        return try? await store.image(entry, in: chat, maxPixels: RemoteImage.displayPixels)
+                    }
+                } : nil
+                ImageViewer(image: shown, name: file.name, series: items, seriesIndex: seriesIndex,
+                            onMarkUp: onMarkUp,
                             onComment: { store.composer(for: chat).add($0) })
             }
         }
@@ -2312,7 +2323,7 @@ private struct RemoteImage: View {
         // The viewer opens on the shown copy and sharpens to the original when it arrives;
         // once closed, release the full-resolution bitmap so heavy chats don't pin it in RAM.
         .onChange(of: viewing) { _, open in
-            if open { Task { _ = await full() } } else { original = nil }
+            if open { if series.count <= 1 { Task { _ = await full() } } } else { original = nil }
         }
         .onChange(of: commenting == nil) { _, closed in
             if closed { original = nil }
