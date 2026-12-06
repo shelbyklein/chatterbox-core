@@ -52,6 +52,13 @@ extension View {
     }
 }
 
+private struct TitleRowBoundsKey: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
 struct ThreadCard: View {
     @Environment(\.inPinnedSection) private var inPinnedSection
     @Environment(\.inStudioList) private var inStudioList
@@ -83,9 +90,16 @@ struct ThreadCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppModel.self) private var model
     private let appearance = ReaderStyleSettings()
+    private var hasCompactFooter: Bool {
+        showsOrigin || gitDrift != nil || showsTodayTurns || relation != nil
+    }
     private var compactCardHeight: CGFloat {
-        if showsTagPills && !model.allTags.isEmpty { return 98 * scale }
-        if inPinnedSection || showsTodayTurns { return 82 * scale }
+        if showsTagPills && !model.allTags.isEmpty {
+            return (hasCompactFooter ? 104 : 98) * scale
+        }
+        if inPinnedSection || hasCompactFooter || showsInlineStudioProjectBadge {
+            return 82 * scale
+        }
         return 68 * scale
     }
     private var hasActiveStatus: Bool {
@@ -163,7 +177,6 @@ struct ThreadCard: View {
 
     private var ageLabel: some View {
         ageText
-            .padding(.trailing, hasLinkedStudioShortcut ? 20 * scale : 0)
     }
 
     private var backendIcon: some View {
@@ -308,7 +321,8 @@ struct ThreadCard: View {
                             Text(title).font(.system(size: (expanded ? 15 : 12) * scale, weight: .semibold))
                                 .lineLimit(expanded ? 2 : 1).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(.trailing, (!expanded && hasLinkedStudioShortcut && !showsOrigin && gitDrift == nil && !showsTodayTurns && relation == nil) ? 20 * scale : 0)
+                        .padding(.trailing, hasLinkedStudioShortcut ? 22 * scale : 0)
+                        .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
                         if showsInlineStudioProjectBadge { StudioProjectBadge(scale: scale) }
                         if expanded, let parentID = session.record.sidechatOf {
                             ParentThreadLabel(parentID: parentID)
@@ -358,8 +372,8 @@ struct ThreadCard: View {
                             }
                             }
                         }
-                        if expanded || showsOrigin || gitDrift != nil || showsTodayTurns || relation != nil {
-                            Spacer(minLength: 0)
+                        if expanded || hasCompactFooter {
+                            if expanded { Spacer(minLength: 0) }
                             HStack(alignment: .firstTextBaseline, spacing: 6) {
                                 if expanded {
                                     Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")")
@@ -382,7 +396,6 @@ struct ThreadCard: View {
                                 Spacer(minLength: 0)
                                 if expanded { ageLabel }
                             }
-                            .padding(.trailing, (!expanded && hasLinkedStudioShortcut) ? 20 * scale : 0)
                             .frame(height: (expanded ? 18 : 14) * scale)
                         }
                     }
@@ -394,7 +407,6 @@ struct ThreadCard: View {
             .frame(
                 maxWidth: .infinity,
                 minHeight: expanded ? 140 * scale : showsStudioStage ? nil : compactCardHeight,
-                maxHeight: (!expanded && !showsStudioStage && children.isEmpty) ? compactCardHeight : .infinity,
                 alignment: .topLeading
             )
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
@@ -415,11 +427,15 @@ struct ThreadCard: View {
         .task(id: (iconOnly || showsThumbnail) ? ThreadThumbnails.key(session) : "") {
             if iconOnly || showsThumbnail { ThreadThumbnails.shared.refresh(session) }
         }
-        .overlay(alignment: .bottomTrailing) {
-            if !iconOnly && !isStudioProject {
-                LinkedStudioShortcut(folder: session.record.projectFolder, compact: true)
-                    .padding(.trailing, 7 * scale)
-                    .padding(.bottom, 7 * scale)
+        .overlayPreferenceValue(TitleRowBoundsKey.self) { anchor in
+            GeometryReader { proxy in
+                if hasLinkedStudioShortcut, let anchor {
+                    let rect = proxy[anchor]
+                    LinkedStudioShortcut(folder: session.record.projectFolder, compact: true)
+                        .fixedSize()
+                        .frame(width: 18, height: 18, alignment: .center)
+                        .offset(x: rect.maxX - 18, y: rect.midY - 9)
+                }
             }
         }
         #if DEBUG
