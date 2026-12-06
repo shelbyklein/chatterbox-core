@@ -172,6 +172,7 @@ struct ImageViewer: View {
         NavigationStack {
             GeometryReader { proxy in
                 Image(uiImage: image)
+                    .interpolation(image.prefersNearestNeighborScaling ? .none : .medium)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
                     .frame(width: proxy.size.width, height: proxy.size.height)

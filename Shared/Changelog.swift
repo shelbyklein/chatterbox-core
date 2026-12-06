@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Pixel art and small sprites on iPhone and iPad now render crisp with nearest-neighbor scaling (like CSS pixelated) in chats, galleries, and the image viewer (and when sending marked-up copies), and removed the floating instruction pill from the top of the image viewer.",
             "Agent Browser on the closed iPhone Duo now extends edge-to-edge across the right-side rail strip (removing the vertical black bar) and hides the status bar while open, keeping the top bar buttons clear of the top-right camera cutout.",
             "Idle sessions with queued messages no longer count as active/working or show a working spinner in Activity on iPhone and iPad—the rotating ring now only appears while the agent is actually working.",
             "Viewing images on iPhone and iPad now lets you swipe smoothly from image to image by default, with separate Comment and Pen toggles in the bottom bar to activate spot/area comments or colored freehand pen markup; when you draw markup, a corner pin appears that lets you add a comment for every unique color used so your markup carries full context when sent.",

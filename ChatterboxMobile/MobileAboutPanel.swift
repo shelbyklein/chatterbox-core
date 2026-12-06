@@ -621,7 +621,12 @@ private struct MobileAboutThumbnail: View {
             Task { if let full = (try? await store.image(file, in: chat, maxPixels: nil)) ?? image { view(full) } }
         } label: {
             Group {
-                if let image { Image(uiImage: image).resizable().scaledToFill() }
+                if let image {
+                    Image(uiImage: image)
+                        .interpolation(image.prefersNearestNeighborScaling ? .none : .medium)
+                        .resizable()
+                        .scaledToFill()
+                }
                 else { Color(uiColor: .tertiarySystemFill).overlay(ProgressView().controlSize(.small)) }
             }
             .frame(width: size, height: size)

@@ -305,15 +305,6 @@ struct MobileReviewView: View {
 
     // MARK: - Picture
 
-    private var shouldShowHint: Bool {
-        guard editing == nil, picture != nil else { return false }
-        switch tool {
-        case .browse: return pageMarks.isEmpty && pageStrokes.isEmpty
-        case .comment: return pageMarks.isEmpty
-        case .pen: return pageStrokes.isEmpty
-        }
-    }
-
     private var canvasArea: some View {
         VStack(spacing: 0) {
             ZStack {
@@ -343,7 +334,6 @@ struct MobileReviewView: View {
                     onFrame: { pictureFrame = $0 })
                 if picture == nil { ProgressView() }
                 GeometryReader { space in bubble(in: space.size) }
-                if shouldShowHint { hint }
                 if !pageUniqueColors.isEmpty, picture != nil {
                     VStack {
                         HStack {
@@ -793,36 +783,6 @@ struct MobileReviewView: View {
     }
 
     // MARK: - Notes
-
-    /// Floating guidance matching the active tool mode.
-    private var hint: some View {
-        let message: String = switch tool {
-        case .browse:
-            if pageCount > 1 {
-                document == nil
-                    ? "Swipe to switch images. Turn on Comment or Pen below to mark up."
-                    : "Swipe to turn pages. Turn on Comment or Pen below to mark up."
-            } else {
-                "Pinch to zoom. Turn on Comment or Pen below to mark up."
-            }
-        case .comment:
-            pageCount > 1
-                ? "Tap to mark a spot, or drag to mark an area. Two fingers zoom, move and turn the page."
-                : "Tap to mark a spot, or drag to mark an area. Two fingers zoom and move."
-        case .pen:
-            "Draw with one finger. Two fingers zoom and move."
-        }
-        return VStack {
-            Text(message)
-                .font(.footnote)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(Capsule().fill(.regularMaterial))
-                .padding(.top, 12).padding(.horizontal, 16)
-                .allowsHitTesting(false)
-            Spacer()
-        }
-    }
 
     /// Per-color markup comment editor opened by the corner pin.
     private var markupColorNotesSheet: some View {
@@ -1342,6 +1302,10 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         currentPageKey = pageKey
         image = newImage
         imageView.image = newImage
+        // Pixel art / small sprites scale with nearest-neighbor (like CSS `image-rendering: pixelated`)
+        // instead of bilinear blur; larger photos keep smooth filtering.
+        imageView.layer.magnificationFilter = (newImage?.prefersNearestNeighborScaling == true) ? .nearest : .linear
+        imageView.layer.minificationFilter = .trilinear
         if !samePage {
             dragStart = nil
             dragRect = nil
@@ -1672,13 +1636,24 @@ enum ReviewRendering {
         let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
         let edge = max(pixels.width, pixels.height)
         guard edge > 0 else { return image }
-        let ratio = min(1, maxEdge / edge)
-        let target = CGSize(width: (pixels.width * ratio).rounded(), height: (pixels.height * ratio).rounded())
+        let pixelCrisp = image.prefersNearestNeighborScaling
+        let target: CGSize
+        if pixelCrisp {
+            // Integer nearest-neighbor upscale so pixel art stays sharp and badges/strokes stay legible.
+            let upscale = max(1, Int((min(1024, maxEdge) / edge).rounded(.up)))
+            target = CGSize(width: (pixels.width * CGFloat(upscale)).rounded(),
+                            height: (pixels.height * CGFloat(upscale)).rounded())
+        } else {
+            let ratio = min(1, maxEdge / edge)
+            target = CGSize(width: (pixels.width * ratio).rounded(), height: (pixels.height * ratio).rounded())
+        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         return UIGraphicsImageRenderer(size: target, format: format).image { context in
             let frame = CGRect(origin: .zero, size: target)
+            context.cgContext.interpolationQuality = pixelCrisp ? .none : .high
             image.draw(in: frame)
+            context.cgContext.interpolationQuality = .high
             if !strokes.isEmpty {
                 drawStrokes(strokes, in: frame, context: context.cgContext)
             }
@@ -1716,6 +1691,17 @@ enum ReviewRendering {
         guard var data = image.pngData() else { return nil }
         if data.count > 3_000_000, let jpeg = image.jpegData(compressionQuality: 0.9) { data = jpeg }
         return PendingImage(preview: image, upload: .init(name: name, data: data))
+    }
+}
+
+extension UIImage {
+    /// True for low-resolution pixel art / sprites / icons that should scale with nearest-neighbor
+    /// filtering (like CSS `image-rendering: pixelated`) instead of bilinear blur.
+    var prefersNearestNeighborScaling: Bool {
+        let width = cgImage.map { CGFloat($0.width) } ?? (size.width * scale)
+        let height = cgImage.map { CGFloat($0.height) } ?? (size.height * scale)
+        let longest = max(width, height)
+        return longest > 0 && longest <= 512
     }
 }
 

@@ -2386,7 +2386,10 @@ private struct RemoteImage: View {
     var body: some View {
         Group {
             if let image {
-                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                Image(uiImage: image)
+                    .interpolation(image.prefersNearestNeighborScaling ? .none : .medium)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
                     .frame(maxWidth: inGrid ? .infinity : nil, maxHeight: inGrid ? 240 : nil)
                     .accessibilityLabel(file.name)
                     .accessibilityIdentifier("chat-image-\(file.id.uuidString.lowercased())")
