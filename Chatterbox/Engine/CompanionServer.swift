@@ -1664,7 +1664,8 @@ enum CompanionMapper {
         // Animations a final reply points to travel with it, to play on the phone.
         if item.kind == .assistant, item.phase == .final {
             mapped.attachments += ChatSession.referencedMedia(in: item.text, folder: folder).map {
-                .init(id: ChatSession.mediaID($0.path), name: $0.lastPathComponent, mediaType: "application/octet-stream", isImage: false)
+                .init(id: ChatSession.mediaID($0.path), name: $0.lastPathComponent, mediaType: "application/octet-stream", isImage: false,
+                      revision: fileRevision($0))
             }
             // Screenshots and renders it names, as pictures to view.
             // Their revision changes when the file does (a render redone under the same name),
@@ -1680,7 +1681,8 @@ enum CompanionMapper {
                       revision: fileRevision($0))
             }
             mapped.attachments += made.media.map {
-                .init(id: ChatSession.mediaID($0.path), name: $0.lastPathComponent, mediaType: "application/octet-stream", isImage: false)
+                .init(id: ChatSession.mediaID($0.path), name: $0.lastPathComponent, mediaType: "application/octet-stream", isImage: false,
+                      revision: fileRevision($0))
             }
             mapped.attachments += made.documents.map { CompanionDocuments.metadata(id: ChatSession.mediaID($0.path), url: $0) }
         }

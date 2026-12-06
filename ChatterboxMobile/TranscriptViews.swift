@@ -111,10 +111,25 @@ struct RemotePreview: View {
     let file: Companion.File
     let chat: UUID
     @Environment(MobileStore.self) private var store
+    private var app: MobileAppState { .shared }
     @State private var source: PreviewSource?
+    @State private var loadedKey: String?
+    @State private var failed = false
+    @State private var retry = 0
+
+    private struct LoadRequest: Hashable {
+        let key: String
+        let active: Bool
+        let retry: Int
+        let host: String?
+    }
 
     static func isPreviewable(_ file: Companion.File) -> Bool {
         ["html", "htm", "svg"].contains((file.name as NSString).pathExtension.lowercased())
+    }
+
+    private var previewKey: String {
+        "\(chat.uuidString)|\(file.id.uuidString)|\(file.revision ?? "")"
     }
 
     var body: some View {
@@ -124,13 +139,53 @@ struct RemotePreview: View {
             } else {
                 RoundedRectangle(cornerRadius: 8).fill(Color(uiColor: .secondarySystemBackground))
                     .frame(height: 160)
-                    .overlay(ProgressView())
+                    .overlay {
+                        if failed {
+                            Button("Couldn't load \(file.name). Tap to retry.") {
+                                failed = false
+                                retry += 1
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(8)
+                        } else {
+                            ProgressView()
+                        }
+                    }
             }
         }
-        .task {
-            guard source == nil, let data = try? await store.file(file, in: chat), let text = String(data: data, encoding: .utf8) else { return }
-            source = (file.name as NSString).pathExtension.lowercased() == "svg" ? .svg(text) : .html(text)
+        .task(id: LoadRequest(key: previewKey, active: app.isActive, retry: retry, host: store.connection?.hosts.first)) {
+            await load()
         }
+    }
+
+    private func load() async {
+        guard !Task.isCancelled else { return }
+        if loadedKey != previewKey {
+            source = nil
+            failed = false
+            loadedKey = previewKey
+        }
+        guard source == nil, app.isActive else { return }
+        failed = false
+        for delay in [0.0, 0.75, 2.0] {
+            do {
+                if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
+                let data = try await store.file(file, in: chat)
+                try Task.checkCancellation()
+                guard let text = String(data: data, encoding: .utf8) else {
+                    failed = true
+                    return
+                }
+                source = (file.name as NSString).pathExtension.lowercased() == "svg" ? .svg(text) : .html(text)
+                failed = false
+                return
+            } catch {
+                if Task.isCancelled { return }
+            }
+        }
+        guard !Task.isCancelled else { return }
+        failed = true
     }
 }
 
