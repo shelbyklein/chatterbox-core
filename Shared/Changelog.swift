@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
+            "Added a permanent Agent Browser globe icon right to the left of the provider icon in iOS chat headers, and responses can now include a reusable Open Agent Browser button (in ```actions blocks or chatterbox://browser links) that opens the browser directly on both Mac and iPhone/iPad.",
             "Matched the portrait Duo Agent Browser keyboard to the exact size, spacing, and 4-row ABC / 123 / #+= layout of the native iOS Duo keyboard, with a compact trackpad right below it.",
             "Agent Browser on the open Duo moves its address bar to the top and hides the clock and Wi-Fi while open, leaving more room for the page.",
             "Agent Browser in portrait on an open iPhone Duo now opens in laptop mode: the browser window fills the top half with a live pointer, and the bottom half becomes a full multi-touch Mac keyboard and glass trackpad (tap to click, 2-finger scroll and right-click, hold-to-drag, and Copy/Paste/AutoFill controls).",

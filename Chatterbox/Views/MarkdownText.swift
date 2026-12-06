@@ -458,10 +458,16 @@ extension EnvironmentValues {
 
 /// One-tap next steps an agent offers under its reply, from an ```actions block: one per line,
 /// `Label | the message it sends` (just `ship` is both). A button only sends its message into
-/// the same thread, as if Shelby typed it; the app runs nothing itself.
+/// the same thread, as if Shelby typed it, except `chatterbox://browser` / `open:browser` which
+/// opens the Agent Browser directly without sending a chat message.
 struct ReplyAction: Hashable {
     var label: String
     var message: String
+
+    var isOpenBrowserAction: Bool {
+        let m = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return m == "chatterbox://browser" || m.hasPrefix("chatterbox://browser?") || m == "open:browser"
+    }
 }
 
 enum ReplyActions {
@@ -527,20 +533,28 @@ struct ReplyActionContext {
 }
 
 private struct ReplyActionsKey: EnvironmentKey { static let defaultValue: ReplyActionContext? = nil }
+private struct OpenAgentBrowserKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
 extension EnvironmentValues {
     /// Set on a reply in a chat; without it (a document, a preview) the buttons only show.
     var replyActions: ReplyActionContext? {
         get { self[ReplyActionsKey.self] }
         set { self[ReplyActionsKey.self] = newValue }
     }
+    /// Opens the embedded/remote Agent Browser directly from a reply button (`chatterbox://browser`).
+    var openAgentBrowser: (() -> Void)? {
+        get { self[OpenAgentBrowserKey.self] }
+        set { self[OpenAgentBrowserKey.self] = newValue }
+    }
 }
 
-/// An ```actions block: a row of buttons. Only the newest reply's are live; tapping one sends
-/// its message and the row greys out, with the one used ticked.
+/// An ```actions block: a row of buttons. Only the newest reply's message-sending buttons are live;
+/// tapping one sends its message and the row greys out, with the one used ticked. An Agent Browser
+/// button (`chatterbox://browser`) opens the browser directly and stays reusable.
 struct ActionButtons: View {
     let actions: [ReplyAction]
     var closed = true
     @Environment(\.replyActions) private var context
+    @Environment(\.openAgentBrowser) private var openAgentBrowser
     /// Tapped here, before the sent message shows in the thread.
     @State private var tapped: String?
 
@@ -569,35 +583,49 @@ struct ActionButtons: View {
     @ViewBuilder
     private func buttons(state: ReplyActions.State) -> some View {
         ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
-            let chosen: Bool = { if case .used(let sent) = state, let sent { return Self.same(action.message, sent) }; return false }()
+            let isBrowser = action.isOpenBrowserAction
+            let active = isBrowser ? (closed && openAgentBrowser != nil) : (state == .live)
+            let chosen: Bool = {
+                guard !isBrowser else { return false }
+                if case .used(let sent) = state, let sent { return Self.same(action.message, sent) }
+                return false
+            }()
             Button {
+                if isBrowser {
+                    openAgentBrowser?()
+                    return
+                }
                 guard state == .live, let context else { return }
                 tapped = action.message
                 context.send(action.message)
             } label: {
                 let tint = context?.tint ?? .accentColor
-                let primary = state == .live && index == 0
+                let primary = active && (state == .live ? index == 0 : false)
                 let pill = RoundedRectangle(cornerRadius: 19, style: .continuous)
                 HStack(spacing: 6) {
-                    if chosen { Image(systemName: "checkmark") }
+                    if isBrowser {
+                        Image(systemName: "globe")
+                    } else if chosen {
+                        Image(systemName: "checkmark")
+                    }
                     Text(action.label)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.callout.weight(index == 0 ? .semibold : .medium))
-                .foregroundStyle(primary ? Color.white : state == .live ? tint : Color.secondary)
+                .foregroundStyle(primary ? Color.white : active ? tint : Color.secondary)
                 .padding(.horizontal, 16).padding(.vertical, 9)
                 // A clear shape: the first (main) action filled with the provider's color, the
                 // others outlined in it; used or stale ones go quiet.
-                .background(pill.fill(primary ? tint : tint.opacity(state == .live ? 0.14 : 0.06)))
-                .overlay(pill.strokeBorder(state == .live ? tint.opacity(primary ? 0 : 0.75) : Color.secondary.opacity(0.35), lineWidth: 1.2))
+                .background(pill.fill(primary ? tint : tint.opacity(active ? 0.14 : 0.06)))
+                .overlay(pill.strokeBorder(active ? tint.opacity(primary ? 0 : 0.75) : Color.secondary.opacity(0.35), lineWidth: 1.2))
                 .contentShape(pill)
             }
             .buttonStyle(.plain)
-            .disabled(state != .live)
-            .opacity(state == .live || chosen ? 1 : 0.6)
+            .disabled(!active)
+            .opacity(active || chosen ? 1 : 0.6)
             #if canImport(AppKit)
-            .help(state == .live ? "Sends \u{201C}\(action.message)\u{201D} in this thread" : "Used, or no longer the newest reply")
+            .help(isBrowser ? "Opens the Agent Browser" : (state == .live ? "Sends \u{201C}\(action.message)\u{201D} in this thread" : "Used, or no longer the newest reply"))
             #endif
             .accessibilityIdentifier("reply-action-\(index)")
         }

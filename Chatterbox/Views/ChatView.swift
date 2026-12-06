@@ -281,6 +281,12 @@ struct ChatView: View {
             withAnimation(.smooth(duration: 0.25)) { showingTerminal = true }
         }
         .environment(\.openURL, OpenURLAction { url in
+            if let scheme = url.scheme?.lowercased(),
+               (scheme == "chatterbox" || scheme == Flavor.current.urlScheme),
+               url.host?.lowercased() == "browser" {
+                model.showingAgentBrowser = true
+                return .handled
+            }
             let file: URL
             if url.scheme == PathLinks.scheme {
                 let path = URL(fileURLWithPath: url.path)
@@ -629,6 +635,7 @@ struct ChatView: View {
                     .environment(\.bubbleTint, session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : nil)
                     .environment(\.reviewImage, ImageReviewAction { reviewing = $0 })
                     .environment(\.replyActionResolver, ReplyActionResolver(items: session.items, send: { [weak session] in session?.send($0) }, tint: appearance.style.agentColor(for: session)))
+                    .environment(\.openAgentBrowser) { model.showingAgentBrowser = true }
                     .environment(\.pinMessage, PinMessageAction(chat: showsPins ? session.record.id : nil))
                     .environment(\.openChat, OpenChatAction { [session] id in
                         if compact || tileContext != nil { model.selectedID = id } else { model.peek(id, from: session.id) }

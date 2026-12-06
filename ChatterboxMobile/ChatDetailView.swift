@@ -298,7 +298,14 @@ struct ChatDetailView: View {
         .onChange(of: aboutColumn?.request?.number) {
             if let action = aboutColumn?.request?.action { handleAbout(action) }
         }
+        .environment(\.openAgentBrowser) { store.showingAgentBrowser = true }
         .environment(\.openURL, OpenURLAction { url in
+            if let scheme = url.scheme?.lowercased(),
+               (scheme == "chatterbox" || scheme == Flavor.current.urlScheme),
+               url.host?.lowercased() == "browser" {
+                store.showingAgentBrowser = true
+                return .handled
+            }
             guard url.scheme == "chatterbox-document" else { return .systemAction(url) }
             if let id = url.host.flatMap(UUID.init(uuidString:)),
                let file = detail?.items.flatMap(\.attachments).first(where: { $0.id == id }) {
@@ -373,7 +380,8 @@ struct ChatDetailView: View {
         .onGeometryChange(for: Bool.self) { $0.safeAreaInsets.trailing >= 40 } action: { hasSideRail = $0 }
         .toolbar { chatToolbar }
         .modifier(WideChatHeader(column: aboutColumn) { titleButton } trailing: {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                browserButton
                 modelButton(pill: true)
                 // The session's sidebar, right of the model (Shelby, 2026-11-20; was in the rail).
                 sidebarButton
@@ -718,9 +726,10 @@ struct ChatDetailView: View {
     /// 2026-11-20; they were stacked in the middle).
     @ViewBuilder private var chatTitle: some View {
         if hasSideRail {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 titleButton.layoutPriority(1)
                 Spacer(minLength: 4)
+                browserButton
                 // The same pill as the open Duo's (Shelby, 2026-11-20).
                 modelButton(pill: true)
             }
@@ -735,6 +744,20 @@ struct ChatDetailView: View {
                 modelButton(pill: false)
             }
         }
+    }
+
+    /// Permanent shortcut to the Mac's persistent Agent Browser, directly left of the provider icon.
+    private var browserButton: some View {
+        Button { store.showingAgentBrowser = true } label: {
+            Image(systemName: "globe")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Agent Browser")
+        .accessibilityIdentifier("header-browser")
     }
 
     /// Opens or closes the session's sidebar (About).
@@ -820,6 +843,9 @@ struct ChatDetailView: View {
             // elsewhere (the title opens About, which has the actions; the model is under the
             // title; Feedback is on the list's bar).
             if aboutColumn == nil {
+                if !hasSideRail {
+                    ToolbarItem(placement: .topBarTrailing) { browserButton }
+                }
                 // The sidebar's button where the agent's glyph was (Shelby, 2026-11-20): the
                 // model text opens Session Settings.
                 ToolbarItem(placement: .topBarTrailing) { sidebarButton }
