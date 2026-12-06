@@ -349,10 +349,19 @@ final class AgentBrowserClient {
 
         do {
             _ = try await sendCDP("Page.enable")
+            _ = try? await sendCDP("Emulation.setFocusEmulationEnabled", params: ["enabled": true])
             try await applyViewportMode()
             await refreshNavigationHistory()
             if isAttached, connectedTabID == tab.id {
                 state = .connected
+                // Seed an immediate frame for static background tabs so switching tabs never stalls.
+                if let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "jpeg", "quality": 75]),
+                   isAttached, connectedTabID == tab.id,
+                   let b64 = res["data"] as? String,
+                   let data = Data(base64Encoded: b64),
+                   let img = NSImage(data: data) {
+                    currentFrame = img
+                }
             }
         } catch {
             if isAttached, connectedTabID == tab.id {

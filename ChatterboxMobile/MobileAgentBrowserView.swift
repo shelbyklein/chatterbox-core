@@ -19,6 +19,9 @@ struct MobileAgentBrowserView: View {
     @State private var status: Companion.BrowserStatus?
     @State private var frameImage: UIImage?
     @State private var frameSeq = 0
+    /// Optimistic tab selection while a `selectTab` / `newTab` round-trip is in flight, preventing
+    /// the background frame poll or 3s status sync from snapping back to the previous tab.
+    @State private var pendingTabID: String?
     @State private var viewportSize = CGSize(width: 1440, height: 960)
     @State private var urlDraft = ""
     @FocusState private var urlFocused: Bool
@@ -57,6 +60,10 @@ struct MobileAgentBrowserView: View {
     @State private var lastDragLocation: CGPoint?
 
     private var isRunning: Bool { status?.isRunning == true }
+    private var activeTabID: String? {
+        if let pending = pendingTabID, pending != "__new__" { return pending }
+        return status?.selectedTabID
+    }
 
     var body: some View {
         GeometryReader { outer in
@@ -718,11 +725,10 @@ struct MobileAgentBrowserView: View {
             ScrollView {
                 VStack(spacing: 4) {
                     ForEach(status?.tabs ?? []) { tab in
-                        let active = tab.id == status?.selectedTabID
+                        let active = tab.id == activeTabID
                         HStack(spacing: 0) {
                             Button {
-                                frameImage = nil; frameSeq = 0
-                                sendAction(.init(kind: "selectTab", tabID: tab.id))
+                                selectBrowserTab(tab)
                                 if overlay { tabsExpanded = false }
                             } label: {
                                 HStack(spacing: 8) {
@@ -762,8 +768,7 @@ struct MobileAgentBrowserView: View {
                 }
             }
             Button {
-                frameImage = nil; frameSeq = 0
-                sendAction(.init(kind: "newTab", url: "about:blank"))
+                openNewBrowserTab()
                 if overlay { tabsExpanded = false }
             } label: {
                 HStack(spacing: 8) {
@@ -781,8 +786,43 @@ struct MobileAgentBrowserView: View {
         .disabled(!isRunning)
     }
 
+    private func selectBrowserTab(_ tab: Companion.BrowserTab) {
+        pendingTabID = tab.id
+        if !tab.url.isEmpty { urlDraft = tab.url }
+        frameImage = nil
+        frameSeq = 0
+        Task {
+            do {
+                let resp = try await store.browserAction(.init(kind: "selectTab", tabID: tab.id))
+                if let next = resp.status { status = next }
+                if pendingTabID == tab.id { pendingTabID = nil }
+                frameSeq = 0
+            } catch {
+                if pendingTabID == tab.id { pendingTabID = nil }
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    private func openNewBrowserTab() {
+        pendingTabID = "__new__"
+        frameImage = nil
+        frameSeq = 0
+        Task {
+            do {
+                let resp = try await store.browserAction(.init(kind: "newTab", url: "about:blank"))
+                if let next = resp.status { status = next }
+                if pendingTabID == "__new__" { pendingTabID = nil }
+                frameSeq = 0
+            } catch {
+                if pendingTabID == "__new__" { pendingTabID = nil }
+                showToast(error.localizedDescription)
+            }
+        }
+    }
+
     private func closeBrowserTab(_ id: String) {
-        if id == status?.selectedTabID { frameImage = nil; frameSeq = 0 }
+        if id == activeTabID { frameImage = nil; frameSeq = 0 }
         sendAction(.init(kind: "closeTab", tabID: id))
     }
 
@@ -1073,7 +1113,16 @@ struct MobileAgentBrowserView: View {
                         continue
                     }
                     do {
-                        let result = try await store.browserFrame(after: frameSeq, tab: status?.selectedTabID)
+                        if pendingTabID != nil {
+                            try? await Task.sleep(for: .milliseconds(80))
+                            continue
+                        }
+                        let requestedTab = activeTabID
+                        let result = try await store.browserFrame(after: frameSeq, tab: requestedTab)
+                        guard pendingTabID == nil, requestedTab == activeTabID else { continue }
+                        if let returnedTab = result.tabID, let current = activeTabID, returnedTab != current {
+                            continue
+                        }
                         if let img = result.image { frameImage = img }
                         frameSeq = result.seq
                         if result.viewportWidth > 0, result.viewportHeight > 0 {
@@ -1101,6 +1150,9 @@ struct MobileAgentBrowserView: View {
     private func loadStatus(preferredChat: UUID? = nil) async {
         do {
             let next = try await store.browserStatus(chat: preferredChat)
+            if let pending = pendingTabID, next.selectedTabID != pending {
+                return
+            }
             status = next
             errorMessage = nil
             if !next.isRunning {

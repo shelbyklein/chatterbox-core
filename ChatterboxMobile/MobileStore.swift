@@ -658,6 +658,7 @@ final class MobileStore {
         var seq: Int
         var viewportWidth: Int
         var viewportHeight: Int
+        var tabID: String? = nil
     }
 
     func browserStatus(chat: UUID? = nil) async throws -> Companion.BrowserStatus {
@@ -702,12 +703,13 @@ final class MobileStore {
                 let nextSeq = http.value(forHTTPHeaderField: "X-Frame-Seq").flatMap(Int.init) ?? seq
                 let vw = http.value(forHTTPHeaderField: "X-Viewport-Width").flatMap(Int.init) ?? 1440
                 let vh = http.value(forHTTPHeaderField: "X-Viewport-Height").flatMap(Int.init) ?? 960
+                let returnedTab = http.value(forHTTPHeaderField: "X-Tab-ID")
                 if http.statusCode == 204 {
-                    return BrowserFrameResult(image: nil, seq: nextSeq, viewportWidth: vw, viewportHeight: vh)
+                    return BrowserFrameResult(image: nil, seq: nextSeq, viewportWidth: vw, viewportHeight: vh, tabID: returnedTab)
                 }
                 try checkStatus(data, response)
                 let decoded = await Task.detached(priority: .userInitiated) { UIImage(data: data) }.value
-                return BrowserFrameResult(image: decoded, seq: nextSeq, viewportWidth: vw, viewportHeight: vh)
+                return BrowserFrameResult(image: decoded, seq: nextSeq, viewportWidth: vw, viewportHeight: vh, tabID: returnedTab)
             } catch let err as MobileError {
                 throw err
             } catch {

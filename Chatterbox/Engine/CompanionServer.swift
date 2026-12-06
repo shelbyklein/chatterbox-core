@@ -2179,6 +2179,7 @@ final class DaemonBrowserBridge {
 
         do {
             _ = try await sendCDP("Page.enable")
+            _ = try? await sendCDP("Emulation.setFocusEmulationEnabled", params: ["enabled": true])
             _ = try await sendCDP("Page.startScreencast", params: [
                 "format": "jpeg",
                 "quality": 70,
@@ -2187,6 +2188,11 @@ final class DaemonBrowserBridge {
                 "everyNthFrame": 1,
             ])
             await refreshNavigationHistory()
+            // Capture an immediate initial frame so static background tabs render right away on switch
+            // without calling Page.bringToFront (which would pop a desktop Chrome window on macOS).
+            if latestFrame == nil, connectedTabID == target.id {
+                await captureInitialFrame(forTabID: target.id)
+            }
             return true
         } catch {
             tearDownSocket(clearFrame: true)
@@ -2194,8 +2200,21 @@ final class DaemonBrowserBridge {
         }
     }
 
+    private func captureInitialFrame(forTabID tabID: String) async {
+        guard connectedTabID == tabID,
+              let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "jpeg", "quality": 70]),
+              connectedTabID == tabID,
+              let b64 = res["data"] as? String,
+              let jpeg = Data(base64Encoded: b64) else { return }
+        latestFrame = jpeg
+        frameSeq += 1
+        notifyFrameWaiters()
+    }
+
     private func serveFrame(after: Int, wantedTab: String?) async -> HTTPResponse {
-        guard await ensureConnected(preferredTabID: wantedTab) else {
+        // Never let a stale in-flight frame poll override an explicit selectTab/newTab switch.
+        let preferred = selectedTabID == nil ? wantedTab : nil
+        guard await ensureConnected(preferredTabID: preferred) else {
             return .error(404, "Agent Browser is stopped.")
         }
         if let frame = latestFrame, frameSeq > after {
@@ -2205,20 +2224,24 @@ final class DaemonBrowserBridge {
         if gotFrame, let frame = latestFrame, frameSeq > after {
             return frameResponse(frame)
         }
-        return HTTPResponse(status: 204, contentType: "application/octet-stream", body: Data(), headers: [
+        var headers: [String: String] = [
             "X-Frame-Seq": "\(frameSeq)",
             "X-Viewport-Width": "\(viewportWidth)",
             "X-Viewport-Height": "\(viewportHeight)",
-        ])
+        ]
+        if let connectedTabID { headers["X-Tab-ID"] = connectedTabID }
+        return HTTPResponse(status: 204, contentType: "application/octet-stream", body: Data(), headers: headers)
     }
 
     private func frameResponse(_ data: Data) -> HTTPResponse {
-        HTTPResponse(status: 200, contentType: "image/jpeg", body: data, headers: [
+        var headers: [String: String] = [
             "X-Frame-Seq": "\(frameSeq)",
             "X-Viewport-Width": "\(viewportWidth)",
             "X-Viewport-Height": "\(viewportHeight)",
             "Cache-Control": "no-store",
-        ])
+        ]
+        if let connectedTabID { headers["X-Tab-ID"] = connectedTabID }
+        return HTTPResponse(status: 200, contentType: "image/jpeg", body: data, headers: headers)
     }
 
     private func waitForFrame(after: Int, timeoutSeconds: Double) async -> Bool {
