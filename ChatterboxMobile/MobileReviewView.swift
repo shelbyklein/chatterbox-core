@@ -275,6 +275,11 @@ struct MobileReviewView: View {
                         .accessibilityIdentifier("reviewNextImage")
                     }
                 }
+                // Comment and Pen mode toggles in the right panel (Duo rail / trailing toolbar).
+                ToolbarItemGroup(placement: .primaryAction) {
+                    commentToggleButton
+                    penToggleButton
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(submitTitle) { add() }
                         .bold()
@@ -456,7 +461,7 @@ struct MobileReviewView: View {
         .overlay(alignment: .top) { Divider() }
     }
 
-    /// Undo & Redo, Comment & Pen toggles, page/series indicator, and share/save actions.
+    /// Undo & Redo, page/series indicator, and share/save actions.
     private var canvasBar: some View {
         let currentImage = picture ?? extras?.image
         return HStack(spacing: 2) {
@@ -479,9 +484,7 @@ struct MobileReviewView: View {
             .accessibilityLabel("Redo")
             .accessibilityIdentifier("reviewRedo")
             Spacer(minLength: 4)
-            toolToggles
             if document != nil {
-                Spacer(minLength: 4)
                 Button { turn(-1) } label: {
                     Image(systemName: "chevron.left").frame(width: 34, height: 44).contentShape(Rectangle())
                 }
@@ -498,7 +501,6 @@ struct MobileReviewView: View {
                 .disabled(pageIndex >= pageCount - 1)
                 .accessibilityLabel("Next Page")
             } else if seriesItems != nil, pageCount > 1 {
-                Spacer(minLength: 4)
                 Text("\(pageIndex + 1) of \(pageCount)")
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)
@@ -525,67 +527,57 @@ struct MobileReviewView: View {
         }
     }
 
-    private var toolToggles: some View {
-        HStack(spacing: 4) {
-            Button {
-                if tool == .comment {
-                    closeBubble()
-                    tool = .browse
-                } else {
-                    tool = .comment
-                }
-            } label: {
-                Image(systemName: tool == .comment ? "text.bubble.fill" : "text.bubble")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(tool == .comment ? Color.white : Color.primary)
-                    .frame(width: 38, height: 32)
-                    .background(
-                        Capsule().fill(tool == .comment ? Color.orange : Color.clear)
-                    )
-                    .contentShape(Capsule())
+    private var commentToggleButton: some View {
+        Button {
+            if tool == .comment {
+                closeBubble()
+                tool = .browse
+            } else {
+                tool = .comment
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Comment")
-            .accessibilityIdentifier("reviewCommentToggle")
-            .accessibilityAddTraits(tool == .comment ? .isSelected : [])
-            .accessibilityValue(tool == .comment ? "On" : "Off")
-
-            Button {
-                if tool == .pen {
-                    tool = .browse
-                } else {
-                    closeBubble()
-                    tool = .pen
-                }
-            } label: {
-                ZStack(alignment: .bottomTrailing) {
-                    Image(systemName: "pencil.tip")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(tool == .pen ? penToggleForeground : Color.primary)
-                    if tool != .pen, !pageUniqueColors.isEmpty {
-                        Circle()
-                            .fill(activePenColor.color)
-                            .frame(width: 7, height: 7)
-                            .offset(x: 3, y: 2)
-                    }
-                }
-                .frame(width: 38, height: 32)
-                .background(
-                    Capsule().fill(tool == .pen ? activePenColor.color : Color.clear)
-                )
-                .overlay(
-                    Capsule().strokeBorder(tool == .pen && activePenColor.id == "white" ? Color.gray.opacity(0.55) : .clear, lineWidth: 1)
-                )
-                .contentShape(Capsule())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Pen")
-            .accessibilityIdentifier("reviewPenToggle")
-            .accessibilityAddTraits(tool == .pen ? .isSelected : [])
-            .accessibilityValue(tool == .pen ? "On, \(activePenColor.name)" : "Off")
+        } label: {
+            Image(systemName: tool == .comment ? "text.bubble.fill" : "text.bubble")
+                .foregroundStyle(tool == .comment ? Color.white : Color.primary)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(tool == .comment ? Color.orange : Color.clear))
         }
-        .padding(3)
-        .background(Capsule().fill(Color.primary.opacity(0.08)))
+        .tint(tool == .comment ? .orange : nil)
+        .accessibilityLabel("Comment")
+        .accessibilityIdentifier("reviewCommentToggle")
+        .accessibilityAddTraits(tool == .comment ? .isSelected : [])
+        .accessibilityValue(tool == .comment ? "On" : "Off")
+    }
+
+    private var penToggleButton: some View {
+        Button {
+            if tool == .pen {
+                tool = .browse
+            } else {
+                closeBubble()
+                tool = .pen
+            }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: "pencil.tip")
+                    .foregroundStyle(tool == .pen ? penToggleForeground : Color.primary)
+                if tool != .pen, !pageUniqueColors.isEmpty {
+                    Circle()
+                        .fill(activePenColor.color)
+                        .frame(width: 7, height: 7)
+                        .offset(x: 3, y: 2)
+                }
+            }
+            .frame(width: 30, height: 30)
+            .background(Circle().fill(tool == .pen ? activePenColor.color : Color.clear))
+            .overlay(
+                Circle().strokeBorder(tool == .pen && activePenColor.id == "white" ? Color.gray.opacity(0.55) : .clear, lineWidth: 1)
+            )
+        }
+        .tint(tool == .pen ? activePenColor.color : nil)
+        .accessibilityLabel("Pen")
+        .accessibilityIdentifier("reviewPenToggle")
+        .accessibilityAddTraits(tool == .pen ? .isSelected : [])
+        .accessibilityValue(tool == .pen ? "On, \(activePenColor.name)" : "Off")
     }
 
     private var penToggleForeground: Color {
