@@ -590,6 +590,18 @@ final class MobileStore {
         try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)/now", method: "POST", body: Data("{}".utf8))
     }
 
+    func removeQueued(_ item: UUID, in chat: UUID) async throws -> Companion.ChatDetail {
+        try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)", method: "DELETE")
+    }
+
+    func sendAllQueued(in chat: UUID) async throws -> Companion.ChatDetail {
+        try await call("/v1/chats/\(chat.uuidString)/queued/send-all", method: "POST", body: Data("{}".utf8))
+    }
+
+    func clearAllQueued(in chat: UUID) async throws -> Companion.ChatDetail {
+        try await call("/v1/chats/\(chat.uuidString)/queued", method: "DELETE")
+    }
+
     /// A project's logo/icon, small, for its card or row (kept on this phone: MobileImageCache).
     static func projectIconCacheKey(chat: UUID, key: String) -> String {
         "project-icon|\(chat.uuidString)|\(key)"

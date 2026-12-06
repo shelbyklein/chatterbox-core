@@ -114,9 +114,9 @@ extension ChatSession {
         isRunning = false
         automaticTurn = false
         stoppingToSend = false
+        pendingSendNowIDs = []
         markRunningToolsFailed()
         expirePendingApprovals()
-        clearQueuedMessages()
         clearBackgroundTasks()
         owedWakeups.removeAll()
         remoteURL = nil
@@ -299,7 +299,8 @@ extension ChatSession {
         claudeProcess = nil
         record.claudeSessionID = nil
         record.claudeSeenThrough = nil
-        clearQueuedMessages()
+        pendingSendNowIDs = []
+        stoppingToSend = false
         if isRunning { isRunning = false }
     }
 
@@ -472,8 +473,6 @@ extension ChatSession {
         // A subagent the reply was waiting on is done with it. Background ones carry on.
         clearBackgroundTasks { !$0.detached }
         claudeUpdateContextWindow(result: result)
-        // Anything still marked queued was taken in without an echo; nothing more is waiting.
-        if (result["queued_turn_count"]?.int ?? 0) == 0 { clearQueuedMessages() }
         expirePendingApprovals()
         claudeStopRequested = false
         claudeRender = ResponseRender()
@@ -482,6 +481,7 @@ extension ChatSession {
         record.updatedAt = Date()
         turnEnded()
         onChange?(self)
+        dispatchPendingSendNowIfNeeded()
     }
 
     private func claudeProcessExited(status: Int32, detail: String) {
@@ -504,7 +504,8 @@ extension ChatSession {
         }
         markRunningToolsFailed()
         expirePendingApprovals()
-        clearQueuedMessages()
+        pendingSendNowIDs = []
+        stoppingToSend = false
         clearBackgroundTasks()
         owedWakeups.removeAll()
         remoteURL = nil

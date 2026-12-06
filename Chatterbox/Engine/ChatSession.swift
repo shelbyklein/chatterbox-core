@@ -142,6 +142,8 @@ final class ChatSession: Identifiable {
     @ObservationIgnored var codexLoadedConfiguration: String?
     /// Stopping so a message can go straight in ("Send Now"), not a plain Stop.
     @ObservationIgnored var stoppingToSend = false
+    /// Queued user item IDs explicitly requested to send immediately once the active turn stops.
+    @ObservationIgnored var pendingSendNowIDs: [UUID] = []
     /// What's typed in the message box but not sent yet, and files attached to it. Kept with
     /// the chat, so switching to another chat and back doesn't lose it.
     /// Not observed: only ChatView sets them, and it keeps its own copy while you type.
@@ -411,6 +413,13 @@ final class ChatSession: Identifiable {
             runShell(String(message.text.dropFirst()).trimmingCharacters(in: .whitespaces))
             return
         }
+        // While a turn is running, queue the message at the bottom of the chat and wait for
+        // the user to decide what to do once the turn finishes (never auto-send).
+        if isRunning {
+            _ = appendUserItem(message, steered: true)
+            onChange?(self)
+            return
+        }
         switch record.backend {
         case .codex: codexSend(message)
         case .claude: claudeSend(message)
@@ -418,57 +427,132 @@ final class ChatSession: Identifiable {
         }
     }
 
+    /// Queued user messages currently waiting at the bottom of this chat for the user's decision.
+    var queuedItems: [DisplayItem] {
+        record.items.filter { $0.kind == .user && $0.queued == true }
+    }
+
     /// ⌘↩ while the agent works: stop what it's doing and take this message right away,
-    /// instead of waiting for its next step.
+    /// leaving any other queued messages untouched.
     func sendNow(_ raw: String, attachments: [Attachment] = []) {
         guard !isRestartingThread else { return }
-        if let remoteCommand { remoteCommand("sendNow", ["text":.string(raw),"attachments":(try? .value(attachments)) ?? []]);return }
+        if let remoteCommand { remoteCommand("sendNow", ["text": .string(raw), "attachments": (try? .value(attachments)) ?? []]); return }
         ensureHistory()
         let message = UserMessage(text: raw.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
         guard !message.text.isEmpty || !attachments.isEmpty else { return }
         guard isRunning, !message.text.hasPrefix("!") else { return send(raw, attachments: attachments) }
+        let item = appendUserItem(message, steered: true)
+        pendingSendNowIDs = [item]
         stoppingToSend = true
-        switch record.backend {
-        case .claude:
-            // Claude Code runs a queued message as soon as the turn it's in stops.
-            claudeSend(message)
-            claudeInterrupt()
-        case .codex:
-            let item = appendUserItem(message, steered: true)
-            pendingSteering.append(message)
-            pendingSteeringItems.append(item)
-            codexInterrupt()
-        case .gemini:
-            // Queued first, so it goes as soon as the stopped reply ends.
-            geminiSend(message)
-            geminiInterrupt()
-        }
         onChange?(self)
+        switch record.backend {
+        case .claude: claudeInterrupt()
+        case .codex: codexInterrupt()
+        case .gemini: geminiInterrupt()
+        }
     }
 
-    /// "Send Now" on a message that's still queued.
+    /// "Send" (when idle) or "Send Now" (while working: stops the active turn and sends this item).
     func sendQueuedNow(_ itemID: UUID) {
         guard !isRestartingThread else { return }
-        if let remoteCommand {remoteCommand("sendQueuedNow",["itemID":.string(itemID.uuidString)]);return}
+        if let remoteCommand { remoteCommand("sendQueuedNow", ["itemID": .string(itemID.uuidString)]); return }
         ensureHistory()
-        guard isRunning, record.items.contains(where: { $0.id == itemID && $0.queued == true }) else { return }
+        guard record.items.contains(where: { $0.id == itemID && $0.kind == .user && $0.queued == true }) else { return }
+        if !isRunning {
+            dispatchQueuedItems([itemID])
+            return
+        }
+        pendingSendNowIDs = [itemID]
         stoppingToSend = true
         switch record.backend {
         case .claude: claudeInterrupt()
-        case .codex:
-            if let idx = pendingSteeringItems.firstIndex(of: itemID), idx > 0 {
-                let msg = pendingSteering.remove(at: idx)
-                let id = pendingSteeringItems.remove(at: idx)
-                pendingSteering.insert(msg, at: 0)
-                pendingSteeringItems.insert(id, at: 0)
-            }
-            codexInterrupt()
-        case .gemini:
-            if let idx = geminiQueue.firstIndex(where: { $0.item == itemID }), idx > 0 {
-                let entry = geminiQueue.remove(at: idx)
-                geminiQueue.insert(entry, at: 0)
-            }
-            geminiInterrupt()
+        case .codex: codexInterrupt()
+        case .gemini: geminiInterrupt()
+        }
+    }
+
+    /// Combines all queued messages in order and sends them as one turn (stopping the current turn if running).
+    func sendAllQueued() {
+        guard !isRestartingThread else { return }
+        if let remoteCommand { remoteCommand("sendAllQueued", [:]); return }
+        ensureHistory()
+        let ids = queuedItems.map(\.id)
+        guard !ids.isEmpty else { return }
+        if !isRunning {
+            dispatchQueuedItems(ids)
+            return
+        }
+        pendingSendNowIDs = ids
+        stoppingToSend = true
+        switch record.backend {
+        case .claude: claudeInterrupt()
+        case .codex: codexInterrupt()
+        case .gemini: geminiInterrupt()
+        }
+    }
+
+    /// Removes a single queued message without sending it (also used by Edit/Recall into composer).
+    func removeQueued(_ itemID: UUID) {
+        if let remoteCommand { remoteCommand("removeQueued", ["itemID": .string(itemID.uuidString)]); return }
+        ensureHistory()
+        record.items.removeAll { $0.id == itemID && $0.kind == .user && $0.queued == true }
+        pendingSendNowIDs.removeAll { $0 == itemID }
+        if let idx = pendingSteeringItems.firstIndex(of: itemID) {
+            pendingSteeringItems.remove(at: idx)
+            if idx < pendingSteering.count { pendingSteering.remove(at: idx) }
+        }
+        geminiQueue.removeAll { $0.item == itemID }
+        onChange?(self)
+    }
+
+    /// Discards all waiting queued messages without sending them.
+    func clearAllQueued() {
+        if let remoteCommand { remoteCommand("clearAllQueued", [:]); return }
+        ensureHistory()
+        record.items.removeAll { $0.kind == .user && $0.queued == true }
+        pendingSendNowIDs.removeAll()
+        pendingSteering.removeAll()
+        pendingSteeringItems.removeAll()
+        geminiQueue.removeAll()
+        onChange?(self)
+    }
+
+    /// Runs ONLY the item(s) explicitly requested via Send Now / ⌘↩ once the stopped turn ends.
+    /// Normal turn completion leaves all other queued items waiting for the user.
+    func dispatchPendingSendNowIfNeeded() {
+        let ids = pendingSendNowIDs
+        pendingSendNowIDs.removeAll()
+        guard !ids.isEmpty, !isRunning, !isRestartingThread else { return }
+        dispatchQueuedItems(ids)
+    }
+
+    func dispatchQueuedItems(_ ids: [UUID]) {
+        let idSet = Set(ids)
+        let chosen = record.items.filter { $0.kind == .user && $0.queued == true && idSet.contains($0.id) }
+        guard !chosen.isEmpty else { return }
+        let text = chosen.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        let attachments = chosen.flatMap { $0.attachments ?? [] }
+        let single = chosen.count == 1 ? chosen[0] : nil
+        record.items.removeAll { $0.kind == .user && $0.queued == true && idSet.contains($0.id) }
+        pendingSteering.removeAll()
+        pendingSteeringItems.removeAll()
+        geminiQueue.removeAll { idSet.contains($0.item) }
+        guard !text.isEmpty || !attachments.isEmpty else { onChange?(self); return }
+        let message = UserMessage(text: text, attachments: attachments)
+        RuntimeHooks.clearSuggestions(self)
+        record.updatedAt = Date()
+        if record.archivedAt != nil { setArchived(false) }
+        switch record.backend {
+        case .codex: codexSend(message)
+        case .claude: claudeSend(message)
+        case .gemini: geminiSend(message)
+        }
+        if let single, single.automatic != nil || single.detail != nil || single.sidequest != nil,
+           let idx = record.items.lastIndex(where: { $0.kind == .user && $0.queued != true }) {
+            if let automatic = single.automatic { record.items[idx].automatic = automatic }
+            if let detail = single.detail { record.items[idx].detail = detail }
+            if let sidequest = single.sidequest { record.items[idx].sidequest = sidequest }
+            onChange?(self)
         }
     }
 

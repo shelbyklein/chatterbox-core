@@ -782,6 +782,19 @@ final class CompanionServer {
             guard !session.isRestartingThread else { return .error(409, "This thread is reconnecting. That message wasn't sent; try again when it's ready.") }
             session.sendQueuedNow(itemID)
             return .json(CompanionMapper.detail(session, model: model))
+        case ("DELETE", 5) where parts[1] == "chats" && parts[3] == "queued":
+            guard let session = session(parts[2]), let itemID = UUID(uuidString: parts[4]) else { return .error(404, "That session is gone.") }
+            session.removeQueued(itemID)
+            return .json(CompanionMapper.detail(session, model: model))
+        case ("POST", 5) where parts[1] == "chats" && parts[3] == "queued" && parts[4] == "send-all":
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            guard !session.isRestartingThread else { return .error(409, "This thread is reconnecting. Try again when it's ready.") }
+            session.sendAllQueued()
+            return .json(CompanionMapper.detail(session, model: model))
+        case ("DELETE", 4) where parts[1] == "chats" && parts[3] == "queued":
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            session.clearAllQueued()
+            return .json(CompanionMapper.detail(session, model: model))
         case ("GET", 2) where parts[1] == "addresses":
             return .json(Companion.Addresses(addresses: Self.addresses))
         case ("GET", 5) where parts[1] == "chats" && parts[3] == "thumbnail":

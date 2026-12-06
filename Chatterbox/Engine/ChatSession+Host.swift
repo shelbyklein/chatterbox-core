@@ -125,7 +125,6 @@ extension ChatSession {
                 codexRegisterHandler(thread)
                 if link.running { isRunning = true }
                 codexAlive = true
-                if !isRunning && !pendingSteering.isEmpty { startQueuedCodexIfIdle() }
             } else {
                 record.codexHost = nil
             }
@@ -154,7 +153,6 @@ extension ChatSession {
                     geminiAlive = true
                     // A turn that was running when the service restarted is watched too.
                     if link.running && isRunning { geminiLastActivity = Date(); geminiWatchQuiet() }
-                    if !isRunning && !geminiQueue.isEmpty { sendNextQueuedGemini() }
                 } catch {
                     geminiProcess = nil
                     isRunning = false
@@ -198,10 +196,6 @@ extension ChatSession {
             }
             if record.items[index].phase == .streaming {
                 record.items[index].phase = .final
-                changed = true
-            }
-            if record.items[index].queued == true {
-                record.items[index].queued = nil
                 changed = true
             }
         }

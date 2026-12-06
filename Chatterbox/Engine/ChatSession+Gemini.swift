@@ -35,7 +35,6 @@ extension ChatSession {
         } catch {
             isRunning = false
             notice(error.localizedDescription)
-            sendNextQueuedGemini()
         }
         onChange?(self)
     }
@@ -295,9 +294,9 @@ extension ChatSession {
         isRunning = false
         automaticTurn = false
         stoppingToSend = false
+        pendingSendNowIDs = []
         markRunningToolsFailed()
         expirePendingApprovals()
-        clearQueuedMessages()
         geminiQueue = []
         geminiResetTurn()
         onChange?(self)
@@ -511,7 +510,7 @@ extension ChatSession {
         turnEnded()
         onChange?(self)
         GeminiUsage.shared.refreshIfStale()
-        sendNextQueuedGemini()
+        dispatchPendingSendNowIfNeeded()
     }
 
     private func geminiProcessExited(status: Int32, detail: String) {
@@ -525,7 +524,8 @@ extension ChatSession {
         }
         markRunningToolsFailed()
         expirePendingApprovals()
-        clearQueuedMessages()
+        pendingSendNowIDs = []
+        stoppingToSend = false
         geminiQueue = []
         geminiResetTurn()
         isRunning = false

@@ -24,7 +24,9 @@ struct TranscriptPaging {
     /// Notes the agent is writing in the current turn, shown as they are rather than grouped.
     var liveNotes: Set<UUID> = []
 
-    func isHidden(_ item: DisplayItem) -> Bool { !showThinking && item.kind == .thought }
+    func isHidden(_ item: DisplayItem) -> Bool {
+        (!showThinking && item.kind == .thought) || (item.kind == .user && item.queued == true)
+    }
 
     func isStep(_ item: DisplayItem) -> Bool {
         guard groupSteps else { return false }

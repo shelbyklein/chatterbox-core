@@ -439,19 +439,15 @@ extension ChatSession {
         codexItems = [:]
         record.updatedAt = Date()
         turnEnded()
-        let queued = UserMessage(text: pendingSteering.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"),
-                                 attachments: pendingSteering.flatMap(\.attachments))
-        let queuedItems = pendingSteeringItems
         if !preserveQueued {
             pendingSteering.removeAll()
             pendingSteeringItems.removeAll()
         }
-        if startQueued, !isRestartingThread, !queued.text.isEmpty || !queued.attachments.isEmpty {
-            onChange?(self)
-            beginCodexTurn(queued, items: queuedItems)
+        onChange?(self)
+        if startQueued, !isRestartingThread {
+            dispatchPendingSendNowIfNeeded()
         } else {
-            if !preserveQueued { queuedItems.forEach(markPickedUp) }
-            onChange?(self)
+            pendingSendNowIDs.removeAll()
         }
     }
 
@@ -649,7 +645,7 @@ extension ChatSession {
             notice("Codex hit an error: \(turn?["error"]?["message"]?.string ?? "unknown error")")
             codexFinish(startQueued: false)
         default:
-            codexFinish(startQueued: true)
+            codexFinish(startQueued: false)
         }
     }
 

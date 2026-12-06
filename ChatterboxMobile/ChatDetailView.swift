@@ -464,13 +464,15 @@ struct ChatDetailView: View {
                 // the at most Companion.itemLimit (300) rows once and never froze.
                 VStack(alignment: .leading, spacing: 14) {
                     if let detail {
+                        let visibleItems = detail.items.filter { !($0.kind == .user && $0.isQueued) }
+                        let queuedItems = detail.items.filter { $0.kind == .user && $0.isQueued }
                         if detail.earlierCount > 0 {
                             Text("\(detail.earlierCount) earlier messages are on the Mac.")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity)
                         }
                         MobileTranscriptRows(
-                            items: detail.items,
+                            items: visibleItems,
                             chat: chat.id,
                             backend: colorBackend,
                             actions: actions,
@@ -488,6 +490,19 @@ struct ChatDetailView: View {
                                 Text("Working\u{2026}").font(.callout).foregroundStyle(.secondary)
                             }
                             .id("working")
+                        }
+                        if !queuedItems.isEmpty {
+                            MobileQueuedMessagesTray(
+                                items: queuedItems,
+                                isRunning: summary.isRunning,
+                                accent: agentAccent,
+                                onSend: { item in perform { try await store.sendQueuedNow(item, in: chat.id) } },
+                                onSendAll: { perform { try await store.sendAllQueued(in: chat.id) } },
+                                onEdit: { recallQueuedItem($0) },
+                                onRemove: { item in perform { try await store.removeQueued(item, in: chat.id) } },
+                                onClearAll: { perform { try await store.clearAllQueued(in: chat.id) } }
+                            )
+                            .id("queued-tray")
                         }
                     } else if error == nil && history.problem == nil {
                         ProgressView().frame(maxWidth: .infinity)
@@ -1146,7 +1161,7 @@ struct ChatDetailView: View {
     /// Ordered start IDs (oldest → newest) for every assistant reply turn in the loaded transcript.
     private var replyStarts: [UUID] {
         guard let items = detail?.items else { return [] }
-        return Self.replyStarts(in: items)
+        return Self.replyStarts(in: items.filter { !($0.kind == .user && $0.isQueued) })
     }
 
     static func replyStarts(in items: [Companion.Item]) -> [UUID] {
@@ -1192,6 +1207,14 @@ struct ChatDetailView: View {
         if !recalled.images.isEmpty {
             pendingImages.insert(contentsOf: recalled.images, at: 0)
         }
+        composing = true
+    }
+
+    private func recallQueuedItem(_ item: Companion.Item) {
+        if !item.text.isEmpty {
+            draft = SendDelayPreference.combine(item.text, with: draft)
+        }
+        perform { try await store.removeQueued(item.id, in: chat.id) }
         composing = true
     }
 
@@ -1667,6 +1690,252 @@ private struct MobileTranscriptRows: View {
             }
         }
         return ReplyActionContext(state: ReplyActions.state(following: turns), send: actions.send, tint: MobileConversationStyle.accent(for: backend))
+    }
+}
+
+private struct MobileQueuedMessagesTray: View {
+    let items: [Companion.Item]
+    let isRunning: Bool
+    let accent: Color
+    let onSend: (UUID) -> Void
+    let onSendAll: () -> Void
+    let onEdit: (Companion.Item) -> Void
+    let onRemove: (UUID) -> Void
+    let onClearAll: () -> Void
+
+    @State private var expanded = false
+
+    private var sendLabel: String { isRunning ? "Send Now" : "Send" }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 8) {
+            if items.count == 1, let item = items.first {
+                singleCard(item)
+            } else {
+                foldedStack
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 24)
+        .padding(.top, 6)
+        .onChange(of: items.count) { _, count in
+            if count <= 1 { expanded = false }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("queued-messages-tray")
+    }
+
+    private func singleCard(_ item: Companion.Item) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Label(isRunning ? "Queued" : "Queued · ready to send", systemImage: "clock")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Button { onRemove(item.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove queued message")
+            }
+
+            if !item.text.isEmpty {
+                Text(item.text)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !item.attachments.isEmpty {
+                Label("\(item.attachments.count) attachment\(item.attachments.count == 1 ? "" : "s")", systemImage: "paperclip")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                Button { onSend(item.id) } label: {
+                    Text(sendLabel)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(accent, in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+
+                Button { onEdit(item) } label: {
+                    Text("Edit")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                        .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(accent.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(accent.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        )
+    }
+
+    private var foldedStack: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "tray.full")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accent)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(items.count) queued messages")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        if !expanded, let first = items.first {
+                            Text(previewText(for: first))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 8) {
+                if let first = items.first, !expanded {
+                    Button { onSend(first.id) } label: {
+                        Text(isRunning ? "Send Next Now" : "Send Next")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .background(accent, in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button { onSendAll() } label: {
+                    Text(isRunning ? "Send All Now" : "Send All")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(expanded ? accent : Color(uiColor: .tertiarySystemFill), in: Capsule())
+                        .foregroundStyle(expanded ? .white : .primary)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 4)
+                Button("Clear") { onClearAll() }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.bottom, 10)
+
+            if expanded {
+                Divider().opacity(0.5)
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(alignment: .top, spacing: 8) {
+                                Text("\(idx + 1)")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 18, height: 18)
+                                    .background(Circle().fill(Color.primary.opacity(0.10)))
+                                    .padding(.top, 1)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    if !item.text.isEmpty {
+                                        Text(item.text)
+                                            .font(.subheadline)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    if !item.attachments.isEmpty {
+                                        Label("\(item.attachments.count) attachment\(item.attachments.count == 1 ? "" : "s")", systemImage: "paperclip")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            HStack(spacing: 8) {
+                                Button { onSend(item.id) } label: {
+                                    Text(sendLabel)
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(accent.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(accent)
+                                }
+                                .buttonStyle(.plain)
+                                Button { onEdit(item) } label: {
+                                    Text("Edit")
+                                        .font(.caption2.weight(.medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                                        .foregroundStyle(.primary)
+                                }
+                                .buttonStyle(.plain)
+                                Spacer()
+                                Button { onRemove(item.id) } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 26, height: 26)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Remove queued message")
+                            }
+                            .padding(.leading, 26)
+                        }
+                        if idx + 1 < items.count { Divider().opacity(0.35) }
+                    }
+                }
+                .padding(12)
+            }
+        }
+        .background(
+            ZStack {
+                if !expanded {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(accent.opacity(0.06))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(accent.opacity(0.24), lineWidth: 1))
+                        .padding(.horizontal, 6)
+                        .offset(y: 4)
+                }
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemBackground))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(accent.opacity(0.08)))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(accent.opacity(0.35), lineWidth: 1))
+            }
+        )
+        .padding(.bottom, expanded ? 0 : 4)
+    }
+
+    private func previewText(for item: Companion.Item) -> String {
+        let trimmed = item.text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\n", with: " ")
+        if !trimmed.isEmpty { return trimmed }
+        if !item.attachments.isEmpty { return "\(item.attachments.count) attachment\(item.attachments.count == 1 ? "" : "s")" }
+        return "Queued message"
     }
 }
 
