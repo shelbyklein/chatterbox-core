@@ -1556,6 +1556,7 @@ private struct MobileDelayedPromptRow: View {
 
 /// One row of the transcript, styled like the Mac's.
 private struct ItemRow: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let item: Companion.Item
     let chat: UUID
     let backend: String
@@ -1666,13 +1667,27 @@ private struct ItemRow: View {
         ForEach(item.attachments.filter { $0.mediaType == "application/pdf" || ($0.name as NSString).pathExtension.lowercased() == "pdf" }) { file in
             MobilePDFButton(file: file, chat: chat)
         }
-        // A GIF plays; other images are pictures to view and mark up.
-        ForEach(item.attachments.filter(\.isImage)) { file in
-            if (file.name as NSString).pathExtension.lowercased() == "gif" {
-                RemoteMedia(file: file, chat: chat)
-            } else {
-                RemoteImage(file: file, chat: chat, onMarkUp: actions.markUp)
+        let imageFiles = item.attachments.filter(\.isImage)
+        let gifs = imageFiles.filter { ($0.name as NSString).pathExtension.lowercased() == "gif" }
+        let stills = imageFiles.filter { ($0.name as NSString).pathExtension.lowercased() != "gif" }
+        // A GIF plays; other images are pictures to view and mark up (in a multi-column grid when 2+).
+        ForEach(gifs) { file in
+            RemoteMedia(file: file, chat: chat)
+        }
+        if stills.count == 1, let file = stills.first {
+            RemoteImage(file: file, chat: chat, onMarkUp: actions.markUp)
+        } else if stills.count > 1 {
+            let cols = (sizeClass == .regular && stills.count != 2 && stills.count != 4) ? 3 : 2
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: cols),
+                alignment: item.kind == .user ? .trailing : .leading,
+                spacing: 8
+            ) {
+                ForEach(stills) { file in
+                    RemoteImage(file: file, chat: chat, inGrid: true, onMarkUp: actions.markUp)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: item.kind == .user ? .trailing : .leading)
         }
         // Videos you sent from the Mac.
         if item.kind == .user {
@@ -1726,6 +1741,7 @@ private struct ImageVisibility: ViewModifier {
 private struct RemoteImage: View {
     let file: Companion.File
     let chat: UUID
+    var inGrid = false
     let onMarkUp: (UIImage) -> Void
     @Environment(MobileStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
@@ -1775,6 +1791,7 @@ private struct RemoteImage: View {
         Group {
             if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: inGrid ? .infinity : nil, maxHeight: inGrid ? 240 : nil)
                     .accessibilityLabel(file.name)
                     .accessibilityIdentifier("chat-image-\(file.id.uuidString.lowercased())")
                     .onTapGesture { viewing = true }
@@ -1785,7 +1802,7 @@ private struct RemoteImage: View {
                             .aspectRatio(aspect, contentMode: .fit)
                     } else {
                         RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
-                            .frame(height: 160)
+                            .frame(height: inGrid ? 120 : 160)
                     }
                 }
                 .overlay {
@@ -1820,7 +1837,7 @@ private struct RemoteImage: View {
                     }
             }
         }
-        .frame(maxWidth: 320)
+        .frame(maxWidth: inGrid ? .infinity : 320)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .fullScreenCover(isPresented: $viewing) {
             if let shown = original ?? image {

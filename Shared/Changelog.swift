@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-05", changes: [
+            "Messages with multiple images on iPhone and iPad now display in a clean multi-column grid (2 columns for 2 or 4 images, up to 3 columns on wide screens) instead of stacking vertically.",
             "You can now view and control the Mac's persistent Agent Browser remotely from Chatterbox on iPhone and iPad (globe button on the Duo rail / Desk, or ⋯ → Agent Browser)—proxied securely over Wi-Fi and Tailscale with pinch-to-zoom, tap/scroll/paste/keyboard controls, tab switching, and zero idle overhead when closed.",
             "Added an embedded Agent Browser tab (globe button in the Mac toolbar or ⌥⌘B) to watch and control the persistent headless Chrome session right inside Chatterbox—with tabs, address bar, Saved Sites, Downloads, Fit-Window toggle, Floating Chat in the corner, and zero idle overhead when closed.",
             "Sidequests inside iOS Activity, Project, and Studio cards now show a smaller icon with the sidequest's title across the full card width, and adjacent cards in the same row stretch to match height.",
