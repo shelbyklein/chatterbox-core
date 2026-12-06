@@ -112,7 +112,7 @@ struct MobilePDFViewer: View {
             .sheet(isPresented: $exporting) { if let entry { PDFExportPicker(url: entry.url) } }
             .sheet(isPresented: $sharing) { if let entry { PDFShareSheet(url: entry.url) } }
             .fullScreenCover(item: $commenting) { request in
-                MobileReviewView(source: request.source) { result in
+                MobileReviewView(source: request.source, initialTool: .comment) { result in
                     // Into this session's message box, then back to the session to send it.
                     store.composer(for: chat).add(result)
                     commenting = nil

@@ -2453,7 +2453,7 @@ private struct RemoteImage: View {
         // Comment from the menu: numbered notes on the original, into this session's message box.
         .background {
             Color.clear.fullScreenCover(item: $commenting) { request in
-                MobileReviewView(source: request.source) { store.composer(for: chat).add($0) }
+                MobileReviewView(source: request.source, initialTool: .comment) { store.composer(for: chat).add($0) }
             }
         }
         .contextMenu {

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Viewing images on iPhone and iPad now lets you swipe smoothly from image to image by default, with separate Comment and Pen toggles in the bottom bar to activate spot/area comments or colored freehand pen markup; when you draw markup, a corner pin appears that lets you add a comment for every unique color used so your markup carries full context when sent.",
             "Agent Browser on iPhone and iPad now uses the full width of the screen (tabs slide out from the Tabs button) and automatically tells headless Chrome you're viewing from mobile—matching your screen's proportions with mobile User-Agent and touch emulation so websites serve their mobile layout, with a one-tap Mobile/Desktop toggle in the top bar.",
             "Added a Send Next option for queued messages on both Mac and iPhone/iPad: tap Send Next while a turn is running to arm a queued prompt (or choose Send Next when submitting a new prompt) so it automatically starts right after the current turn finishes without interrupting it (tap Sending Next again to cancel).",
             "Queued messages and their card pills now use their own distinct color (defaulting to Teal) instead of the agent's color, and you can customize it under Settings → Appearance on both Mac and iPhone/iPad.",

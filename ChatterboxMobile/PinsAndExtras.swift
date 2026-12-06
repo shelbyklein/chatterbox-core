@@ -220,7 +220,7 @@ struct ImageViewer: View {
                 }
             }
             .fullScreenCover(item: $commenting) { request in
-                MobileReviewView(source: request.source) { result in
+                MobileReviewView(source: request.source, initialTool: .comment) { result in
                     onComment?(result)
                     commenting = nil
                     dismiss()

@@ -53,6 +53,62 @@ struct MobileReviewResult {
     var images: [PendingImage]
 }
 
+/// Interaction mode in the mobile image/PDF review screen.
+enum ReviewToolMode: Equatable {
+    /// Default for images: one-finger swipe moves between images, pinch zooms, drag pans when zoomed.
+    case browse
+    /// Tap to mark a spot or drag to mark an area, with numbered note bubbles.
+    case comment
+    /// Freehand colored pen markup directly on the image.
+    case pen
+}
+
+/// Named markup colors so each unique color used can be given its own comment.
+struct ReviewPenColor: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let uiColor: UIColor
+
+    var color: Color { Color(uiColor: uiColor) }
+
+    static let palette: [ReviewPenColor] = [
+        ReviewPenColor(id: "red", name: "Red", uiColor: UIColor(red: 0.96, green: 0.26, blue: 0.21, alpha: 1)),
+        ReviewPenColor(id: "orange", name: "Orange", uiColor: UIColor(red: 1.0, green: 0.58, blue: 0.0, alpha: 1)),
+        ReviewPenColor(id: "yellow", name: "Yellow", uiColor: UIColor(red: 1.0, green: 0.84, blue: 0.04, alpha: 1)),
+        ReviewPenColor(id: "green", name: "Green", uiColor: UIColor(red: 0.20, green: 0.78, blue: 0.35, alpha: 1)),
+        ReviewPenColor(id: "blue", name: "Blue", uiColor: UIColor(red: 0.04, green: 0.52, blue: 1.0, alpha: 1)),
+        ReviewPenColor(id: "purple", name: "Purple", uiColor: UIColor(red: 0.69, green: 0.32, blue: 0.87, alpha: 1)),
+        ReviewPenColor(id: "pink", name: "Pink", uiColor: UIColor(red: 1.0, green: 0.22, blue: 0.60, alpha: 1)),
+        ReviewPenColor(id: "white", name: "White", uiColor: .white),
+        ReviewPenColor(id: "black", name: "Black", uiColor: .black),
+    ]
+
+    static func byID(_ id: String) -> ReviewPenColor? {
+        palette.first { $0.id == id }
+    }
+}
+
+/// One freehand pen stroke in normalized 0–1 image coordinates.
+struct ReviewStroke: Identifiable, Equatable {
+    let id: UUID
+    /// 1-based page/image index for PDF or image series; nil for a single image.
+    var page: Int?
+    var colorID: String
+    var points: [CGPoint]
+    /// Stroke thickness as a fraction of the image's longer side.
+    var widthRatio: CGFloat
+
+    init(id: UUID = UUID(), page: Int?, colorID: String, points: [CGPoint], widthRatio: CGFloat = 0.0065) {
+        self.id = id
+        self.page = page
+        self.colorID = colorID
+        self.points = points
+        self.widthRatio = widthRatio
+    }
+
+    var uiColor: UIColor { ReviewPenColor.byID(colorID)?.uiColor ?? .systemRed }
+}
+
 extension MobileComposerDraft where Image == PendingImage {
     /// Puts review feedback in the box, after anything already typed there, and asks the
     /// chat to send it (Send in the review sends, Shelby 2026-11-19).
@@ -64,9 +120,9 @@ extension MobileComposerDraft where Image == PendingImage {
     }
 }
 
-/// Full screen: tap to mark a spot, drag to mark an area, a note for each mark. PDFs go page
-/// by page and keep each page's marks. Send hands back the feedback (sent at once); the presenter
-/// puts it in the session's message box.
+/// Full screen: swipe between images by default, or toggle Comment (spot/area notes) or Pen
+/// (colored freehand markup with per-color comments). PDFs and series keep each page/image's marks
+/// and strokes. Send hands back the feedback; the presenter puts it in the session's message box.
 struct MobileReviewView: View {
     let source: MobileReviewSource
     let extras: MobileReviewExtras?
@@ -77,18 +133,37 @@ struct MobileReviewView: View {
 
     private struct Mark: Identifiable {
         let id = UUID()
-        /// 1-based page of a PDF; nil for an image.
+        /// 1-based page of a PDF or image series; nil for a single image.
         var page: Int?
         /// 0–1 coordinates of the image or page; zero size is a spot.
         var rect: CGRect
         var comment = ""
     }
-    private enum Edit { case added(UUID), removed(Mark, at: Int) }
-    private enum RedoEdit { case added(Mark, at: Int), removed(UUID) }
+    private struct ColorCommentKey: Hashable {
+        var page: Int?
+        var colorID: String
+    }
+    private enum Edit {
+        case addedMark(UUID)
+        case removedMark(Mark, at: Int)
+        case addedStroke(UUID)
+        case removedStroke(ReviewStroke, at: Int)
+    }
+    private enum RedoEdit {
+        case addedMark(Mark, at: Int)
+        case removedMark(UUID)
+        case addedStroke(ReviewStroke, at: Int)
+        case removedStroke(UUID)
+    }
     private enum Field: Hashable { case mark(UUID), overall }
 
     @Environment(\.dismiss) private var dismiss
+    @State private var tool: ReviewToolMode
+    @State private var penColorID: String = ReviewPenColor.palette[0].id
+    @State private var penWidthRatio: CGFloat = 0.0065
     @State private var marks: [Mark] = []
+    @State private var strokes: [ReviewStroke] = []
+    @State private var colorComments: [ColorCommentKey: String] = [:]
     @State private var edits: [Edit] = []
     @State private var redoEdits: [RedoEdit] = []
     @State private var pageIndex: Int
@@ -104,17 +179,21 @@ struct MobileReviewView: View {
     /// Where the picture sits in the canvas, so the bubble follows zoom and pan.
     @State private var pictureFrame: CGRect = .zero
     @State private var showingReview = false
+    @State private var showingColorNotes = false
     @State private var openAfterList: UUID?
+    @State private var openColorNotesAfterList = false
     @State private var bubbleHeight: CGFloat = 110
     @FocusState private var focus: Field?
 
     init(source: MobileReviewSource, extras: MobileReviewExtras? = nil, submitTitle: String = "Send",
-         originalAttached: Bool = false, onAdd: @escaping (MobileReviewResult) -> Void) {
+         originalAttached: Bool = false, initialTool: ReviewToolMode = .browse,
+         onAdd: @escaping (MobileReviewResult) -> Void) {
         self.source = source
         self.extras = extras
         self.submitTitle = submitTitle
         self.originalAttached = originalAttached
         self.onAdd = onAdd
+        _tool = State(initialValue: initialTool)
         switch source {
         case .pdf(let document, _, let page):
             _pageIndex = State(initialValue: min(max(page, 0), max(document.pageCount - 1, 0)))
@@ -144,10 +223,25 @@ struct MobileReviewView: View {
         if let seriesItems { return seriesItems.count }
         return 1
     }
-    /// The page/item marks go on: 1-based for a PDF or image series, nil for a single image.
+    /// The page/item marks and strokes go on: 1-based for a PDF or image series, nil for a single image.
     private var page: Int? { (document != nil || seriesItems != nil) ? pageIndex + 1 : nil }
     private var pageMarks: [Mark] { marks.filter { $0.page == page } }
-    private var hasFeedback: Bool { !marks.isEmpty || !overall.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var pageStrokes: [ReviewStroke] { strokes.filter { $0.page == page } }
+    private var pageUniqueColors: [ReviewPenColor] { uniqueColors(for: page) }
+    private var activePenColor: ReviewPenColor { ReviewPenColor.byID(penColorID) ?? ReviewPenColor.palette[0] }
+    private var hasFeedback: Bool {
+        !marks.isEmpty || !strokes.isEmpty || !overall.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+    private var totalNotesCount: Int {
+        let colorNoteCount = allAnnotatedPages.reduce(0) { sum, targetPage in
+            sum + uniqueColors(for: targetPage).filter { !commentText(page: targetPage, colorID: $0.id).isEmpty }.count
+        }
+        return marks.count + colorNoteCount
+    }
+    private var allAnnotatedPages: [Int?] {
+        let pages = Set(marks.map(\.page) + strokes.map(\.page))
+        return pages.sorted { ($0 ?? 0) < ($1 ?? 0) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -162,9 +256,9 @@ struct MobileReviewView: View {
                 // Every note in one list (all pages/images), plus Prev/Next when viewing an image series.
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button { closeBubble(); showingReview = true } label: {
-                        Label(marks.isEmpty ? "Review" : "Review (\(marks.count))", systemImage: "list.bullet.rectangle")
+                        Label(totalNotesCount == 0 ? "Review" : "Review (\(totalNotesCount))", systemImage: "list.bullet.rectangle")
                     }
-                    .accessibilityLabel(marks.isEmpty ? "Review notes" : "Review notes, \(marks.count)")
+                    .accessibilityLabel(totalNotesCount == 0 ? "Review notes" : "Review notes, \(totalNotesCount)")
                     .accessibilityIdentifier("reviewList")
                     if seriesItems != nil, pageCount > 1 {
                         Button { turn(-1) } label: {
@@ -189,20 +283,36 @@ struct MobileReviewView: View {
                         .disabled(!hasFeedback || adding || picture == nil)
                 }
             }
-            .confirmationDialog("Discard these comments?", isPresented: $confirmingCancel, titleVisibility: .visible) {
-                Button("Discard Comments", role: .destructive) { dismiss() }
-                Button("Keep Commenting", role: .cancel) {}
+            .confirmationDialog("Discard this feedback?", isPresented: $confirmingCancel, titleVisibility: .visible) {
+                Button("Discard", role: .destructive) { dismiss() }
+                Button("Keep Editing", role: .cancel) {}
             }
             .sheet(isPresented: $showingReview, onDismiss: {
                 // A note picked in the list opens once the list has gone.
-                if let id = openAfterList { openAfterList = nil; focusNote(id) }
+                if let id = openAfterList {
+                    openAfterList = nil
+                    focusNote(id)
+                } else if openColorNotesAfterList {
+                    openColorNotesAfterList = false
+                    showingColorNotes = true
+                }
             }) { reviewList }
+            .sheet(isPresented: $showingColorNotes) { markupColorNotesSheet }
             .task(id: pageIndex) { await showPage() }
             .onChange(of: focus) { _, _ in tidyNotes() }
         }
     }
 
     // MARK: - Picture
+
+    private var shouldShowHint: Bool {
+        guard editing == nil, picture != nil else { return false }
+        switch tool {
+        case .browse: return pageMarks.isEmpty && pageStrokes.isEmpty
+        case .comment: return pageMarks.isEmpty
+        case .pen: return pageStrokes.isEmpty
+        }
+    }
 
     private var canvasArea: some View {
         VStack(spacing: 0) {
@@ -211,35 +321,159 @@ struct MobileReviewView: View {
                 ReviewCanvas(
                     image: picture,
                     pageKey: pageIndex,
+                    mode: tool,
                     marks: pageMarks.map(\.rect),
+                    strokes: pageStrokes,
+                    penColor: activePenColor.uiColor,
+                    penWidthRatio: penWidthRatio,
                     highlighted: pageMarks.firstIndex { editing == $0.id },
                     label: document == nil ? "Image to mark" : "Page \(pageIndex + 1)",
                     turnsPages: pageCount > 1,
                     onMark: addMark,
+                    onStroke: addStroke,
                     onSelect: { index in
                         let current = pageMarks
                         guard current.indices.contains(index) else { return }
                         focusNote(current[index].id)
                     },
-                    onTurn: { turn($0) },
+                    onTurn: { offset in
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        turn(offset)
+                    },
                     onFrame: { pictureFrame = $0 })
                 if picture == nil { ProgressView() }
                 GeometryReader { space in bubble(in: space.size) }
-                if pageMarks.isEmpty, editing == nil, picture != nil { hint }
+                if shouldShowHint { hint }
+                if !pageUniqueColors.isEmpty, picture != nil {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            markupCornerPin
+                        }
+                        Spacer()
+                    }
+                    .padding(12)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
             }
             .clipped()
+            if tool == .pen {
+                penPaletteBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             canvasBar
         }
+        .animation(.easeInOut(duration: 0.18), value: tool)
+        .animation(.easeInOut(duration: 0.18), value: pageUniqueColors.count)
     }
 
-    /// Undo & Redo, and page/series indicator or actions.
+    /// Corner pin shown whenever this image/page has pen markup; opens per-color comments.
+    private var markupCornerPin: some View {
+        let colors = pageUniqueColors
+        let filledCount = colors.filter { !commentText(page: page, colorID: $0.id).isEmpty }.count
+        return Button {
+            closeBubble()
+            showingColorNotes = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: filledCount > 0 ? "pin.fill" : "pin")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(filledCount > 0 ? Color.orange : Color.primary)
+                HStack(spacing: -4) {
+                    ForEach(colors) { swatch in
+                        Circle()
+                            .fill(swatch.color)
+                            .frame(width: 12, height: 12)
+                            .overlay(Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 1.5))
+                    }
+                }
+                Text(filledCount > 0 ? "\(filledCount)/\(colors.count)" : "Notes")
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.primary)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(.regularMaterial))
+            .overlay(Capsule().strokeBorder(filledCount > 0 ? Color.orange.opacity(0.8) : Color.primary.opacity(0.18), lineWidth: 1.25))
+            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("reviewMarkupPin")
+        .accessibilityLabel("Markup color notes")
+        .accessibilityValue("\(filledCount) of \(colors.count) colors commented")
+    }
+
+    /// Color & stroke width picker shown while Pen mode is active.
+    private var penPaletteBar: some View {
+        HStack(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(ReviewPenColor.palette) { swatch in
+                        let selected = swatch.id == penColorID
+                        Button {
+                            penColorID = swatch.id
+                        } label: {
+                            Circle()
+                                .fill(swatch.color)
+                                .frame(width: 24, height: 24)
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        swatch.id == "white" ? Color.gray.opacity(0.55) : Color.white.opacity(swatch.id == "black" ? 0.45 : 0.15),
+                                        lineWidth: 1
+                                    )
+                                )
+                                .padding(3)
+                                .overlay(
+                                    Circle().strokeBorder(selected ? Color.accentColor : Color.clear, lineWidth: 2.2)
+                                )
+                                .frame(width: 34, height: 34)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(swatch.name)
+                        .accessibilityIdentifier("reviewPenColor-\(swatch.id)")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+                .padding(.horizontal, 4)
+            }
+            Divider().frame(height: 22)
+            HStack(spacing: 6) {
+                ForEach([(CGFloat(0.004), CGFloat(6), "Thin"), (CGFloat(0.0065), CGFloat(9), "Medium"), (CGFloat(0.011), CGFloat(13), "Thick")], id: \.2) { ratio, dotSize, label in
+                    let selected = abs(penWidthRatio - ratio) < 0.0005
+                    Button {
+                        penWidthRatio = ratio
+                    } label: {
+                        Circle()
+                            .fill(selected ? activePenColor.color : Color.secondary.opacity(0.6))
+                            .frame(width: dotSize, height: dotSize)
+                            .overlay(
+                                Circle().strokeBorder(activePenColor.id == "white" && selected ? Color.gray.opacity(0.6) : .clear, lineWidth: 1)
+                            )
+                            .frame(width: 28, height: 34)
+                            .background(selected ? Circle().fill(Color.primary.opacity(0.12)) : nil)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(label) pen")
+                    .accessibilityIdentifier("reviewPenWidth-\(label.lowercased())")
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    /// Undo & Redo, Comment & Pen toggles, page/series indicator, and share/save actions.
     private var canvasBar: some View {
         let currentImage = picture ?? extras?.image
         return HStack(spacing: 2) {
             Button(action: undo) {
                 Label("Undo", systemImage: "arrow.uturn.backward")
                     .labelStyle(.iconOnly)
-                    .frame(width: 38, height: 44)
+                    .frame(width: 34, height: 44)
                     .contentShape(Rectangle())
             }
             .disabled(edits.isEmpty)
@@ -248,16 +482,18 @@ struct MobileReviewView: View {
             Button(action: redo) {
                 Label("Redo", systemImage: "arrow.uturn.forward")
                     .labelStyle(.iconOnly)
-                    .frame(width: 38, height: 44)
+                    .frame(width: 34, height: 44)
                     .contentShape(Rectangle())
             }
             .disabled(redoEdits.isEmpty)
             .accessibilityLabel("Redo")
             .accessibilityIdentifier("reviewRedo")
             Spacer(minLength: 4)
+            toolToggles
             if document != nil {
+                Spacer(minLength: 4)
                 Button { turn(-1) } label: {
-                    Image(systemName: "chevron.left").frame(width: 40, height: 44).contentShape(Rectangle())
+                    Image(systemName: "chevron.left").frame(width: 34, height: 44).contentShape(Rectangle())
                 }
                 .disabled(pageIndex == 0)
                 .accessibilityLabel("Previous Page")
@@ -265,54 +501,113 @@ struct MobileReviewView: View {
                     .font(.subheadline.monospacedDigit())
                     .accessibilityIdentifier("reviewPageLabel")
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                    .frame(minWidth: 88)
+                    .minimumScaleFactor(0.75)
                 Button { turn(1) } label: {
-                    Image(systemName: "chevron.right").frame(width: 40, height: 44).contentShape(Rectangle())
+                    Image(systemName: "chevron.right").frame(width: 34, height: 44).contentShape(Rectangle())
                 }
                 .disabled(pageIndex >= pageCount - 1)
                 .accessibilityLabel("Next Page")
             } else if seriesItems != nil, pageCount > 1 {
-                Text(marks.isEmpty ? "\(pageIndex + 1) of \(pageCount)" : "\(pageIndex + 1) of \(pageCount) \u{00B7} \(marks.count)")
+                Spacer(minLength: 4)
+                Text("\(pageIndex + 1) of \(pageCount)")
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .accessibilityIdentifier("reviewSeriesLabel")
-            } else {
-                Text(marks.isEmpty ? "Tap or drag" : "\(marks.count) mark\(marks.count == 1 ? "" : "s")")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
                     .minimumScaleFactor(0.8)
+                    .accessibilityIdentifier("reviewSeriesLabel")
             }
             Spacer(minLength: 4)
-            if let extras, let activeImage = currentImage {
-                // A chat picture: draw on it, save, share or copy it, as the viewer did.
-                if let draw = extras.draw {
-                    barButton("pencil.tip.crop.circle", "Draw") { draw(activeImage) }
-                }
+            if extras != nil, let activeImage = currentImage {
                 barButton("square.and.arrow.down", "Save to Photos") { MobilePhotos.save(activeImage) { extrasNote = $0 } }
                 ShareLink(item: Image(uiImage: activeImage), preview: SharePreview(name, image: Image(uiImage: activeImage))) {
-                    Image(systemName: "square.and.arrow.up").frame(width: 38, height: 44).contentShape(Rectangle())
+                    Image(systemName: "square.and.arrow.up").frame(width: 34, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Share")
                 barButton("doc.on.doc", "Copy") { UIPasteboard.general.image = activeImage; extrasNote = "Copied." }
-            } else {
-                // Balances Undo/Redo, so the page stays centered.
-                Color.clear.frame(width: 76, height: 44)
             }
         }
         .font(.body.weight(.semibold))
         .padding(.horizontal, 8)
         .background(.bar)
+        .overlay(alignment: .top) { Divider() }
         .alert(extrasNote ?? "", isPresented: Binding(get: { extrasNote != nil }, set: { if !$0 { extrasNote = nil } })) {
             Button("OK", role: .cancel) {}
         }
     }
 
+    private var toolToggles: some View {
+        HStack(spacing: 4) {
+            Button {
+                if tool == .comment {
+                    closeBubble()
+                    tool = .browse
+                } else {
+                    tool = .comment
+                }
+            } label: {
+                Image(systemName: tool == .comment ? "text.bubble.fill" : "text.bubble")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tool == .comment ? Color.white : Color.primary)
+                    .frame(width: 38, height: 32)
+                    .background(
+                        Capsule().fill(tool == .comment ? Color.orange : Color.clear)
+                    )
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Comment")
+            .accessibilityIdentifier("reviewCommentToggle")
+            .accessibilityAddTraits(tool == .comment ? .isSelected : [])
+            .accessibilityValue(tool == .comment ? "On" : "Off")
+
+            Button {
+                if tool == .pen {
+                    tool = .browse
+                } else {
+                    closeBubble()
+                    tool = .pen
+                }
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: "pencil.tip")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(tool == .pen ? penToggleForeground : Color.primary)
+                    if tool != .pen, !pageUniqueColors.isEmpty {
+                        Circle()
+                            .fill(activePenColor.color)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 3, y: 2)
+                    }
+                }
+                .frame(width: 38, height: 32)
+                .background(
+                    Capsule().fill(tool == .pen ? activePenColor.color : Color.clear)
+                )
+                .overlay(
+                    Capsule().strokeBorder(tool == .pen && activePenColor.id == "white" ? Color.gray.opacity(0.55) : .clear, lineWidth: 1)
+                )
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Pen")
+            .accessibilityIdentifier("reviewPenToggle")
+            .accessibilityAddTraits(tool == .pen ? .isSelected : [])
+            .accessibilityValue(tool == .pen ? "On, \(activePenColor.name)" : "Off")
+        }
+        .padding(3)
+        .background(Capsule().fill(Color.primary.opacity(0.08)))
+    }
+
+    private var penToggleForeground: Color {
+        switch activePenColor.id {
+        case "white", "yellow": return .black
+        default: return .white
+        }
+    }
+
     private func barButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).frame(width: 38, height: 44).contentShape(Rectangle())
+            Image(systemName: symbol).frame(width: 34, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(label)
     }
@@ -346,15 +641,52 @@ struct MobileReviewView: View {
         pageIndex = target
     }
 
-    // MARK: - Marks
+    // MARK: - Marks & Strokes
 
     private func addMark(_ rect: CGRect) {
         let mark = Mark(page: page, rect: ReviewNotes.isPoint(rect) ? CGRect(origin: rect.origin, size: .zero) : rect)
         marks.append(mark)
-        edits.append(.added(mark.id))
+        edits.append(.addedMark(mark.id))
         redoEdits.removeAll()
         problem = nil
         focusNote(mark.id)
+    }
+
+    private func addStroke(_ points: [CGPoint]) {
+        guard !points.isEmpty else { return }
+        let stroke = ReviewStroke(page: page, colorID: penColorID, points: points, widthRatio: penWidthRatio)
+        strokes.append(stroke)
+        edits.append(.addedStroke(stroke.id))
+        redoEdits.removeAll()
+        problem = nil
+    }
+
+    private func uniqueColors(for targetPage: Int?) -> [ReviewPenColor] {
+        var seen: Set<String> = []
+        var ordered: [ReviewPenColor] = []
+        for stroke in strokes where stroke.page == targetPage {
+            if seen.insert(stroke.colorID).inserted, let color = ReviewPenColor.byID(stroke.colorID) {
+                ordered.append(color)
+            }
+        }
+        return ordered
+    }
+
+    private func strokeCount(page targetPage: Int?, colorID: String) -> Int {
+        strokes.filter { $0.page == targetPage && $0.colorID == colorID }.count
+    }
+
+    private func commentText(page targetPage: Int?, colorID: String) -> String {
+        Self.oneLine(colorComments[ColorCommentKey(page: targetPage, colorID: colorID)] ?? "")
+    }
+
+    private func colorCommentBinding(page targetPage: Int?, colorID: String) -> Binding<String> {
+        let key = ColorCommentKey(page: targetPage, colorID: colorID)
+        return Binding {
+            colorComments[key] ?? ""
+        } set: { value in
+            colorComments[key] = value
+        }
     }
 
     /// Opens the note's bubble on the picture, with the keyboard (once the field is there).
@@ -371,44 +703,64 @@ struct MobileReviewView: View {
     private func remove(_ mark: Mark) {
         guard let index = marks.firstIndex(where: { $0.id == mark.id }) else { return }
         if editing == mark.id { closeBubble() }
-        edits.append(.removed(marks[index], at: index))
+        edits.append(.removedMark(marks[index], at: index))
         redoEdits.removeAll()
         marks.remove(at: index)
     }
 
-    /// Takes back the last mark added or removed, on whichever image/page it was.
+    /// Takes back the last mark or pen stroke added or removed, on whichever image/page it was.
     private func undo() {
         guard let edit = edits.popLast() else { return }
         switch edit {
-        case .added(let id):
+        case .addedMark(let id):
             guard let index = marks.firstIndex(where: { $0.id == id }) else { return }
             let removed = marks[index]
             show(removed.page)
             if editing == id { closeBubble() }
             marks.remove(at: index)
-            redoEdits.append(.added(removed, at: index))
-        case .removed(let mark, let index):
+            redoEdits.append(.addedMark(removed, at: index))
+        case .removedMark(let mark, let index):
             show(mark.page)
             marks.insert(mark, at: min(index, marks.count))
-            redoEdits.append(.removed(mark.id))
+            redoEdits.append(.removedMark(mark.id))
+        case .addedStroke(let id):
+            guard let index = strokes.firstIndex(where: { $0.id == id }) else { return }
+            let removed = strokes[index]
+            show(removed.page)
+            strokes.remove(at: index)
+            redoEdits.append(.addedStroke(removed, at: index))
+        case .removedStroke(let stroke, let index):
+            show(stroke.page)
+            strokes.insert(stroke, at: min(index, strokes.count))
+            redoEdits.append(.removedStroke(stroke.id))
         }
     }
 
-    /// Re-applies the last undone mark addition or removal.
+    /// Re-applies the last undone mark or pen stroke addition or removal.
     private func redo() {
         guard let edit = redoEdits.popLast() else { return }
         switch edit {
-        case .added(let mark, let index):
+        case .addedMark(let mark, let index):
             show(mark.page)
             marks.insert(mark, at: min(index, marks.count))
-            edits.append(.added(mark.id))
-        case .removed(let id):
+            edits.append(.addedMark(mark.id))
+        case .removedMark(let id):
             guard let index = marks.firstIndex(where: { $0.id == id }) else { return }
             let removed = marks[index]
             show(removed.page)
             if editing == id { closeBubble() }
             marks.remove(at: index)
-            edits.append(.removed(removed, at: index))
+            edits.append(.removedMark(removed, at: index))
+        case .addedStroke(let stroke, let index):
+            show(stroke.page)
+            strokes.insert(stroke, at: min(index, strokes.count))
+            edits.append(.addedStroke(stroke.id))
+        case .removedStroke(let id):
+            guard let index = strokes.firstIndex(where: { $0.id == id }) else { return }
+            let removed = strokes[index]
+            show(removed.page)
+            strokes.remove(at: index)
+            edits.append(.removedStroke(removed, at: index))
         }
     }
 
@@ -442,11 +794,26 @@ struct MobileReviewView: View {
 
     // MARK: - Notes
 
-    /// Before the first mark on a page: how to make one, floating over the picture.
+    /// Floating guidance matching the active tool mode.
     private var hint: some View {
-        VStack {
-            Text(pageCount > 1 ? "Tap to mark a spot, or drag to mark an area. Two fingers zoom, move and turn the page."
-                               : "Tap to mark a spot, or drag to mark an area. Two fingers zoom and move.")
+        let message: String = switch tool {
+        case .browse:
+            if pageCount > 1 {
+                document == nil
+                    ? "Swipe to switch images. Turn on Comment or Pen below to mark up."
+                    : "Swipe to turn pages. Turn on Comment or Pen below to mark up."
+            } else {
+                "Pinch to zoom. Turn on Comment or Pen below to mark up."
+            }
+        case .comment:
+            pageCount > 1
+                ? "Tap to mark a spot, or drag to mark an area. Two fingers zoom, move and turn the page."
+                : "Tap to mark a spot, or drag to mark an area. Two fingers zoom and move."
+        case .pen:
+            "Draw with one finger. Two fingers zoom and move."
+        }
+        return VStack {
+            Text(message)
                 .font(.footnote)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 14).padding(.vertical, 8)
@@ -455,6 +822,62 @@ struct MobileReviewView: View {
                 .allowsHitTesting(false)
             Spacer()
         }
+    }
+
+    /// Per-color markup comment editor opened by the corner pin.
+    private var markupColorNotesSheet: some View {
+        let colors = pageUniqueColors
+        return NavigationStack {
+            List {
+                Section {
+                    ForEach(colors) { swatch in
+                        let count = strokeCount(page: page, colorID: swatch.id)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                Circle()
+                                    .fill(swatch.color)
+                                    .frame(width: 18, height: 18)
+                                    .overlay(
+                                        Circle().strokeBorder(
+                                            swatch.id == "white" ? Color.gray.opacity(0.6) : Color.primary.opacity(0.2),
+                                            lineWidth: 1
+                                        )
+                                    )
+                                Text(swatch.name)
+                                    .font(.headline)
+                                Spacer()
+                                Text("\(count) \(count == 1 ? "stroke" : "strokes")")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            TextField("What does \(swatch.name.lowercased()) mean?",
+                                      text: colorCommentBinding(page: page, colorID: swatch.id),
+                                      axis: .vertical)
+                                .lineLimit(1...4)
+                                .accessibilityLabel("\(swatch.name) markup comment")
+                                .accessibilityIdentifier("reviewColorNote-\(swatch.id)")
+                        }
+                        .padding(.vertical, 4)
+                    }
+                } header: {
+                    if pageCount > 1 {
+                        Text(document == nil ? name : "Page \(pageIndex + 1)")
+                    }
+                } footer: {
+                    Text("Each color's note is sent along with your marked-up image so there's clear context for every color you drew with.")
+                }
+            }
+            .navigationTitle("Markup Notes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { showingColorNotes = false }
+                        .bold()
+                        .accessibilityIdentifier("reviewMarkupNotesDone")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     /// The note being written, in a bubble by its mark: below it when there's room, above
@@ -517,21 +940,21 @@ struct MobileReviewView: View {
         .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
     }
 
-    /// Review: every note, page by page, and the overall note. A note opens its bubble.
+    /// Review: every note and per-color markup note, page by page, and the overall note.
     private var reviewList: some View {
-        let groups = Dictionary(grouping: marks, by: \.page)
-        let pages = groups.keys.sorted { ($0 ?? 0) < ($1 ?? 0) }
+        let pages = allAnnotatedPages
         return NavigationStack {
             List {
-                if marks.isEmpty {
-                    Text(document == nil ? "No notes yet. Tap the image to mark a spot, or drag to mark an area."
-                                         : "No notes yet. Tap a page to mark a spot, or drag to mark an area.")
+                if marks.isEmpty && strokes.isEmpty {
+                    Text(document == nil ? "No notes or markup yet. Turn on Comment or Pen at the bottom to mark up this image."
+                                         : "No notes or markup yet. Turn on Comment or Pen at the bottom to mark up a page.")
                         .foregroundStyle(.secondary)
                 }
-                ForEach(pages, id: \.self) { page in
-                    let onPage = groups[page] ?? []
+                ForEach(pages, id: \.self) { targetPage in
+                    let onPageMarks = marks.filter { $0.page == targetPage }
+                    let onPageColors = uniqueColors(for: targetPage)
                     Section {
-                        ForEach(Array(onPage.enumerated()), id: \.element.id) { number, mark in
+                        ForEach(Array(onPageMarks.enumerated()), id: \.element.id) { number, mark in
                             Button { openFromList(mark) } label: {
                                 HStack(alignment: .top, spacing: 10) {
                                     Text("\(number + 1)")
@@ -552,15 +975,43 @@ struct MobileReviewView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityIdentifier("reviewListNote-\(page ?? 0)-\(number + 1)")
+                            .accessibilityIdentifier("reviewListNote-\(targetPage ?? 0)-\(number + 1)")
                             .swipeActions { Button("Delete", role: .destructive) { remove(mark) } }
                         }
+                        ForEach(onPageColors) { swatch in
+                            let note = commentText(page: targetPage, colorID: swatch.id)
+                            Button { openColorNotesFromList(page: targetPage) } label: {
+                                HStack(alignment: .top, spacing: 10) {
+                                    Circle()
+                                        .fill(swatch.color)
+                                        .frame(width: 22, height: 22)
+                                        .overlay(
+                                            Circle().strokeBorder(
+                                                swatch.id == "white" ? Color.gray.opacity(0.6) : Color.primary.opacity(0.2),
+                                                lineWidth: 1
+                                            )
+                                        )
+                                        .padding(.top, 1)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(note.isEmpty ? "\(swatch.name) markup (add note)" : note)
+                                            .foregroundStyle(note.isEmpty ? .secondary : .primary)
+                                        Text("\(swatch.name) pen")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("reviewListColor-\(targetPage ?? 0)-\(swatch.id)")
+                        }
                     } header: {
-                        if let page {
-                            if let seriesItems, seriesItems.indices.contains(page - 1) {
-                                Text(seriesItems[page - 1].name)
+                        if let targetPage {
+                            if let seriesItems, seriesItems.indices.contains(targetPage - 1) {
+                                Text(seriesItems[targetPage - 1].name)
                             } else {
-                                Text("Page \(page)")
+                                Text("Page \(targetPage)")
                             }
                         }
                     }
@@ -574,7 +1025,7 @@ struct MobileReviewView: View {
                     if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
                 }
             }
-            .navigationTitle(marks.isEmpty ? "Notes" : "Notes (\(marks.count))")
+            .navigationTitle(totalNotesCount == 0 ? "Notes" : "Notes (\(totalNotesCount))")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -592,7 +1043,42 @@ struct MobileReviewView: View {
         showingReview = false
     }
 
+    private func openColorNotesFromList(page targetPage: Int?) {
+        show(targetPage)
+        openColorNotesAfterList = true
+        showingReview = false
+    }
+
     // MARK: - Adding to the message
+
+    private func markupColorLines(for targetPage: Int?) -> [String] {
+        let colors = uniqueColors(for: targetPage)
+        let commented = colors.compactMap { swatch -> String? in
+            let note = commentText(page: targetPage, colorID: swatch.id)
+            return note.isEmpty ? nil : "- \(swatch.name): \(note)"
+        }
+        guard !commented.isEmpty else { return [] }
+        var lines: [String] = []
+        for swatch in colors {
+            let note = commentText(page: targetPage, colorID: swatch.id)
+            lines.append("- \(swatch.name): \(note.isEmpty ? "(no note)" : note)")
+        }
+        return lines
+    }
+
+    private func appendMarkupNotes(_ baseText: String, colorLines: [String], overallText: String) -> String {
+        var parts: [String] = []
+        let trimmedBase = baseText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedBase.isEmpty { parts.append(trimmedBase) }
+        if !colorLines.isEmpty {
+            parts.append((["Markup notes:"] + colorLines).joined(separator: "\n"))
+        }
+        let trimmedOverall = overallText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedOverall.isEmpty {
+            parts.append(parts.isEmpty ? trimmedOverall : "Overall: \(trimmedOverall)")
+        }
+        return parts.joined(separator: "\n\n")
+    }
 
     private func add() {
         focus = nil
@@ -602,16 +1088,17 @@ struct MobileReviewView: View {
         var images: [PendingImage] = []
         switch source {
         case .image(let image, let name):
-            if !marks.isEmpty {
-                let marked = ReviewRendering.annotated(image, marks: marks.map(\.rect), maxEdge: 2576)
+            if !marks.isEmpty || !strokes.isEmpty {
+                let marked = ReviewRendering.annotated(image, marks: marks.map(\.rect), strokes: strokes, maxEdge: 2576)
                 guard let pending = ReviewRendering.pending(marked, name: "Marked up \(base)") else { return failed() }
                 images.append(pending)
             }
             // The original is already in the session (or attached in the prompt when `originalAttached`).
-            let text = ReviewNotes.message(file: name, marks: notes, overall: overall, originalAttached: originalAttached)
+            let baseMessage = ReviewNotes.message(file: name, marks: notes, overall: "", originalAttached: originalAttached, drawn: !strokes.isEmpty)
+            let text = appendMarkupNotes(baseMessage, colorLines: markupColorLines(for: nil), overallText: overall)
             finish(MobileReviewResult(text: text, images: images))
         case .series(let items, _):
-            let pages = Set(marks.compactMap(\.page)).sorted()
+            let pages = Set(marks.compactMap(\.page) + strokes.compactMap(\.page)).sorted()
             if pages.isEmpty {
                 let text = ReviewNotes.message(file: name, marks: [], overall: overall, originalAttached: originalAttached)
                 finish(MobileReviewResult(text: text, images: []))
@@ -633,12 +1120,15 @@ struct MobileReviewView: View {
                         }
                         guard let sourceImage = loaded else { failed(); return }
                         let itemMarks = marks.filter { $0.page == number }
-                        let marked = ReviewRendering.annotated(sourceImage, marks: itemMarks.map(\.rect), maxEdge: 2576)
+                        let itemStrokes = strokes.filter { $0.page == number }
+                        let marked = ReviewRendering.annotated(sourceImage, marks: itemMarks.map(\.rect), strokes: itemStrokes, maxEdge: 2576)
                         let itemBase = (item.name as NSString).deletingPathExtension
                         guard let pending = ReviewRendering.pending(marked, name: "Marked up \(itemBase)") else { failed(); return }
                         builtImages.append(pending)
                         let reviewMarks = itemMarks.map { ReviewNotes.Mark(page: nil, rect: $0.rect, comment: Self.oneLine($0.comment)) }
-                        sections.append(ReviewNotes.message(file: item.name, marks: reviewMarks, overall: "", originalAttached: originalAttached))
+                        let itemMessage = ReviewNotes.message(file: item.name, marks: reviewMarks, overall: "",
+                                                              originalAttached: originalAttached, drawn: !itemStrokes.isEmpty)
+                        sections.append(appendMarkupNotes(itemMessage, colorLines: markupColorLines(for: number), overallText: ""))
                     }
                     let trimmedOverall = overall.trimmingCharacters(in: .whitespacesAndNewlines)
                     var combined = sections.joined(separator: "\n\n")
@@ -649,16 +1139,30 @@ struct MobileReviewView: View {
                 }
             }
         case .pdf(let document, let name, _):
-            let pages = Set(marks.compactMap(\.page)).sorted()
+            let pages = Set(marks.compactMap(\.page) + strokes.compactMap(\.page)).sorted()
             for number in pages {
                 guard let pdfPage = document.page(at: number - 1) else { continue }
                 let shot = ReviewRendering.page(pdfPage, longSide: 1800)
-                let marked = ReviewRendering.annotated(shot, marks: marks.filter { $0.page == number }.map(\.rect), maxEdge: 1800)
+                let pageMarksList = marks.filter { $0.page == number }.map(\.rect)
+                let pageStrokesList = strokes.filter { $0.page == number }
+                let marked = ReviewRendering.annotated(shot, marks: pageMarksList, strokes: pageStrokesList, maxEdge: 1800)
                 guard let pending = ReviewRendering.pending(marked, name: "Marked up \(base) page \(number)") else { return failed() }
                 images.append(pending)
             }
-            let text = ReviewNotes.message(file: name, marks: notes, overall: overall, attachedPages: pages)
-            finish(MobileReviewResult(text: text, images: images))
+            let baseMessage = ReviewNotes.message(file: name, marks: notes, overall: "", attachedPages: pages, drawn: !strokes.isEmpty)
+            var extraColorBlocks: [String] = []
+            for number in pages {
+                let lines = markupColorLines(for: number)
+                if !lines.isEmpty {
+                    extraColorBlocks.append((["Page \(number) markup notes:"] + lines).joined(separator: "\n"))
+                }
+            }
+            var parts: [String] = []
+            if !baseMessage.isEmpty { parts.append(baseMessage) }
+            if !extraColorBlocks.isEmpty { parts.append(extraColorBlocks.joined(separator: "\n\n")) }
+            let trimmedOverall = overall.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedOverall.isEmpty { parts.append(parts.isEmpty ? trimmedOverall : "Overall: \(trimmedOverall)") }
+            finish(MobileReviewResult(text: parts.joined(separator: "\n\n"), images: images))
         }
     }
 
@@ -675,16 +1179,24 @@ struct MobileReviewView: View {
 
 // MARK: - Canvas
 
-/// The picture in UIKit, for touch handling SwiftUI doesn't give: one finger marks (tap a spot,
-/// drag an area), two fingers pinch to zoom and move, and a quick two-finger swipe turns a PDF's page.
+/// The picture in UIKit, for touch handling SwiftUI doesn't give:
+/// - `.browse`: one-finger swipe switches images/pages when zoomed out, one-finger pan when zoomed in,
+///   pinch zooms, and tapping existing badges opens their note.
+/// - `.comment`: one-finger tap marks a spot, drag marks an area; two fingers zoom, move, and turn pages.
+/// - `.pen`: one-finger drag draws freehand colored strokes; two fingers zoom, move, and turn pages.
 private struct ReviewCanvas: UIViewRepresentable {
     let image: UIImage?
     let pageKey: Int
+    let mode: ReviewToolMode
     let marks: [CGRect]
+    let strokes: [ReviewStroke]
+    let penColor: UIColor
+    let penWidthRatio: CGFloat
     let highlighted: Int?
     let label: String
     let turnsPages: Bool
     let onMark: (CGRect) -> Void
+    let onStroke: ([CGPoint]) -> Void
     let onSelect: (Int) -> Void
     let onTurn: (Int) -> Void
     /// Where the picture sits in the canvas (zoomed and panned), for the note bubble.
@@ -695,25 +1207,35 @@ private struct ReviewCanvas: UIViewRepresentable {
     func updateUIView(_ view: ReviewCanvasView, context: Context) {
         view.onFrame = onFrame
         view.onMark = onMark
+        view.onStroke = onStroke
         view.onSelect = onSelect
         view.onTurn = onTurn
         view.turnsPages = turnsPages
+        view.mode = mode
+        view.penColor = penColor
+        view.penWidthRatio = penWidthRatio
         view.pictureLabel = label
         view.show(image, pageKey: pageKey)
         view.marks = marks
+        view.strokes = strokes
         view.highlighted = highlighted
     }
 }
 
 final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     var onMark: (CGRect) -> Void = { _ in }
+    var onStroke: ([CGPoint]) -> Void = { _ in }
     var onSelect: (Int) -> Void = { _ in }
     var onTurn: (Int) -> Void = { _ in }
     var onFrame: (CGRect) -> Void = { _ in }
     private var reportedFrame: CGRect?
     var marks: [CGRect] = [] { didSet { if marks != oldValue { overlay.setNeedsDisplay() } } }
+    var strokes: [ReviewStroke] = [] { didSet { if strokes != oldValue { overlay.setNeedsDisplay() } } }
+    var penColor: UIColor = .systemRed
+    var penWidthRatio: CGFloat = 0.0065
     var highlighted: Int? { didSet { if highlighted != oldValue { overlay.setNeedsDisplay() } } }
-    var turnsPages = false { didSet { swipes.forEach { $0.isEnabled = turnsPages } } }
+    var mode: ReviewToolMode = .browse { didSet { if mode != oldValue { updateGestureMode() } } }
+    var turnsPages = false { didSet { if turnsPages != oldValue { updateGestureMode() } } }
     var pictureLabel = "" { didSet { imageView.accessibilityLabel = pictureLabel } }
 
     private let scrollView = UIScrollView()
@@ -723,10 +1245,14 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     private var currentPageKey: Int?
     private var fittedFor: CGSize = .zero
     private var drag: UIPanGestureRecognizer!
-    private var swipes: [UISwipeGestureRecognizer] = []
+    private var penDrag: UIPanGestureRecognizer!
+    private var singleFingerSwipes: [UISwipeGestureRecognizer] = []
+    private var twoFingerSwipes: [UISwipeGestureRecognizer] = []
     private var dragStart: CGPoint?
     /// The area being dragged out, in 0–1 coordinates.
     fileprivate var dragRect: CGRect?
+    /// The pen stroke currently being drawn, in 0–1 coordinates.
+    fileprivate var activeStrokePoints: [CGPoint] = []
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -736,7 +1262,7 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.panGestureRecognizer.minimumNumberOfTouches = 2
+        scrollView.panGestureRecognizer.minimumNumberOfTouches = 1
         scrollView.backgroundColor = .clear
         imageView.layer.shadowColor = UIColor.black.cgColor
         imageView.layer.shadowOpacity = 0.18
@@ -745,7 +1271,6 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         imageView.isAccessibilityElement = true
         imageView.accessibilityIdentifier = "reviewPicture"
         imageView.accessibilityTraits = [.image, .allowsDirectInteraction]
-        imageView.accessibilityHint = "Tap to mark a spot, or drag to mark an area."
         scrollView.addSubview(imageView)
         addSubview(scrollView)
         overlay.canvas = self
@@ -757,22 +1282,59 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         scrollView.addGestureRecognizer(tap)
+
         drag = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
         drag.maximumNumberOfTouches = 1
         drag.delegate = self
         scrollView.addGestureRecognizer(drag)
+
+        penDrag = UIPanGestureRecognizer(target: self, action: #selector(penDragged(_:)))
+        penDrag.minimumNumberOfTouches = 1
+        penDrag.maximumNumberOfTouches = 1
+        penDrag.delegate = self
+        scrollView.addGestureRecognizer(penDrag)
+
         for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
-            let swipe = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
-            swipe.direction = direction
-            swipe.numberOfTouchesRequired = 2
-            swipe.delegate = self
-            swipe.isEnabled = false
-            scrollView.addGestureRecognizer(swipe)
-            swipes.append(swipe)
+            let oneFinger = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
+            oneFinger.direction = direction
+            oneFinger.numberOfTouchesRequired = 1
+            oneFinger.delegate = self
+            scrollView.addGestureRecognizer(oneFinger)
+            singleFingerSwipes.append(oneFinger)
+
+            let twoFingers = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
+            twoFingers.direction = direction
+            twoFingers.numberOfTouchesRequired = 2
+            twoFingers.delegate = self
+            scrollView.addGestureRecognizer(twoFingers)
+            twoFingerSwipes.append(twoFingers)
         }
+        updateGestureMode()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private func updateGestureMode() {
+        dragStart = nil
+        dragRect = nil
+        activeStrokePoints.removeAll()
+        scrollView.panGestureRecognizer.minimumNumberOfTouches = (mode == .browse) ? 1 : 2
+        drag.isEnabled = (mode == .comment)
+        penDrag.isEnabled = (mode == .pen)
+        singleFingerSwipes.forEach { $0.isEnabled = turnsPages && mode == .browse }
+        twoFingerSwipes.forEach { $0.isEnabled = turnsPages && mode != .browse }
+        switch mode {
+        case .browse:
+            imageView.accessibilityHint = turnsPages
+                ? "Swipe left or right to switch images, or pinch to zoom."
+                : "Pinch to zoom."
+        case .comment:
+            imageView.accessibilityHint = "Tap to mark a spot, or drag to mark an area."
+        case .pen:
+            imageView.accessibilityHint = "Drag with one finger to draw."
+        }
+        overlay.setNeedsDisplay()
+    }
 
     func show(_ newImage: UIImage?, pageKey: Int) {
         guard newImage !== image || pageKey != currentPageKey else { return }
@@ -783,6 +1345,7 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         if !samePage {
             dragStart = nil
             dragRect = nil
+            activeStrokePoints.removeAll()
         }
         refit(keepingZoom: samePage)
     }
@@ -876,10 +1439,19 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         if let index = badge(at: gesture.location(in: overlay)) { onSelect(index); return }
         let point = gesture.location(in: imageView)
         guard imageView.bounds.contains(point) else { return }
-        onMark(CGRect(origin: normalized(point), size: .zero))
+        switch mode {
+        case .browse:
+            return
+        case .comment:
+            onMark(CGRect(origin: normalized(point), size: .zero))
+        case .pen:
+            let normalizedPoint = normalized(point)
+            onStroke([normalizedPoint, normalizedPoint])
+        }
     }
 
     @objc private func dragged(_ gesture: UIPanGestureRecognizer) {
+        guard mode == .comment else { return }
         let point = gesture.location(in: imageView)
         switch gesture.state {
         case .began, .changed:
@@ -914,24 +1486,86 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         }
     }
 
+    @objc private func penDragged(_ gesture: UIPanGestureRecognizer) {
+        guard mode == .pen else { return }
+        let point = gesture.location(in: imageView)
+        switch gesture.state {
+        case .began:
+            let moved = gesture.translation(in: imageView)
+            let start = CGPoint(x: point.x - moved.x, y: point.y - moved.y)
+            guard image != nil, imageView.bounds.insetBy(dx: -12, dy: -12).contains(start) else {
+                activeStrokePoints.removeAll()
+                return
+            }
+            activeStrokePoints = [normalized(start), normalized(point)]
+            overlay.setNeedsDisplay()
+        case .changed:
+            if let pinch = scrollView.pinchGestureRecognizer, pinch.state == .began || pinch.state == .changed {
+                activeStrokePoints.removeAll()
+                gesture.isEnabled = false
+                gesture.isEnabled = true
+                overlay.setNeedsDisplay()
+                return
+            }
+            guard let last = activeStrokePoints.last else { return }
+            let next = normalized(point)
+            if hypot(next.x - last.x, next.y - last.y) >= 0.0015 {
+                activeStrokePoints.append(next)
+                overlay.setNeedsDisplay()
+            }
+        case .ended:
+            let finished = activeStrokePoints
+            activeStrokePoints.removeAll()
+            overlay.setNeedsDisplay()
+            if !finished.isEmpty { onStroke(finished) }
+        default:
+            activeStrokePoints.removeAll()
+            overlay.setNeedsDisplay()
+        }
+    }
+
     @objc private func swiped(_ gesture: UISwipeGestureRecognizer) {
         guard scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01 else { return }
         onTurn(gesture.direction == .left ? 1 : -1)
     }
 
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if singleFingerSwipes.contains(where: { $0 === gestureRecognizer }) {
+            return mode == .browse && turnsPages && scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
+        }
+        if twoFingerSwipes.contains(where: { $0 === gestureRecognizer }) {
+            return mode != .browse && turnsPages && scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === drag { return other === scrollView.pinchGestureRecognizer }
-        return swipes.contains { $0 === gestureRecognizer }
+        if gestureRecognizer === drag || gestureRecognizer === penDrag {
+            return other === scrollView.pinchGestureRecognizer
+        }
+        if singleFingerSwipes.contains(where: { $0 === gestureRecognizer }) {
+            return other === scrollView.panGestureRecognizer
+        }
+        return twoFingerSwipes.contains { $0 === gestureRecognizer }
     }
 }
 
-/// Draws the marks above the zoomed picture at screen size, so badges stay sharp and touchable.
+/// Draws pen strokes and numbered marks above the zoomed picture at screen size, so badges stay sharp and touchable.
 private final class ReviewMarksOverlay: UIView {
     weak var canvas: ReviewCanvasView?
 
     override func draw(_ rect: CGRect) {
         guard let canvas, let frame = canvas.pictureFrame, let context = UIGraphicsGetCurrentContext() else { return }
+        context.saveGState()
+        context.clip(to: frame)
+        ReviewRendering.drawStrokes(canvas.strokes, in: frame, context: context)
+        if !canvas.activeStrokePoints.isEmpty {
+            let liveStroke = ReviewStroke(page: nil, colorID: "", points: canvas.activeStrokePoints, widthRatio: canvas.penWidthRatio)
+            ReviewRendering.drawStrokePath(liveStroke.points, color: canvas.penColor, widthRatio: liveStroke.widthRatio, in: frame, context: context)
+        }
+        context.restoreGState()
+
         context.saveGState()
         context.clip(to: frame.insetBy(dx: -14, dy: -14))
         ReviewRendering.draw(canvas.marks, in: frame, badge: 13, line: 2, font: 13,
@@ -952,6 +1586,48 @@ private final class ReviewMarksOverlay: UIView {
 
 enum ReviewRendering {
     static let color = UIColor.systemOrange
+
+    /// Smooth freehand pen strokes scaled proportionally to the picture frame.
+    static func drawStrokes(_ strokes: [ReviewStroke], in frame: CGRect, context: CGContext) {
+        for stroke in strokes {
+            drawStrokePath(stroke.points, color: stroke.uiColor, widthRatio: stroke.widthRatio, in: frame, context: context)
+        }
+    }
+
+    static func drawStrokePath(_ points: [CGPoint], color: UIColor, widthRatio: CGFloat, in frame: CGRect, context: CGContext) {
+        guard !points.isEmpty else { return }
+        let lineWidth = max(2, max(frame.width, frame.height) * widthRatio)
+        let mapped = points.map { CGPoint(x: frame.minX + $0.x * frame.width, y: frame.minY + $0.y * frame.height) }
+        context.saveGState()
+        context.setLineCap(.round)
+        context.setLineJoin(.round)
+        context.setLineDash(phase: 0, lengths: [])
+        if mapped.count == 1 || (mapped.count == 2 && hypot(mapped[1].x - mapped[0].x, mapped[1].y - mapped[0].y) < 0.5) {
+            let center = mapped[0]
+            let r = lineWidth / 2
+            context.setFillColor(color.cgColor)
+            context.fillEllipse(in: CGRect(x: center.x - r, y: center.y - r, width: lineWidth, height: lineWidth))
+            context.restoreGState()
+            return
+        }
+        let path = CGMutablePath()
+        path.move(to: mapped[0])
+        if mapped.count == 2 {
+            path.addLine(to: mapped[1])
+        } else {
+            for idx in 1..<(mapped.count - 1) {
+                let mid = CGPoint(x: (mapped[idx].x + mapped[idx + 1].x) / 2,
+                                  y: (mapped[idx].y + mapped[idx + 1].y) / 2)
+                path.addQuadCurve(to: mid, control: mapped[idx])
+            }
+            path.addLine(to: mapped[mapped.count - 1])
+        }
+        context.addPath(path)
+        context.setStrokeColor(color.cgColor)
+        context.setLineWidth(lineWidth)
+        context.strokePath()
+        context.restoreGState()
+    }
 
     /// Numbered marks: boxes for areas, a badge at each area's top-left corner or on each spot.
     static func draw(_ marks: [CGRect], in frame: CGRect, badge radius: CGFloat, line: CGFloat, font size: CGFloat,
@@ -991,8 +1667,8 @@ enum ReviewRendering {
         }
     }
 
-    /// The image no longer than `maxEdge` pixels, with its numbered marks drawn as on the Mac.
-    static func annotated(_ image: UIImage, marks: [CGRect], maxEdge: CGFloat) -> UIImage {
+    /// The image no longer than `maxEdge` pixels, with its pen strokes and numbered marks drawn.
+    static func annotated(_ image: UIImage, marks: [CGRect], strokes: [ReviewStroke] = [], maxEdge: CGFloat) -> UIImage {
         let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
         let edge = max(pixels.width, pixels.height)
         guard edge > 0 else { return image }
@@ -1003,6 +1679,9 @@ enum ReviewRendering {
         return UIGraphicsImageRenderer(size: target, format: format).image { context in
             let frame = CGRect(origin: .zero, size: target)
             image.draw(in: frame)
+            if !strokes.isEmpty {
+                drawStrokes(strokes, in: frame, context: context.cgContext)
+            }
             // As on the Mac (a thousandth of the long side), but legible on small images too.
             let unit = max(max(target.width, target.height) / 1000, 1)
             draw(marks, in: frame, badge: 24 * unit, line: 4 * unit, font: 26 * unit, context: context.cgContext)
