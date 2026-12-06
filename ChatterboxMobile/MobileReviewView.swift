@@ -253,20 +253,27 @@ struct MobileReviewView: View {
                     Button("Cancel") { if hasFeedback { confirmingCancel = true } else { dismiss() } }
                         .keyboardShortcut(.cancelAction)
                 }
-                // Every note in one list (all pages/images), plus Prev/Next when viewing an image series.
-                ToolbarItemGroup(placement: .primaryAction) {
+                // Every note in one list, optional Prev/Next for image series, and Comment/Pen toggles —
+                // each separated into its own Liquid Glass button in the right panel on iOS 26+.
+                ToolbarItem(placement: .primaryAction) {
                     Button { closeBubble(); showingReview = true } label: {
                         Label(totalNotesCount == 0 ? "Review" : "Review (\(totalNotesCount))", systemImage: "list.bullet.rectangle")
                     }
                     .accessibilityLabel(totalNotesCount == 0 ? "Review notes" : "Review notes, \(totalNotesCount)")
                     .accessibilityIdentifier("reviewList")
-                    if seriesItems != nil, pageCount > 1 {
+                }
+                if seriesItems != nil, pageCount > 1 {
+                    if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+                    ToolbarItem(placement: .primaryAction) {
                         Button { turn(-1) } label: {
                             Label("Previous Image", systemImage: "chevron.left")
                         }
                         .disabled(pageIndex == 0)
                         .accessibilityLabel("Previous Image")
                         .accessibilityIdentifier("reviewPrevImage")
+                    }
+                    if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+                    ToolbarItem(placement: .primaryAction) {
                         Button { turn(1) } label: {
                             Label("Next Image", systemImage: "chevron.right")
                         }
@@ -275,9 +282,12 @@ struct MobileReviewView: View {
                         .accessibilityIdentifier("reviewNextImage")
                     }
                 }
-                // Comment and Pen mode toggles in the right panel (Duo rail / trailing toolbar).
-                ToolbarItemGroup(placement: .primaryAction) {
+                if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+                ToolbarItem(placement: .primaryAction) {
                     commentToggleButton
+                }
+                if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+                ToolbarItem(placement: .primaryAction) {
                     penToggleButton
                 }
                 ToolbarItem(placement: .confirmationAction) {
