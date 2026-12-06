@@ -123,18 +123,25 @@ final class MobileStore {
 
     /// Feedback, step 2: the marked-up screenshot waits in the Chatterbox session's message
     /// box, which opens, for you to type what's wrong and send.
-    func placeFeedback(_ image: UIImage, notes: String = "") {
-        guard let chat = feedbackChat, let data = image.pngData() else {
+    func placeFeedback(_ result: MobileReviewResult) {
+        guard let chat = feedbackChat else {
             feedbackProblem = "Feedback goes to the Chatterbox project's session. Open Chatterbox's folder as a project on the Mac."
             return
         }
-        composer(for: chat.id).images.append(PendingImage(preview: image, upload: .init(name: "Feedback", data: data)))
         // Waits in the box for you to add to it and send (Shelby, 2026-11-20); a review's Send
         // is what sends at once.
-        if !notes.isEmpty { composer(for: chat.id).add(MobileReviewResult(text: notes, images: []), send: false) }
+        composer(for: chat.id).add(result, send: false)
         // The image log (MobileImageTrace) no longer rides along (Shelby, 2026-11-20): the
         // picture loading it was for works now.
         MobilePushNotifications.shared.pendingChat = chat.id
+    }
+
+    func placeFeedback(_ image: UIImage, notes: String = "") {
+        guard let data = image.pngData() else {
+            feedbackProblem = "Feedback goes to the Chatterbox project's session. Open Chatterbox's folder as a project on the Mac."
+            return
+        }
+        placeFeedback(MobileReviewResult(text: notes, images: [PendingImage(preview: image, upload: .init(name: "Screenshot", data: data))]))
     }
 
     func composer(for chat: UUID) -> MobileComposerDraft<PendingImage> {

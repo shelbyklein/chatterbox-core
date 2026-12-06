@@ -391,12 +391,7 @@ struct ChatDetailView: View {
             let fullImage = UIImage(data: pending.upload.data) ?? pending.preview
             MobileReviewView(
                 source: .image(fullImage, name: pending.upload.name),
-                extras: MobileReviewExtras(image: fullImage, draw: {
-                    annotatingPending = nil
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                        sketch = SketchRequest(background: fullImage, sendOnDone: false)
-                    }
-                }),
+                extras: MobileReviewExtras(image: fullImage),
                 submitTitle: "Add",
                 originalAttached: true
             ) { result in
@@ -2453,18 +2448,28 @@ private struct RemoteImage: View {
                             onComment: { store.composer(for: chat).add($0) })
             }
         }
-        // Comment from the menu: numbered notes on the original, into this session's message box.
+        // Mark Up and Comment from the context menu both open the unified MobileReviewView.
         .background {
             Color.clear.fullScreenCover(item: $commenting) { request in
-                MobileReviewView(source: request.source, initialTool: .comment) { store.composer(for: chat).add($0) }
+                let activeImage: UIImage? = {
+                    if case .image(let img, _) = request.source { return img }
+                    return original ?? image
+                }()
+                MobileReviewView(
+                    source: request.source,
+                    extras: activeImage.map { MobileReviewExtras(image: $0) },
+                    initialTool: request.initialTool
+                ) { store.composer(for: chat).add($0) }
             }
         }
         .contextMenu {
             if image != nil {
                 Button { viewing = true } label: { Label("View", systemImage: "arrow.up.left.and.arrow.down.right") }
-                Button { Task { if let full = await full() { onMarkUp(full) } } } label: { Label("Mark Up", systemImage: "pencil.tip.crop.circle") }
                 Button {
-                    Task { if let full = await full() { commenting = MobileReviewRequest(source: .image(full, name: file.name)) } }
+                    Task { if let full = await full() { commenting = MobileReviewRequest(source: .image(full, name: file.name), initialTool: .pen) } }
+                } label: { Label("Mark Up", systemImage: "pencil.tip.crop.circle") }
+                Button {
+                    Task { if let full = await full() { commenting = MobileReviewRequest(source: .image(full, name: file.name), initialTool: .comment) } }
                 } label: { Label("Comment", systemImage: "text.bubble") }
                 Button { Task { if let full = await full() { UIPasteboard.general.image = full } } } label: { Label("Copy", systemImage: "doc.on.doc") }
             }

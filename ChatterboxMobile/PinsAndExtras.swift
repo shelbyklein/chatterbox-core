@@ -160,7 +160,7 @@ struct ImageViewer: View {
                 .image(image, name: name)
             }
             MobileReviewView(source: reviewSource,
-                             extras: MobileReviewExtras(image: image, drawImage: onMarkUp.map { markUp in { active in dismiss(); markUp(active) } })) { result in
+                             extras: MobileReviewExtras(image: image)) { result in
                 onComment(result)
             }
         } else {

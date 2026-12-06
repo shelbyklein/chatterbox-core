@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-06", changes: [
+            "Unified shake-to-screenshot (Screenshot to Chatterbox) and long-press Mark Up onto the same review editor used for chat images, PDFs, and draft photos (dark canvas, individual right-panel Liquid Glass buttons, Pen with color-keyed notes, inline Comment pins, and Undo/Redo).",
             "Fixed animated GIFs (and other inline media/HTML previews) on iPhone/iPad getting stuck on “Couldn't load”: they no longer fail permanently when a view cancels mid-load or the Mac address switches to Tailscale, retry automatically, cache on disk, refresh when regenerated, and let you tap to retry.",
             "Separated each right-panel button in the iPhone/iPad image viewer (Notes, Previous/Next, Comment, and Pen) into its own individual Liquid Glass button.",
             "You can now define a combined Goal on any Desk task (right in the Desk ask box, when starting a new chat with Put on the Desk, via `desk track --goal` / `desk goal`, or by editing any open Desk card on Mac or phone); tasks added with a combined goal wait in To do for you instead of auto-starting on their own, and the goal shows across every column.",

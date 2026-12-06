@@ -45,6 +45,7 @@ struct MobileReviewExtras {
 struct MobileReviewRequest: Identifiable {
     let id = UUID()
     var source: MobileReviewSource
+    var initialTool: ReviewToolMode = .comment
 }
 
 /// Feedback for the message box: the words, and the marked-up pictures to send with them.
@@ -128,6 +129,9 @@ struct MobileReviewView: View {
     let extras: MobileReviewExtras?
     let submitTitle: String
     let originalAttached: Bool
+    /// When true (e.g. a newly captured screenshot), Done/Add is enabled even with zero marks or
+    /// strokes and attaches the unannotated image on its own.
+    let alwaysAttachImage: Bool
     let onAdd: (MobileReviewResult) -> Void
     @State private var extrasNote: String?
 
@@ -186,12 +190,13 @@ struct MobileReviewView: View {
     @FocusState private var focus: Field?
 
     init(source: MobileReviewSource, extras: MobileReviewExtras? = nil, submitTitle: String = "Send",
-         originalAttached: Bool = false, initialTool: ReviewToolMode = .browse,
+         originalAttached: Bool = false, alwaysAttachImage: Bool = false, initialTool: ReviewToolMode = .browse,
          onAdd: @escaping (MobileReviewResult) -> Void) {
         self.source = source
         self.extras = extras
         self.submitTitle = submitTitle
         self.originalAttached = originalAttached
+        self.alwaysAttachImage = alwaysAttachImage
         self.onAdd = onAdd
         _tool = State(initialValue: initialTool)
         switch source {
@@ -295,7 +300,7 @@ struct MobileReviewView: View {
                         .bold()
                         .accessibilityIdentifier("reviewSend")
                         .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(!hasFeedback || adding || picture == nil)
+                        .disabled((!alwaysAttachImage && !hasFeedback) || adding || picture == nil)
                 }
             }
             .confirmationDialog("Discard this feedback?", isPresented: $confirmingCancel, titleVisibility: .visible) {
@@ -1053,6 +1058,9 @@ struct MobileReviewView: View {
             if !marks.isEmpty || !strokes.isEmpty {
                 let marked = ReviewRendering.annotated(image, marks: marks.map(\.rect), strokes: strokes, maxEdge: 2576)
                 guard let pending = ReviewRendering.pending(marked, name: "Marked up \(base)") else { return failed() }
+                images.append(pending)
+            } else if alwaysAttachImage {
+                guard let pending = ReviewRendering.pending(image, name: base) else { return failed() }
                 images.append(pending)
             }
             // The original is already in the session (or attached in the prompt when `originalAttached`).
