@@ -61,26 +61,41 @@ struct MobileAgentBrowserView: View {
     var body: some View {
         GeometryReader { outer in
             let insets = outer.safeAreaInsets
-            let totalW = outer.size.width + insets.leading + insets.trailing
-            let totalH = outer.size.height + insets.top + insets.bottom
+            let totalW = outer.size.width
+            let totalH = outer.size.height
             let fold = horizontalDivision(in: outer.size)
             let isPortraitDuo = fold != nil || (sizeClass == .regular && totalH > totalW)
             let showDeck = isPortraitDuo && deckEnabled && !urlFocused && !showingSystemInput
+            let regularFullBleed = sizeClass == .regular
+            // On open Duo, hide the status bar and pull the bar right up to the top bezel,
+            // keeping clean clearance for the rounded corners and top-right camera cutout.
+            let topPad: CGFloat = regularFullBleed ? 12 : (insets.top + 4)
+            let leadingPad: CGFloat = regularFullBleed ? 14 : 8
+            let trailingPad: CGFloat = regularFullBleed ? (insets.top >= 40 ? 64 : 14) : 10
+            let headerHeight: CGFloat = topPad + 36
+            let deckBottomPad = max(10, insets.bottom * 0.45)
 
             VStack(spacing: 0) {
-                topBar(laptopMode: isPortraitDuo, deckShown: showDeck)
+                topBar(
+                    laptopMode: isPortraitDuo,
+                    deckShown: showDeck,
+                    topPadding: topPad,
+                    leadingPadding: leadingPad,
+                    trailingPadding: trailingPad
+                )
+                .frame(height: headerHeight, alignment: .top)
+                .background(Color(uiColor: .secondarySystemBackground))
                 Divider()
 
                 if showDeck {
-                    let topBarH: CGFloat = 46
-                    let availableH = max(240, outer.size.height - topBarH)
+                    let availableH = max(240, outer.size.height - headerHeight - 1)
                     let aspect = max(0.5, viewportSize.width / max(1, viewportSize.height))
                     let idealBrowserH = outer.size.width / aspect
                     let browserH: CGFloat = {
                         if let fold {
-                            return max(160, fold.minY - topBarH)
+                            return max(160, fold.minY - headerHeight)
                         }
-                        return min(max(availableH * 0.44, idealBrowserH), availableH * 0.52)
+                        return min(max(availableH * 0.46, idealBrowserH), availableH * 0.56)
                     }()
 
                     viewportArea(alignTop: true)
@@ -96,7 +111,7 @@ struct MobileAgentBrowserView: View {
                             .frame(height: 1)
                     }
 
-                    laptopDeck
+                    laptopDeck(bottomPadding: deckBottomPad)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     viewportArea(alignTop: false)
@@ -107,16 +122,18 @@ struct MobileAgentBrowserView: View {
                     if !isPortraitDuo {
                         Divider()
                         bottomBar
+                            .padding(.bottom, insets.bottom)
+                            .background(Color(uiColor: .secondarySystemBackground))
+                    } else {
+                        Color.clear.frame(height: insets.bottom)
                     }
                 }
             }
             .background(Color(uiColor: .systemBackground))
         }
-        // The open Duo reserves a tall status area. In this full-screen workspace the
-        // browser owns it; compact phones retain their status bar and notch protection.
-        .ignoresSafeArea(.container, edges: sizeClass == .regular ? .top : [])
-        .statusBarHidden(sizeClass == .regular)
         .background { BrowserDivisionProbe(division: $division).allowsHitTesting(false) }
+        .ignoresSafeArea(.container, edges: [.top, .bottom])
+        .statusBarHidden(sizeClass == .regular)
         .sheet(isPresented: $showingTabs) {
             tabsSheet
                 .presentationDetents([.medium, .large])
@@ -144,27 +161,27 @@ struct MobileAgentBrowserView: View {
 
     // MARK: - Top Bar
 
-    private func topBar(laptopMode: Bool, deckShown: Bool) -> some View {
-        HStack(spacing: laptopMode ? 6 : 8) {
+    private func topBar(laptopMode: Bool, deckShown: Bool, topPadding: CGFloat, leadingPadding: CGFloat, trailingPadding: CGFloat) -> some View {
+        HStack(spacing: laptopMode ? 5 : 8) {
             Button {
                 dismiss()
             } label: {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 30, height: 30)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Close Agent Browser")
 
             if laptopMode {
                 Button { sendAction(.init(kind: "back", tabID: status?.selectedTabID)) } label: {
-                    Image(systemName: "chevron.left").font(.body).frame(width: 30, height: 32)
+                    Image(systemName: "chevron.left").font(.body).frame(width: 26, height: 30)
                 }
                 .disabled(!(status?.canGoBack ?? false) || !isRunning)
                 .accessibilityLabel("Back")
 
                 Button { sendAction(.init(kind: "forward", tabID: status?.selectedTabID)) } label: {
-                    Image(systemName: "chevron.right").font(.body).frame(width: 30, height: 32)
+                    Image(systemName: "chevron.right").font(.body).frame(width: 26, height: 30)
                 }
                 .disabled(!(status?.canGoForward ?? false) || !isRunning)
                 .accessibilityLabel("Forward")
@@ -192,9 +209,9 @@ struct MobileAgentBrowserView: View {
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .disabled(!isRunning)
 
             Button {
@@ -202,7 +219,7 @@ struct MobileAgentBrowserView: View {
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.body)
-                    .frame(width: 30, height: 32)
+                    .frame(width: 28, height: 30)
             }
             .disabled(!isRunning)
             .accessibilityLabel("Reload")
@@ -229,7 +246,7 @@ struct MobileAgentBrowserView: View {
             } label: {
                 Image(systemName: "bookmark")
                     .font(.body)
-                    .frame(width: 30, height: 32)
+                    .frame(width: 28, height: 30)
             }
             .disabled(!isRunning)
             .accessibilityLabel("Saved Sites")
@@ -239,11 +256,11 @@ struct MobileAgentBrowserView: View {
                     ZStack {
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
                             .strokeBorder(.primary, lineWidth: 1.5)
-                            .frame(width: 21, height: 21)
+                            .frame(width: 20, height: 20)
                         Text("\(max(0, status?.tabs.count ?? 0))")
-                            .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                            .font(.system(size: 10, weight: .bold).monospacedDigit())
                     }
-                    .frame(width: 32, height: 32)
+                    .frame(width: 28, height: 30)
                 }
                 .disabled(!isRunning)
                 .accessibilityLabel("Tabs")
@@ -259,14 +276,15 @@ struct MobileAgentBrowserView: View {
                     Image(systemName: deckShown ? "keyboard.chevron.compact.down" : "keyboard")
                         .font(.body)
                         .foregroundStyle(deckShown ? Color.accentColor : .primary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 28, height: 30)
                 }
                 .accessibilityLabel(deckShown ? "Hide keyboard and trackpad" : "Show keyboard and trackpad")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(Color(uiColor: .secondarySystemBackground))
+        .padding(.leading, leadingPadding)
+        .padding(.trailing, trailingPadding)
+        .padding(.top, topPadding)
+        .padding(.bottom, 4)
     }
 
     // MARK: - Viewport
@@ -412,14 +430,14 @@ struct MobileAgentBrowserView: View {
 
     // MARK: - Portrait Duo Laptop Deck (Full Keyboard + Trackpad)
 
-    private var laptopDeck: some View {
+    private func laptopDeck(bottomPadding: CGFloat) -> some View {
         GeometryReader { deckGeo in
-            let stripH: CGFloat = 34
-            let bodyH = max(200, deckGeo.size.height - stripH - 12)
-            let keyboardH = min(252, max(188, bodyH * 0.53))
-            let trackpadW = min(deckGeo.size.width - 28, max(360, deckGeo.size.width * 0.78))
+            let stripH: CGFloat = 30
+            let bodyH = max(190, deckGeo.size.height - stripH - bottomPadding - 8)
+            let keyboardH = min(248, max(188, bodyH * 0.52))
+            let trackpadW = min(deckGeo.size.width - 14, max(420, deckGeo.size.width * 0.88))
 
-            VStack(spacing: 6) {
+            VStack(spacing: 5) {
                 deckUtilityBar
                     .frame(height: stripH)
 
@@ -429,7 +447,7 @@ struct MobileAgentBrowserView: View {
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: keyboardH)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 6)
 
                 BrowserTrackpadView(
                     enabled: isRunning,
@@ -443,7 +461,7 @@ struct MobileAgentBrowserView: View {
                 )
                 .frame(width: trackpadW)
                 .frame(maxHeight: .infinity)
-                .padding(.bottom, 8)
+                .padding(.bottom, bottomPadding)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(white: 0.085))
