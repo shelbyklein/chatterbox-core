@@ -277,21 +277,33 @@ struct SidebarActivityStrip: View {
         let count = replies.count + running.count + needsYou.count
         if showsEmptyState || count > 0 {
             VStack(alignment: .leading, spacing: 3) {
-                Button { withAnimation(.smooth(duration: 0.2)) { expanded.toggle() } } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "chevron.right").font(.caption2)
-                            .rotationEffect(.degrees(expanded ? 90 : 0))
-                        Text("Activity").font(.caption.weight(.semibold))
-                        Spacer()
-                        if !running.isEmpty { Text("\(running.count) working") }
-                        if !replies.isEmpty {
-                            Text("\(replies.count) new").foregroundStyle(.blue)
-                        }
-                    }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                        .contentShape(Rectangle())
+                HStack(spacing: 4) {
+                    Button { withAnimation(.smooth(duration: 0.2)) { expanded.toggle() } } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "chevron.right").font(.caption2)
+                                .rotationEffect(.degrees(expanded ? 90 : 0))
+                            Text("Activity").font(.caption.weight(.semibold))
+                            Spacer()
+                            if !running.isEmpty { Text("\(running.count) working") }
+                            if !replies.isEmpty {
+                                Text("\(replies.count) new").foregroundStyle(.blue)
+                            }
+                        }.font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Activity, \(running.count) working, \(replies.count) new replies")
+                    Button { model.showingActivity = true } label: {
+                        Image(systemName: "arrow.up.right.square")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open full Activity view (⌘1)")
+                    .accessibilityLabel("Open full Activity view")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Activity, \(running.count) working, \(replies.count) new replies")
                 if expanded {
                     if count == 0 {
                         Text("All caught up").font(.caption).foregroundStyle(.secondary)

@@ -63,7 +63,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     /// You're watching a chat when Chatterbox is frontmost and that chat is open.
     func isWatching(_ session: ChatSession) -> Bool {
         return NSApp.isActive && model?.selectedID == session.id
-            && model?.showingHome != true && model?.showingSettings != true
+            && model?.showingHome != true && model?.showingActivity != true && model?.showingSettings != true
             && model?.showingAutomations != true && model?.showingCommandCenter != true
     }
 
@@ -137,7 +137,16 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         model.activeSessions.filter { $0.record.workOf != nil && $0.isWaitingOnYou }.sorted { $0.record.updatedAt > $1.record.updatedAt }
     }
 
+    /// Idle sessions that still have queued prompts waiting to be sent (never counted as working).
+    func activityQueued(in model: AppModel) -> [ChatSession] {
+        model.activeSessions.filter {
+            $0.record.workOf == nil && !$0.isRunning && !$0.isWaitingOnYou && !$0.queuedItems.isEmpty
+        }
+        .sorted { $0.record.updatedAt > $1.record.updatedAt }
+    }
+
     struct ViewCounts: Equatable {
+        var activity = 0
         var projects = 0
         var studios = 0
         var chats = 0
@@ -153,6 +162,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         var counts = ViewCounts()
         for session in model.sessions where session.record.archivedAt == nil {
             guard needsAttention(session) else { continue }
+            counts.activity += 1
             if session.record.studioID != nil { counts.studios += 1 }
             else if session.record.projectFolder != nil { counts.projects += 1 }
             else { counts.chats += 1 }
@@ -188,6 +198,11 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
 
     private func openActivityChat(_ session: ChatSession, in model: AppModel) {
         model.showingSettings = false
+        model.showingActivity = false
+        model.showingHome = false
+        model.showingCommandCenter = false
+        model.showingAutomations = false
+        model.showingArchive = false
         model.showingChatsSidebar = session.record.projectFolder == nil && session.record.studioID == nil
         model.selectedID = session.id
         markSeen(session.id)

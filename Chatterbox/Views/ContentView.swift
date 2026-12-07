@@ -212,7 +212,7 @@ struct ContentView: View {
     }
 
     private var mainChatID: UUID? {
-        guard !model.showingArchive, !model.showingAgentBrowser, !model.showingAutomations, !model.showingCommandCenter, !model.showingHome, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
+        guard !model.showingArchive, !model.showingAgentBrowser, !model.showingAutomations, !model.showingActivity, !model.showingCommandCenter, !model.showingHome, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
         return session.id
     }
 
@@ -223,6 +223,8 @@ struct ContentView: View {
                 SettingsPage()
             } else if model.showingAutomations {
                 AutomationsCenter()
+            } else if model.showingActivity {
+                ActivityView { AnyView(threadMenu($0)) }
             } else if model.showingCommandCenter {
                 CommandCenterView(layout: commandCenter)
             } else if model.showingHome {
