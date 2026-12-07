@@ -66,6 +66,7 @@ final class AgentBrowserClient {
     /// `"headless"`, `"visible"`, or `"stopped"`.
     private(set) var browserMode: String = "stopped"
     private(set) var tabs: [Tab] = []
+    private(set) var groups: [Companion.BrowserTabGroup] = []
     private(set) var selectedTabID: String?
     private(set) var currentURL: String = ""
     private(set) var currentTitle: String = ""
@@ -96,6 +97,8 @@ final class AgentBrowserClient {
     @ObservationIgnored private var pendingCalls: [Int: CheckedContinuation<[String: Any], Error>] = [:]
     @ObservationIgnored private var lastFitSize: CGSize = .zero
     @ObservationIgnored private var frameDecodeSeq = 0
+    @ObservationIgnored private var pendingRestoreGroupID: String?
+    @ObservationIgnored var sessionTitleLookup: ((UUID) -> String?)?
     @ObservationIgnored private let urlSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 4
@@ -128,23 +131,49 @@ final class AgentBrowserClient {
     var sitesFileURL: URL { browserRoot.appendingPathComponent("sites.json") }
     var sessionTabsFileURL: URL { browserRoot.appendingPathComponent("session-tabs.json") }
     var downloadsDirectoryURL: URL { browserRoot.appendingPathComponent("Downloads", isDirectory: true) }
+    var groupStore: BrowserTabGroupStore { BrowserTabGroupStore(browserRoot: browserRoot) }
 
-    /// Looks up the dedicated CDP tab ID assigned to a Chatterbox session, if any.
+    /// Looks up the active CDP tab ID assigned to a Chatterbox session's group, if any.
     func tabID(forSession chatID: UUID) -> String? {
-        guard let data = try? Data(contentsOf: sessionTabsFileURL),
-              let raw = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
-        let target = chatID.uuidString
-        if let exact = raw[target] { return exact }
-        let lower = target.lowercased()
-        return raw.first { $0.key.lowercased() == lower }?.value
+        let store = groupStore
+        let loaded = store.loadGroups()
+        let sid = chatID.uuidString
+        if let g = store.groupForSession(sid, in: loaded) {
+            if let active = g.activeTabID, g.tabIDs.contains(active) { return active }
+            if let first = g.tabIDs.first { return first }
+        }
+        return nil
     }
 
-    /// Selects the dedicated tab owned by `chatID` (when one exists) before/while showing the browser.
+    func group(forSession chatID: UUID) -> Companion.BrowserTabGroup? {
+        let lower = chatID.uuidString.lowercased()
+        return groups.first { $0.sessionID?.lowercased() == lower }
+    }
+
+    func group(containing tabID: String) -> Companion.BrowserTabGroup? {
+        groups.first { $0.tabIDs.contains(tabID) }
+    }
+
+    /// Selects the active tab in `chatID`'s group (or schedules on-demand restore of its saved
+    /// tabs if Chrome restarted since it was last used) before/while showing the browser.
     func selectSessionTab(_ chatID: UUID) {
-        guard let tabID = tabID(forSession: chatID) else { return }
-        selectedTabID = tabID
-        if isAttached {
-            Task { await refreshTabs(autoConnect: true) }
+        let store = groupStore
+        let loaded = store.loadGroups()
+        let sid = chatID.uuidString
+        guard let g = store.groupForSession(sid, in: loaded) else { return }
+        if g.collapsed {
+            groups = store.setCollapsed(false, forGroup: g.id)
+        }
+        if let active = (g.activeTabID.flatMap { g.tabIDs.contains($0) ? $0 : nil }) ?? g.tabIDs.first {
+            selectedTabID = active
+            if isAttached {
+                Task { await refreshTabs(autoConnect: true) }
+            }
+        } else if g.isRestorable {
+            pendingRestoreGroupID = g.id
+            if isAttached, isRunning {
+                restoreGroup(g.id)
+            }
         }
     }
 
@@ -310,6 +339,15 @@ final class AgentBrowserClient {
                 if browserMode == "stopped" { browserMode = "headless" }
             }
             tabs = pages
+            let live = pages.map { BrowserTabGroupStore.LiveTab(id: $0.id, title: $0.title, url: $0.url) }
+            groups = groupStore.reconcile(liveTabs: live, sessionTitleLookup: sessionTitleLookup)
+            if let restoreID = pendingRestoreGroupID {
+                pendingRestoreGroupID = nil
+                if let g = groups.first(where: { $0.id == restoreID }), g.isRestorable {
+                    await performRestoreGroup(restoreID)
+                    return
+                }
+            }
             if let current = selectedTabID, let match = pages.first(where: { $0.id == current }) {
                 if currentURL.isEmpty || connectedTabID != match.id { currentURL = match.url }
                 currentTitle = match.displayTitle
@@ -336,6 +374,12 @@ final class AgentBrowserClient {
     private func handleDisconnected() {
         tearDownSocket(clearFrame: true)
         tabs = []
+        groups = groupStore.loadGroups().map { g in
+            var copy = g
+            copy.tabIDs = []
+            copy.activeTabID = nil
+            return copy
+        }
         selectedTabID = nil
         isRunning = false
         browserMode = "stopped"
@@ -560,6 +604,10 @@ final class AgentBrowserClient {
     // MARK: - Navigation & Tabs
 
     func selectTab(_ tab: Tab) {
+        groupStore.setActiveTab(tab.id)
+        if let idx = groups.firstIndex(where: { $0.tabIDs.contains(tab.id) }) {
+            groups[idx].activeTabID = tab.id
+        }
         guard tab.id != selectedTabID || connectedTabID != tab.id else { return }
         selectedTabID = tab.id
         Task { await connectToTab(tab) }
@@ -621,31 +669,46 @@ final class AgentBrowserClient {
         await refreshNavigationHistory()
     }
 
-    func newTab(url initialURL: String = "about:blank") {
+    func newTab(url initialURL: String = "about:blank", inGroup groupID: String? = nil, sessionID: UUID? = nil, sessionTitle: String? = nil) {
         Task {
-            let encoded = initialURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "about:blank"
-            var created: Tab?
-            if let endpoint = URL(string: "\(baseHTTPURL)/json/new?\(encoded)") {
-                var req = URLRequest(url: endpoint)
-                req.httpMethod = "PUT"
-                if let (data, resp) = try? await urlSession.data(for: req),
-                   (resp as? HTTPURLResponse)?.statusCode == 200,
-                   let tab = try? JSONDecoder().decode(Tab.self, from: data) {
-                    created = tab
-                }
+            guard let createdID = await createChromeTab(url: initialURL) else {
+                await refreshTabs(autoConnect: true)
+                return
             }
-            if created == nil, let res = try? await sendCDP("Target.createTarget", params: ["url": initialURL]),
-               let targetID = res["targetId"] as? String {
-                selectedTabID = targetID
-            } else if let created {
-                selectedTabID = created.id
+            selectedTabID = createdID
+            let live = BrowserTabGroupStore.LiveTab(id: createdID, title: "", url: initialURL)
+            if let groupID {
+                groups = groupStore.assignTab(live, toGroup: groupID)
+            } else if let sessionID {
+                let g = groupStore.createGroup(name: sessionTitle ?? "Session", sessionID: sessionID.uuidString, initialTab: live)
+                groups = groupStore.loadGroups()
+                _ = g
             }
             await refreshTabs(autoConnect: true)
         }
     }
 
+    private func createChromeTab(url initialURL: String) async -> String? {
+        let encoded = initialURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "about:blank"
+        if let endpoint = URL(string: "\(baseHTTPURL)/json/new?\(encoded)") {
+            var req = URLRequest(url: endpoint)
+            req.httpMethod = "PUT"
+            if let (data, resp) = try? await urlSession.data(for: req),
+               (resp as? HTTPURLResponse)?.statusCode == 200,
+               let tab = try? JSONDecoder().decode(Tab.self, from: data) {
+                return tab.id
+            }
+        }
+        if let res = try? await sendCDP("Target.createTarget", params: ["url": initialURL]),
+           let targetID = res["targetId"] as? String {
+            return targetID
+        }
+        return nil
+    }
+
     func closeTab(_ tab: Tab) {
         Task {
+            groups = groupStore.recordTabClosed(tab.id, url: tab.url)
             let wasSelected = tab.id == selectedTabID
             let nextFallback = tabs.first { $0.id != tab.id }
             if let endpoint = URL(string: "\(baseHTTPURL)/json/close/\(tab.id)") {
@@ -660,6 +723,101 @@ final class AgentBrowserClient {
             try? await Task.sleep(for: .milliseconds(150))
             await refreshTabs(autoConnect: true)
         }
+    }
+
+    // MARK: - Tab Groups
+
+    @discardableResult
+    func createGroup(name: String, color: String? = nil, sessionID: UUID? = nil, initialTab: Tab? = nil) -> Companion.BrowserTabGroup {
+        let live = initialTab.map { BrowserTabGroupStore.LiveTab(id: $0.id, title: $0.title, url: $0.url) }
+        let created = groupStore.createGroup(name: name, color: color, sessionID: sessionID?.uuidString, initialTab: live)
+        groups = groupStore.loadGroups()
+        return created
+    }
+
+    func assignTab(_ tab: Tab, toGroup groupID: String?) {
+        let live = BrowserTabGroupStore.LiveTab(id: tab.id, title: tab.title, url: tab.url)
+        groups = groupStore.assignTab(live, toGroup: groupID)
+    }
+
+    func assignTab(_ tab: Tab, toSession sessionID: UUID, sessionTitle: String) {
+        let live = BrowserTabGroupStore.LiveTab(id: tab.id, title: tab.title, url: tab.url)
+        _ = groupStore.createGroup(name: sessionTitle, sessionID: sessionID.uuidString, initialTab: live)
+        groups = groupStore.loadGroups()
+    }
+
+    func renameGroup(_ groupID: String, to name: String) {
+        groups = groupStore.renameGroup(groupID, to: name)
+    }
+
+    func setGroupColor(_ color: String, forGroup groupID: String) {
+        groups = groupStore.setColor(color, forGroup: groupID)
+    }
+
+    func toggleGroupCollapsed(_ groupID: String) {
+        guard let g = groups.first(where: { $0.id == groupID }) else { return }
+        groups = groupStore.setCollapsed(!g.collapsed, forGroup: groupID)
+    }
+
+    func linkGroup(_ groupID: String, toSession sessionID: UUID?, sessionTitle: String?) {
+        groups = groupStore.linkGroup(groupID, toSession: sessionID?.uuidString, sessionTitle: sessionTitle)
+    }
+
+    func ungroup(_ groupID: String) {
+        groups = groupStore.ungroup(groupID)
+    }
+
+    func closeGroup(_ groupID: String) {
+        Task {
+            let removed = groupStore.removeGroupForClosing(groupID)
+            groups = removed.groups
+            let closedSet = Set(removed.tabIDs)
+            for tid in removed.tabIDs {
+                if let endpoint = URL(string: "\(baseHTTPURL)/json/close/\(tid)") {
+                    var req = URLRequest(url: endpoint)
+                    req.httpMethod = "GET"
+                    _ = try? await urlSession.data(for: req)
+                }
+            }
+            if let sel = selectedTabID, closedSet.contains(sel) {
+                tearDownSocket(clearFrame: true)
+                selectedTabID = tabs.first(where: { !closedSet.contains($0.id) })?.id
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+            await refreshTabs(autoConnect: true)
+        }
+    }
+
+    /// Reopens a saved group's tabs on demand (e.g. after a Chrome/Mac restart).
+    func restoreGroup(_ groupID: String) {
+        if !isRunning {
+            pendingRestoreGroupID = groupID
+            startBrowser()
+            return
+        }
+        Task { await performRestoreGroup(groupID) }
+    }
+
+    private func performRestoreGroup(_ groupID: String) async {
+        guard let g = groupStore.loadGroups().first(where: { $0.id == groupID }), !g.savedTabs.isEmpty else { return }
+        let claimed = Set(groupStore.loadGroups().flatMap(\.tabIDs))
+        let reusableBlank = tabs.first { !claimed.contains($0.id) && BrowserTabGroupStore.isBlankURL($0.url) }
+        var created: [BrowserTabGroupStore.LiveTab] = []
+        for (idx, saved) in g.savedTabs.enumerated() {
+            if idx == 0, let blank = reusableBlank {
+                selectedTabID = blank.id
+                await connectToTab(blank)
+                _ = try? await sendCDP("Page.navigate", params: ["url": saved.url])
+                created.append(.init(id: blank.id, title: saved.title, url: saved.url))
+            } else if let newID = await createChromeTab(url: saved.url) {
+                created.append(.init(id: newID, title: saved.title, url: saved.url))
+            }
+        }
+        guard !created.isEmpty else { return }
+        groups = groupStore.markRestored(groupID: groupID, createdTabs: created)
+        selectedTabID = created.first?.id
+        try? await Task.sleep(for: .milliseconds(200))
+        await refreshTabs(autoConnect: true)
     }
 
     func openSavedSite(_ site: SavedSite, newTab openInNewTab: Bool = false) {

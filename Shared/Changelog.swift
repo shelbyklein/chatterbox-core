@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Added session-linked Agent Browser tab groups on Mac and iPhone/iPad: tabs can be organized into collapsible colored groups linked to a chat session, filtered with a Session / All toggle, shared with that session's agent, and restored on demand after Chrome or your Mac restarts.",
             "Added a Queue button (clock icon, tinted with your Queued color; ⇧⌘↩ on Mac) right beside Send in the composer on Mac and iPhone/iPad so you can queue any message without sending it right away.",
             "Replaced the Recall & Edit and Send Now links under delayed-send messages with circular icon buttons to the right of the sending bubble (on both Mac and iPhone/iPad).",
             "Fixed the Mac Agent Browser's tab strip and toolbar (back, forward, reload, address bar, bookmarks, viewport fit, downloads, and pop-out Chrome) being painted over by the browser canvas on macOS.",

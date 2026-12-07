@@ -1474,6 +1474,45 @@ extension Companion {
         var url: String
     }
 
+    struct SavedBrowserTab: Codable, Identifiable, Equatable, Hashable, Sendable {
+        var url: String
+        var title: String
+
+        var id: String { url }
+
+        var displayTitle: String {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+            if let host = URL(string: url)?.host, !host.isEmpty { return host }
+            return url.isEmpty ? "Saved Tab" : url
+        }
+    }
+
+    struct BrowserTabGroup: Codable, Identifiable, Equatable, Hashable, Sendable {
+        var id: String
+        var name: String
+        var color: String
+        var sessionID: String? = nil
+        var collapsed: Bool = false
+        var activeTabID: String? = nil
+        var tabIDs: [String] = []
+        var savedTabs: [SavedBrowserTab] = []
+        var updatedAt: Double? = nil
+
+        static let palette = ["blue", "purple", "teal", "orange", "pink", "green", "amber", "indigo"]
+
+        static func defaultColor(for seed: String) -> String {
+            var hash: UInt64 = 14695981039346656037
+            for byte in seed.utf8 {
+                hash ^= UInt64(byte)
+                hash &*= 1099511628211
+            }
+            return palette[Int(hash % UInt64(palette.count))]
+        }
+
+        var isRestorable: Bool { tabIDs.isEmpty && !savedTabs.isEmpty }
+    }
+
     struct BrowserStatus: Codable, Equatable, Sendable {
         var isRunning: Bool
         var mode: String
@@ -1488,6 +1527,7 @@ extension Companion {
         var isMobileViewport: Bool? = nil
         var savedSites: [BrowserSite]
         var frameSeq: Int
+        var groups: [BrowserTabGroup]? = nil
     }
 
     struct BrowserViewportRequest: Codable, Sendable {
@@ -1519,6 +1559,11 @@ extension Companion {
         var vk: Int? = nil
         var modifiers: Int? = nil
         var commands: [String]? = nil
+        var groupID: String? = nil
+        var sessionID: String? = nil
+        var name: String? = nil
+        var color: String? = nil
+        var collapsed: Bool? = nil
     }
 
     struct BrowserActionResponse: Codable, Sendable {
@@ -1527,6 +1572,354 @@ extension Companion {
         var status: BrowserStatus? = nil
     }
 }
+
+#if os(macOS)
+/// File-backed store for Agent Browser tab groups (`tab-groups.json`), shared between the Mac app,
+/// the Companion daemon bridge, and `bin/agent-browser` (with `session-tabs.json` mirrored for
+/// backward compatibility).
+struct BrowserTabGroupStore {
+    struct FilePayload: Codable {
+        var version: Int = 1
+        var groups: [Companion.BrowserTabGroup] = []
+    }
+
+    struct LiveTab {
+        var id: String
+        var title: String
+        var url: String
+    }
+
+    let browserRoot: URL
+    var groupsFileURL: URL { browserRoot.appendingPathComponent("tab-groups.json") }
+    var sessionTabsFileURL: URL { browserRoot.appendingPathComponent("session-tabs.json") }
+
+    static func isBlankURL(_ url: String) -> Bool {
+        let lower = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.isEmpty || lower == "about:blank" || lower.hasPrefix("chrome://newtab")
+    }
+
+    func loadGroups() -> [Companion.BrowserTabGroup] {
+        var groups: [Companion.BrowserTabGroup] = []
+        if let data = try? Data(contentsOf: groupsFileURL),
+           let payload = try? JSONDecoder().decode(FilePayload.self, from: data) {
+            groups = payload.groups
+        }
+        // Import any legacy session-tabs.json bindings not yet represented in tab-groups.json.
+        if let legacyData = try? Data(contentsOf: sessionTabsFileURL),
+           let legacy = try? JSONDecoder().decode([String: String].self, from: legacyData) {
+            let claimed = Set(groups.flatMap(\.tabIDs))
+            for (sid, tid) in legacy where !sid.isEmpty && !tid.isEmpty {
+                let sidLower = sid.lowercased()
+                if let idx = groups.firstIndex(where: { $0.sessionID?.lowercased() == sidLower }) {
+                    if !groups[idx].tabIDs.contains(tid), !claimed.contains(tid) {
+                        groups[idx].tabIDs.append(tid)
+                        if groups[idx].activeTabID == nil { groups[idx].activeTabID = tid }
+                    }
+                } else if !claimed.contains(tid) {
+                    groups.append(Companion.BrowserTabGroup(
+                        id: sid,
+                        name: "Session",
+                        color: Companion.BrowserTabGroup.defaultColor(for: sid),
+                        sessionID: sid,
+                        collapsed: false,
+                        activeTabID: tid,
+                        tabIDs: [tid],
+                        savedTabs: [],
+                        updatedAt: Date().timeIntervalSince1970
+                    ))
+                }
+            }
+        }
+        return groups
+    }
+
+    func saveGroups(_ groups: [Companion.BrowserTabGroup]) {
+        try? FileManager.default.createDirectory(at: browserRoot, withIntermediateDirectories: true)
+        let payload = FilePayload(version: 1, groups: groups)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(payload) {
+            let tmp = browserRoot.appendingPathComponent("tab-groups.json.tmp.\(UUID().uuidString)")
+            if (try? data.write(to: tmp, options: .atomic)) != nil {
+                _ = try? FileManager.default.replaceItemAt(groupsFileURL, withItemAt: tmp)
+                try? FileManager.default.removeItem(at: tmp)
+            }
+        }
+        // Mirror primary live tab per session into legacy session-tabs.json.
+        var legacy: [String: String] = [:]
+        for g in groups {
+            guard let sid = g.sessionID, !sid.isEmpty else { continue }
+            if let primary = (g.activeTabID.flatMap { g.tabIDs.contains($0) ? $0 : nil }) ?? g.tabIDs.first {
+                legacy[sid] = primary
+            }
+        }
+        if let ldata = try? JSONEncoder().encode(legacy) {
+            let tmp = browserRoot.appendingPathComponent("session-tabs.json.tmp.\(UUID().uuidString)")
+            if (try? ldata.write(to: tmp, options: .atomic)) != nil {
+                _ = try? FileManager.default.replaceItemAt(sessionTabsFileURL, withItemAt: tmp)
+                try? FileManager.default.removeItem(at: tmp)
+            }
+        }
+    }
+
+    /// Reconciles stored groups against live Chrome tabs: prunes dead tab IDs, updates saved URLs
+    /// for groups with live tabs, and preserves saved URLs for groups whose Chrome tabs vanished
+    /// across a restart so they can be restored on demand.
+    func reconcile(liveTabs: [LiveTab], sessionTitleLookup: ((UUID) -> String?)? = nil) -> [Companion.BrowserTabGroup] {
+        var groups = loadGroups()
+        let liveByID = Dictionary(uniqueKeysWithValues: liveTabs.map { ($0.id, $0) })
+        var seenLive: Set<String> = []
+        var changed = false
+
+        for i in groups.indices {
+            let before = groups[i]
+            let filtered = groups[i].tabIDs.filter { id in
+                guard liveByID[id] != nil, !seenLive.contains(id) else { return false }
+                seenLive.insert(id)
+                return true
+            }
+            groups[i].tabIDs = filtered
+            if let active = groups[i].activeTabID, !filtered.contains(active) {
+                groups[i].activeTabID = filtered.first
+            } else if groups[i].activeTabID == nil {
+                groups[i].activeTabID = filtered.first
+            }
+
+            if !filtered.isEmpty {
+                let snapshots: [Companion.SavedBrowserTab] = filtered.compactMap { id in
+                    guard let tab = liveByID[id], !Self.isBlankURL(tab.url) else { return nil }
+                    return Companion.SavedBrowserTab(url: tab.url, title: tab.title)
+                }
+                if !snapshots.isEmpty {
+                    groups[i].savedTabs = snapshots
+                }
+            }
+            // Refresh default placeholder names ("Session") from live session titles when available.
+            if let sidStr = groups[i].sessionID, let sid = UUID(uuidString: sidStr),
+               let lookup = sessionTitleLookup, let title = lookup(sid)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty,
+               (groups[i].name.isEmpty || groups[i].name == "Session") {
+                groups[i].name = title
+            }
+            if groups[i] != before { changed = true }
+        }
+
+        // Drop session groups that have neither live tabs nor saved URLs to restore.
+        let countBefore = groups.count
+        groups.removeAll { $0.tabIDs.isEmpty && $0.savedTabs.isEmpty && $0.sessionID != nil }
+        if groups.count != countBefore { changed = true }
+
+        if changed { saveGroups(groups) }
+        return groups
+    }
+
+    func groupForSession(_ sessionID: String, in groups: [Companion.BrowserTabGroup]? = nil) -> Companion.BrowserTabGroup? {
+        let list = groups ?? loadGroups()
+        let lower = sessionID.lowercased()
+        return list.first { $0.sessionID?.lowercased() == lower }
+    }
+
+    func primaryTabID(forSession sessionID: String, liveIDs: Set<String>) -> String? {
+        guard let g = groupForSession(sessionID) else { return nil }
+        if let active = g.activeTabID, liveIDs.contains(active) { return active }
+        return g.tabIDs.first { liveIDs.contains($0) }
+    }
+
+    @discardableResult
+    func createGroup(name: String, color: String? = nil, sessionID: String? = nil, initialTab: LiveTab? = nil) -> Companion.BrowserTabGroup {
+        var groups = loadGroups()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmed.isEmpty ? "Tab Group" : trimmed
+        let id = sessionID ?? UUID().uuidString
+
+        // If linking to a session that already owns a group, reuse that group.
+        if let sid = sessionID, !sid.isEmpty {
+            let lower = sid.lowercased()
+            if let idx = groups.firstIndex(where: { $0.sessionID?.lowercased() == lower }) {
+                if !trimmed.isEmpty { groups[idx].name = trimmed }
+                if let color, !color.isEmpty { groups[idx].color = color }
+                if let tab = initialTab {
+                    removeTabFromAll(tab.id, in: &groups)
+                    groups[idx].tabIDs.append(tab.id)
+                    groups[idx].activeTabID = tab.id
+                    if !Self.isBlankURL(tab.url), !groups[idx].savedTabs.contains(where: { $0.url == tab.url }) {
+                        groups[idx].savedTabs.append(.init(url: tab.url, title: tab.title))
+                    }
+                }
+                groups[idx].collapsed = false
+                groups[idx].updatedAt = Date().timeIntervalSince1970
+                saveGroups(groups)
+                return groups[idx]
+            }
+        }
+
+        if let tab = initialTab {
+            removeTabFromAll(tab.id, in: &groups)
+        }
+        let saved: [Companion.SavedBrowserTab] = {
+            guard let tab = initialTab, !Self.isBlankURL(tab.url) else { return [] }
+            return [.init(url: tab.url, title: tab.title)]
+        }()
+        let group = Companion.BrowserTabGroup(
+            id: id,
+            name: finalName,
+            color: (color?.isEmpty == false ? color! : Companion.BrowserTabGroup.defaultColor(for: id)),
+            sessionID: sessionID,
+            collapsed: false,
+            activeTabID: initialTab?.id,
+            tabIDs: initialTab.map { [$0.id] } ?? [],
+            savedTabs: saved,
+            updatedAt: Date().timeIntervalSince1970
+        )
+        groups.append(group)
+        saveGroups(groups)
+        return group
+    }
+
+    func assignTab(_ tab: LiveTab, toGroup groupID: String?) -> [Companion.BrowserTabGroup] {
+        var groups = loadGroups()
+        removeTabFromAll(tab.id, in: &groups)
+        if let groupID, let idx = groups.firstIndex(where: { $0.id == groupID }) {
+            if !groups[idx].tabIDs.contains(tab.id) {
+                groups[idx].tabIDs.append(tab.id)
+            }
+            groups[idx].activeTabID = tab.id
+            groups[idx].collapsed = false
+            if !Self.isBlankURL(tab.url), !groups[idx].savedTabs.contains(where: { $0.url == tab.url }) {
+                groups[idx].savedTabs.append(.init(url: tab.url, title: tab.title))
+            }
+            groups[idx].updatedAt = Date().timeIntervalSince1970
+        }
+        saveGroups(groups)
+        return groups
+    }
+
+    func recordTabClosed(_ tabID: String, url: String?) -> [Companion.BrowserTabGroup] {
+        var groups = loadGroups()
+        for i in groups.indices {
+            if groups[i].tabIDs.contains(tabID) {
+                groups[i].tabIDs.removeAll { $0 == tabID }
+                if groups[i].activeTabID == tabID {
+                    groups[i].activeTabID = groups[i].tabIDs.first
+                }
+                if let url, !url.isEmpty {
+                    groups[i].savedTabs.removeAll { $0.url == url }
+                }
+                groups[i].updatedAt = Date().timeIntervalSince1970
+            }
+        }
+        groups.removeAll { $0.tabIDs.isEmpty && $0.savedTabs.isEmpty && $0.sessionID != nil }
+        saveGroups(groups)
+        return groups
+    }
+
+    func setActiveTab(_ tabID: String) {
+        var groups = loadGroups()
+        var changed = false
+        for i in groups.indices where groups[i].tabIDs.contains(tabID) {
+            if groups[i].activeTabID != tabID {
+                groups[i].activeTabID = tabID
+                changed = true
+            }
+        }
+        if changed { saveGroups(groups) }
+    }
+
+    func renameGroup(_ groupID: String, to name: String) -> [Companion.BrowserTabGroup] {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return loadGroups() }
+        var groups = loadGroups()
+        if let idx = groups.firstIndex(where: { $0.id == groupID }) {
+            groups[idx].name = trimmed
+            groups[idx].updatedAt = Date().timeIntervalSince1970
+            saveGroups(groups)
+        }
+        return groups
+    }
+
+    func setColor(_ color: String, forGroup groupID: String) -> [Companion.BrowserTabGroup] {
+        var groups = loadGroups()
+        if let idx = groups.firstIndex(where: { $0.id == groupID }) {
+            groups[idx].color = color
+            groups[idx].updatedAt = Date().timeIntervalSince1970
+            saveGroups(groups)
+        }
+        return groups
+    }
+
+    func setCollapsed(_ collapsed: Bool, forGroup groupID: String) -> [Companion.BrowserTabGroup] {
+        var groups = loadGroups()
+        if let idx = groups.firstIndex(where: { $0.id == groupID }) {
+            groups[idx].collapsed = collapsed
+            saveGroups(groups)
+        }
+        return groups
+    }
+
+    func linkGroup(_ groupID: String, toSession sessionID: String?, sessionTitle: String? = nil) -> [Companion.BrowserTabGroup] {
+        var groups = loadGroups()
+        if let sid = sessionID, !sid.isEmpty {
+            let lower = sid.lowercased()
+            // Detach any other group previously linked to this session so each session links cleanly to one group.
+            for i in groups.indices where groups[i].id != groupID && groups[i].sessionID?.lowercased() == lower {
+                groups[i].sessionID = nil
+            }
+        }
+        if let idx = groups.firstIndex(where: { $0.id == groupID }) {
+            groups[idx].sessionID = sessionID
+            if let title = sessionTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !title.isEmpty,
+               (groups[idx].name.isEmpty || groups[idx].name == "Tab Group" || groups[idx].name == "Session") {
+                groups[idx].name = title
+            }
+            groups[idx].updatedAt = Date().timeIntervalSince1970
+            saveGroups(groups)
+        }
+        return groups
+    }
+
+    func ungroup(_ groupID: String) -> [Companion.BrowserTabGroup] {
+        var groups = loadGroups()
+        groups.removeAll { $0.id == groupID }
+        saveGroups(groups)
+        return groups
+    }
+
+    /// Removes the group and returns its live tab IDs so the caller can close them in Chrome.
+    func removeGroupForClosing(_ groupID: String) -> (tabIDs: [String], groups: [Companion.BrowserTabGroup]) {
+        var groups = loadGroups()
+        let tabIDs = groups.first(where: { $0.id == groupID })?.tabIDs ?? []
+        groups.removeAll { $0.id == groupID }
+        saveGroups(groups)
+        return (tabIDs, groups)
+    }
+
+    func markRestored(groupID: String, createdTabs: [LiveTab]) -> [Companion.BrowserTabGroup] {
+        var groups = loadGroups()
+        guard let idx = groups.firstIndex(where: { $0.id == groupID }) else { return groups }
+        for tab in createdTabs {
+            removeTabFromAll(tab.id, in: &groups)
+        }
+        groups[idx].tabIDs = createdTabs.map(\.id)
+        groups[idx].activeTabID = createdTabs.first?.id
+        groups[idx].collapsed = false
+        let saved = createdTabs.filter { !Self.isBlankURL($0.url) }.map { Companion.SavedBrowserTab(url: $0.url, title: $0.title) }
+        if !saved.isEmpty { groups[idx].savedTabs = saved }
+        groups[idx].updatedAt = Date().timeIntervalSince1970
+        saveGroups(groups)
+        return groups
+    }
+
+    private func removeTabFromAll(_ tabID: String, in groups: inout [Companion.BrowserTabGroup]) {
+        for i in groups.indices where groups[i].tabIDs.contains(tabID) {
+            groups[i].tabIDs.removeAll { $0 == tabID }
+            if groups[i].activeTabID == tabID {
+                groups[i].activeTabID = groups[i].tabIDs.first
+            }
+        }
+    }
+}
+#endif
 
 /// A thread family's card (a session with its Sidechats and work threads inside), on the Mac
 /// and the phone, in list and card view: most recent first, at most `collapsedLimit` shown until

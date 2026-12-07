@@ -153,7 +153,14 @@ struct ContentView: View {
                 ArchivedThreadsView(search: $archiveSearch) { AnyView(threadMenu($0)) }
             } else if model.showingAgentBrowser {
                 ZStack(alignment: .bottomTrailing) {
-                    AgentBrowserView { model.showingAgentBrowser = false }
+                    AgentBrowserView(
+                        activeSessionID: model.selected?.id,
+                        activeSessionTitle: model.selected?.title,
+                        sessionTitleLookup: { id in
+                            (model.sessions.first(where: { $0.id == id })
+                                ?? model.archivedSessions.first(where: { $0.id == id }))?.title
+                        }
+                    ) { model.showingAgentBrowser = false }
                     if let session = model.selected {
                         FloatingChat(session: session, storageKey: "agentBrowserFloatingChatCollapsed") {
                             model.showingAgentBrowser = false
