@@ -293,7 +293,7 @@ struct SidebarActivityStrip: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Activity, \(running.count) working, \(replies.count) new replies")
-                    Button { model.showingActivity = true } label: {
+                    Button { model.showActivity() } label: {
                         Image(systemName: "arrow.up.right.square")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
@@ -301,8 +301,8 @@ struct SidebarActivityStrip: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help("Open full Activity view (⌘1)")
-                    .accessibilityLabel("Open full Activity view")
+                    .help("Open Activity tab (⌘1)")
+                    .accessibilityLabel("Open Activity tab")
                 }
                 if expanded {
                     if count == 0 {

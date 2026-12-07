@@ -25,26 +25,32 @@ final class AppModel {
             showingAgentBrowser = false
             issueBoardFolder = nil
             showingHome = false
-            showingActivity = false
             showingAutomations = false
             showingCommandCenter = false
             if let session = sessions.first(where: { $0.id == selectedID }) {
                 // Each view keeps the session it was last in (see showView).
                 rememberSession(session)
-                // A chat whose Studio is gone is listed under Chats (see sidebarChats).
-                // Opening a Studio's linked project from inside that Studio keeps the Studio sidebar open.
-                if let studioID = session.record.studioID, activeStudios.contains(where: { $0.id == studioID }) {
-                    studioSidebarID = studioID
-                } else if let current = studioSidebarID,
-                          let folder = session.record.projectFolder,
-                          ProjectStudioLinks.shared.studioID(for: folder) == current,
-                          activeStudios.contains(where: { $0.id == current }) {
-                    studioSidebarID = current
-                } else {
+                // Staying in the Activity sidebar keeps the Activity cards on the left while
+                // opening the clicked session on the right.
+                if showingActivity {
                     studioSidebarID = nil
+                    showingChatsSidebar = false
+                } else {
+                    // A chat whose Studio is gone is listed under Chats (see sidebarChats).
+                    // Opening a Studio's linked project from inside that Studio keeps the Studio sidebar open.
+                    if let studioID = session.record.studioID, activeStudios.contains(where: { $0.id == studioID }) {
+                        studioSidebarID = studioID
+                    } else if let current = studioSidebarID,
+                              let folder = session.record.projectFolder,
+                              ProjectStudioLinks.shared.studioID(for: folder) == current,
+                              activeStudios.contains(where: { $0.id == current }) {
+                        studioSidebarID = current
+                    } else {
+                        studioSidebarID = nil
+                    }
+                    showingChatsSidebar = studioSidebarID == nil && Self.view(of: session) != .projects
+                    if studioSidebarID != nil { AppPreferences.defaults.set(false, forKey: "sidebarStudiosCollapsed") }
                 }
-                showingChatsSidebar = studioSidebarID == nil && Self.view(of: session) != .projects
-                if studioSidebarID != nil { AppPreferences.defaults.set(false, forKey: "sidebarStudiosCollapsed") }
             }
             if RuntimeClient.usesDaemon, selectedID != oldValue, let oldValue { releaseUnseenTranscript(oldValue) }
             guard selectedID != oldValue, let session = sessions.first(where: { $0.id == selectedID }) else { return }
@@ -105,6 +111,21 @@ final class AppModel {
         sidebarRevealRequest += 1
     }
 
+    /// Shows the Activity card sidebar on the left while keeping the open session on the right.
+    func showActivity() {
+        showingArchive = false
+        showingAgentBrowser = false
+        issueBoardFolder = nil
+        showingSettings = false
+        showingHome = false
+        showingCommandCenter = false
+        showingAutomations = false
+        studioSidebarID = nil
+        showingChatsSidebar = false
+        showingActivity = true
+        sidebarRevealRequest += 1
+    }
+
     var showingCloneFromGitHub = false
     var showingNewProject = false
     /// Projects and standalone chats have separate sidebar pages in the Mac UI.
@@ -115,7 +136,7 @@ final class AppModel {
     var sidebarStudio: Studio? { studio(studioSidebarID) }
     /// Settings, shown in the main window in place of the chat.
     var showingHome = false { didSet { if showingHome { showingArchive = false; showingAgentBrowser = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
-    var showingActivity = false { didSet { if showingActivity { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
+    var showingActivity = false { didSet { if showingActivity { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil; studioSidebarID = nil; showingChatsSidebar = false } } }
     var showingCommandCenter = false { didSet { if showingCommandCenter { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
     var showingAutomations = false { didSet { if showingAutomations { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
     /// Embedded interactive viewer for persistent headless `agent-browser` (CDP) in the center pane.

@@ -12,12 +12,13 @@ struct ContentView: View {
     /// The showing chat's right panel, so the sidebar makes room for it.
     @State private var mainInspector: InspectorSize?
     @State private var commandCenter: CommandCenterLayout
+    @AppStorage("macActivitySidebarCards") private var activityCards = true
     @AppStorage("macProjectsSidebarCards") private var projectsCards = true
     @AppStorage("macChatsSidebarCards") private var chatsCards = false
     @AppStorage("macStudioSidebarCards") private var studioCards = false
     /// Pinned threads: "list" (compact rows), "cards1" or "cards2" (cards in one or two columns).
     @AppStorage("macPinnedLayout") private var pinnedLayout = "cards1"
-    private var sidebarCards: Bool { model.showingStudiosSidebar ? studioCards : model.showingChatsSidebar ? chatsCards : projectsCards }
+    private var sidebarCards: Bool { model.showingActivity ? activityCards : model.showingStudiosSidebar ? studioCards : model.showingChatsSidebar ? chatsCards : projectsCards }
     @State private var archiveSearch = ""
     @AppStorage("sidebarSectionWeights") private var sectionWeights = "1,1,1"
     @AppStorage("sidebarStudiosCollapsed") private var studiosCollapsed = false
@@ -212,7 +213,7 @@ struct ContentView: View {
     }
 
     private var mainChatID: UUID? {
-        guard !model.showingArchive, !model.showingAgentBrowser, !model.showingAutomations, !model.showingActivity, !model.showingCommandCenter, !model.showingHome, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
+        guard !model.showingArchive, !model.showingAgentBrowser, !model.showingAutomations, !model.showingCommandCenter, !model.showingHome, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
         return session.id
     }
 
@@ -223,8 +224,6 @@ struct ContentView: View {
                 SettingsPage()
             } else if model.showingAutomations {
                 AutomationsCenter()
-            } else if model.showingActivity {
-                ActivityView { AnyView(threadMenu($0)) }
             } else if model.showingCommandCenter {
                 CommandCenterView(layout: commandCenter)
             } else if model.showingHome {
@@ -1371,19 +1370,23 @@ extension ContentView {
 
     private var sidebarSessions: some View {
         VStack(spacing: 0) {
-            // Activity first: what's working and what's new, above the sessions.
-            SidebarActivityStrip(showsEmptyState: model.showingChatsSidebar).padding(.horizontal, 12).padding(.bottom, 6)
-                #if DEBUG
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.activity = $0 }
-                #endif
-            GeometryReader { geometry in
-                VStack(spacing: 0) {
-                    if !visiblePinnedThreads.isEmpty {
-                        // Pinned threads get more room as cards than as rows.
-                        pinnedSection(maxHeight: pinnedLayout == "list" ? min(240, geometry.size.height * 0.4) : min(460, geometry.size.height * 0.55))
-                    }
-                    GeometryReader { remaining in
-                        sectionStack(height: remaining.size.height)
+            if model.showingActivity {
+                ActivitySidebar(search: searchText, cards: activityCards) { AnyView(threadMenu($0)) }
+            } else {
+                // Activity first: what's working and what's new, above the sessions.
+                SidebarActivityStrip(showsEmptyState: model.showingChatsSidebar).padding(.horizontal, 12).padding(.bottom, 6)
+                    #if DEBUG
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.activity = $0 }
+                    #endif
+                GeometryReader { geometry in
+                    VStack(spacing: 0) {
+                        if !visiblePinnedThreads.isEmpty {
+                            // Pinned threads get more room as cards than as rows.
+                            pinnedSection(maxHeight: pinnedLayout == "list" ? min(240, geometry.size.height * 0.4) : min(460, geometry.size.height * 0.55))
+                        }
+                        GeometryReader { remaining in
+                            sectionStack(height: remaining.size.height)
+                        }
                     }
                 }
             }

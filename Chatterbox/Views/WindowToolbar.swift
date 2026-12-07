@@ -199,10 +199,10 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     }
 
     private func apply() {
-        let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingActivity || model.showingCommandCenter || model.showingHome
+        let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
         let session = overview ? nil : bridge.session
         let desk = model.showingDesk
-        let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingActivity ? "Activity" : model.showingCommandCenter ? "Command Center"
+        let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
             : model.showingHome ? (desk ? "Desk" : "Studios") : model.selected?.title ?? session?.title ?? Flavor.current.appName
         if window?.title != title { window?.title = title }
         if titleLabel.stringValue != title { titleLabel.stringValue = title }
@@ -374,7 +374,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         let clicked = sender.subitems.indices.first { sender.isSelected(at: $0) != ($0 == viewIndex) } ?? viewIndex
         switch clicked {
         case 0:
-            model.showingActivity = true
+            model.showActivity()
         case 2:
             model.showView(.studios)
         case 3:

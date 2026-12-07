@@ -63,7 +63,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     /// You're watching a chat when Chatterbox is frontmost and that chat is open.
     func isWatching(_ session: ChatSession) -> Bool {
         return NSApp.isActive && model?.selectedID == session.id
-            && model?.showingHome != true && model?.showingActivity != true && model?.showingSettings != true
+            && model?.showingHome != true && model?.showingSettings != true
             && model?.showingAutomations != true && model?.showingCommandCenter != true
     }
 
@@ -198,12 +198,13 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
 
     private func openActivityChat(_ session: ChatSession, in model: AppModel) {
         model.showingSettings = false
-        model.showingActivity = false
         model.showingHome = false
         model.showingCommandCenter = false
         model.showingAutomations = false
         model.showingArchive = false
-        model.showingChatsSidebar = session.record.projectFolder == nil && session.record.studioID == nil
+        if !model.showingActivity {
+            model.showingChatsSidebar = session.record.projectFolder == nil && session.record.studioID == nil
+        }
         model.selectedID = session.id
         markSeen(session.id)
     }

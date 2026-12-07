@@ -567,12 +567,13 @@ enum HomeThreads {
 
 struct DesktopOverviewControls: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("macActivitySidebarCards") private var activityCards = true
     @AppStorage("macProjectsSidebarCards") private var projectsCards = true
     @AppStorage("macChatsSidebarCards") private var chatsCards = false
     @AppStorage("macStudioSidebarCards") private var studioCards = false
     private var cards: Binding<Bool> {
-        Binding(get: { model.studioSidebarID != nil ? studioCards : model.showingChatsSidebar ? chatsCards : projectsCards },
-                set: { if model.studioSidebarID != nil { studioCards = $0 } else if model.showingChatsSidebar { chatsCards = $0 } else { projectsCards = $0 } })
+        Binding(get: { model.showingActivity ? activityCards : model.studioSidebarID != nil ? studioCards : model.showingChatsSidebar ? chatsCards : projectsCards },
+                set: { if model.showingActivity { activityCards = $0 } else if model.studioSidebarID != nil { studioCards = $0 } else if model.showingChatsSidebar { chatsCards = $0 } else { projectsCards = $0 } })
     }
     var body: some View {
         HStack(spacing: 8) {
