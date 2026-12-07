@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Replaced the Send Next, Send Now, Edit, and Remove buttons on queued messages with matching circular icon buttons (Return, Up Arrow, Pencil, and X) sized to match the composer's Send button on both Mac and iPhone/iPad.",
             "While a session is turning, the composer now shows the Queue icon on the right and queues your next prompt automatically (hold ⌘ or press ⌘↩ on Mac—or long-press on iPhone/iPad—to send immediately with the timer); when a session is idle, prompts send straight to the session even if queued messages are waiting.",
             "Added Desk Assistants on Mac and iPhone/iPad: create scoped Assistants (for a Studio, project, or General) with their own chat tucked inside the Desk, isolated memory folder, linked automations, contextual filter-bar controls, card provenance, and one-tap Mark Done suggestions (with one-click USAA Updates migration).",
             "Separated the New Chat (+) button on its own in the Mac window toolbar, moved the right-hand thread shelf toggle into the session header, removed the Issues button, and put a direct GitHub repo link inside the thread sidebar.",

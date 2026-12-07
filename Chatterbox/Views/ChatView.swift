@@ -1887,42 +1887,7 @@ private struct QueuedMessagesTray: View {
                 }
                 .font(.caption.weight(isNext ? .semibold : .medium))
                 Spacer(minLength: 8)
-                if isRunning {
-                    if isNext {
-                        Button { onSendNext(item.id) } label: {
-                            Label("Sending Next", systemImage: "checkmark")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .tint(accent)
-                        .help("Will auto-send as soon as this turn finishes (click to cancel)")
-                    } else {
-                        Button("Send Next") { onSendNext(item.id) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .tint(accent)
-                            .help("Auto-send right after the current turn finishes")
-                    }
-                    Button("Send Now") { onSend(item.id) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help("Stop the current turn and send immediately")
-                } else {
-                    Button("Send") { onSend(item.id) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .tint(accent)
-                }
-                Button("Edit") { onEdit(item) }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                Button { onRemove(item.id) } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Remove from queue")
+                rowActionButtons(for: item)
             }
 
             if let files = item.attachments, !files.isEmpty {
@@ -1946,6 +1911,54 @@ private struct QueuedMessagesTray: View {
                 .strokeBorder(accent.opacity(isNext ? 0.55 : 0.32),
                               style: isNext ? StrokeStyle(lineWidth: 1.25) : StrokeStyle(lineWidth: 1, dash: [4, 3]))
         )
+    }
+
+    @ViewBuilder
+    private func rowActionButtons(for item: DisplayItem) -> some View {
+        let isNext = isRunning && item.sendNext == true
+        HStack(spacing: 6) {
+            if isRunning {
+                QueuedActionIconButton(
+                    systemImage: "return",
+                    label: isNext ? "Sending Next" : "Send Next",
+                    help: isNext
+                        ? "Will auto-send as soon as this turn finishes (click to cancel)"
+                        : "Auto-send right after the current turn finishes",
+                    style: isNext ? .filled(accent) : .tinted(accent),
+                    identifier: "queued-send-next"
+                ) {
+                    onSendNext(item.id)
+                }
+            }
+            QueuedActionIconButton(
+                systemImage: "arrow.up",
+                label: sendLabel,
+                help: isRunning ? "Stop the current turn and send immediately" : "Send message",
+                style: isRunning ? .neutral(emphasized: true) : .filled(accent),
+                identifier: "queued-send-now"
+            ) {
+                onSend(item.id)
+            }
+            QueuedActionIconButton(
+                systemImage: "pencil",
+                label: "Edit",
+                help: "Move back to message box",
+                style: .neutral(emphasized: false),
+                identifier: "queued-edit"
+            ) {
+                onEdit(item)
+            }
+            QueuedActionIconButton(
+                systemImage: "xmark",
+                glyphSize: 11,
+                label: "Remove from queue",
+                help: "Remove from queue",
+                style: .neutral(emphasized: false),
+                identifier: "queued-remove"
+            ) {
+                onRemove(item.id)
+            }
+        }
     }
 
     private var foldedStack: some View {
@@ -2027,7 +2040,7 @@ private struct QueuedMessagesTray: View {
                                     .foregroundStyle(isNext ? .white : .secondary)
                                     .frame(width: 18, height: 18)
                                     .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.08)))
-                                    .padding(.top, 2)
+                                    .padding(.top, 4)
                                 VStack(alignment: .leading, spacing: 4) {
                                     if !item.text.isEmpty {
                                         Text(item.text)
@@ -2041,42 +2054,9 @@ private struct QueuedMessagesTray: View {
                                             .foregroundStyle(.secondary)
                                     }
                                 }
+                                .padding(.top, 3)
                                 .frame(maxWidth: .infinity, alignment: .leading)
-                                HStack(spacing: 6) {
-                                    if isRunning {
-                                        if isNext {
-                                            Button { onSendNext(item.id) } label: {
-                                                Label("Sending Next", systemImage: "checkmark")
-                                            }
-                                            .buttonStyle(.borderedProminent)
-                                            .controlSize(.mini)
-                                            .tint(accent)
-                                        } else {
-                                            Button("Send Next") { onSendNext(item.id) }
-                                                .buttonStyle(.bordered)
-                                                .controlSize(.mini)
-                                                .tint(accent)
-                                        }
-                                    }
-                                    Button(sendLabel) { onSend(item.id) }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.mini)
-                                        .tint(isRunning ? nil : accent)
-                                    Button { onEdit(item) } label: {
-                                        Image(systemName: "pencil")
-                                            .font(.caption)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(.secondary)
-                                    .help("Move back to message box")
-                                    Button { onRemove(item.id) } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.caption)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(.secondary)
-                                    .help("Remove from queue")
-                                }
+                                rowActionButtons(for: item)
                             }
                             if idx + 1 < items.count { Divider().opacity(0.35) }
                         }
@@ -2109,6 +2089,76 @@ private struct QueuedMessagesTray: View {
         if !trimmed.isEmpty { return trimmed }
         if let n = item.attachments?.count, n > 0 { return "\(n) attachment\(n == 1 ? "" : "s")" }
         return "Queued message"
+    }
+}
+
+private struct QueuedActionIconButton: View {
+    enum Style {
+        case filled(Color)
+        case tinted(Color)
+        case neutral(emphasized: Bool)
+    }
+
+    let systemImage: String
+    var glyphSize: CGFloat = 12
+    let label: String
+    let help: String
+    let style: Style
+    let identifier: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    private var iconColor: Color {
+        switch style {
+        case .filled:
+            return .white
+        case .tinted(let accent):
+            return accent
+        case .neutral(let emphasized):
+            return (emphasized || hovering) ? .primary : .secondary
+        }
+    }
+
+    private var fillColor: Color {
+        switch style {
+        case .filled(let accent):
+            return accent.opacity(hovering ? 1.0 : 0.90)
+        case .tinted(let accent):
+            return accent.opacity(hovering ? 0.26 : 0.16)
+        case .neutral(let emphasized):
+            if emphasized {
+                return Color.primary.opacity(hovering ? 0.22 : 0.14)
+            }
+            return Color.primary.opacity(hovering ? 0.16 : 0.09)
+        }
+    }
+
+    private var borderColor: Color {
+        switch style {
+        case .filled(let accent):
+            return accent.opacity(0.25)
+        case .tinted(let accent):
+            return accent.opacity(hovering ? 0.55 : 0.36)
+        case .neutral:
+            return Color.primary.opacity(hovering ? 0.24 : 0.14)
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: glyphSize, weight: .semibold))
+                .foregroundStyle(iconColor)
+                .frame(width: 26, height: 26)
+                .background(Circle().fill(fillColor))
+                .overlay(Circle().strokeBorder(borderColor, lineWidth: 1))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 }
 

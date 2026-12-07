@@ -1923,25 +1923,14 @@ private struct MobileQueuedMessagesTray: View {
     private func singleCard(_ item: Companion.Item) -> some View {
         let isNext = isRunning && item.sendNext == true
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: isNext ? "arrow.turn.down.right" : "clock")
-                        .foregroundStyle(accent)
-                    Text(isNext ? "Sending next" : (isRunning ? "Queued" : "Queued · ready to send"))
-                        .foregroundStyle(isNext ? accent : .secondary)
-                }
-                .font(.caption.weight(isNext ? .semibold : .medium))
+            HStack(spacing: 5) {
+                Image(systemName: isNext ? "arrow.turn.down.right" : "clock")
+                    .foregroundStyle(accent)
+                Text(isNext ? "Sending next" : (isRunning ? "Queued" : "Queued · ready to send"))
+                    .foregroundStyle(isNext ? accent : .secondary)
                 Spacer(minLength: 4)
-                Button { onRemove(item.id) } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove queued message")
             }
+            .font(.caption.weight(isNext ? .semibold : .medium))
 
             if !item.text.isEmpty {
                 Text(item.text)
@@ -1954,54 +1943,9 @@ private struct MobileQueuedMessagesTray: View {
                     .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 8) {
-                if isRunning {
-                    Button { onSendNext(item.id) } label: {
-                        HStack(spacing: 4) {
-                            if isNext {
-                                Image(systemName: "checkmark")
-                                    .font(.caption2.weight(.bold))
-                            }
-                            Text(isNext ? "Sending Next" : "Send Next")
-                        }
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(isNext ? accent : accent.opacity(0.18), in: Capsule())
-                        .foregroundStyle(isNext ? .white : accent)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button { onSend(item.id) } label: {
-                        Text("Send Now")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 6)
-                            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                            .foregroundStyle(.primary)
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Button { onSend(item.id) } label: {
-                        Text("Send")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(accent, in: Capsule())
-                            .foregroundStyle(.white)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                Button { onEdit(item) } label: {
-                    Text("Edit")
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 6)
-                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                        .foregroundStyle(.primary)
-                }
-                .buttonStyle(.plain)
+            HStack {
+                Spacer(minLength: 0)
+                rowActionButtons(for: item)
             }
         }
         .padding(12)
@@ -2015,6 +1959,54 @@ private struct MobileQueuedMessagesTray: View {
                 .strokeBorder(accent.opacity(isNext ? 0.6 : 0.35),
                               style: isNext ? StrokeStyle(lineWidth: 1.25) : StrokeStyle(lineWidth: 1, dash: [4, 3]))
         )
+    }
+
+    @ViewBuilder
+    private func rowActionButtons(for item: Companion.Item) -> some View {
+        let isNext = isRunning && item.sendNext == true
+        HStack(spacing: 4) {
+            if isRunning {
+                MobileQueuedActionIconButton(
+                    systemImage: "return",
+                    label: isNext ? "Sending Next" : "Send Next",
+                    hint: isNext
+                        ? "Auto-sends after this turn finishes; tap to cancel"
+                        : "Auto-sends right after the current turn finishes",
+                    style: isNext ? .filled(accent) : .tinted(accent),
+                    identifier: "queued-send-next"
+                ) {
+                    onSendNext(item.id)
+                }
+            }
+            MobileQueuedActionIconButton(
+                systemImage: "arrow.up",
+                label: sendLabel,
+                hint: isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message",
+                style: isRunning ? .neutral(emphasized: true) : .filled(accent),
+                identifier: "queued-send-now"
+            ) {
+                onSend(item.id)
+            }
+            MobileQueuedActionIconButton(
+                systemImage: "pencil",
+                label: "Edit",
+                hint: "Moves the message back into the message box",
+                style: .neutral(emphasized: false),
+                identifier: "queued-edit"
+            ) {
+                onEdit(item)
+            }
+            MobileQueuedActionIconButton(
+                systemImage: "xmark",
+                glyphSize: 13,
+                label: "Remove queued message",
+                hint: "Removes this message from the queue",
+                style: .neutral(emphasized: false),
+                identifier: "queued-remove"
+            ) {
+                onRemove(item.id)
+            }
+        }
     }
 
     private var foldedStack: some View {
@@ -2125,52 +2117,9 @@ private struct MobileQueuedMessagesTray: View {
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            HStack(spacing: 8) {
-                                if isRunning {
-                                    Button { onSendNext(item.id) } label: {
-                                        HStack(spacing: 3) {
-                                            if isNext {
-                                                Image(systemName: "checkmark")
-                                                    .font(.system(size: 9, weight: .bold))
-                                            }
-                                            Text(isNext ? "Sending Next" : "Send Next")
-                                        }
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(isNext ? accent : accent.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(isNext ? .white : accent)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                Button { onSend(item.id) } label: {
-                                    Text(sendLabel)
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(isRunning ? Color(uiColor: .tertiarySystemFill) : accent.opacity(0.18), in: Capsule())
-                                        .foregroundStyle(isRunning ? .primary : accent)
-                                }
-                                .buttonStyle(.plain)
-                                Button { onEdit(item) } label: {
-                                    Text("Edit")
-                                        .font(.caption2.weight(.medium))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
-                                        .foregroundStyle(.primary)
-                                }
-                                .buttonStyle(.plain)
-                                Spacer()
-                                Button { onRemove(item.id) } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 26, height: 26)
-                                        .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Remove queued message")
+                            HStack {
+                                Spacer(minLength: 0)
+                                rowActionButtons(for: item)
                             }
                             .padding(.leading, 26)
                         }
@@ -2203,6 +2152,72 @@ private struct MobileQueuedMessagesTray: View {
         if !trimmed.isEmpty { return trimmed }
         if !item.attachments.isEmpty { return "\(item.attachments.count) attachment\(item.attachments.count == 1 ? "" : "s")" }
         return "Queued message"
+    }
+}
+
+private struct MobileQueuedActionIconButton: View {
+    enum Style {
+        case filled(Color)
+        case tinted(Color)
+        case neutral(emphasized: Bool)
+    }
+
+    let systemImage: String
+    var glyphSize: CGFloat = 14
+    let label: String
+    let hint: String
+    let style: Style
+    let identifier: String
+    let action: () -> Void
+
+    private var iconColor: Color {
+        switch style {
+        case .filled:
+            return .white
+        case .tinted(let accent):
+            return accent
+        case .neutral(let emphasized):
+            return emphasized ? .primary : .secondary
+        }
+    }
+
+    private var fillColor: Color {
+        switch style {
+        case .filled(let accent):
+            return accent
+        case .tinted(let accent):
+            return accent.opacity(0.18)
+        case .neutral(let emphasized):
+            return Color.primary.opacity(emphasized ? 0.14 : 0.09)
+        }
+    }
+
+    private var borderColor: Color {
+        switch style {
+        case .filled(let accent):
+            return accent.opacity(0.25)
+        case .tinted(let accent):
+            return accent.opacity(0.38)
+        case .neutral:
+            return Color.primary.opacity(0.15)
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: glyphSize, weight: .semibold))
+                .foregroundStyle(iconColor)
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(fillColor))
+                .overlay(Circle().strokeBorder(borderColor, lineWidth: 1))
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityHint(hint)
+        .accessibilityIdentifier(identifier)
     }
 }
 
