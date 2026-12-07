@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Added a floating Hide Keyboard button above the open keyboard (next to the scroll-down button when scrolled up) so you can see and dismiss the keyboard with one tap.",
             "Made the floating scroll-up (↑) and scroll-down (↓) buttons smaller (32pt circles with the same easy 44pt tap target) and wired them to also hide the keyboard.",
             "Images and GIFs now load automatically on iPhone and iPad without getting stuck on “Download” buttons: multi-image grids use a reliable static layout with exact aspect-ratio placeholders, fetch together in one batched request at Retina grid resolution, pre-warm on the Mac when a reply ends, prefetch in the background while you browse other chats, and pre-cache into the shared App Group cache with rich lock-screen notification previews when a push arrives.",
         ]),

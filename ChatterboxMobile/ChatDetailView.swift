@@ -222,6 +222,8 @@ struct ChatDetailView: View {
     @State private var error: String?
     @State private var retryingRateLimit = false
     @FocusState private var composing: Bool
+    @State private var keyboardVisible = false
+    private var keyboardShown: Bool { composing || keyboardVisible }
     /// The sketch canvas, when open.
     @State private var sketch: SketchRequest?
     /// A pending image in the composer, tapped to add notes before sending.
@@ -654,10 +656,36 @@ struct ChatDetailView: View {
                 pinnedLoaded = detail != nil
                 pin(proxy, for: 1.5)
             }
-            .onDisappear { scrollWork.generation += 1; scrollWork.dragging = false }
-            // Above the newest messages: a button back down, above the message box.
+            .onDisappear { scrollWork.generation += 1; scrollWork.dragging = false; keyboardVisible = false }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                keyboardVisible = true
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                keyboardVisible = false
+            }
+            // Above the message box: a hide-keyboard pill while the keyboard is open, beside the
+            // scroll-down button when scrolled away from the newest messages.
             .overlay(alignment: .bottomTrailing) {
-                ZStack {
+                HStack(spacing: 0) {
+                    if keyboardShown {
+                        Button {
+                            dismissKeyboard()
+                        } label: {
+                            Image(systemName: "keyboard.chevron.compact.down")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 38, height: 32)
+                                .background(.regularMaterial, in: Capsule())
+                                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12)))
+                                .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                        .accessibilityLabel("Hide keyboard")
+                        .accessibilityHint("Closes the keyboard")
+                        .accessibilityIdentifier("dismiss-keyboard")
+                    }
                     if !atBottom || !followingNewest, detail != nil {
                         Button {
                             dismissKeyboard()
@@ -673,14 +701,16 @@ struct ChatDetailView: View {
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .padding(.trailing, 8)
-                        .padding(.bottom, 6)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                         .accessibilityLabel("Scroll to newest message")
                         .accessibilityHint("Jumps to the end of the session")
                     }
                 }
+                .padding(.trailing, 8)
+                .padding(.bottom, 6)
                 .animation(.easeOut(duration: 0.18), value: atBottom)
+                .animation(.easeOut(duration: 0.18), value: followingNewest)
+                .animation(.easeOut(duration: 0.18), value: keyboardShown)
             }
             // Its counterpart on the left: jump to the start of the current reply, then step back
             // through earlier turns one reply at a time (Shelby, 2026-11-20 & 2026-12-05).
@@ -750,6 +780,7 @@ struct ChatDetailView: View {
     /// newest request can run; a reader drag cancels the whole batch.
     private func dismissKeyboard() {
         composing = false
+        keyboardVisible = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
