@@ -257,6 +257,9 @@ enum Companion {
         var bedrockModel: String? = nil
         /// Queued user prompts waiting at the bottom of this session; nil/0 when none.
         var queuedCount: Int? = nil
+        /// Set when this session belongs to a Desk Assistant (plans/desk-assistants.md);
+        /// tucked inside the Desk rather than cluttering the main session sidebar.
+        var assistantID: UUID? = nil
         /// Newest final reply's display images/GIFs for active chats, so the mobile app can
         /// prefetch them into its shared cache before the user even taps into the chat.
         var latestMedia: [File]? = nil
@@ -508,6 +511,76 @@ enum Companion {
         var followed: [UUID]? = nil
         /// The always-on Desk, while it's on; older Macs leave it out.
         var watch: DeskWatch? = nil
+        /// Scoped Desk Assistants (plans/desk-assistants.md); nil from services older than Assistants.
+        var assistants: [DeskAssistant]? = nil
+    }
+
+    /// A scoped Desk Assistant: owns a Studio, a project, or General work on the shared Desk.
+    struct DeskAssistant: Codable, Identifiable, Equatable, Hashable {
+        var id: UUID
+        var name: String
+        /// "studio", "project", or "general".
+        var scopeKind: String
+        /// Studio UUID string, project folder path, or nil for general.
+        var scopeID: String? = nil
+        var scopeLabel: String
+        var sessionID: UUID
+        /// Default agent for this assistant & its runs ("claude", "codex", "gemini").
+        var backend: String? = nil
+        var model: String? = nil
+        var effort: String? = nil
+        var enabled: Bool = true
+        var createdAt: Date = Date()
+        var lastCheckedAt: Date? = nil
+        var lastSummary: String? = nil
+        /// Live snapshot metadata (not persisted in desk.json).
+        var isRunning: Bool? = nil
+        var automationCount: Int? = nil
+        var instructions: String? = nil
+    }
+
+    struct DeskAssistantCreateRequest: Codable {
+        var name: String
+        /// "studio", "project", or "general".
+        var scopeKind: String
+        var scopeID: String? = nil
+        var scopeLabel: String? = nil
+        var backend: String? = nil
+        var model: String? = nil
+        var effort: String? = nil
+        var instructions: String? = nil
+        /// Optionally reuse an existing session (for migrating USAA Updates, etc.).
+        var existingSessionID: UUID? = nil
+    }
+
+    struct DeskAssistantUpdateRequest: Codable {
+        var name: String? = nil
+        var scopeKind: String? = nil
+        var scopeID: String? = nil
+        var scopeLabel: String? = nil
+        var backend: String? = nil
+        var model: String? = nil
+        var effort: String? = nil
+        var enabled: Bool? = nil
+        var instructions: String? = nil
+    }
+
+    struct DeskTaskUpdateRequest: Codable {
+        var title: String? = nil
+        var note: String? = nil
+        var appendNote: String? = nil
+        var goal: String? = nil
+        var place: String? = nil
+        var hold: Bool? = nil
+        var holdReason: String? = nil
+        var resume: Bool? = nil
+        var assistantID: UUID? = nil
+        var assistantNote: String? = nil
+    }
+
+    struct DeskSuggestDoneRequest: Codable {
+        var reason: String
+        var assistantID: UUID? = nil
     }
 
     struct DeskHeld: Codable, Identifiable, Hashable {
@@ -525,6 +598,11 @@ enum Companion {
         var isWaitingForResponse: Bool { reason == "response" }
         /// "Waiting for response" or "On hold": the card's label.
         var label: String { isWaitingForResponse ? "Waiting for response" : "On hold" }
+        var assistantID: UUID? = nil
+        var assistantName: String? = nil
+        var lastUpdatedByAssistantAt: Date? = nil
+        var lastAssistantNote: String? = nil
+        var suggestedDoneReason: String? = nil
     }
 
     /// The always-on Desk's state (plans/always-on-desk.md): what it watches, when each source
@@ -693,6 +771,11 @@ enum Companion {
         var check: DeskOriginCheck? = nil
         /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
         var autoStarted: Bool? = nil
+        var assistantID: UUID? = nil
+        var assistantName: String? = nil
+        var lastUpdatedByAssistantAt: Date? = nil
+        var lastAssistantNote: String? = nil
+        var suggestedDoneReason: String? = nil
     }
 
     /// Where work goes: a Studio, a project (its work starts as a Sidechat of it), or loose.
@@ -768,6 +851,11 @@ enum Companion {
         var confidence: DeskConfidence? = nil
         /// Found by a Desk check and waiting for Shelby's approval: Start approves it.
         var suggested: Bool? = nil
+        var assistantID: UUID? = nil
+        var assistantName: String? = nil
+        var lastUpdatedByAssistantAt: Date? = nil
+        var lastAssistantNote: String? = nil
+        var suggestedDoneReason: String? = nil
     }
 
     /// The Desk's rubric (plans/desk-confidence.md): Yes when an agent can prepare a useful
@@ -803,6 +891,11 @@ enum Companion {
         var check: DeskOriginCheck? = nil
         /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
         var autoStarted: Bool? = nil
+        var assistantID: UUID? = nil
+        var assistantName: String? = nil
+        var lastUpdatedByAssistantAt: Date? = nil
+        var lastAssistantNote: String? = nil
+        var suggestedDoneReason: String? = nil
     }
 
     /// A task whose thread finished its reply and asks nothing: Ready to mark complete. Only
@@ -832,6 +925,11 @@ enum Companion {
         var check: DeskOriginCheck? = nil
         /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
         var autoStarted: Bool? = nil
+        var assistantID: UUID? = nil
+        var assistantName: String? = nil
+        var lastUpdatedByAssistantAt: Date? = nil
+        var lastAssistantNote: String? = nil
+        var suggestedDoneReason: String? = nil
     }
 
     struct DeskAsset: Codable, Hashable {
@@ -1022,6 +1120,9 @@ enum Companion {
         /// Shelby) or "no", with the reason. Without one, a quick pass scores it.
         var confidence: String? = nil
         var reason: String? = nil
+        /// Desk Assistant that created this request (from CHATTERBOX_ASSISTANT_ID); forces To do (never auto-starts).
+        var assistantID: UUID? = nil
+        var assistantNote: String? = nil
     }
 
     /// POST /v1/desk/<id>/start: start it where proposed, or in `place` instead, on `agent`
@@ -1093,6 +1194,9 @@ enum Companion {
         var projectFolder: String
         var reportSessionID: UUID? = nil
         var reportSessionTitle: String? = nil
+        /// Desk Assistant that owns this routine, if any (plans/desk-assistants.md).
+        var assistantID: UUID? = nil
+        var assistantName: String? = nil
         /// "claude" or "codex": who does each run.
         var agent: String
         /// The model's name and the effort; nil: the agent's defaults.

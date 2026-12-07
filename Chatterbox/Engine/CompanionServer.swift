@@ -597,6 +597,48 @@ final class CompanionServer {
             guard let body = try? Companion.decoder.decode(Companion.DeskTaskRequest.self, from: request.body) else { return .error(400, "Say which session.") }
             do { try DeskStore.shared.makeTask(body) } catch { return failure(error) }
             return .json(DeskStore.shared.snapshot())
+        case ("POST", 3) where parts[1] == "desk" && parts[2] == "assistants":
+            guard let body = try? Companion.decoder.decode(Companion.DeskAssistantCreateRequest.self, from: request.body) else {
+                return .error(400, "Name the Assistant and choose its scope.")
+            }
+            do { _ = try DeskStore.shared.createAssistant(body) } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
+        case ("POST", 4) where parts[1] == "desk" && parts[2] == "assistants" && parts[3] == "migrate-usaa":
+            do { _ = try DeskStore.shared.migrateUSAAUpdates() } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
+        case ("POST", 4) where parts[1] == "desk" && parts[2] == "assistants":
+            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Assistant is gone.") }
+            guard let body = try? Companion.decoder.decode(Companion.DeskAssistantUpdateRequest.self, from: request.body) else {
+                return .error(400, "Invalid Assistant changes.")
+            }
+            do { try DeskStore.shared.updateAssistant(id, body) } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
+        case ("DELETE", 4) where parts[1] == "desk" && parts[2] == "assistants":
+            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Assistant is gone.") }
+            do { try DeskStore.shared.deleteAssistant(id) } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
+        case ("POST", 5) where parts[1] == "desk" && parts[2] == "assistants" && parts[4] == "run":
+            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Assistant is gone.") }
+            let automationID = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any])?["automationID"]
+                .flatMap { $0 as? String }.flatMap(UUID.init(uuidString:))
+            do { try DeskStore.shared.runAssistant(id, automationID: automationID) } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
+        case ("POST", 4) where parts[1] == "desk" && (parts[3] == "update" || parts[3] == "suggest-done"):
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That task is gone.") }
+            do {
+                if parts[3] == "update" {
+                    guard let body = try? Companion.decoder.decode(Companion.DeskTaskUpdateRequest.self, from: request.body) else {
+                        return .error(400, "Invalid task update.")
+                    }
+                    try DeskStore.shared.updateTask(id, body)
+                } else {
+                    guard let body = try? Companion.decoder.decode(Companion.DeskSuggestDoneRequest.self, from: request.body) else {
+                        return .error(400, "Give a reason for suggesting Done.")
+                    }
+                    try DeskStore.shared.suggestDone(id, reason: body.reason, assistantID: body.assistantID)
+                }
+            } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
         case ("POST", 4) where parts[1] == "desk" && (parts[3] == "link" || parts[3] == "unlink" || parts[3] == "hold" || parts[3] == "resume" || parts[3] == "place" || parts[3] == "goal"):
             // Link a thread to a task, unlink it (back to To do), hold/resume, or persist its Studio/project tag or combined goal.
             guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That task is gone.") }
@@ -1364,9 +1406,19 @@ enum CompanionMapper {
         let run = last?.thread.flatMap { id in model.sessions.first { $0.id == id } }
         let on = days.filter(\.enabled)
         let paused = Array(Set(days.filter { !$0.enabled }.map(\.weekday))).sorted()
+        let assistantName = first.assistantID.flatMap { DeskStore.shared.assistant(id: $0)?.name }
+        let projectLabel: String
+        if let assistantName {
+            projectLabel = assistantName
+        } else {
+            projectLabel = first.projectFolder.map { projectSession($0, model: model)?.projectName ?? URL(fileURLWithPath: $0).lastPathComponent } ?? "General"
+        }
         return .init(id: first.id, ids: days.map(\.id), title: first.title, instructions: first.instructions,
-                     project: first.projectFolder.map { projectSession($0, model: model)?.projectName ?? URL(fileURLWithPath: $0).lastPathComponent } ?? "General",
-                     projectFolder: first.projectFolder ?? "", reportSessionID: first.reportSessionID, reportSessionTitle: first.isGeneral ? first.reportingTitle : nil, agent: agent, model: modelName, effort: first.effort.map(RuntimePaths.effortLabel),
+                     project: projectLabel,
+                     projectFolder: first.projectFolder ?? "", reportSessionID: first.reportSessionID,
+                     reportSessionTitle: (first.isGeneral || first.isAssistant) ? first.reportingTitle : nil,
+                     assistantID: first.assistantID, assistantName: assistantName,
+                     agent: agent, model: modelName, effort: first.effort.map(RuntimePaths.effortLabel),
                      days: Array(Set(days.map(\.weekday))).sorted(), hour: first.hour, minute: first.minute,
                      enabled: !on.isEmpty, pausedDays: on.isEmpty || paused.isEmpty ? nil : paused,
                      lastRunAt: last?.at, lastThreadID: run?.id, lastResult: run?.lastActionSummary, isRunning: run?.isRunning,
@@ -1378,7 +1430,7 @@ enum CompanionMapper {
         if let folder = automation.projectFolder, let project = projectSession(folder, model: model) {
             return ChatSession.automationBackend(automation, project: project).rawValue
         }
-        if automation.isGeneral {
+        if automation.isGeneral || automation.isAssistant {
             if let id = automation.reportSessionID, let report = model.sessions.first(where: { $0.id == id }) {
                 return ChatSession.automationBackend(automation, project: report).rawValue
             }
@@ -1441,6 +1493,7 @@ enum CompanionMapper {
         summary.projectIcon = CompanionProjectIconCache.shared.iconInfo(for: session.record.projectFolder)?.key
         let queued = session.queuedItems.count
         summary.queuedCount = queued > 0 ? queued : nil
+        summary.assistantID = session.record.assistantID
         return summary
     }
 
@@ -1466,6 +1519,7 @@ enum CompanionMapper {
                      canPromote: ChatPromotion.eligible(session), brief: session.record.brief,
                      workOf: session.record.workOf, bedrockModel: session.record.bedrockModel,
                      queuedCount: session.queuedItems.isEmpty ? nil : session.queuedItems.count,
+                     assistantID: session.record.assistantID,
                      latestMedia: latestMediaSummary(session))
     }
 

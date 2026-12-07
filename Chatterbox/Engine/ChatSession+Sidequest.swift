@@ -79,10 +79,12 @@ extension ChatSession {
 
     /// An automation's run: a sidequest of its project's chat on the automation's agent, told
     /// what it is rather than handed the chat's transcript.
-    static func automationRunRecord(_ automation: ProjectAutomation, of project: ChatSession, number: Int, manual: Bool) -> ConversationRecord {
+    static func automationRunRecord(_ automation: ProjectAutomation, of project: ChatSession, number: Int, manual: Bool,
+                                    assistant: Companion.DeskAssistant? = nil) -> ConversationRecord {
         var record = sidequestRecord(of: project, anchor: project, number: number, backend: automationBackend(automation, project: project),
-                                     task: ProjectAutomations.message(for: automation, manual: manual))
+                                     task: ProjectAutomations.message(for: automation, manual: manual, assistant: assistant))
         record.automationID = automation.id
+        record.assistantID = automation.assistantID ?? assistant?.id ?? project.record.assistantID
         record.deskSourceCheck = automation.deskSourceCheck
         record.deskSourceCheckIncludeNew = automation.deskSourceCheckIncludeNew
         if automation.deskSourceCheck == true {
@@ -90,7 +92,7 @@ extension ChatSession {
         }
         record.title = "Automation \u{00B7} " + automation.title
         record.parentContext = nil
-        record.pendingHandoff = Prompts.automationStart(title: automation.title, project: automation.isGeneral ? nil : project.projectName)
+        record.pendingHandoff = Prompts.automationStart(title: automation.title, project: (automation.isGeneral || automation.isAssistant) ? nil : project.projectName)
         return record
     }
 
@@ -169,6 +171,25 @@ extension ChatSession {
             // available for retry and never start a second agent in the reporting chat.
             guard RuntimeHooks.sourceCheckComplete(id), !isWaitingOnYou else { return }
             record.sidequestReturned = reply.id
+            setArchived(true)
+            onChange?(self)
+            return
+        }
+        if let assistantID = record.assistantID, record.automationID != nil {
+            // Assistant automation runs stay quiet when nothing changed and post a concise
+            // notice (never waking a second AI turn) when Desk cards were added or updated.
+            let summary = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let deskChanged = RuntimeHooks.assistantRunEnded(assistantID, id, summary)
+            let looksQuiet = summary.isEmpty
+                || summary.lowercased() == "no changes"
+                || summary.lowercased() == "no changes."
+                || summary.lowercased().hasPrefix("no changes")
+            record.sidequestReturned = reply.id
+            if deskChanged || !looksQuiet {
+                let note = "\(title): \(summary.isEmpty ? "Updated the Desk." : summary)"
+                parent.record.items.append(DisplayItem(kind: .notice, text: note, sidequest: id))
+                parent.onChange?(parent)
+            }
             setArchived(true)
             onChange?(self)
             return

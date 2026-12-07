@@ -379,10 +379,11 @@ final class AppModel {
     }
 
     /// Chats in neither a project nor a Studio. A chat whose Studio is gone shows here too.
+    /// Desk Assistant chats stay tucked inside the Desk so they don't clutter the main sidebar.
     var sidebarChats: [ChatSession] {
         let studioIDs = Set(activeStudios.map(\.id))
         let chats = activeSessions.filter { session in
-            session.record.projectFolder == nil && !hasVisibleSidechatParent(session) && !(session.record.studioID.map(studioIDs.contains) ?? false)
+            session.record.assistantID == nil && session.record.projectFolder == nil && !hasVisibleSidechatParent(session) && !(session.record.studioID.map(studioIDs.contains) ?? false)
         }
         return ordered(chats, by: ProjectSort.currentForChats, name: \.title)
     }

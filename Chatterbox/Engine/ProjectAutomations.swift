@@ -17,6 +17,8 @@ struct ProjectAutomation: Codable, Identifiable, Equatable {
     var projectFolder: String?
     var reportSessionID: UUID?
     var reportSessionTitle: String?
+    /// Desk Assistant that owns this routine (plans/desk-assistants.md); nil for Project/General.
+    var assistantID: UUID? = nil
     var title: String
     var template: Template
     var instructions: String
@@ -41,10 +43,18 @@ struct ProjectAutomation: Codable, Identifiable, Equatable {
 }
 
 extension ProjectAutomation {
-    var isGeneral: Bool { projectFolder == nil }
+    var isGeneral: Bool { projectFolder == nil && assistantID == nil }
+    var isAssistant: Bool { assistantID != nil }
     var reportingTitle: String { reportSessionTitle ?? title }
 
     func validateTarget() throws {
+        if assistantID != nil {
+            guard projectFolder == nil, reportSessionID != nil else {
+                throw NSError(domain: "AutomationTarget", code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: "An Assistant automation must target its Assistant session, not a project folder."])
+            }
+            return
+        }
         let valid = projectFolder.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && reportSessionID == nil && reportSessionTitle == nil }
             ?? (reportSessionID != nil)
         guard valid else { throw NSError(domain: "AutomationTarget", code: 1,
@@ -211,6 +221,7 @@ enum ProjectAutomations {
         var projectFolder: String?
         var reportSessionID: UUID?
         var reportSessionTitle: String?
+        var assistantID: UUID?
         var title: String
         var instructions: String
         var hour: Int
@@ -222,6 +233,7 @@ enum ProjectAutomations {
 
         init(_ automation: ProjectAutomation) {
             projectFolder = automation.projectFolder; reportSessionID = automation.reportSessionID; reportSessionTitle = automation.reportSessionTitle
+            assistantID = automation.assistantID
             title = automation.title; instructions = automation.instructions
             hour = automation.hour; minute = automation.minute
             backend = automation.backend; model = automation.model; effort = automation.effort; preset = automation.preset
@@ -289,6 +301,21 @@ enum ProjectAutomations {
             automations[index].projectFolder = projectFolder
             automations[index].reportSessionID = reportID
             automations[index].reportSessionTitle = projectFolder == nil ? (reportTitle ?? routine.first?.reportSessionTitle ?? routine.first?.title) : nil
+            automations[index].assistantID = nil
+        }
+        return routine.map(\.id)
+    }
+
+    /// Assign every weekday of a routine to a Desk Assistant, routing reports to its persistent session.
+    @discardableResult static func setAssistant(_ id: UUID, assistant: Companion.DeskAssistant,
+                                                in automations: inout [ProjectAutomation]) -> [UUID] {
+        guard let routine = routines(in: automations).first(where: { $0.contains { $0.id == id } }) else { return [] }
+        let ids = Set(routine.map(\.id))
+        for index in automations.indices where ids.contains(automations[index].id) {
+            automations[index].projectFolder = nil
+            automations[index].assistantID = assistant.id
+            automations[index].reportSessionID = assistant.sessionID
+            automations[index].reportSessionTitle = assistant.name
         }
         return routine.map(\.id)
     }
@@ -313,8 +340,15 @@ enum ProjectAutomations {
     // MARK: - What a run says
 
     /// The message each run sends to the Automation thread.
-    static func message(for automation: ProjectAutomation, manual: Bool, now: Date = Date()) -> String {
-        """
+    static func message(for automation: ProjectAutomation, manual: Bool, now: Date = Date(),
+                        assistant: Companion.DeskAssistant? = nil) -> String {
+        if let assistant {
+            let memory = DeskMemory.forAssistant(assistant.id)
+            memory.ensure(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
+            return assistantRunInstructions(automation.instructions, title: automation.title,
+                                            assistant: assistant, memory: memory, manual: manual, now: now)
+        }
+        return """
         Automation run: \(automation.title) (\(manual ? "started by hand" : "weekly"), \(now.formatted(date: .abbreviated, time: .shortened))).
 
         \(automation.instructions.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -326,6 +360,33 @@ enum ProjectAutomations {
         - Never change staging or production without my explicit approval, for that environment.
         - Back up before you change anything, and say where the backup is.
         - If there's nothing to do, say so in one line.
+        """
+    }
+
+    /// Scoped instructions for a Desk Assistant automation run, including its isolated memory folder.
+    static func assistantRunInstructions(_ configured: String, title: String,
+                                         assistant: Companion.DeskAssistant,
+                                         memory: DeskMemory, manual: Bool, now: Date = Date()) -> String {
+        let body = configured.trimmingCharacters(in: .whitespacesAndNewlines)
+        return """
+        Desk Assistant run: \(assistant.name) — \(title) (\(manual ? "started by hand" : "scheduled"), \(now.formatted(date: .abbreviated, time: .shortened))).
+        Scope: \(assistant.scopeLabel) (\(assistant.scopeKind))
+
+        \(body.isEmpty ? "Check your configured sources and keep \(assistant.scopeLabel) Desk cards accurate and up to date." : body)
+
+        Your isolated memory (\(memory.directory.path)):
+        \(memory.promptText())
+
+        Rules for this Assistant run:
+        - Start by inspecting `desk list --mine --json` (and `desk list --json` if checking for cross-scope duplicates). Update existing cards instead of creating duplicates.
+        - To update an existing card in your scope, use `desk update <TASK_ID> [--note ...] [--append-note ...] [--goal ...] [--hold [reason] | --resume]`.
+        - To add a genuinely new task, use `desk add "Short action" --note "One concise line" [--source ...] [--source-title ...] [--source-url ...]`. Cards you add automatically tag \(assistant.scopeLabel) and land in To do waiting for Shelby (never auto-started).
+        - If an upstream source (ClickUp, email, GitHub, etc.) marks a tracked card complete, run `desk suggest-done <TASK_ID> --reason "Short explanation"` so Shelby gets a one-tap Mark Done button — never close or delete cards silently.
+        - Check On hold cards in your scope: if a reply, comment, or sent email resolved a blocker, pass `--resume` to `desk update` or `desk source`.
+        - Never act outbound: do not send emails, post comments, mutate ClickUp/GitHub, or publish anything without Shelby's explicit approval.
+        - Update your memory folder (`notes/`, `progress/`, `index.md`) when you learn durable context or checkpoints. Keep `instructions.md` unchanged unless Shelby asked.
+        - Only call `desk notify --urgent "..."` if something genuinely needs Shelby now or is due within 48 hours.
+        - End with a tight 1–4 bullet summary of what changed, or `No changes.` if nothing changed.
         """
     }
 

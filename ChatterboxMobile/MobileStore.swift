@@ -1186,6 +1186,38 @@ final class MobileStore {
         latestDesk = fresh
     }
 
+    // MARK: Desk Assistants
+
+    @discardableResult
+    func createDeskAssistant(_ request: Companion.DeskAssistantCreateRequest) async throws -> Companion.Desk {
+        let body = try Companion.encoder.encode(request)
+        return try await changeDesk { try await self.call("/v1/desk/assistants", method: "POST", body: body) }
+    }
+
+    @discardableResult
+    func updateDeskAssistant(_ id: UUID, _ request: Companion.DeskAssistantUpdateRequest) async throws -> Companion.Desk {
+        let body = try Companion.encoder.encode(request)
+        return try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)", method: "POST", body: body) }
+    }
+
+    @discardableResult
+    func deleteDeskAssistant(_ id: UUID) async throws -> Companion.Desk {
+        try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)", method: "DELETE") }
+    }
+
+    @discardableResult
+    func runDeskAssistant(_ id: UUID, automationID: UUID? = nil) async throws -> Companion.Desk {
+        var dict: [String: String] = [:]
+        if let automationID { dict["automationID"] = automationID.uuidString }
+        let body = try JSONEncoder().encode(dict)
+        return try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)/run", method: "POST", body: body) }
+    }
+
+    @discardableResult
+    func migrateDeskUSAA() async throws -> Companion.Desk {
+        try await changeDesk { try await self.call("/v1/desk/assistants/migrate-usaa", method: "POST", body: Data("{}".utf8)) }
+    }
+
     /// Every project's routines, the soonest to run first.
     func automations() async throws -> [Companion.AutomationRoutine] {
         try await call("/v1/automations")

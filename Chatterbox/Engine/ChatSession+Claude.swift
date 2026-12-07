@@ -722,8 +722,10 @@ extension ChatSession {
     /// PC too, through a tunnel), Secrets in scope, and the chat's id. An open or Bedrock
     /// model replaces the proxy.
     var claudeLaunchEnvironment: [String: String] {
-        claudeProxyEnvironment.merging(SecretVault.shared.environment(for: self)) { $1 }
-            .merging(["CHATTERBOX_CHAT_ID": id.uuidString]) { $1 }
+        var sessionEnv = ["CHATTERBOX_CHAT_ID": id.uuidString]
+        if let assistantID = record.assistantID { sessionEnv["CHATTERBOX_ASSISTANT_ID"] = assistantID.uuidString }
+        return claudeProxyEnvironment.merging(SecretVault.shared.environment(for: self)) { $1 }
+            .merging(sessionEnv) { $1 }
             .merging(openModelClaudeEnvironment) { $1 }
             .merging(bedrockClaudeEnvironment) { $1 }
     }

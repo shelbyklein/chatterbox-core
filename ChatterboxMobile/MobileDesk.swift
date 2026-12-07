@@ -98,6 +98,9 @@ struct MobileDeskView: View {
     /// The last request started (or continued) from here: it runs in the background, with a note to open it.
     @State private var started: (name: String, chat: UUID, continued: Bool)?
     @State private var showingAutomations = false
+    @State private var showingAssistants = false
+    @State private var creatingAssistantForPlace: Companion.DeskPlace?
+    @State private var runningAssistants: Set<UUID> = []
     /// A run's session picked in Automations: opened once the sheet has closed.
     @State private var automationPick: UUID?
     @State private var checkingSources = false
@@ -266,6 +269,24 @@ struct MobileDeskView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
+                    let count = desk?.assistants?.count ?? 0
+                    let anyRunning = (desk?.assistants ?? []).contains { $0.isRunning == true || runningAssistants.contains($0.id) }
+                    Button { showingAssistants = true } label: {
+                        HStack(spacing: 3) {
+                            if anyRunning {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "person.2")
+                            }
+                            if count > 0 {
+                                Text("\(count)").font(.caption2.weight(.semibold).monospacedDigit())
+                            }
+                        }
+                    }
+                    .accessibilityLabel(count > 0 ? "Assistants (\(count))" : "Assistants")
+                    .accessibilityIdentifier("desk-assistants")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button { store.showingAgentBrowser = true } label: { Image(systemName: "globe") }
                         .accessibilityLabel("Agent Browser")
                         .accessibilityIdentifier("desk-browser")
@@ -281,12 +302,32 @@ struct MobileDeskView: View {
         }
         .onChange(of: store.dismissSheetsToken) {
             showingAutomations = false
+            showingAssistants = false
+            creatingAssistantForPlace = nil
             choosing = nil
             pickingAskPlace = false
             retaggingHeld = nil
             editingGoal = nil
             linking = nil
             starting = nil
+        }
+        .sheet(isPresented: $showingAssistants) {
+            MobileDeskAssistantsSheet(
+                assistants: desk?.assistants ?? [],
+                places: cachedPlaces,
+                runningIDs: runningAssistants,
+                onRun: { id in runAssistant(id) },
+                onOpenChat: { sessionID in
+                    showingAssistants = false
+                    open(sessionID)
+                },
+                onError: { actionProblem = $0 }
+            )
+            .environment(store)
+        }
+        .sheet(item: $creatingAssistantForPlace) { place in
+            MobileDeskAssistantEditorSheet(existing: nil, initialPlace: place, places: cachedPlaces) { actionProblem = $0 }
+                .environment(store)
         }
         .sheet(isPresented: $showingAutomations, onDismiss: {
             if let id = automationPick { automationPick = nil; open(id) }
@@ -420,6 +461,9 @@ struct MobileDeskView: View {
             if !tagsInfo.tags.isEmpty || tagsInfo.untaggedTotal > 0 || tagFilter != .all {
                 filterBar(tagsInfo)
             }
+            if case .place(let activeName) = tagFilter {
+                filteredAssistantStrip(for: activeName)
+            }
             if let watch = desk?.watch { watchLine(watch) }
         }
         if desk == nil, loadProblem == nil, store.problem == nil { loading }
@@ -427,6 +471,67 @@ struct MobileDeskView: View {
 
     /// The always-on Desk's status line (plans/always-on-desk.md): what it watches and when it
     /// last looked, a source's problem in orange, then today's count and the next digest.
+    @ViewBuilder
+    private func filteredAssistantStrip(for placeName: String) -> some View {
+        let matchedPlace = cachedPlaces.first { $0.kind != "loose" && $0.name.caseInsensitiveCompare(placeName) == .orderedSame }
+        let matched = (desk?.assistants ?? []).first { assistant in
+            if assistant.scopeLabel.caseInsensitiveCompare(placeName) == .orderedSame { return true }
+            if let matchedPlace, let id = matchedPlace.id?.uuidString, assistant.scopeKind == "studio", assistant.scopeID == id { return true }
+            return false
+        }
+        if let assistant = matched {
+            let running = assistant.isRunning == true || runningAssistants.contains(assistant.id)
+            HStack(spacing: 8) {
+                Image(systemName: "person.crop.circle.badge.checkmark")
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(assistant.name).font(.footnote.weight(.semibold)).lineLimit(1)
+                    if let checked = assistant.lastCheckedAt {
+                        Text("Checked \(Self.ago(checked))" + (assistant.lastSummary.map { " · \($0)" } ?? ""))
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    } else {
+                        Text("\(assistant.automationCount ?? 0) automation\((assistant.automationCount ?? 0) == 1 ? "" : "s")")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 4)
+                Button { runAssistant(assistant.id) } label: {
+                    if running { ProgressView().controlSize(.mini) }
+                    else { Image(systemName: "arrow.clockwise") }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(running)
+                .accessibilityLabel("Check now")
+                Button("Chat") { open(assistant.sessionID) }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color(uiColor: .secondarySystemGroupedBackground)))
+        } else {
+            Button {
+                creatingAssistantForPlace = matchedPlace ?? Companion.DeskPlace(kind: "studio", id: nil, name: placeName, detail: nil)
+            } label: {
+                Label("Add an Assistant for \(placeName)…", systemImage: "person.badge.plus")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private func runAssistant(_ id: UUID) {
+        guard !runningAssistants.contains(id) else { return }
+        runningAssistants.insert(id)
+        Task { @MainActor in
+            defer { runningAssistants.remove(id) }
+            do { _ = try await store.runDeskAssistant(id) }
+            catch { actionProblem = Self.describe(error) }
+        }
+    }
+
     private func watchLine(_ watch: Companion.DeskWatch) -> some View {
         let problem = watch.sources.first { $0.problem != nil }
         let checked = watch.sources.compactMap(\.lastChecked).max()
@@ -1409,6 +1514,9 @@ private struct DeskWorkingCard: View {
             .accessibilityHint("Opens the session")
             .accessibilityIdentifier("desk-working-\(item.id.uuidString)")
             if item.autoStarted == true { MobileDeskAutoStartedTag() }
+            if let assistantName = item.assistantName {
+                MobileDeskAssistantMetaLine(name: assistantName, note: item.lastAssistantNote, at: item.lastUpdatedByAssistantAt)
+            }
             MobileDeskSourceLine(id: (item.task ?? item.id).uuidString, origin: item.origin, check: item.check, writeBack: writeBack)
             Button("Open", action: open)
                 .buttonStyle(.bordered)
@@ -1498,6 +1606,12 @@ private struct DeskReadyCard: View {
                 .accessibilityIdentifier("desk-ready-assets-\(item.id.uuidString)")
             }
             if item.autoStarted == true { MobileDeskAutoStartedTag() }
+            if let reason = item.suggestedDoneReason, !reason.isEmpty {
+                MobileDeskSuggestDoneBanner(reason: reason, markDone: taps(complete))
+            }
+            if let assistantName = item.assistantName {
+                MobileDeskAssistantMetaLine(name: assistantName, note: item.lastAssistantNote, at: item.lastUpdatedByAssistantAt)
+            }
             MobileDeskSourceLine(id: (item.task ?? item.id).uuidString, origin: item.origin, check: item.check,
                                  writeBack: writeBack, taps: { taps($0) })
             }
@@ -1844,6 +1958,12 @@ private struct DeskRequestCard: View {
                     .contentShape(Rectangle())
                     .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { noteOpen.toggle() } }
                     .accessibilityHint(noteOpen ? "Shows less" : "Shows the whole note")
+            }
+            if let reason = request.suggestedDoneReason, !reason.isEmpty, let markDone {
+                MobileDeskSuggestDoneBanner(reason: reason, markDone: taps(markDone))
+            }
+            if let assistantName = request.assistantName {
+                MobileDeskAssistantMetaLine(name: assistantName, note: request.lastAssistantNote, at: request.lastUpdatedByAssistantAt)
             }
             MobileDeskSourceLine(id: request.id.uuidString, origin: request.origin, check: request.check,
                                  writeBack: writeBack, taps: { taps($0) })
@@ -2696,6 +2816,263 @@ private struct SidewaysPan: UIGestureRecognizerRepresentable {
             guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
             let velocity = pan.velocity(in: pan.view)
             return abs(velocity.x) > abs(velocity.y) * 1.2
+        }
+    }
+}
+
+// MARK: - Desk Assistants (Mobile)
+
+private struct MobileDeskAssistantMetaLine: View {
+    let name: String
+    let note: String?
+    let at: Date?
+
+    var body: some View {
+        let parts = [name, note.flatMap { $0.isEmpty ? nil : $0 }, at.map { MobileDeskView.ago($0) }].compactMap { $0 }
+        Label(parts.joined(separator: " \u{00B7} "), systemImage: "person.crop.circle")
+            .font(.caption2)
+            .foregroundStyle(Color.metadata)
+            .lineLimit(2)
+    }
+}
+
+private struct MobileDeskSuggestDoneBanner: View {
+    let reason: String
+    let markDone: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
+            Text(reason).font(.caption).foregroundStyle(.primary).lineLimit(2)
+            Spacer(minLength: 4)
+            Button("Mark Done", action: markDone)
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.green.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.green.opacity(0.35), lineWidth: 1))
+    }
+}
+
+private struct MobileDeskAssistantsSheet: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let assistants: [Companion.DeskAssistant]
+    let places: [Companion.DeskPlace]
+    let runningIDs: Set<UUID>
+    let onRun: (UUID) -> Void
+    let onOpenChat: (UUID) -> Void
+    let onError: (String) -> Void
+
+    @State private var adding = false
+    @State private var editing: Companion.DeskAssistant?
+    @State private var migrating = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if assistants.isEmpty {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("No Desk Assistants yet").font(.headline)
+                            Text("Create an Assistant for a Studio (like USA Archery or PlayCase), a project, or General work. Each keeps its own chat, memory, and automations.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                        Button {
+                            migrating = true
+                            Task { @MainActor in
+                                defer { migrating = false }
+                                do { _ = try await store.migrateDeskUSAA() }
+                                catch { onError(error.localizedDescription) }
+                            }
+                        } label: {
+                            Label(migrating ? "Migrating USAA Updates…" : "Migrate USAA Updates", systemImage: "sparkles")
+                        }
+                        .disabled(migrating)
+                    }
+                } else {
+                    ForEach(assistants) { assistant in
+                        let running = assistant.isRunning == true || runningIDs.contains(assistant.id)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Image(systemName: assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray")
+                                    .foregroundStyle(assistant.enabled ? Color.accentColor : .secondary)
+                                Text(assistant.name).font(.headline)
+                                Spacer()
+                                Text(assistant.scopeLabel)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            }
+                            let status = [
+                                assistant.lastCheckedAt.map { "Checked \(MobileDeskView.ago($0))" },
+                                assistant.lastSummary,
+                                "\(assistant.automationCount ?? 0) automation\((assistant.automationCount ?? 0) == 1 ? "" : "s")"
+                            ].compactMap { $0 }.joined(separator: " \u{00B7} ")
+                            Text(status).font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button { onRun(assistant.id) } label: {
+                                    if running { ProgressView().controlSize(.mini) }
+                                    else { Label("Check now", systemImage: "arrow.clockwise") }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(running)
+                                Button("Chat") { onOpenChat(assistant.sessionID) }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                Spacer()
+                                Button { editing = assistant } label: { Image(systemName: "slider.horizontal.3") }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationTitle("Desk Assistants")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { adding = true } label: { Image(systemName: "plus") }
+                }
+            }
+            .sheet(isPresented: $adding) {
+                MobileDeskAssistantEditorSheet(existing: nil, initialPlace: nil, places: places, onError: onError)
+                    .environment(store)
+            }
+            .sheet(item: $editing) { assistant in
+                MobileDeskAssistantEditorSheet(existing: assistant, initialPlace: nil, places: places, onError: onError)
+                    .environment(store)
+            }
+        }
+    }
+}
+
+private struct MobileDeskAssistantEditorSheet: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let existing: Companion.DeskAssistant?
+    let initialPlace: Companion.DeskPlace?
+    let places: [Companion.DeskPlace]
+    let onError: (String) -> Void
+
+    @State private var name = ""
+    @State private var scopeChoice = "general"
+    @State private var backend = ""
+    @State private var instructions = ""
+    @State private var enabled = true
+    @State private var saving = false
+
+    private var studioPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "studio" && $0.id != nil } }
+    private var projectPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "project" } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Identity") {
+                    TextField("Assistant name", text: $name)
+                    Picker("Scope", selection: $scopeChoice) {
+                        Text("General (all scopes)").tag("general")
+                        ForEach(studioPlaces) { place in
+                            if let id = place.id?.uuidString {
+                                Text("Studio: \(place.name)").tag("studio:\(id)")
+                            }
+                        }
+                        ForEach(projectPlaces) { place in
+                            Text("Project: \(place.name)").tag("projectName:\(place.name)")
+                        }
+                    }
+                    Picker("Agent", selection: $backend) {
+                        Text("Default").tag("")
+                        Text("Claude").tag("claude")
+                        Text("Codex").tag("codex")
+                        Text("Gemini").tag("gemini")
+                    }
+                    if existing != nil {
+                        Toggle("Enabled", isOn: $enabled)
+                    }
+                }
+                Section("Standing Instructions") {
+                    TextEditor(text: $instructions)
+                        .frame(minHeight: 120)
+                }
+                if let existing {
+                    Section {
+                        Button("Remove Assistant", role: .destructive) {
+                            Task { @MainActor in
+                                do { _ = try await store.deleteDeskAssistant(existing.id); dismiss() }
+                                catch { onError(error.localizedDescription) }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(existing == nil ? "New Assistant" : "Edit Assistant")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "Saving…" : "Save") { save() }
+                        .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                if let existing {
+                    name = existing.name
+                    if existing.scopeKind == "studio", let sid = existing.scopeID { scopeChoice = "studio:\(sid)" }
+                    else if existing.scopeKind == "project" { scopeChoice = "projectName:\(existing.scopeLabel)" }
+                    else { scopeChoice = "general" }
+                    backend = existing.backend ?? ""
+                    instructions = existing.instructions ?? ""
+                    enabled = existing.enabled
+                } else if let initialPlace {
+                    name = "\(initialPlace.name) Assistant"
+                    if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString { scopeChoice = "studio:\(sid)" }
+                    else if initialPlace.kind == "project" { scopeChoice = "projectName:\(initialPlace.name)" }
+                }
+            }
+        }
+    }
+
+    private func save() {
+        saving = true
+        let (kind, scopeID, label): (String, String?, String)
+        if scopeChoice.hasPrefix("studio:") {
+            let sid = String(scopeChoice.dropFirst("studio:".count))
+            kind = "studio"; scopeID = sid
+            label = studioPlaces.first { $0.id?.uuidString == sid }?.name ?? name
+        } else if scopeChoice.hasPrefix("projectName:") {
+            let pname = String(scopeChoice.dropFirst("projectName:".count))
+            kind = "project"; scopeID = nil; label = pname
+        } else {
+            kind = "general"; scopeID = nil; label = "General"
+        }
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                if let existing {
+                    _ = try await store.updateDeskAssistant(existing.id, .init(
+                        name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
+                        backend: backend, enabled: enabled, instructions: instructions
+                    ))
+                } else {
+                    _ = try await store.createDeskAssistant(.init(
+                        name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
+                        backend: backend.isEmpty ? nil : backend,
+                        instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions
+                    ))
+                }
+                dismiss()
+            } catch {
+                onError(error.localizedDescription)
+            }
         }
     }
 }

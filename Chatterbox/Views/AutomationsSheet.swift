@@ -5,6 +5,7 @@ import SwiftUI
 struct AutomationsSheet: View {
     let projectFolder: String?
     let projectName: String
+    let assistant: Companion.DeskAssistant?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var automations: [ProjectAutomation] = []
@@ -13,13 +14,26 @@ struct AutomationsSheet: View {
     @State private var problem: String?
     @State private var running: UUID?
 
-    init(projectFolder: String?, projectName: String, initiallyEditing: UUID? = nil) {
-        self.projectFolder = projectFolder
-        self.projectName = projectName
+    init(projectFolder: String?, projectName: String, assistant: Companion.DeskAssistant? = nil, initiallyEditing: UUID? = nil) {
+        self.projectFolder = assistant != nil ? nil : projectFolder
+        self.projectName = assistant?.name ?? projectName
+        self.assistant = assistant
         _editing = State(initialValue: initiallyEditing)
     }
 
-    private var mine: [ProjectAutomation] { automations.filter { $0.projectFolder == projectFolder } }
+    private var mine: [ProjectAutomation] {
+        if let assistant {
+            return automations.filter { $0.assistantID == assistant.id }
+        }
+        return automations.filter { $0.assistantID == nil && $0.projectFolder == projectFolder }
+    }
+
+    private var adoptableRoutines: [ProjectAutomation] {
+        guard let assistant else { return [] }
+        return ProjectAutomations.routines(in: automations)
+            .compactMap(\.first)
+            .filter { $0.assistantID != assistant.id }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -29,8 +43,16 @@ struct AutomationsSheet: View {
                     Text(projectName).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if let assistant, !adoptableRoutines.isEmpty {
+                    Menu {
+                        ForEach(adoptableRoutines) { routine in
+                            Button(routine.title) { adopt(routine, into: assistant) }
+                        }
+                    } label: { Label("Adopt Existing", systemImage: "tray.and.arrow.down") }
+                    .fixedSize()
+                }
                 Menu {
-                    ForEach(projectFolder == nil ? [.custom] : ProjectAutomation.Template.allCases) { template in
+                    ForEach((projectFolder == nil || assistant != nil) ? [.custom] : ProjectAutomation.Template.allCases) { template in
                         Button(template.label) { add(template) }
                     }
                 } label: { Label("Add Automation", systemImage: "plus") }
@@ -43,9 +65,11 @@ struct AutomationsSheet: View {
                 ContentUnavailableView {
                     Label("No automations yet", systemImage: "clock.arrow.circlepath")
                 } description: {
-                    Text(projectFolder == nil ? "A general automation runs on a schedule and reports to its own session, with no project required." : "An automation runs on a schedule as a sidequest of this project's main session, with the agent and model you pick. Each run reports back to the session, asks before changing anything, and then archives itself.")
+                    Text(assistant != nil
+                         ? "Add scheduled checks for \(assistant?.name ?? "this Assistant"). Each run uses its isolated memory, updates Desk cards in scope, and stays quiet when nothing changed."
+                         : projectFolder == nil ? "A general automation runs on a schedule and reports to its own session, with no project required." : "An automation runs on a schedule as a sidequest of this project's main session, with the agent and model you pick. Each run reports back to the session, asks before changing anything, and then archives itself.")
                 } actions: {
-                    Button(projectFolder == nil ? "Add Automation" : "Keep WordPress Updated") { add(projectFolder == nil ? .custom : .wordpress) }
+                    Button((projectFolder == nil || assistant != nil) ? "Add Automation" : "Keep WordPress Updated") { add((projectFolder == nil || assistant != nil) ? .custom : .wordpress) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -89,13 +113,15 @@ struct AutomationsSheet: View {
             Button(isEditing ? "Done" : "Edit") { editing = isEditing ? nil : automation.id }
         }
         if isEditing {
-            Picker("Scope", selection: Binding(get: { current(automation).projectFolder ?? "" }, set: { move(automation, to: $0.isEmpty ? nil : $0) })) {
-                Text("General").tag("")
-                ForEach(projectFolders, id: \.self) { folder in Text(projectLabel(folder)).tag(folder) }
+            if assistant == nil {
+                Picker("Scope", selection: Binding(get: { current(automation).projectFolder ?? "" }, set: { move(automation, to: $0.isEmpty ? nil : $0) })) {
+                    Text("General").tag("")
+                    ForEach(projectFolders, id: \.self) { folder in Text(projectLabel(folder)).tag(folder) }
+                }
             }
-            if automation.isGeneral {
+            if automation.isGeneral || automation.isAssistant {
                 LabeledContent("Reports to", value: automation.reportingTitle)
-                Button("Open Reporting Session") { openReport(automation) }
+                Button(automation.isAssistant ? "Open Assistant Chat" : "Open Reporting Session") { openReport(automation) }
             }
             TextField("Name", text: binding(automation, \.title))
             Picker("Every", selection: binding(automation, \.weekday)) {
@@ -113,7 +139,9 @@ struct AutomationsSheet: View {
                 TextEditor(text: binding(automation, \.instructions))
                     .font(.callout)
                     .frame(minHeight: 160)
-                Text("Every run also follows these rules: report first and ask before changing anything, never touch staging or production without your approval, and back up first. Its report goes to \(automation.isGeneral ? automation.reportingTitle : "this project’s session"), and the run archives itself.")
+                Text(automation.isAssistant
+                     ? "Runs with \(assistant?.name ?? "this Assistant")'s isolated memory, updates Desk cards in scope (new cards always land in To do), suggests Done when sources finish, and stays quiet when nothing changed."
+                     : "Every run also follows these rules: report first and ask before changing anything, never touch staging or production without your approval, and back up first. Its report goes to \(automation.isGeneral ? automation.reportingTitle : "this project’s session"), and the run archives itself.")
                     .font(.caption).foregroundStyle(Color.metadata)
             }
             HStack {
@@ -182,6 +210,7 @@ struct AutomationsSheet: View {
 
     /// The agent the project's chat uses: a new automation starts on it.
     private var projectBackend: Backend {
+        if let assistant, let preferred = assistant.backend.flatMap(Backend.init(rawValue:)) { return preferred }
         guard projectFolder != nil else { return Backend(rawValue: AppPreferences.defaults.string(forKey: "defaultBackend") ?? "") ?? .claude }
         return model.activeSessions.first { $0.record.projectFolder == projectFolder && $0.record.worktreeOf == nil && $0.record.sidechatOf == nil }?.record.backend ?? .claude
     }
@@ -190,11 +219,28 @@ struct AutomationsSheet: View {
         var automation = ProjectAutomation(projectFolder: projectFolder, title: template.defaultTitle, template: template,
                                            instructions: template.defaultInstructions)
         // Opens editing, with the agent and model to pick right away.
-        if projectFolder == nil { automation.reportSessionID = UUID(); automation.reportSessionTitle = automation.title }
-        automation.backend = projectBackend.rawValue
+        if let assistant {
+            automation.projectFolder = nil
+            automation.assistantID = assistant.id
+            automation.reportSessionID = assistant.sessionID
+            automation.reportSessionTitle = assistant.name
+            automation.backend = assistant.backend ?? projectBackend.rawValue
+            automation.model = assistant.model
+            automation.effort = assistant.effort
+        } else {
+            if projectFolder == nil { automation.reportSessionID = UUID(); automation.reportSessionTitle = automation.title }
+            automation.backend = projectBackend.rawValue
+        }
         automations.append(automation)
         editing = automation.id
         commit()
+    }
+
+    private func adopt(_ routine: ProjectAutomation, into assistant: Companion.DeskAssistant) {
+        var all = ProjectAutomations.load()
+        _ = ProjectAutomations.setAssistant(routine.id, assistant: assistant, in: &all)
+        do { try ProjectAutomations.save(all); reload(); problem = nil }
+        catch { problem = error.localizedDescription }
     }
 
     private var projectFolders: [String] {
@@ -249,10 +295,11 @@ struct AutomationsSheet: View {
 
 private struct AutomationScope: Identifiable {
     var folder: String?
-    var id: String { folder ?? "general" }
+    var assistant: Companion.DeskAssistant? = nil
+    var id: String { assistant.map { "assistant:\($0.id.uuidString)" } ?? folder ?? "general" }
 }
 
-/// General and project routines, sharing one editor.
+/// Master schedule overview grouped by Assistants · Projects · General.
 struct AutomationsCenter: View {
     @Environment(AppModel.self) private var model
     @AppStorage("themeBackground") private var theme = "standard"
@@ -262,9 +309,19 @@ struct AutomationsCenter: View {
     @State private var problem: String?
     /// The automation whose agent and model are being picked.
     @State private var pickingModel: UUID?
-    private var folders: [String?] { Array(Set(routines.map(\.projectFolder))).sorted { a, b in
-        if a == nil { return b != nil }; if b == nil { return false }; return name(a).localizedStandardCompare(name(b)) == .orderedAscending
-    } }
+    private var assistants: [Companion.DeskAssistant] { DeskModel.shared.snapshot?.assistants ?? [] }
+    private var assistantGroups: [Companion.DeskAssistant] {
+        let idsWithRoutines = Set(routines.compactMap(\.assistantID))
+        return assistants.filter { idsWithRoutines.contains($0.id) }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    private var projectFoldersWithRoutines: [String] {
+        Array(Set(routines.filter { $0.assistantID == nil }.compactMap(\.projectFolder)))
+            .sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
+    }
+    private var generalRoutines: [ProjectAutomation] {
+        routines.filter { $0.assistantID == nil && $0.projectFolder == nil }
+    }
     private var projects: [String] { Array(Set(model.activeSessions.filter { $0.record.worktreeOf == nil && $0.record.sidechatOf == nil }.compactMap { $0.record.projectFolder })).sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending } }
     private func name(_ folder: String?) -> String {
         guard let folder else { return "General" }
@@ -272,7 +329,8 @@ struct AutomationsCenter: View {
     }
     private func reload() { routines = ProjectAutomations.routines(in: ProjectAutomations.load()).compactMap(\.first); runs = ProjectAutomations.loadState() }
     /// A project's own agent: what an automation uses when it names none.
-    private func projectBackend(_ folder: String?) -> Backend {
+    private func projectBackend(_ folder: String?, assistant: Companion.DeskAssistant? = nil) -> Backend {
+        if let assistant, let preferred = assistant.backend.flatMap(Backend.init(rawValue:)) { return preferred }
         guard folder != nil else { return Backend(rawValue: AppPreferences.defaults.string(forKey: "defaultBackend") ?? "") ?? .claude }
         return model.activeSessions.first { $0.record.projectFolder == folder && $0.record.worktreeOf == nil && $0.record.sidechatOf == nil }?.record.backend ?? .claude
     }
@@ -289,83 +347,61 @@ struct AutomationsCenter: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text("Automations").font(.largeTitle.bold())
-                    Text("General and project routines · \(routines.count) total · \(routines.filter(\.enabled).count) enabled")
+                    Text("Assistants, projects, and general routines · \(routines.count) total · \(routines.filter(\.enabled).count) enabled")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Menu {
+                    if !assistants.isEmpty {
+                        Section("Desk Assistants") {
+                            ForEach(assistants) { assistant in
+                                Button(assistant.name) { editingTarget = AutomationScope(folder: nil, assistant: assistant) }
+                            }
+                        }
+                    }
                     Button("General") { editingTarget = AutomationScope(folder: nil) }
-                    Divider()
-                    ForEach(projects, id: \.self) { folder in
-                        Button(name(folder)) { editingTarget = AutomationScope(folder: folder) }
+                    if !projects.isEmpty {
+                        Divider()
+                        ForEach(projects, id: \.self) { folder in
+                            Button(name(folder)) { editingTarget = AutomationScope(folder: folder) }
+                        }
                     }
                 } label: { Label("Add Automation", systemImage: "plus") }
             }
             if let problem { Text(problem).font(.callout).foregroundStyle(.orange) }
             if routines.isEmpty {
                 ContentUnavailableView("No automations yet", systemImage: "clock.arrow.circlepath",
-                    description: Text("Choose General or a project with Add Automation to create a routine."))
+                    description: Text("Choose a Desk Assistant, General, or a project with Add Automation to create a routine."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(folders, id: \.self) { folder in
-                            VStack(alignment: .leading, spacing: 12) {
-                                HStack {
-                                    Text(name(folder)).font(.title3.bold())
-                                    Spacer()
-                                    Button("Manage") { editingTarget = AutomationScope(folder: folder) }
-                                }
-                                ForEach(routines.filter { $0.projectFolder == folder }) { routine in
-                                    HStack {
-                                        Image(systemName: routine.enabled ? "clock" : "pause.circle").foregroundStyle(.secondary)
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text(routine.title).font(.headline)
-                                            Text(ProjectAutomations.routineScheduleText(routine) + (routine.enabled ? "" : " · Paused"))
-                                                .font(.callout).foregroundStyle(.secondary)
-                                            if routine.isGeneral {
-                                                Text("Reports to \(routine.reportingTitle)").font(.caption).foregroundStyle(.secondary)
-                                            }
-                                            if routine.enabled, let next = ProjectAutomations.nextOccurrence(of: routine) {
-                                                Text("Next: \(next.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
-                                            }
-                                            if let last = latestRun(routine)?.lastRun {
-                                                Text("Last run: \(last.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
-                                            }
-                                            if routine.enabled, let skip = skipped(routine) {
-                                                Label("Can't run: \(skip.problem) Skipped \(skip.at.formatted(date: .abbreviated, time: .shortened)); it tries again at its next time.",
-                                                      systemImage: "exclamationmark.triangle.fill")
-                                                    .font(.caption).foregroundStyle(.orange)
-                                                    .accessibilityIdentifier("automation-problem")
-                                            }
-                                        }
-                                        Spacer()
-                                        Button { pickingModel = routine.id } label: {
-                                            Label(AutomationModelPicker.summary(routine, projectBackend: projectBackend(folder)), systemImage: "cpu")
-                                        }
-                                        .help("Choose the agent, model and effort that do this automation's work")
-                                        .accessibilityLabel("Model for \(routine.title)")
-                                        .popover(isPresented: Binding(get: { pickingModel == routine.id }, set: { if !$0 { pickingModel = nil } })) {
-                                            Form {
-                                                AutomationModelPicker(automation: routines.first { $0.id == routine.id } ?? routine,
-                                                                      projectBackend: projectBackend(folder)) { edit in change(routine.id, edit) }
-                                            }
-                                            .formStyle(.grouped)
-                                            .frame(width: 340)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        }
-                                        if let report = routine.reportSessionID {
-                                            Button("Open Session") { openReport(routine, report: report) }
-                                                .help("Reports to \(routine.reportingTitle)")
-                                        }
-                                        if let thread = latestRun(routine)?.threadID, model.sessions.contains(where: { $0.id == thread }) {
-                                            Button("Open Thread") { model.showingAutomations = false; model.selectedID = thread }
-                                        }
-                                    }
+                        if !assistantGroups.isEmpty {
+                            Text("Assistants").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                            ForEach(assistantGroups) { assistant in
+                                groupCard(title: assistant.name, subtitle: assistant.scopeLabel,
+                                          items: routines.filter { $0.assistantID == assistant.id },
+                                          backend: projectBackend(nil, assistant: assistant)) {
+                                    editingTarget = AutomationScope(folder: nil, assistant: assistant)
                                 }
                             }
-                            .padding(18)
-                            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
-                            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.12)))
+                        }
+                        if !projectFoldersWithRoutines.isEmpty {
+                            Text("Projects").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                            ForEach(projectFoldersWithRoutines, id: \.self) { folder in
+                                groupCard(title: name(folder), subtitle: nil,
+                                          items: routines.filter { $0.assistantID == nil && $0.projectFolder == folder },
+                                          backend: projectBackend(folder)) {
+                                    editingTarget = AutomationScope(folder: folder)
+                                }
+                            }
+                        }
+                        if !generalRoutines.isEmpty {
+                            Text("General").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                            groupCard(title: "General", subtitle: nil,
+                                      items: generalRoutines,
+                                      backend: projectBackend(nil)) {
+                                editingTarget = AutomationScope(folder: nil)
+                            }
                         }
                     }
                 }
@@ -375,12 +411,84 @@ struct AutomationsCenter: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.background(theme) ?? Color(nsColor: .windowBackgroundColor))
         .sheet(item: $editingTarget, onDismiss: reload) { target in
-            AutomationsSheet(projectFolder: target.folder, projectName: name(target.folder)).environment(model)
+            AutomationsSheet(projectFolder: target.folder, projectName: target.assistant?.name ?? name(target.folder), assistant: target.assistant)
+                .environment(model)
         }
         .task {
+            DeskModel.shared.refresh()
             while !Task.isCancelled { reload(); do { try await Task.sleep(for: .seconds(15)) } catch { return } }
         }
         .onChange(of: model.automationsRevision) { reload() }
+    }
+
+    @ViewBuilder
+    private func groupCard(title: String, subtitle: String?, items: [ProjectAutomation], backend: Backend, manage: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                HStack(spacing: 8) {
+                    Text(title).font(.title3.bold())
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    }
+                }
+                Spacer()
+                Button("Manage", action: manage)
+            }
+            ForEach(items) { routine in
+                HStack {
+                    Image(systemName: routine.enabled ? "clock" : "pause.circle").foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(routine.title).font(.headline)
+                        Text(ProjectAutomations.routineScheduleText(routine) + (routine.enabled ? "" : " · Paused"))
+                            .font(.callout).foregroundStyle(.secondary)
+                        if routine.isGeneral || routine.isAssistant {
+                            Text("Reports to \(routine.reportingTitle)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if routine.enabled, let next = ProjectAutomations.nextOccurrence(of: routine) {
+                            Text("Next: \(next.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let last = latestRun(routine)?.lastRun {
+                            Text("Last run: \(last.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if routine.enabled, let skip = skipped(routine) {
+                            Label("Can't run: \(skip.problem) Skipped \(skip.at.formatted(date: .abbreviated, time: .shortened)); it tries again at its next time.",
+                                  systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption).foregroundStyle(.orange)
+                                .accessibilityIdentifier("automation-problem")
+                        }
+                    }
+                    Spacer()
+                    Button { pickingModel = routine.id } label: {
+                        Label(AutomationModelPicker.summary(routine, projectBackend: backend), systemImage: "cpu")
+                    }
+                    .help("Choose the agent, model and effort that do this automation's work")
+                    .accessibilityLabel("Model for \(routine.title)")
+                    .popover(isPresented: Binding(get: { pickingModel == routine.id }, set: { if !$0 { pickingModel = nil } })) {
+                        Form {
+                            AutomationModelPicker(automation: routines.first { $0.id == routine.id } ?? routine,
+                                                  projectBackend: backend) { edit in change(routine.id, edit) }
+                        }
+                        .formStyle(.grouped)
+                        .frame(width: 340)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let report = routine.reportSessionID {
+                        Button(routine.isAssistant ? "Open Assistant" : "Open Session") { openReport(routine, report: report) }
+                            .help("Reports to \(routine.reportingTitle)")
+                    }
+                    if let thread = latestRun(routine)?.threadID, model.sessions.contains(where: { $0.id == thread }) {
+                        Button("Open Thread") { model.showingAutomations = false; model.selectedID = thread }
+                    }
+                }
+            }
+        }
+        .padding(18)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.primary.opacity(0.12)))
     }
     private func latestRun(_ routine: ProjectAutomation) -> AutomationRunState? {
         let days = ProjectAutomations.routines(in: ProjectAutomations.load()).first { $0.contains { $0.id == routine.id } } ?? [routine]

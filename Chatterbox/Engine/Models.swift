@@ -220,6 +220,8 @@ struct ConversationRecord: Codable {
     var pcErrand: Bool?
     /// Set on a project's Automation thread: the automation it runs (see ProjectAutomations).
     var automationID: UUID?
+    /// Set on a Desk Assistant's persistent chat and its automation sidequest runs (plans/desk-assistants.md).
+    var assistantID: UUID? = nil
     /// A manual Desk source run: its result is ingested directly, without a parent reply.
     var deskSourceCheck: Bool? = nil
     var deskSourceCheckIncludeNew: Bool? = nil

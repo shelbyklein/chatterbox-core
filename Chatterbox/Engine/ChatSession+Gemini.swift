@@ -221,7 +221,9 @@ extension ChatSession {
     }
 
     var geminiLaunchEnvironment: [String: String] {
-        SecretVault.shared.environment(for: self).merging(["CHATTERBOX_CHAT_ID": id.uuidString]) { $1 }
+        var sessionEnv = ["CHATTERBOX_CHAT_ID": id.uuidString]
+        if let assistantID = record.assistantID { sessionEnv["CHATTERBOX_ASSISTANT_ID"] = assistantID.uuidString }
+        return SecretVault.shared.environment(for: self).merging(sessionEnv) { $1 }
     }
 
     /// agy sometimes never ends a long turn: it writes its answer, has a last thought, then

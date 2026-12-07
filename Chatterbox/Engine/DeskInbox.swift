@@ -139,17 +139,46 @@ struct DeskMemory {
     /// The newest lines of `reported.md` a run sees.
     static let reportedLines = 60
 
-    func ensure() {
+    /// An Assistant's own isolated memory directory (`Desk/Assistants/<id>/`).
+    static func forAssistant(_ id: UUID, root: URL = RuntimePaths.data) -> DeskMemory {
+        DeskMemory(directory: root.appendingPathComponent("Desk/Assistants/\(id.uuidString)", isDirectory: true))
+    }
+
+    func ensure(assistantName: String? = nil, scopeLabel: String? = nil, initialInstructions: String? = nil) {
         let fm = FileManager.default
         for folder in ["notes", "progress"] { try? fm.createDirectory(at: directory.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        let defaultInstructions: String
+        if let custom = initialInstructions?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            defaultInstructions = custom + "\n"
+        } else if let name = assistantName {
+            let scope = scopeLabel ?? "General"
+            defaultInstructions = """
+                # \(name) (\(scope))
+
+                - Maintain Desk cards within the **\(scope)** scope only.
+                - Always check `desk list --mine --json` before adding anything so existing cards are updated instead of duplicated.
+                - New cards always land in **To do** waiting for Shelby (never auto-start work).
+                - When an upstream source marks a tracked card complete, run `desk suggest-done <TASK_ID> --reason "..."` so Shelby gets a one-tap Mark Done button (never close or delete cards silently).
+                - Read-only on external tools: never send emails, post ClickUp/GitHub comments, or perform outbound actions without Shelby's explicit approval.
+                - Stay quiet when nothing changed.
+                """
+        } else {
+            defaultInstructions = "# How the Desk works for Shelby\n\nRead-only on ClickUp and Outlook; prepare work, never act outbound. Quiet by default: urgent means it needs Shelby now or is due within 48 hours.\n"
+        }
         let seeds = [
-            "instructions.md": "# How the Desk works for Shelby\n\nRead-only on ClickUp and Outlook; prepare work, never act outbound. Quiet by default: urgent means it needs Shelby now or is due within 48 hours.\n",
+            "instructions.md": defaultInstructions,
             "index.md": "# Index\n\nOne line per note or progress file: path — what it holds.\n",
             "reported.md": "# Already told Shelby\n\n",
         ]
         for (name, text) in seeds where !fm.fileExists(atPath: directory.appendingPathComponent(name).path) {
             try? text.write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
+    }
+
+    func writeInstructions(_ text: String) {
+        ensure()
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        try? (cleaned.isEmpty ? "" : cleaned + "\n").write(to: directory.appendingPathComponent("instructions.md"), atomically: true, encoding: .utf8)
     }
 
     func read(_ name: String) -> String { (try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)) ?? "" }

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Added Desk Assistants on Mac and iPhone/iPad: create scoped Assistants (for a Studio, project, or General) with their own chat tucked inside the Desk, isolated memory folder, linked automations, contextual filter-bar controls, card provenance, and one-tap Mark Done suggestions (with one-click USAA Updates migration).",
             "Separated the New Chat (+) button on its own in the Mac window toolbar, moved the right-hand thread shelf toggle into the session header, removed the Issues button, and put a direct GitHub repo link inside the thread sidebar.",
             "Aligned the Mac composer's paperclip, mic, queue, and send icons cleanly with the text box centerline and the outer edges of the permissions and model bar below.",
             "When a session has queued messages, the composer now defaults to the Queue icon (Return queues directly; hold ⌘ or press ⌘↩ on Mac—or long-press on iPhone/iPad—to send immediately with the send-delay timer; press ⇧⌘↩ anytime on Mac to queue), and moved Stop Turn to the top right of the session header.",

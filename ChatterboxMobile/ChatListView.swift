@@ -506,8 +506,13 @@ struct ChatListView: View {
     }
 
     /// The page's groups; a search looks through every page.
+    /// Desk Assistant sessions stay tucked inside the Desk so they don't clutter the main lists.
     private var groups: [Companion.ChatGroup] {
-        let all = store.chatList?.groups ?? []
+        let all = (store.chatList?.groups ?? []).map { group -> Companion.ChatGroup in
+            var copy = group
+            copy.chats = group.chats.filter { $0.assistantID == nil }
+            return copy
+        }
         // A tab searches its own page; the switcher's search looks through every page.
         let everyChat = all.flatMap(\.chats)
         // Sidequests sit inside the card of the chat that started them, as rows like its
