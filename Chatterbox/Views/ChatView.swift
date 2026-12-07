@@ -918,11 +918,17 @@ struct ChatView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Single-line height of the composer box (`body` line 16pt + 9pt top/bottom padding),
+    /// shared by all side icons so they sit on one horizontal centerline.
+    private static let composerControlHeight: CGFloat = 34
+    /// Horizontal offset from the composer's leading edge to the text box (`paperclip` 17pt + spacing 10pt).
+    private static let composerTextLeading: CGFloat = 27
+
     private var waitingTray: some View {
-        // Hidden copies of the paperclip and send/stop buttons, so the card lines up exactly
+        // Hidden copies of the paperclip and send/queue buttons, so the card lines up exactly
         // with the text field below it.
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "paperclip").font(.system(size: 17)).hidden()
+            Color.clear.frame(width: 17, height: 1)
             ScrollView {
                 if let item = waitingCard {
                     ItemView(item: item, agent: session.record.backend,
@@ -936,11 +942,11 @@ struct ChatView: View {
             // Tall cards (a long plan) scroll inside the tray instead of pushing the chat away.
             .frame(maxHeight: 360)
             .fixedSize(horizontal: false, vertical: true)
-            Image(systemName: "mic").font(.system(size: 16)).hidden()
+            Color.clear.frame(width: 18, height: 1)
             if !defaultsToQueue {
-                Image(systemName: "clock.circle.fill").font(.system(size: 26)).hidden()
+                Color.clear.frame(width: 26, height: 1)
             }
-            Image(systemName: "arrow.up.circle.fill").font(.system(size: 26)).hidden()
+            Color.clear.frame(width: 26, height: 1)
         }
     }
 
@@ -957,16 +963,16 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             if session.hasBackgroundWork {
                 BackgroundWorkBar(session: session, color: appearance.style.agentColor(for: session))
-                    .padding(.leading, 34)
+                    .padding(.leading, Self.composerTextLeading)
             }
             if waitingCard != nil { waitingTray }
-            if RuntimeOutbox.shared.status(session.id) != nil { PendingSaveLabel(session: session).padding(.leading, 34) }
+            if RuntimeOutbox.shared.status(session.id) != nil { PendingSaveLabel(session: session).padding(.leading, Self.composerTextLeading) }
             if !commandMatches.isEmpty { commandMenu }
             if draft.hasPrefix("!") {
                 Label("Runs in your shell in \((session.workingFolder as NSString).abbreviatingWithTildeInPath). The output goes to \(session.record.backend.label) with your next message.",
                       systemImage: "terminal")
                     .font(.caption).foregroundStyle(.secondary)
-                    .padding(.leading, 34)
+                    .padding(.leading, Self.composerTextLeading)
             }
             if !attachments.isEmpty { attachmentTray }
             if !nextSteps.isEmpty && !session.isRunning { nextStepsRow }
@@ -1017,7 +1023,7 @@ struct ChatView: View {
         .padding(4)
         .background(RoundedRectangle(cornerRadius: 10).fill(.background))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
-        .padding(.leading, 34)
+        .padding(.leading, Self.composerTextLeading)
     }
 
     private func moveCommandSelection(_ offset: Int) -> KeyPress.Result {
@@ -1056,8 +1062,12 @@ struct ChatView: View {
     private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 10) {
             Button(action: chooseFiles) {
-                Image(systemName: "paperclip").font(.system(size: 17))
-                    .frame(height: 36)
+                Image(systemName: "paperclip")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 17, height: 17)
+                    .frame(width: 17, height: Self.composerControlHeight)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
@@ -1112,6 +1122,7 @@ struct ChatView: View {
                 .onChange(of: draft) { commandIndex = 0 }
                 .padding(.vertical, 9)
                 .padding(.horizontal, 12)
+                .frame(minHeight: Self.composerControlHeight)
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.background))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(appearance.style.agentColor(for: session).opacity(composerFocused ? 0.8 : 0.45),
@@ -1119,8 +1130,12 @@ struct ChatView: View {
                 .animation(.easeOut(duration: 0.15), value: session.record.backend)
 
             Button(action: startDictation) {
-                Image(systemName: "mic").font(.system(size: 16))
-                    .frame(height: 36)
+                Image(systemName: "mic")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 16, height: 16)
+                    .frame(width: 18, height: Self.composerControlHeight)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
@@ -1139,7 +1154,11 @@ struct ChatView: View {
                     }
                 } label: {
                     Image(systemName: sendOnClick ? "arrow.up.circle.fill" : "clock.circle.fill")
-                        .font(.system(size: 26))
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 26, height: 26)
+                        .frame(width: 26, height: Self.composerControlHeight)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(
@@ -1158,7 +1177,12 @@ struct ChatView: View {
                     tileContext?.activate()
                     submit(now: false, queue: true, requiresActiveTile: false)
                 } label: {
-                    Image(systemName: "clock.circle.fill").font(.system(size: 26))
+                    Image(systemName: "clock.circle.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 26, height: 26)
+                        .frame(width: 26, height: Self.composerControlHeight)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(canQueue ? appearance.style.queuedColor : Color.secondary)
@@ -1171,7 +1195,12 @@ struct ChatView: View {
                     tileContext?.activate()
                     submit(now: false, requiresActiveTile: false)
                 } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
+                    Image(systemName: "arrow.up.circle.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 26, height: 26)
+                        .frame(width: 26, height: Self.composerControlHeight)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(canSend ? Color.primary : Color.secondary)
@@ -1234,7 +1263,7 @@ struct ChatView: View {
                 .help("Puts it in the box to edit (\(index + 1) from an empty box\(index == 0 ? ", or Tab" : "")). Nothing is sent until you send it.")
             }
         }
-        .padding(.leading, 34)
+        .padding(.leading, Self.composerTextLeading)
         .transition(.opacity)
     }
 
@@ -2236,7 +2265,13 @@ private struct ModePicker: View {
     var body: some View {
         Button { isOpen.toggle() } label: {
             HStack(spacing: 3) {
-                Label(current.title, systemImage: current.systemImage).labelStyle(SpacedLabelStyle())
+                HStack(spacing: 6) {
+                    Image(systemName: current.systemImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 12, height: 12)
+                    Text(current.title)
+                }
                 Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
             }
             .foregroundStyle(current.isUnrestricted ? Color.orange : Color.secondary)
