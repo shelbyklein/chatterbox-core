@@ -174,11 +174,25 @@ private struct ComposerTextView: NSViewRepresentable {
         weak var coordinator: Coordinator?
         var placeholder = ""
 
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard window?.firstResponder === self, event.keyCode == 36 || event.keyCode == 76 else {
+                return super.performKeyEquivalent(with: event)
+            }
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            if modifiers.contains(.command), coordinator?.handle(.return, modifiers) == true {
+                return true
+            }
+            return super.performKeyEquivalent(with: event)
+        }
+
         override func keyDown(with event: NSEvent) {
             let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             let key: ComposerBox.Key?
             switch event.keyCode {
-            case 36, 76: key = modifiers.contains(.shift) || modifiers.contains(.option) ? nil : .return   // Return, Enter
+            case 36, 76:
+                let isNewline = !modifiers.contains(.command) && !modifiers.contains(.control)
+                    && (modifiers.contains(.shift) || modifiers.contains(.option))
+                key = isNewline ? nil : .return   // Return, Enter
             case 126: key = .up
             case 125: key = .down
             case 48: key = .tab

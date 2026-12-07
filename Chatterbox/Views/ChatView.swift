@@ -205,6 +205,8 @@ struct ChatView: View {
     @State private var confirmingQueueChoice = false
     @State private var isDropTargeted = false
     @State private var pasteMonitor: Any?
+    @State private var flagsMonitor: Any?
+    @State private var commandHeld = false
     @State private var windowNumber: Int?
     @State private var projectConflict: ChatSession?
     @State private var reviewing: Attachment?
@@ -391,11 +393,20 @@ struct ChatView: View {
         .onChange(of: attachments) { _, files in session.draftAttachments = files }
         // Feedback (and anything else) can drop text and files into this message box.
         .onChange(of: model.composerInsertion) { _, _ in takeInsertion() }
-        .onAppear { takeInsertion() }
+        .onAppear {
+            takeInsertion()
+            installFlagsMonitor()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            if commandHeld { commandHeld = false }
+        }
         .onDisappear {
             if tileContext != nil { session.draft = draft; session.draftAttachments = attachments }
             if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
             pasteMonitor = nil
+            if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
+            flagsMonitor = nil
+            commandHeld = false
         }
         .onDrop(of: [.fileURL, .image, .data], isTargeted: $isDropTargeted, perform: handleDrop)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeight = $0 }
@@ -463,6 +474,16 @@ struct ChatView: View {
                   let pasted = Attachments.fromPasteboard() else { return event }
             add(pasted)
             return nil
+        }
+    }
+
+    /// Tracks whether ⌘ is held so the queued-mode submit button flips live between Queue and Send.
+    private func installFlagsMonitor() {
+        guard flagsMonitor == nil else { return }
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command)
+            if commandHeld != held { commandHeld = held }
+            return event
         }
     }
 
@@ -916,10 +937,9 @@ struct ChatView: View {
             .frame(maxHeight: 360)
             .fixedSize(horizontal: false, vertical: true)
             Image(systemName: "mic").font(.system(size: 16)).hidden()
-            if session.canStop {
-                Image(systemName: "stop.circle.fill").font(.system(size: 26)).hidden()
+            if !defaultsToQueue {
+                Image(systemName: "clock.circle.fill").font(.system(size: 26)).hidden()
             }
-            Image(systemName: "clock.circle.fill").font(.system(size: 26)).hidden()
             Image(systemName: "arrow.up.circle.fill").font(.system(size: 26)).hidden()
         }
     }
@@ -1027,6 +1047,12 @@ struct ChatView: View {
         canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
     }
 
+    /// When queued messages exist (and the draft isn't a `!` shell command), Return and the primary
+    /// composer button default to queuing; holding ⌘ (or pressing ⌘↩) sends instead (with timer).
+    private var defaultsToQueue: Bool {
+        !session.queuedItems.isEmpty && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
+    }
+
     private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 10) {
             Button(action: chooseFiles) {
@@ -1054,8 +1080,15 @@ struct ChatView: View {
                                     if canQueue { submit(now: false, queue: true) }
                                     return true
                                 }
-                                if modifiers.contains(.command), session.isRunning || model.delayedPrompts[session.id] != nil {
-                                    submit(now: true); return true
+                                if modifiers.contains(.command) {
+                                    if defaultsToQueue, canSend {
+                                        // Holding ⌘ / pressing ⌘↩ while messages are queued sends immediately (with send-delay timer if enabled).
+                                        submit(now: false, queue: false, bypassQueuePrompt: true)
+                                        return true
+                                    }
+                                    if session.isRunning || model.delayedPrompts[session.id] != nil {
+                                        submit(now: true); return true
+                                    }
                                 }
                                 return completeCommand() == .handled
                             case .up:
@@ -1094,62 +1127,60 @@ struct ChatView: View {
             .help("Dictate with Apple Dictation (or press Fn twice)")
             .accessibilityLabel("Dictate")
 
-            if session.isRunning, let started = session.record.turnStartedAt {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    Text(ChatSession.durationText(max(0, Int(context.date.timeIntervalSince(started)))))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                .frame(height: 36)
-                .help("Working since \(started.formatted(date: .omitted, time: .shortened))")
-            }
-            if session.canStop {
-                Button(action: requestStop) {
-                    Image(systemName: "stop.circle.fill").font(.system(size: 26))
+            if defaultsToQueue {
+                let sendOnClick = commandHeld
+                Button {
+                    tileContext?.activate()
+                    let heldNow = commandHeld || NSEvent.modifierFlags.contains(.command)
+                    if heldNow {
+                        submit(now: false, queue: false, bypassQueuePrompt: true, requiresActiveTile: false)
+                    } else {
+                        submit(now: false, queue: true, bypassQueuePrompt: true, requiresActiveTile: false)
+                    }
+                } label: {
+                    Image(systemName: sendOnClick ? "arrow.up.circle.fill" : "clock.circle.fill")
+                        .font(.system(size: 26))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .keyboardShortcut(tileActive ? KeyboardShortcut(".", modifiers: .command) : nil)
-                .help("Stop (Esc or \u{2318}.)")
-                .accessibilityLabel("Stop")
-                // Esc stops the reply from anywhere in the chat. While the "/" menu is open,
-                // Esc closes the menu instead; while renaming from the title, it cancels that. Kept in the background so it takes no room in the row.
-                .background {
-                    if commandMatches.isEmpty {
-                        Button("Stop", action: requestStop)
-                            .keyboardShortcut(tileActive && !editingTitle ? KeyboardShortcut(.escape, modifiers: []) : nil)
-                            .opacity(0)
-                            .accessibilityHidden(true)
-                    }
+                .foregroundStyle(
+                    sendOnClick
+                        ? (canSend ? Color.primary : Color.secondary)
+                        : (canQueue ? appearance.style.queuedColor : Color.secondary)
+                )
+                .disabled(sendOnClick ? !canSend : !canQueue)
+                .accessibilityLabel(sendOnClick ? "Send" : "Queue")
+                .accessibilityIdentifier(sendOnClick ? "sendComposerMessage" : "queueComposerMessage")
+                .help(sendOnClick
+                      ? "Send now with timer (\u{2318}\u{21A9})"
+                      : "Queue message (\u{21A9}) — hold \u{2318} or press \u{2318}\u{21A9} to send instead (with timer)")
+            } else {
+                Button {
+                    tileContext?.activate()
+                    submit(now: false, queue: true, requiresActiveTile: false)
+                } label: {
+                    Image(systemName: "clock.circle.fill").font(.system(size: 26))
                 }
-            }
+                .buttonStyle(.plain)
+                .foregroundStyle(canQueue ? appearance.style.queuedColor : Color.secondary)
+                .disabled(!canQueue)
+                .accessibilityLabel("Queue")
+                .accessibilityIdentifier("queueComposerMessage")
+                .help("Queue message instead of sending (\u{21E7}\u{2318}\u{21A9})")
 
-            Button {
-                tileContext?.activate()
-                submit(now: false, queue: true, requiresActiveTile: false)
-            } label: {
-                Image(systemName: "clock.circle.fill").font(.system(size: 26))
+                Button {
+                    tileContext?.activate()
+                    submit(now: false, requiresActiveTile: false)
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(canSend ? Color.primary : Color.secondary)
+                .disabled(!canSend)
+                // Named for VoiceOver and for assistants that work the Mac through Accessibility,
+                // which otherwise only see an unnamed arrow icon.
+                .accessibilityLabel("Send")
+                .help(session.isRunning ? "Add to the current reply (\u{21A9}), \u{21E7}\u{2318}\u{21A9} to queue, or \u{2318}\u{21A9} to stop and send now" : "Send (\u{21A9}) — \u{21E7}\u{2318}\u{21A9} to queue")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(canQueue ? appearance.style.queuedColor : Color.secondary)
-            .disabled(!canQueue)
-            .accessibilityLabel("Queue")
-            .accessibilityIdentifier("queueComposerMessage")
-            .help("Queue message instead of sending (\u{21E7}\u{2318}\u{21A9})")
-
-            Button {
-                tileContext?.activate()
-                submit(now: false, requiresActiveTile: false)
-            } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.system(size: 26))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(canSend ? Color.primary : Color.secondary)
-            .disabled(!canSend)
-            // Named for VoiceOver and for assistants that work the Mac through Accessibility,
-            // which otherwise only see an unnamed arrow icon.
-            .accessibilityLabel("Send")
-            .help(session.isRunning ? "Add to the current reply (\u{21A9}), or \u{2318}\u{21A9} to stop and send now" : "Send")
         }
     }
 
@@ -1225,7 +1256,13 @@ struct ChatView: View {
         composerFocused = true
     }
 
-    private func submit() { submit(now: false) }
+    private func submit() {
+        if defaultsToQueue {
+            submit(now: false, queue: true, bypassQueuePrompt: true)
+        } else {
+            submit(now: false)
+        }
+    }
 
     /// `now`: ⌘↩ while the agent works stops it and sends this message right away.
     private func submit(now: Bool, queue: Bool = false, sendNext: Bool = false, bypassQueuePrompt: Bool = false, requiresActiveTile: Bool = true) {
@@ -1295,6 +1332,10 @@ struct ChatView: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
+            // Stop turn (moved to the top right of the session header, with live elapsed duration).
+            if session.canStop {
+                stopTurnHeaderButton
+            }
             // A project's internal issue board (plans/project-issues.md).
             if let folder = model.projectFolder(of: session) {
                 Button { model.issueBoardFolder = folder } label: { Label("Issues", systemImage: "checklist") }
@@ -1311,6 +1352,45 @@ struct ChatView: View {
         .help(editingTitle ? "" : session.title + " (double-click to rename)")
         // Another session opened in this view: drop an unfinished rename.
         .onChange(of: session.id) { _, _ in editingTitle = false }
+    }
+
+    private var stopTurnHeaderButton: some View {
+        Button(action: requestStop) {
+            HStack(spacing: 5) {
+                Image(systemName: "stop.circle.fill")
+                    .font(.system(size: 13.5, weight: .semibold))
+                if session.isRunning, let started = session.record.turnStartedAt {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        Text(ChatSession.durationText(max(0, Int(context.date.timeIntervalSince(started)))))
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                    }
+                } else {
+                    Text("Stop")
+                        .font(.caption2.weight(.semibold))
+                }
+            }
+            .foregroundStyle(Color.red)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(Color.red.opacity(0.14)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+        .keyboardShortcut(tileActive ? KeyboardShortcut(".", modifiers: .command) : nil)
+        .help("Stop turn (Esc or \u{2318}.)")
+        .accessibilityLabel("Stop")
+        .accessibilityIdentifier("stop-turn-header")
+        // Esc stops the reply from anywhere in the chat. While the "/" menu is open,
+        // Esc closes the menu instead; while renaming from the title, it cancels that.
+        .background {
+            if commandMatches.isEmpty {
+                Button("Stop", action: requestStop)
+                    .keyboardShortcut(tileActive && !editingTitle ? KeyboardShortcut(.escape, modifiers: []) : nil)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+        }
     }
 
     private var sessionBrowserButton: some View {

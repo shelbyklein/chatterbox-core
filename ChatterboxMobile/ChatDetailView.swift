@@ -443,6 +443,7 @@ struct ChatDetailView: View {
         .toolbar { chatToolbar }
         .modifier(WideChatHeader(column: aboutColumn) { titleButton } trailing: {
             HStack(spacing: 8) {
+                if summary.isRunning { stopTurnButton }
                 browserButton
                 modelButton(pill: true)
                 // The session's sidebar, right of the model (Shelby, 2026-11-20; was in the rail).
@@ -849,6 +850,7 @@ struct ChatDetailView: View {
             HStack(spacing: 6) {
                 titleButton.layoutPriority(1)
                 Spacer(minLength: 4)
+                if summary.isRunning { stopTurnButton }
                 browserButton
                 // The same pill as the open Duo's (Shelby, 2026-11-20).
                 modelButton(pill: true)
@@ -864,6 +866,21 @@ struct ChatDetailView: View {
                 modelButton(pill: false)
             }
         }
+    }
+
+    /// Stops the active turn from the top-right of the session header.
+    private var stopTurnButton: some View {
+        Button { controlSession(restart: false) } label: {
+            Image(systemName: "stop.circle.fill")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(.red)
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(controllingSession)
+        .accessibilityLabel("Stop")
+        .accessibilityIdentifier("header-stop-turn")
     }
 
     /// Permanent shortcut to the Mac's persistent Agent Browser, directly left of the provider icon.
@@ -963,6 +980,9 @@ struct ChatDetailView: View {
             // elsewhere (the title opens About, which has the actions; the model is under the
             // title; Feedback is on the list's bar).
             if aboutColumn == nil {
+                if !hasSideRail, summary.isRunning {
+                    ToolbarItem(placement: .topBarTrailing) { stopTurnButton }
+                }
                 if !hasSideRail {
                     ToolbarItem(placement: .topBarTrailing) { browserButton }
                 }
@@ -1239,6 +1259,10 @@ struct ChatDetailView: View {
 
     private var canQueue: Bool {
         canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
+    }
+
+    private var defaultsToQueue: Bool {
+        !queuedItems.isEmpty && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
     }
 
     private func rateLimitRetry(_ offer: Companion.RateLimitRetry) -> some View {
@@ -1716,62 +1740,80 @@ struct ChatDetailView: View {
                 .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(
                     agentAccent.opacity(0.35), lineWidth: 1))
 
-            if summary.isRunning {
-                Button { controlSession(restart: false) } label: {
-                    Image(systemName: "stop.circle.fill")
+            if defaultsToQueue {
+                Button { Task { await send(queue: true, bypassQueuePrompt: true) } } label: {
+                    Image(systemName: sending ? "ellipsis.circle.fill" : "clock.circle.fill")
                         .resizable()
                         .scaledToFit()
                         .frame(width: 34, height: 34)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
-                        .foregroundStyle(.secondary)
                 }
-                .disabled(controllingSession)
-                .accessibilityLabel("Stop")
-            }
-
-            Button { Task { await send(queue: true) } } label: {
-                Image(systemName: "clock.circle.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 32, height: 32)
-                    .frame(width: 38, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .tint(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : .secondary)
-            .disabled(!canQueue)
-            .contextMenu {
-                if summary.isRunning {
-                    Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
-                        Label("Send Next (after this reply)", systemImage: "arrow.turn.down.right")
-                    }
-                    .disabled(!canQueue)
-                }
-            }
-            .accessibilityLabel("Queue")
-            .accessibilityHint("Adds this message to the queue without sending it yet")
-            .accessibilityIdentifier("queueComposerMessage")
-
-            // While the agent works, the send button adds to the reply; hold it to Send Now.
-            Button { Task { await send() } } label: {
-                Image(systemName: sending ? "ellipsis.circle.fill" : "arrow.up.circle.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 34, height: 34)
-                    .frame(width: 40, height: 44)
-                    .contentShape(Rectangle())
-            }
-            .tint(agentAccent)
-            .disabled(!canSend)
-            .contextMenu {
-                if summary.isRunning {
-                    Button { Task { await send(now: true) } } label: {
-                        Label("Send Now (stop and send)", systemImage: "bolt.fill")
+                .tint(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : .secondary)
+                .disabled(!canQueue)
+                .contextMenu {
+                    Button { Task { await send(now: false, queue: false, bypassQueuePrompt: true) } } label: {
+                        Label("Send Instead (with timer)", systemImage: "arrow.up.circle")
                     }
                     .disabled(!canSend)
+                    if summary.isRunning {
+                        Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
+                            Label("Send Next (after this reply)", systemImage: "arrow.turn.down.right")
+                        }
+                        .disabled(!canQueue)
+                        Button { Task { await send(now: true, bypassQueuePrompt: true) } } label: {
+                            Label("Send Now (stop and send)", systemImage: "bolt.fill")
+                        }
+                        .disabled(!canSend)
+                    }
                 }
+                .accessibilityLabel("Queue")
+                .accessibilityHint("Adds this message to the queue; hold to send instead")
+                .accessibilityIdentifier("queueComposerMessage")
+            } else {
+                Button { Task { await send(queue: true) } } label: {
+                    Image(systemName: "clock.circle.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 32, height: 32)
+                        .frame(width: 38, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .tint(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : .secondary)
+                .disabled(!canQueue)
+                .contextMenu {
+                    if summary.isRunning {
+                        Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
+                            Label("Send Next (after this reply)", systemImage: "arrow.turn.down.right")
+                        }
+                        .disabled(!canQueue)
+                    }
+                }
+                .accessibilityLabel("Queue")
+                .accessibilityHint("Adds this message to the queue without sending it yet")
+                .accessibilityIdentifier("queueComposerMessage")
+
+                // While the agent works, the send button adds to the reply; hold it to Send Now.
+                Button { Task { await send() } } label: {
+                    Image(systemName: sending ? "ellipsis.circle.fill" : "arrow.up.circle.fill")
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 34, height: 34)
+                        .frame(width: 40, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .tint(agentAccent)
+                .disabled(!canSend)
+                .contextMenu {
+                    if summary.isRunning {
+                        Button { Task { await send(now: true) } } label: {
+                            Label("Send Now (stop and send)", systemImage: "bolt.fill")
+                        }
+                        .disabled(!canSend)
+                    }
+                }
+                .accessibilityLabel("Send")
             }
-            .accessibilityLabel("Send")
         }
     }
 }
