@@ -176,7 +176,10 @@ final class MobileStore {
         }
         #endif
         // Last session's chats, so they show (with their saved text) before the Mac answers.
-        if isPaired { chatList = MobileTranscriptCache.loadList() }
+        if isPaired {
+            chatList = MobileTranscriptCache.loadList()
+            syncExtensionAccess()
+        }
         let saved = AppPreferences.defaults.dictionary(forKey: "drafts") as? [String: String] ?? [:]
         drafts = Dictionary(uniqueKeysWithValues: saved.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } })
     }
@@ -201,15 +204,119 @@ final class MobileStore {
     }
 
     @ObservationIgnored private var prefetched: [UUID: (updatedAt: Date, at: Date)] = [:]
-    /// The two most recently active chats, saved ahead so they open with their text. Each is
-    /// fetched again only once it has changed, and at most once a minute.
+    @ObservationIgnored private var prefetchedMediaKeys: Set<String> = []
+    @ObservationIgnored private var inFlightBatchItems: [String: Task<Data?, Never>] = [:]
+
+    /// The two most recently active chats, saved ahead so they open with their text — plus
+    /// background batch prefetch of recent replies' display images & GIFs across active chats.
     private func prefetchRecent() {
-        let recent = (chatList?.groups.flatMap(\.chats) ?? []).sorted { $0.updatedAt > $1.updatedAt }.prefix(2)
-        for chat in recent {
+        let sorted = (chatList?.groups.flatMap(\.chats) ?? []).sorted { $0.updatedAt > $1.updatedAt }
+        for chat in sorted.prefix(2) {
             if let last = prefetched[chat.id], last.updatedAt == chat.updatedAt || Date().timeIntervalSince(last.at) < 60 { continue }
             prefetched[chat.id] = (chat.updatedAt, Date())
             Task { if case .detail(let saved)? = try? await detail(chat.id, since: nil) { MobileTranscriptCache.save(saved) } }
         }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CHATTERBOX_TEST_IMAGE_VISIBILITY"] == "missing" { return }
+        #endif
+        guard MobileAppState.shared.isActive else { return }
+        for chat in sorted.prefix(4) {
+            guard let media = chat.latestMedia, !media.isEmpty else { continue }
+            prefetchMediaBatch(media, in: chat.id)
+        }
+    }
+
+    /// Fetches missing display images/GIFs for a reply in one single batched HTTP request
+    /// (`POST /v1/chats/<id>/files/batch`), storing results straight into the shared caches.
+    /// Individual `RemoteImage` / `RemoteMedia` views awaiting the same key join this in-flight batch.
+    func prefetchMediaBatch(_ files: [Companion.File], in chat: UUID) {
+        guard isPaired, !files.isEmpty else { return }
+        let stills = files.filter { $0.isImage && ($0.name as NSString).pathExtension.lowercased() != "gif" }
+        let maxPixels = stills.count > 1 ? MobileSharedMedia.gridDisplayPixels : MobileSharedMedia.singleDisplayPixels
+        struct Spec {
+            let file: Companion.File
+            let cacheKey: String
+            let maxPixels: Int?
+            let isStill: Bool
+        }
+        var pending: [Spec] = []
+        for file in files.prefix(MobileSharedMedia.maxBatchItems) {
+            let isGIF = (file.name as NSString).pathExtension.lowercased() == "gif"
+            let isStill = file.isImage && !isGIF
+            guard isStill || isGIF else { continue }
+            let key = isStill
+                ? MobileImageCache.key(chat: chat, file: file, size: String(maxPixels))
+                : MobileSharedMedia.mediaCacheKey(chat: chat, fileID: file.id, revision: file.revision)
+            if isStill {
+                if MobileImageCache.shared.memoryImage(key) != nil || MobileImageCache.shared.hasOnDisk(key) { continue }
+            } else {
+                if MobileMediaCache.shared.hasOnDisk(key) { continue }
+            }
+            if inFlightBatchItems[key] != nil || prefetchedMediaKeys.contains(key) { continue }
+            prefetchedMediaKeys.insert(key)
+            pending.append(Spec(file: file, cacheKey: key, maxPixels: isStill ? maxPixels : nil, isStill: isStill))
+        }
+        guard !pending.isEmpty else { return }
+        let requestBody: Data
+        do {
+            let entries = pending.map { Companion.BatchFilesRequest.Entry(id: $0.file.id, max: $0.maxPixels) }
+            requestBody = try JSONEncoder().encode(Companion.BatchFilesRequest(items: entries))
+        } catch { return }
+
+        let batchTask = Task<[UUID: Data], Never> { [weak self] in
+            guard let self, let data = try? await self.rawReadBatch("/v1/chats/\(chat.uuidString)/files/batch", body: requestBody) else {
+                return [:]
+            }
+            let frames = MobileSharedMedia.decodeBatchFrames(data)
+            var byID: [UUID: Data] = [:]
+            for frame in frames { byID[frame.id] = frame.data }
+            return byID
+        }
+
+        for spec in pending {
+            let itemTask = Task<Data?, Never> { [weak self] in
+                let results = await batchTask.value
+                let bytes = results[spec.file.id]
+                if let bytes {
+                    if spec.isStill {
+                        MobileImageCache.shared.storeRaw(bytes, as: spec.cacheKey)
+                    } else {
+                        MobileMediaCache.shared.store(bytes, as: spec.cacheKey)
+                    }
+                } else {
+                    self?.prefetchedMediaKeys.remove(spec.cacheKey)
+                }
+                self?.inFlightBatchItems.removeValue(forKey: spec.cacheKey)
+                return bytes
+            }
+            inFlightBatchItems[spec.cacheKey] = itemTask
+        }
+    }
+
+    /// Sends a read-only POST batch fetch without mutation preflight overhead.
+    private func rawReadBatch(_ path: String, body: Data) async throws -> Data {
+        guard let connection, let token else { throw MobileError(message: "This device isn't paired.") }
+        var lastError: Error = MobileError(message: "No saved Mac address is available.")
+        for host in connection.hosts {
+            try Task.checkCancellation()
+            var req = request(host: host, path: path, method: "POST", body: body, token: token)
+            req.timeoutInterval = 30
+            do {
+                let (data, response) = try await URLSession.shared.data(for: req)
+                if let http = response as? HTTPURLResponse {
+                    if http.statusCode == 401 { forget(); throw MobileError(message: "Pair again.") }
+                    if http.statusCode != 200 { throw MobileError(message: "Batch failed (\(http.statusCode))") }
+                }
+                lastAnswered = (host, Date())
+                if host != connection.hosts.first { moveToFront(host) }
+                return data
+            } catch let err as MobileError { throw err }
+            catch {
+                try Task.checkCancellation()
+                lastError = error
+            }
+        }
+        throw lastError
     }
 
     func forget() {
@@ -231,6 +338,10 @@ final class MobileStore {
         syncedPush = nil
 
         Keychain.delete("token")
+        MobileSharedMedia.clearAccess()
+        prefetchedMediaKeys.removeAll()
+        for task in inFlightBatchItems.values { task.cancel() }
+        inFlightBatchItems.removeAll()
         token = nil
         connection = nil
         chatList = nil
@@ -714,10 +825,21 @@ final class MobileStore {
                progress: (@MainActor @Sendable (_ received: Int64, _ expected: Int64) -> Void)? = nil) async throws -> UIImage? {
         let key = MobileImageCache.key(chat: chat, file: file, size: maxPixels.map(String.init) ?? "full")
         if let image = await MobileImageCache.shared.loadImage(key) { return image }
-        // The original, if it's already here, serves any smaller size too (downsampled off the main thread).
-        if let maxPixels,
-           let original = await MobileImageCache.shared.loadImage(MobileImageCache.key(chat: chat, file: file, size: "full"), maxPixels: maxPixels) {
-            return original
+        // A larger cached copy (full or single-column 960px) serves any smaller size locally.
+        if let maxPixels {
+            if let original = await MobileImageCache.shared.loadImage(MobileImageCache.key(chat: chat, file: file, size: "full"), maxPixels: maxPixels) {
+                return original
+            }
+            if maxPixels < MobileSharedMedia.singleDisplayPixels,
+               let large = await MobileImageCache.shared.loadImage(MobileImageCache.key(chat: chat, file: file, size: String(MobileSharedMedia.singleDisplayPixels)), maxPixels: maxPixels) {
+                return large
+            }
+        }
+        // If a chat-level batch prefetch is already downloading this exact image, join it
+        // instead of opening a second TCP connection.
+        if let existing = inFlightBatchItems[key], let bytes = await existing.value {
+            try Task.checkCancellation()
+            if let decoded = await MobileImageCache.shared.store(bytes, as: key) { return decoded }
         }
         try await MobileImageGate.shared.acquire()
         let data: Data
@@ -1187,6 +1309,17 @@ final class MobileStore {
 
     private func saveConnection() {
         if let data = try? JSONEncoder().encode(connection) { AppPreferences.defaults.set(data, forKey: "connection") }
+        syncExtensionAccess()
+    }
+
+    /// Mirrors Mac host addresses + token into the App Group container so the Notification Service
+    /// Extension can pre-cache reply media and attach rich previews while the app is closed.
+    private func syncExtensionAccess() {
+        guard let connection, let token, !connection.hosts.isEmpty else {
+            MobileSharedMedia.clearAccess()
+            return
+        }
+        MobileSharedMedia.saveAccess(.init(hosts: connection.hosts, port: Self.port, token: token))
     }
 
     private func note(_ error: Error) {

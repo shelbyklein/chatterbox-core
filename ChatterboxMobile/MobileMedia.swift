@@ -5,19 +5,23 @@ import SceneKit
 import SwiftUI
 import UIKit
 
-/// Downloaded animations, videos and models kept in Caches so revisiting a chat or scrolling
-/// back doesn't re-fetch them from the Mac.
+/// Downloaded animations, videos and models kept in shared Caches so revisiting a chat,
+/// scrolling back, or opening after a rich push plays immediately without re-fetching.
 @MainActor
-private final class MobileMediaCache {
+final class MobileMediaCache {
     static let shared = MobileMediaCache()
     private let folder: URL
     nonisolated static let diskLimit: Int64 = 200 * 1024 * 1024
     nonisolated static let maxEntryBytes = 50 * 1024 * 1024
 
-    init(folder: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Media", isDirectory: true)) {
+    init(folder: URL = MobileSharedMedia.mediaCacheFolder) {
         self.folder = folder
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Task.detached(priority: .background) { [folder] in Self.prune(folder) }
+    }
+
+    func hasOnDisk(_ key: String) -> Bool {
+        FileManager.default.fileExists(atPath: Self.path(for: key, in: folder).path)
     }
 
     func load(_ key: String) async -> Data? {
@@ -38,11 +42,11 @@ private final class MobileMediaCache {
     }
 
     nonisolated static func fileName(for key: String) -> String {
-        SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        MobileSharedMedia.fileName(for: key)
     }
 
     nonisolated private static func path(for key: String, in folder: URL) -> URL {
-        folder.appendingPathComponent(fileName(for: key))
+        MobileSharedMedia.mediaCacheFileURL(for: key, in: folder)
     }
 
     nonisolated private static func prune(_ folder: URL) {
@@ -97,7 +101,7 @@ struct RemoteMedia: View {
     }
 
     private var mediaKey: String {
-        "\(chat.uuidString)|\(file.id.uuidString)|\(file.revision ?? "")"
+        MobileSharedMedia.mediaCacheKey(chat: chat, fileID: file.id, revision: file.revision)
     }
 
     var body: some View {

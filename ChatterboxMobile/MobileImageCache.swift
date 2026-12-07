@@ -5,7 +5,7 @@ import UIKit
 /// Caps simultaneous image downloads/decodes on the phone so scrolling an image-heavy chat
 /// doesn't flood network connections, CPU, or RAM.
 actor MobileImageGate {
-    static let shared = MobileImageGate(limit: 4)
+    static let shared = MobileImageGate(limit: 6)
     private let limit: Int
     private var active = 0
     private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
@@ -62,7 +62,7 @@ final class MobileImageCache {
     /// Disk use is kept under this; the least recently used images go first.
     nonisolated static let diskLimit: Int64 = 400 * 1024 * 1024
 
-    init(folder: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Images", isDirectory: true)) {
+    init(folder: URL = MobileSharedMedia.imageCacheFolder) {
         self.folder = folder
         memory.totalCostLimit = 96 * 1024 * 1024
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -71,7 +71,22 @@ final class MobileImageCache {
 
     /// "thumb" for list pictures, a pixel size for the chat, "full" for the original.
     static func key(chat: UUID, file: Companion.File, size: String) -> String {
-        "\(chat.uuidString)|\(file.id.uuidString)|\(file.revision ?? "")|\(size)"
+        MobileSharedMedia.imageCacheKey(chat: chat, fileID: file.id, revision: file.revision, size: size)
+    }
+
+    /// True when the raw file for `key` is already cached on disk (including pre-cached by
+    /// in-app prefetch or the Notification Service Extension).
+    func hasOnDisk(_ key: String) -> Bool {
+        FileManager.default.fileExists(atPath: Self.path(for: key, in: folder).path)
+    }
+
+    /// Writes raw prefetched bytes directly to disk without inflating bitmaps in RAM until shown.
+    func storeRaw(_ data: Data, as key: String) {
+        guard !data.isEmpty else { return }
+        let url = Self.path(for: key, in: folder)
+        Task.detached(priority: .utility) {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     /// Fast, non-blocking RAM cache check (never touches disk).
@@ -125,7 +140,7 @@ final class MobileImageCache {
     }
 
     nonisolated private static func path(for key: String, in folder: URL) -> URL {
-        folder.appendingPathComponent(SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined())
+        MobileSharedMedia.imageCacheFileURL(for: key, in: folder)
     }
 
     nonisolated private static func decode(_ data: Data, maxPixels: Int?) -> UIImage? {

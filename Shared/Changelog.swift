@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-07", changes: [
+            "Images and GIFs now load automatically on iPhone and iPad without getting stuck on “Download” buttons: multi-image grids use a reliable static layout with exact aspect-ratio placeholders, fetch together in one batched request at Retina grid resolution, pre-warm on the Mac when a reply ends, prefetch in the background while you browse other chats, and pre-cache into the shared App Group cache with rich lock-screen notification previews when a push arrives.",
+        ]),
         Day(id: "2026-12-06", changes: [
             "Unified shake-to-screenshot (Screenshot to Chatterbox) and long-press Mark Up onto the same review editor used for chat images, PDFs, and draft photos (dark canvas, individual right-panel Liquid Glass buttons, Pen with color-keyed notes, inline Comment pins, and Undo/Redo).",
             "Fixed animated GIFs (and other inline media/HTML previews) on iPhone/iPad getting stuck on “Couldn't load”: they no longer fail permanently when a view cancels mid-load or the Mac address switches to Tailscale, retry automatically, cache on disk, refresh when regenerated, and let you tap to retry.",

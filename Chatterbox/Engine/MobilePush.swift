@@ -154,10 +154,26 @@ actor APNsProvider {
     }
     private(set) var sending = false
     @ObservationIgnored private var queue: [Event] = []
+    struct PushMedia: Sendable, Equatable {
+        var id: UUID
+        var name: String
+        var revision: String?
+        var maxPixels: Int?
+        var isImage: Bool
+
+        var dictionary: [String: Any] {
+            var out: [String: Any] = ["id": id.uuidString, "name": name, "isImage": isImage]
+            if let revision, !revision.isEmpty { out["rev"] = revision }
+            if let maxPixels { out["max"] = maxPixels }
+            return out
+        }
+    }
+
     struct Event {
         var title: String; var body: String; var chat: UUID?; var kind: String
         var id = UUID().uuidString
         var target: UUID? = nil
+        var media: [PushMedia]? = nil
     }
     var configured: Bool { AppPreferences.defaults.bool(forKey: "mobilePushConfigured") }
     var enabled: Bool { configured && (AppPreferences.defaults.object(forKey: "mobilePushEnabled") as? Bool ?? true) && CompanionServer.shared.isEnabled }
@@ -171,18 +187,29 @@ actor APNsProvider {
     }
     func removeKey() { PushCredentials.remove(); AppPreferences.defaults.set(false, forKey: "mobilePushConfigured"); status = "Key removed." }
     static func payload(_ event: Event, previews: Bool, sound: Bool) throws -> Data {
-        var aps: [String: Any] = ["alert": ["title": previews ? String(event.title.prefix(120)) : "Chatterbox",
-            "body": previews ? String(event.body.prefix(650)) : "Open Chatterbox to see your update."],
-            "thread-id": event.chat?.uuidString ?? "chatterbox"]
-        if sound { aps["sound"] = "default" }
-        var body: [String: Any] = ["aps": aps, "kind": event.kind, "event": event.id]
-        if let chat = event.chat { body["chat"] = chat.uuidString }
-        return try JSONSerialization.data(withJSONObject: body)
+        let mediaItems = previews ? Array((event.media ?? []).prefix(4)) : []
+        func build(bodyLimit: Int, mediaCount: Int) throws -> Data {
+            var aps: [String: Any] = ["alert": ["title": previews ? String(event.title.prefix(120)) : "Chatterbox",
+                "body": previews ? String(event.body.prefix(bodyLimit)) : "Open Chatterbox to see your update."],
+                "thread-id": event.chat?.uuidString ?? "chatterbox"]
+            if sound { aps["sound"] = "default" }
+            if mediaCount > 0 { aps["mutable-content"] = 1 }
+            var body: [String: Any] = ["aps": aps, "kind": event.kind, "event": event.id]
+            if let chat = event.chat { body["chat"] = chat.uuidString }
+            if mediaCount > 0 { body["media"] = mediaItems.prefix(mediaCount).map(\.dictionary) }
+            return try JSONSerialization.data(withJSONObject: body)
+        }
+        // Keep well below APNs's 4 KB payload cap even with rich media metadata attached.
+        let full = try build(bodyLimit: 650, mediaCount: mediaItems.count)
+        if full.count <= 3600 { return full }
+        let trimmed = try build(bodyLimit: 240, mediaCount: mediaItems.count)
+        if trimmed.count <= 3600 { return trimmed }
+        return try build(bodyLimit: 240, mediaCount: min(mediaItems.count, 1))
     }
-    func post(title: String, body: String, chat: UUID?, kind: String,identity:String?=nil) {
+    func post(title: String, body: String, chat: UUID?, kind: String, identity: String? = nil, media: [PushMedia]? = nil) {
         guard enabled, AppPreferences.defaults.object(forKey: "mobilePush_\(kind)") as? Bool ?? true else { return }
-        var event=Event(title:title,body:body,chat:chat,kind:kind)
-        if let identity{event.id=identity}
+        var event = Event(title: title, body: body, chat: chat, kind: kind, media: media)
+        if let identity { event.id = identity }
         enqueue(event)
     }
     func test(_ device: UUID) {

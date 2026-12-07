@@ -633,6 +633,7 @@ struct ChatDetailView: View {
             // New messages follow only if you're at the end (or it's just opened), so scrolling
             // up to read isn't undone by the next update.
             .onChange(of: detail?.revision) {
+                prefetchNewestGridMedia()
                 replyScroll.prune(keeping: Set(replyStarts))
                 if !pinnedLoaded, detail != nil {
                     pinnedLoaded = true
@@ -642,6 +643,7 @@ struct ChatDetailView: View {
                 }
             }
             .onAppear {
+                prefetchNewestGridMedia()
                 if opened {
                     if followingNewest { pin(proxy, for: 1.5) }
                     return
@@ -1116,6 +1118,21 @@ struct ChatDetailView: View {
         let place = summary.project ?? (group?.kind == .studio ? group?.title : nil)
         let title = summary.worktreeBranch ?? summary.title
         return place.map { $0 == title ? title : "\($0) \u{203A} \(title)" } ?? title
+    }
+
+    /// Batch-fetches multi-image grids (2+ stills) in the newest few messages in a single HTTP
+    /// round-trip so grid cards snap in together over 5G+/Tailscale instead of opening 8 sockets.
+    private func prefetchNewestGridMedia() {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["CHATTERBOX_TEST_IMAGE_VISIBILITY"] == "missing" { return }
+        #endif
+        guard MobileAppState.shared.isActive, let items = detail?.items, !items.isEmpty else { return }
+        for item in items.suffix(4) {
+            let stills = item.attachments.filter { $0.isImage && ($0.name as NSString).pathExtension.lowercased() != "gif" }
+            if stills.count > 1 {
+                store.prefetchMediaBatch(stills, in: chat.id)
+            }
+        }
     }
 
     private var actions: ItemActions {
@@ -1732,9 +1749,11 @@ private struct MobileTranscriptRows: View {
     var onReplyStartY: (UUID, CGFloat) -> Void = { _, _ in }
 
     var body: some View {
-        ForEach(items) { item in
+        let recentCutoff = max(0, items.count - 4)
+        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             ItemRow(item: item, chat: chat, backend: backend, actions: actions,
-                    replyActions: item.kind == .assistant && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil)
+                    replyActions: item.kind == .assistant && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
+                    isRecent: index >= recentCutoff)
                 .modifier(ReplyStartMeasurement(
                     active: replyStartIDs.contains(item.id),
                     space: transcriptSpace
@@ -2151,6 +2170,9 @@ private struct ItemRow: View {
     let backend: String
     let actions: ItemActions
     var replyActions: ReplyActionContext? = nil
+    /// True for the newest few rows at the bottom of the chat so their images never stall on a
+    /// missed SwiftUI visibility callback.
+    var isRecent: Bool = false
 
     var body: some View {
         switch item.kind {
@@ -2264,16 +2286,26 @@ private struct ItemRow: View {
             RemoteMedia(file: file, chat: chat)
         }
         if stills.count == 1, let file = stills.first {
-            RemoteImage(file: file, chat: chat, onMarkUp: actions.markUp)
+            RemoteImage(file: file, chat: chat, isRecent: isRecent, onMarkUp: actions.markUp)
         } else if stills.count > 1 {
             let cols = (sizeClass == .regular && stills.count != 2 && stills.count != 4) ? 3 : 2
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: cols),
-                alignment: item.kind == .user ? .trailing : .leading,
-                spacing: 8
-            ) {
-                ForEach(Array(stills.enumerated()), id: \.element.id) { index, file in
-                    RemoteImage(file: file, chat: chat, series: stills, seriesIndex: index, inGrid: true, onMarkUp: actions.markUp)
+            let rowCount = (stills.count + cols - 1) / cols
+            // Static VStack/HStack rows (at most 8 stills per reply): avoids SwiftUI's nested
+            // LazyVGrid-in-VStack geometry bug that dropped visibility callbacks on iOS 27 Duo.
+            VStack(alignment: item.kind == .user ? .trailing : .leading, spacing: 8) {
+                ForEach(0..<rowCount, id: \.self) { row in
+                    HStack(alignment: .top, spacing: 8) {
+                        ForEach(0..<cols, id: \.self) { col in
+                            let index = row * cols + col
+                            if index < stills.count {
+                                let file = stills[index]
+                                RemoteImage(file: file, chat: chat, series: stills, seriesIndex: index, inGrid: true, isRecent: isRecent, onMarkUp: actions.markUp)
+                                    .frame(maxWidth: .infinity, alignment: .top)
+                            } else {
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: item.kind == .user ? .trailing : .leading)
@@ -2309,10 +2341,14 @@ private struct ImageVisibility: ViewModifier {
         // layout on, so an image already on screen when a chat opens (scrolled to the bottom)
         // loads without leaving and coming back. onScrollVisibilityChange alone missed that on
         // the Duo (iOS 27 beta); it stays as a second signal where it works.
-        let measured = content.onGeometryChange(for: Bool.self) { proxy in
+        let measured = content.onGeometryChange(for: Bool?.self) { proxy in
+            // Ignore empty zero-size layout passes so they never falsely mark a visible cell offscreen.
+            guard proxy.size.width > 1, proxy.size.height > 1 else { return nil }
             guard let visible = proxy.bounds(of: .scrollView) else { return true }
             return visible.intersects(CGRect(origin: .zero, size: proxy.size))
-        } action: { report($0) }
+        } action: { now in
+            if let now { report(now) }
+        }
         // Not "disappeared means off screen": coming back to a chat, iOS showed and removed
         // its rows in the same instant (Duo log, 2026-11-19), the picture was marked off screen
         // while it sat in view, and with its position unchanged nothing marked it back. Scrolled
@@ -2333,6 +2369,7 @@ private struct RemoteImage: View {
     var series: [Companion.File] = []
     var seriesIndex: Int = 0
     var inGrid = false
+    var isRecent = false
     let onMarkUp: (UIImage) -> Void
     @Environment(MobileStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
@@ -2346,6 +2383,9 @@ private struct RemoteImage: View {
     @State private var commenting: MobileReviewRequest?
     @State private var failed = false
     @State private var visible = false
+    /// Becomes true once ImageVisibility delivers a concrete measurement; prevents recent rows
+    /// from stalling on a missed initial callback while still cancelling if scrolled offscreen.
+    @State private var visibilityObserved = false
     @State private var retry = 0
     /// A download is under way, and how far it's got (bytes; `expected` 0 when not known yet).
     @State private var loading = false
@@ -2368,8 +2408,18 @@ private struct RemoteImage: View {
         /// home address is dead away from home), a load still waiting on the old one restarts.
         let host: String?
     }
-    /// 320 points wide on a 3x screen.
-    static let displayPixels = 960
+    /// 320 points wide on a 3x screen for single inline images; 540px for 2-column grid cards.
+    static let displayPixels = MobileSharedMedia.singleDisplayPixels
+    static let gridDisplayPixels = MobileSharedMedia.gridDisplayPixels
+
+    private var targetDisplayPixels: Int { inGrid ? Self.gridDisplayPixels : Self.displayPixels }
+
+    /// Exact aspect ratio from Mac-supplied metadata (available before a single byte downloads) or decoded image.
+    private var resolvedAspect: CGFloat? {
+        if let aspect { return aspect }
+        if let w = file.width, let h = file.height, w > 0, h > 0 { return CGFloat(w) / CGFloat(h) }
+        return nil
+    }
 
     /// The original, fetched the first time it's needed; the shown copy until then.
     private func full() async -> UIImage? {
@@ -2391,9 +2441,9 @@ private struct RemoteImage: View {
                     .onTapGesture { viewing = true }
             } else {
                 Group {
-                    if let aspect {
+                    if let resolvedAspect {
                         RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
-                            .aspectRatio(aspect, contentMode: .fit)
+                            .aspectRatio(resolvedAspect, contentMode: .fit)
                     } else {
                         RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
                             .frame(height: inGrid ? 120 : 160)
@@ -2419,8 +2469,11 @@ private struct RemoteImage: View {
                                     .accessibilityIdentifier("restart-image-\(file.id.uuidString.lowercased())")
                             }
                             .padding(8)
+                        } else if loadsAutomatically {
+                            // Already eligible and starting automatically: never flash a manual Download pill.
+                            ProgressView()
                         } else {
-                            // Not started (it loads by itself on coming into view): ask for it.
+                            // Fallback only when automatic loading is genuinely paused/unavailable.
                             Button { tapped("download") } label: {
                                 Label("Download \(file.name)", systemImage: "arrow.down.circle").font(.caption).lineLimit(2)
                             }
@@ -2436,11 +2489,11 @@ private struct RemoteImage: View {
         .fullScreenCover(isPresented: $viewing) {
             if let shown = original ?? image {
                 let items: [MobileReviewSeriesItem]? = series.count > 1 ? series.map { entry in
-                    let cachedDisplay = MobileImageCache.shared.memoryImage("\(chat.uuidString)/\(entry.id.uuidString)/\(RemoteImage.displayPixels)")
+                    let cachedDisplay = MobileImageCache.shared.memoryImage(MobileImageCache.key(chat: chat, file: entry, size: String(targetDisplayPixels)))
                     let initial = entry.id == file.id ? shown : cachedDisplay
                     return MobileReviewSeriesItem(id: entry.id, name: entry.name, initialImage: initial) {
                         if let full = try? await store.image(entry, in: chat, maxPixels: nil) { return full }
-                        return try? await store.image(entry, in: chat, maxPixels: RemoteImage.displayPixels)
+                        return try? await store.image(entry, in: chat, maxPixels: targetDisplayPixels)
                     }
                 } : nil
                 ImageViewer(image: shown, name: file.name, series: items, seriesIndex: seriesIndex,
@@ -2483,6 +2536,7 @@ private struct RemoteImage: View {
             if closed { original = nil }
         }
         .modifier(ImageVisibility(report: { now in
+            visibilityObserved = true
             if now != visible {
                 MobileImageTrace.note(file.name, now ? "in view" : "out of view")
                 skipAutomatic = false
@@ -2498,6 +2552,16 @@ private struct RemoteImage: View {
                 scheduleOffscreenRelease()
             }
         }))
+        // Instant disk-cache hit on mount (e.g., pre-cached by Rich Push or in-app prefetch)
+        // regardless of visibility callbacks.
+        .task(id: imageKey) {
+            guard image == nil else { return }
+            if let cached = await MobileImageCache.shared.loadImage(imageKey) {
+                if cached.size.height > 0 { aspect = cached.size.width / cached.size.height }
+                image = cached
+                loadedKey = imageKey
+            }
+        }
         // Automatic: while in view and the app is in front, unless a tapped download has it.
         .task(id: LoadRequest(key: imageKey, eligible: loadsAutomatically, retry: retry, host: store.connection?.hosts.first)) {
             await loadAutomatically()
@@ -2552,12 +2616,23 @@ private struct RemoteImage: View {
         startManual()
     }
 
-    /// Automatic work follows viewport visibility and the app being in front. A tapped
-    /// download doesn't: it has its own task.
-    private var loadsAutomatically: Bool { visible && app.isActive && !requested }
+    /// Automatic work follows viewport visibility and the app being in front. Recent rows
+    /// at the bottom of a chat start immediately even before a visibility callback arrives,
+    /// unless a DEBUG test explicitly simulates missing visibility.
+    private var loadsAutomatically: Bool {
+        let missingVisTest: Bool = {
+            #if DEBUG
+            return ProcessInfo.processInfo.environment["CHATTERBOX_TEST_IMAGE_VISIBILITY"] == "missing"
+            #else
+            return false
+            #endif
+        }()
+        let inView = visible || (isRecent && !visibilityObserved && !missingVisTest)
+        return inView && app.isActive && !requested
+    }
 
     private var imageKey: String {
-        MobileImageCache.key(chat: chat, file: file, size: String(Self.displayPixels))
+        MobileImageCache.key(chat: chat, file: file, size: String(targetDisplayPixels))
     }
 
     /// "42% · 120 KB of 290 KB", or just the data so far while the total isn't known.
@@ -2614,7 +2689,7 @@ private struct RemoteImage: View {
         for delay in [0.0, 0.75, 2.0] {
             do {
                 try await Task.sleep(for: .seconds(delay))
-                let fetched = try await store.image(file, in: chat, maxPixels: Self.displayPixels) { got, total in
+                let fetched = try await store.image(file, in: chat, maxPixels: targetDisplayPixels) { got, total in
                     guard activeLoad == loadID else { return }
                     received = got; expected = total
                 }

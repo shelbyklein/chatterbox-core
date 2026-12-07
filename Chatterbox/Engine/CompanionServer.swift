@@ -63,6 +63,51 @@ final class CompanionServer {
         func set(_ key: String, data: Data, contentType: String) {
             cache.setObject(CachedThumbnail(data: data, contentType: contentType), forKey: key as NSString, cost: data.count)
         }
+
+        /// Produces (and caches) a resized JPEG/PNG for `source` up to `side` pixels on its longer edge.
+        /// Returns nil if `fallback` is true and the image is already small enough (caller sends original).
+        nonisolated static func render(source: URL, side: Int, fallback: Bool) -> (Data, String)? {
+            let values = try? source.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+            let mtime = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
+            let fileSize = values?.fileSize ?? 0
+            let cacheKey = "\(source.path)|\(mtime)|\(fileSize)|\(side)|\(fallback ? 1 : 0)"
+            if let hit = ThumbnailCache.shared.get(cacheKey) { return hit }
+            guard let image = CGImageSourceCreateWithURL(source as CFURL, nil) else { return nil }
+            let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any]
+            let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
+            let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
+            // Already small enough: the original goes as it is.
+            if fallback, width > 0, max(width, height) <= side { return nil }
+            guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(image, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: side,
+                  ] as CFDictionary) else { return nil }
+            // Transparency (a logo, an icon) stays: PNG. Everything else: JPEG, much smaller.
+            let hasCGAlpha = thumbnail.alphaInfo != .none && thumbnail.alphaInfo != .noneSkipFirst && thumbnail.alphaInfo != .noneSkipLast
+            let alpha = (properties?[kCGImagePropertyHasAlpha] as? Bool ?? false) || hasCGAlpha
+            let type = alpha ? UTType.png : UTType.jpeg
+            let data = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(destination, thumbnail, alpha ? nil : [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
+            guard CGImageDestinationFinalize(destination) else { return nil }
+            let encoded = data as Data
+            let mime = alpha ? "image/png" : "image/jpeg"
+            ThumbnailCache.shared.set(cacheKey, data: encoded, contentType: mime)
+            return (encoded, mime)
+        }
+    }
+
+    /// Pre-warms resized display thumbnails in ThumbnailCache right as a turn ends so the phone
+    /// (and Notification Service Extension) get ~0ms responses.
+    static func prewarmThumbnails(for session: ChatSession) {
+        let targets = CompanionMapper.latestReplyImageTargets(for: session)
+        guard !targets.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            for target in targets {
+                _ = ThumbnailCache.render(source: target.url, side: target.maxPixels, fallback: true)
+            }
+        }
     }
 
     private init() {
@@ -279,6 +324,56 @@ final class CompanionServer {
             response.headers.merge(mutations.headers()) { _, new in new }
             return response
         }
+        if request.method == "POST", restartParts.count == 5,
+           restartParts[0] == "v1", restartParts[1] == "chats", restartParts[3] == "files", restartParts[4] == "batch" {
+            guard authorize(request) != nil else { return .error(401, "Pair this device again.") }
+            guard let session = session(restartParts[2]) else { return .error(404, "That session is gone.") }
+            guard let batch = try? Companion.decoder.decode(Companion.BatchFilesRequest.self, from: request.body) else {
+                return .error(400, "Bad batch request.")
+            }
+            session.ensureHistory()
+            let entries = Array(batch.items.prefix(MobileSharedMedia.maxBatchItems))
+            var resolved: [(id: UUID, url: URL, maxSide: Int?)] = []
+            for entry in entries {
+                let clamped = entry.max.map { min(4096, max(200, $0)) }
+                if let file = session.allAttachments.first(where: { $0.id == entry.id }) {
+                    resolved.append((entry.id, file.url, clamped))
+                } else if let url = referencedFile(entry.id, in: session) {
+                    resolved.append((entry.id, url, clamped))
+                }
+            }
+            let payload = await Task.detached(priority: .userInitiated) { () -> Data in
+                var byID: [UUID: Data] = [:]
+                await withTaskGroup(of: (UUID, Data?).self) { group in
+                    for item in resolved {
+                        group.addTask {
+                            if let maxSide = item.maxSide, MediaKind.isStillImage(item.url.path) {
+                                if let (resized, _) = ThumbnailCache.render(source: item.url, side: maxSide, fallback: true) {
+                                    return (item.id, resized)
+                                }
+                            }
+                            // Cap raw fallback files in a batch at 15 MB so one giant video never bloats memory.
+                            let size = (try? item.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+                            guard size > 0, size <= 15 * 1024 * 1024, let raw = try? Data(contentsOf: item.url) else {
+                                return (item.id, nil)
+                            }
+                            return (item.id, raw)
+                        }
+                    }
+                    for await (id, data) in group {
+                        if let data { byID[id] = data }
+                    }
+                }
+                var out = Data()
+                for item in resolved {
+                    if let data = byID[item.id] {
+                        out.append(MobileSharedMedia.encodeBatchFrame(id: item.id, data: data))
+                    }
+                }
+                return out
+            }.value
+            return HTTPResponse(status: 200, contentType: "application/octet-stream", body: payload)
+        }
         if request.method == "GET",
            (request.path == "/v1/chats" || (restartParts.count >= 3 && restartParts[0] == "v1" && restartParts[1] == "chats")),
            let model {
@@ -290,34 +385,7 @@ final class CompanionServer {
         let side = response.thumbnailSize
         let fallback = response.fallbackFile
         let resized = await Task.detached(priority: .utility) { () -> (Data, String)? in
-            let values = try? source.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-            let mtime = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
-            let fileSize = values?.fileSize ?? 0
-            let cacheKey = "\(source.path)|\(mtime)|\(fileSize)|\(side)|\(fallback ? 1 : 0)"
-            if let hit = ThumbnailCache.shared.get(cacheKey) { return hit }
-            guard let image = CGImageSourceCreateWithURL(source as CFURL, nil) else { return nil }
-            let properties = CGImageSourceCopyPropertiesAtIndex(image, 0, nil) as? [CFString: Any]
-            let width = properties?[kCGImagePropertyPixelWidth] as? Int ?? 0
-            let height = properties?[kCGImagePropertyPixelHeight] as? Int ?? 0
-            // Already small enough: the original goes as it is.
-            if fallback, width > 0, max(width, height) <= side { return nil }
-            guard let thumbnail = CGImageSourceCreateThumbnailAtIndex(image, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: side,
-                  ] as CFDictionary) else { return nil }
-            // Transparency (a logo, an icon) stays: PNG. Everything else: JPEG, much smaller.
-            let hasCGAlpha = thumbnail.alphaInfo != .none && thumbnail.alphaInfo != .noneSkipFirst && thumbnail.alphaInfo != .noneSkipLast
-            let alpha = (properties?[kCGImagePropertyHasAlpha] as? Bool ?? false) || hasCGAlpha
-            let type = alpha ? UTType.png : UTType.jpeg
-            let data = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(destination, thumbnail, alpha ? nil : [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
-            guard CGImageDestinationFinalize(destination) else { return nil }
-            let encoded = data as Data
-            let mime = alpha ? "image/png" : "image/jpeg"
-            ThumbnailCache.shared.set(cacheKey, data: encoded, contentType: mime)
-            return (encoded, mime)
+            ThumbnailCache.render(source: source, side: side, fallback: fallback)
         }.value
         if let (data, type) = resized { return HTTPResponse(status: 200, contentType: type, body: data) }
         if fallback { return HTTPResponse(status: 200, contentType: response.contentType, body: Data(), fileURL: source) }
@@ -1397,7 +1465,63 @@ enum CompanionMapper {
                      turnStartedAt: session.isRunning ? session.record.turnStartedAt : nil,
                      canPromote: ChatPromotion.eligible(session), brief: session.record.brief,
                      workOf: session.record.workOf, bedrockModel: session.record.bedrockModel,
-                     queuedCount: session.queuedItems.isEmpty ? nil : session.queuedItems.count)
+                     queuedCount: session.queuedItems.isEmpty ? nil : session.queuedItems.count,
+                     latestMedia: latestMediaSummary(session))
+    }
+
+    /// Lightweight metadata for the newest final reply's display images/GIFs on recently active
+    /// chats (updated within 2 hours), so the phone prefetches them before you tap into the chat.
+    private static func latestMediaSummary(_ session: ChatSession) -> [Companion.File]? {
+        guard session.historyLoaded, Date().timeIntervalSince(session.record.updatedAt) < 7200 else { return nil }
+        guard let last = session.items.last(where: { $0.kind == .assistant && $0.phase == .final }) else { return nil }
+        let folder = session.workingFolder
+        let made = ChatSession.madeFiles(last, folder: folder)
+        let stills = Array((ChatSession.referencedImages(in: last.text, folder: folder) + made.images).prefix(8))
+        let gifs = (ChatSession.referencedMedia(in: last.text, folder: folder) + made.media)
+            .filter { $0.pathExtension.lowercased() == "gif" }.prefix(4)
+        var files: [Companion.File] = stills.map { url in
+            let dims = imageDimensions(url)
+            return .init(id: ChatSession.mediaID(url.path), name: url.lastPathComponent,
+                         mediaType: "image/" + url.pathExtension.lowercased(), isImage: true,
+                         revision: fileRevision(url), width: dims?.0, height: dims?.1)
+        }
+        files += gifs.map { url in
+            .init(id: ChatSession.mediaID(url.path), name: url.lastPathComponent,
+                  mediaType: "application/octet-stream", isImage: false, revision: fileRevision(url))
+        }
+        return files.isEmpty ? nil : files
+    }
+
+    /// Targets to pre-warm in ThumbnailCache when a turn ends.
+    static func latestReplyImageTargets(for session: ChatSession) -> [(url: URL, maxPixels: Int)] {
+        guard let last = session.items.last(where: { $0.kind == .assistant && $0.phase == .final }) else { return [] }
+        let folder = session.workingFolder
+        let made = ChatSession.madeFiles(last, folder: folder)
+        let stills = Array((ChatSession.referencedImages(in: last.text, folder: folder) + made.images).prefix(8))
+        let maxPixels = stills.count > 1 ? MobileSharedMedia.gridDisplayPixels : MobileSharedMedia.singleDisplayPixels
+        return stills.map { ($0, maxPixels) }
+    }
+
+    /// Up to 4 newest images/GIFs from the final reply for rich push pre-caching on the phone.
+    static func latestReplyPushMedia(for session: ChatSession) -> [MobilePush.PushMedia] {
+        guard let last = session.items.last(where: { $0.kind == .assistant && $0.phase == .final }) else { return [] }
+        let folder = session.workingFolder
+        let made = ChatSession.madeFiles(last, folder: folder)
+        let stills = Array((ChatSession.referencedImages(in: last.text, folder: folder) + made.images).prefix(8))
+        let maxPixels = stills.count > 1 ? MobileSharedMedia.gridDisplayPixels : MobileSharedMedia.singleDisplayPixels
+        var items: [MobilePush.PushMedia] = stills.prefix(4).map { url in
+            MobilePush.PushMedia(id: ChatSession.mediaID(url.path), name: url.lastPathComponent,
+                                 revision: fileRevision(url), maxPixels: maxPixels, isImage: true)
+        }
+        if items.count < 4 {
+            let gifs = (ChatSession.referencedMedia(in: last.text, folder: folder) + made.media)
+                .filter { $0.pathExtension.lowercased() == "gif" }
+            for url in gifs.prefix(4 - items.count) {
+                items.append(MobilePush.PushMedia(id: ChatSession.mediaID(url.path), name: url.lastPathComponent,
+                                                  revision: fileRevision(url), maxPixels: nil, isImage: false))
+            }
+        }
+        return items
     }
 
     private static func thumbnail(_ session: ChatSession) -> Companion.File? {
@@ -1659,6 +1783,25 @@ enum CompanionMapper {
         return "\(values.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(values.fileSize ?? 0)"
     }
 
+    private static var dimensionCache: [String: (Int, Int)] = [:]
+
+    /// Orientation-adjusted pixel dimensions read from the image header only (no pixel decode).
+    static func imageDimensions(_ url: URL) -> (Int, Int)? {
+        guard MediaKind.isStillImage(url.path) else { return nil }
+        let key = "\(url.path)|\(fileRevision(url) ?? "")"
+        if let hit = dimensionCache[key] { return hit }
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let rawW = props[kCGImagePropertyPixelWidth] as? Int,
+              let rawH = props[kCGImagePropertyPixelHeight] as? Int,
+              rawW > 0, rawH > 0 else { return nil }
+        let orientation = props[kCGImagePropertyOrientation] as? Int ?? 1
+        let dims = (5...8).contains(orientation) ? (rawH, rawW) : (rawW, rawH)
+        if dimensionCache.count > 1000 { dimensionCache.removeAll(keepingCapacity: true) }
+        dimensionCache[key] = dims
+        return dims
+    }
+
     static func item(_ item: DisplayItem, folder: String? = nil) -> Companion.Item {
         var mapped = plainItem(item)
         // Animations a final reply points to travel with it, to play on the phone.
@@ -1671,14 +1814,16 @@ enum CompanionMapper {
             // Their revision changes when the file does (a render redone under the same name),
             // so the phone's saved copy is replaced.
             mapped.attachments += ChatSession.referencedImages(in: item.text, folder: folder).map {
-                .init(id: ChatSession.mediaID($0.path), name: $0.lastPathComponent, mediaType: "image/" + $0.pathExtension.lowercased(), isImage: true,
-                      revision: fileRevision($0))
+                let dims = imageDimensions($0)
+                return .init(id: ChatSession.mediaID($0.path), name: $0.lastPathComponent, mediaType: "image/" + $0.pathExtension.lowercased(), isImage: true,
+                             revision: fileRevision($0), width: dims?.0, height: dims?.1)
             }
             // What the turn made that the reply didn't name (TurnOutputs), the same way.
             let made = ChatSession.madeFiles(item, folder: folder)
             mapped.attachments += made.images.map {
-                .init(id: ChatSession.mediaID($0.path), name: $0.lastPathComponent, mediaType: "image/" + $0.pathExtension.lowercased(), isImage: true,
-                      revision: fileRevision($0))
+                let dims = imageDimensions($0)
+                return .init(id: ChatSession.mediaID($0.path), name: $0.lastPathComponent, mediaType: "image/" + $0.pathExtension.lowercased(), isImage: true,
+                             revision: fileRevision($0), width: dims?.0, height: dims?.1)
             }
             mapped.attachments += made.media.map {
                 .init(id: ChatSession.mediaID($0.path), name: $0.lastPathComponent, mediaType: "application/octet-stream", isImage: false,
@@ -1727,7 +1872,10 @@ enum CompanionMapper {
                      isCommentary: item.phase == .commentary,
                      toolState: item.kind == .tool ? item.toolState.rawValue : nil,
                      isPending: item.approvalState == .pending,
-                     attachments: (item.attachments ?? []).map { .init(id: $0.id, name: $0.name, mediaType: $0.mediaType, isImage: $0.kind == .image) },
+                     attachments: (item.attachments ?? []).map {
+                         let dims = $0.kind == .image ? imageDimensions($0.url) : nil
+                         return .init(id: $0.id, name: $0.name, mediaType: $0.mediaType, isImage: $0.kind == .image, width: dims?.0, height: dims?.1)
+                     },
                      isQueued: item.queued == true,
                      sendNext: item.sendNext == true ? true : nil,
                      approval: item.kind == .approval

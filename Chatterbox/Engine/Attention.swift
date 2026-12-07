@@ -222,7 +222,11 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             session.skipFinishedAlert = false
         } else if finished {
             let reply = session.listSummary?.reply ?? session.items.last { $0.kind == .assistant && $0.phase == .final }?.text ?? "Reply finished."
-            if !RuntimeClient.usesDaemon {MobilePush.shared.post(title: title(for: session), body: reply, chat: session.id, kind: "replies")}
+            if !RuntimeClient.usesDaemon {
+                CompanionServer.prewarmThumbnails(for: session)
+                let media = CompanionMapper.latestReplyPushMedia(for: session)
+                MobilePush.shared.post(title: title(for: session), body: reply, chat: session.id, kind: "replies", media: media.isEmpty ? nil : media)
+            }
             let alreadySeen = lastSeenAt[session.id].map { $0 >= (session.record.turnCompletions?.last?.endedAt ?? session.record.updatedAt) } ?? false
             if watching || alreadySeen {
                 unread.remove(session.id)

@@ -257,6 +257,9 @@ enum Companion {
         var bedrockModel: String? = nil
         /// Queued user prompts waiting at the bottom of this session; nil/0 when none.
         var queuedCount: Int? = nil
+        /// Newest final reply's display images/GIFs for active chats, so the mobile app can
+        /// prefetch them into its shared cache before the user even taps into the chat.
+        var latestMedia: [File]? = nil
 
         /// Effective provider identity for colors and icons ("bedrock" when on Bedrock).
         var displayBackend: String { bedrockModel != nil ? "bedrock" : backend }
@@ -1330,9 +1333,21 @@ enum Companion {
         var name: String
         var mediaType: String
         var isImage: Bool
-        /// PDFs: modification time and size, to refresh a changed saved copy.
+        /// PDFs and images: modification time and size, to refresh a changed saved copy.
         var revision: String? = nil
         var byteCount: Int64? = nil
+        /// Still image dimensions in pixels (orientation-adjusted), so placeholders match exact aspect ratio.
+        var width: Int? = nil
+        var height: Int? = nil
+    }
+
+    /// POST /v1/chats/<id>/files/batch: fetches multiple display-sized files in one HTTP round-trip.
+    struct BatchFilesRequest: Codable {
+        struct Entry: Codable, Hashable {
+            var id: UUID
+            var max: Int? = nil
+        }
+        var items: [Entry]
     }
 
     struct SendRequest: Codable {
