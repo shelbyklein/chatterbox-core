@@ -48,6 +48,10 @@ struct ChatListView: View {
     @AppStorage("mobileChatListPage") private var pageName = Page.projects.rawValue
     private var page: Page { fixedPage ?? Page(rawValue: pageName) ?? .projects }
     @Environment(\.scenePhase) private var scenePhase
+    /// Reliable foreground state from UIApplication (scenePhase can go stale on the Duo).
+    private var isAppActive: Bool {
+        MobileAppState.shared.isActive || (!MobileAppState.shared.isBackground && scenePhase == .active)
+    }
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.railTab) private var railTab
     /// Wide (the open Duo): the search field at the top of what scrolls (ListSearch).
@@ -192,7 +196,7 @@ struct ChatListView: View {
         .sheet(isPresented: $showingArchived, onDismiss: {
             if let chat = archivedPick { archivedPick = nil; open(chat) }
         }) { MobileArchivedSheet { archivedPick = $0 }.environment(store) }
-        .task(id: "\(MobilePushNotifications.shared.pendingChat?.uuidString ?? "")|\(scenePhase)|\(fixedPage?.rawValue ?? "")|\(isSelected)") {
+        .task(id: "\(MobilePushNotifications.shared.pendingChat?.uuidString ?? "")|\(isAppActive)|\(fixedPage?.rawValue ?? "")|\(isSelected)") {
             guard let id = MobilePushNotifications.shared.pendingChat, fixedPage == nil || isSelected else { return }
             await store.loadChats()
             guard !Task.isCancelled, MobilePushNotifications.shared.pendingChat == id else { return }
@@ -220,16 +224,28 @@ struct ChatListView: View {
         .alert("Couldn't rename session", isPresented: Binding(get: { managementError != nil }, set: { if !$0 { managementError = nil } })) {
             Button("OK", role: .cancel) { managementError = nil }
         } message: { Text(managementError ?? "") }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+        .onChange(of: isAppActive) { _, active in
+            if active {
+                if fixedPage == nil || isSelected {
+                    Task { await store.loadChats(force: true) }
+                }
                 history?.refresh(in: store, force: true)
                 Task { await MobilePushNotifications.shared.refreshPermission() }
+            } else if let selection, MobilePushNotifications.shared.readingChat == selection {
+                MobilePushNotifications.shared.readingChat = nil
+            }
+        }
+        .onChange(of: isSelected) { _, selected in
+            if selected, isAppActive {
+                if let selection { MobilePushNotifications.shared.readingChat = selection }
+            } else if let selection, MobilePushNotifications.shared.readingChat == selection {
+                MobilePushNotifications.shared.readingChat = nil
             }
         }
         // Keep request ownership in the stable navigation parent. A detail view can
         // appear without its lifecycle tasks restarting after Back or a column change.
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        .task(id: isAppActive) {
+            guard isAppActive else { return }
             while !Task.isCancelled {
                 if selection != nil { await history?.refresh(in: store).value }
                 do { try await Task.sleep(for: .seconds(history?.detail?.summary.isRunning == true ? 1.2 : 4)) }
@@ -237,8 +253,8 @@ struct ChatListView: View {
             }
         }
         // Keeps the list current while it's on screen.
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        .task(id: isAppActive) {
+            guard isAppActive else { return }
             while !Task.isCancelled {
                 await store.loadChats()
                 #if DEBUG
@@ -328,8 +344,8 @@ struct ChatListView: View {
             else { peekHistory?.cancel(); peekHistory = nil }
         }
         // A peek stays live while it's shown.
-        .task(id: "\(aboutColumn.peek?.id.uuidString ?? "")|\(scenePhase)") {
-            guard aboutColumn.peek != nil, scenePhase == .active else { return }
+        .task(id: "\(aboutColumn.peek?.id.uuidString ?? "")|\(isAppActive)") {
+            guard aboutColumn.peek != nil, isAppActive else { return }
             while !Task.isCancelled {
                 await peekHistory?.refresh(in: store).value
                 do { try await Task.sleep(for: .seconds(peekHistory?.detail?.summary.isRunning == true ? 1.2 : 4)) } catch { return }
@@ -1106,7 +1122,9 @@ struct ChatListView: View {
             // stack can retain the old detail or reset compact-column navigation.
             ChatDetailView(chat: chat, open: open, history: history, closeChat: closeChat)
                 .id(chat.id)
-                .onAppear { MobilePushNotifications.shared.readingChat = chat.id }
+                .onAppear {
+                    if isSelected && isAppActive { MobilePushNotifications.shared.readingChat = chat.id }
+                }
                 .onDisappear {
                     if MobilePushNotifications.shared.readingChat == chat.id { MobilePushNotifications.shared.readingChat = nil }
                 }

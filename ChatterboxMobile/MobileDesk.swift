@@ -47,6 +47,9 @@ enum MobileDeskColumn: String, CaseIterable, Identifiable {
 struct MobileDeskView: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
+    private var isAppActive: Bool {
+        MobileAppState.shared.isActive || (!MobileAppState.shared.isBackground && scenePhase == .active)
+    }
     private struct GoalDraft: Identifiable {
         let id: UUID
         let title: String
@@ -435,8 +438,8 @@ struct MobileDeskView: View {
             if loaded, column == nil { column = needsYou.isEmpty ? .todo : .needsYou }
         }
         // On screen: kept current, like the chat list.
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
+        .task(id: isAppActive) {
+            guard isAppActive else { return }
             while !Task.isCancelled {
                 await refresh()
                 try? await Task.sleep(for: .seconds(4))

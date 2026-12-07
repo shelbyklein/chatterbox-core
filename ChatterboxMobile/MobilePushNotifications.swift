@@ -8,6 +8,8 @@ import UserNotifications
     private(set) var status = "Notifications are off."
     var pendingChat: UUID?
     var readingChat: UUID?
+    /// Incremented whenever iOS delivers a device token so MobileStore syncs it immediately.
+    private(set) var tokenRevision = 0
     var enabled: Bool { AppPreferences.defaults.bool(forKey: "pushEnabled") }
     var registration: Companion.PushRegistration? {
         guard let token = AppPreferences.defaults.string(forKey: "apnsToken") else { return nil }
@@ -47,6 +49,7 @@ import UserNotifications
     }
     func receivedToken(_ data: Data) {
         AppPreferences.defaults.set(data.map { String(format: "%02x", $0) }.joined(), forKey: "apnsToken")
+        tokenRevision += 1
         status = "Ready to connect notifications to your Mac."
     }
     func failed(_ error: Error) { status = "Apple registration failed: " + error.localizedDescription }
@@ -61,8 +64,10 @@ import UserNotifications
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         let chat = (notification.request.content.userInfo["chat"] as? String).flatMap(UUID.init(uuidString:))
         Task { @MainActor in
-            // Only suppress the chat currently visible; other chats still get a banner.
-            completionHandler(chat != nil && chat == self.readingChat ? [] : [.banner, .sound])
+            // Only suppress the chat actively visible in front; other tabs, other chats, or
+            // backgrounded transitions still get a banner and sound.
+            let active = MobileAppState.shared.isActive
+            completionHandler(active && chat != nil && chat == self.readingChat ? [] : [.banner, .sound])
         }
     }
 }

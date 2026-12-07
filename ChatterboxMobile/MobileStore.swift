@@ -408,14 +408,18 @@ final class MobileStore {
     }
 
     @ObservationIgnored private var syncedPush: Companion.PushRegistration?
+    @ObservationIgnored private var lastAttemptedPush: Companion.PushRegistration?
     @ObservationIgnored private var pushSyncing = false
     @ObservationIgnored private var pushChecked = Date.distantPast
     func syncPushRegistration(force: Bool = false) async {
         guard isPaired, !pushSyncing else { return }
         let service = MobilePushNotifications.shared
-        guard let registration = service.registration,
-              force || registration != syncedPush && Date().timeIntervalSince(pushChecked) > 30 else { return }
-        pushSyncing = true; pushChecked = Date()
+        guard let registration = service.registration else { return }
+        // A changed token or setting syncs immediately; only retries of the same failed payload back off 30s.
+        let changedSinceSync = registration != syncedPush
+        let changedSinceAttempt = registration != lastAttemptedPush
+        guard force || (changedSinceSync && (changedSinceAttempt || Date().timeIntervalSince(pushChecked) > 30)) else { return }
+        pushSyncing = true; pushChecked = Date(); lastAttemptedPush = registration
         defer { pushSyncing = false }
         do {
             let body = try JSONEncoder().encode(registration)
@@ -535,9 +539,9 @@ final class MobileStore {
         Task { _ = try? await raw("/v1/chats/\(id.uuidString)/seen", method: "POST", body: Data("{}".utf8)) }
     }
 
-    /// Patches a single chat's summary in `chatList` immediately after a mutation returns fresh
-    /// detail, so Activity cards reflect `isRunning` and `queuedCount` without waiting for the next poll.
-    private func applySummary(_ summary: Companion.ChatSummary) {
+    /// Patches a single chat's summary in `chatList` immediately after a mutation or detail refresh
+    /// returns fresh state, so Activity cards reflect `isRunning` and `queuedCount` right away.
+    func applySummary(_ summary: Companion.ChatSummary) {
         guard var list = chatList else { return }
         var updated = false
         for g in list.groups.indices {
@@ -1522,8 +1526,15 @@ final class MobileChatHistory {
                 let response = try await store.detail(id, since: force || isCached ? nil : detail?.revision)
                 guard !Task.isCancelled, generation == token else { return }
                 if case .detail(let fresh) = response {
+                    let wasRunning = detail?.summary.isRunning == true
                     detail = fresh
+                    store.applySummary(fresh.summary)
                     MobileTranscriptCache.save(fresh)
+                    // When an open turn finishes, pull the full list immediately so Activity,
+                    // New Replies, and the widget get the new TurnCompletion right away.
+                    if wasRunning && !fresh.summary.isRunning {
+                        Task { await store.loadChats(force: true) }
+                    }
                 }
                 isCached = false
                 problem = nil

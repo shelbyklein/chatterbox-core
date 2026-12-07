@@ -271,8 +271,13 @@ actor APNsProvider {
                 guard let push = device.push else { continue }
                 do {
                     let code = try await APNsProvider.shared.send(token: push.token, environment: push.environment, payload: payload, collapse: event.id)
-                    if code == 410 { CompanionServer.shared.clearPush(device.id, token: push.token); recordDelivery("\(device.name) needs to register notifications again.") }
-                    else { recordDelivery("Apple accepted the push to \(device.name) at \(Date().formatted(date: .omitted, time: .shortened)).") }
+                    let deviceTag = "\(device.name) (\(push.environment), \(device.id.uuidString.prefix(8)))"
+                    if code == 410 {
+                        CompanionServer.shared.clearPush(device.id, token: push.token)
+                        recordDelivery("\(deviceTag) needs to register notifications again.")
+                    } else {
+                        recordDelivery("Apple accepted the push to \(deviceTag) for \u{201C}\(event.title)\u{201D} at \(Date().formatted(date: .omitted, time: .shortened)).")
+                    }
                 } catch { recordDelivery(error.localizedDescription) }
             }
         }
