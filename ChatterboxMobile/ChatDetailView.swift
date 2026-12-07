@@ -660,6 +660,7 @@ struct ChatDetailView: View {
                 ZStack {
                     if !atBottom || !followingNewest, detail != nil {
                         Button {
+                            dismissKeyboard()
                             pin(proxy, for: 0.8)
                         } label: {
                             Image(systemName: "arrow.down")
@@ -685,8 +686,10 @@ struct ChatDetailView: View {
                 let starts = replyStarts
                 if !starts.isEmpty {
                     Button {
-                        guard let target = replyScroll.nextTarget(in: starts, firstItem: detail?.items.first?.id) else { return }
-                        followingNewest = false
+                        let target = replyScroll.nextTarget(in: starts, firstItem: detail?.items.first?.id)
+                        if target != nil { followingNewest = false }
+                        dismissKeyboard()
+                        guard let target else { return }
                         scrollWork.generation += 1
                         withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .top) }
                     } label: {
@@ -741,6 +744,11 @@ struct ChatDetailView: View {
 
     /// Scrolls to the newest message, again a few times while lazy rows get measured. Only the
     /// newest request can run; a reader drag cancels the whole batch.
+    private func dismissKeyboard() {
+        composing = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
         followingNewest = true
         replyScroll.clearPendingJump()

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Tapping the floating scroll-up (↑) or scroll-down (↓) buttons in a mobile chat now also hides the keyboard so you can read immediately.",
             "Images and GIFs now load automatically on iPhone and iPad without getting stuck on “Download” buttons: multi-image grids use a reliable static layout with exact aspect-ratio placeholders, fetch together in one batched request at Retina grid resolution, pre-warm on the Mac when a reply ends, prefetch in the background while you browse other chats, and pre-cache into the shared App Group cache with rich lock-screen notification previews when a push arrives.",
         ]),
         Day(id: "2026-12-06", changes: [
