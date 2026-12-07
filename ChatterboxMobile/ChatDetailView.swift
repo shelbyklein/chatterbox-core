@@ -1262,7 +1262,7 @@ struct ChatDetailView: View {
     }
 
     private var defaultsToQueue: Bool {
-        !queuedItems.isEmpty && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
+        summary.isRunning && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
     }
 
     private func rateLimitRetry(_ offer: Companion.RateLimitRetry) -> some View {
@@ -1375,11 +1375,6 @@ struct ChatDetailView: View {
         let rawText = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawImages = state.images
         guard !rawText.isEmpty || !rawImages.isEmpty else { return }
-
-        if !now, !queue, !bypassQueuePrompt, !queuedItems.isEmpty, !rawText.hasPrefix("!") {
-            confirmingQueueChoice = true
-            return
-        }
 
         if !now, !queue, SendDelayPreference.isEnabled, !rawText.hasPrefix("!") {
             state.text = ""
@@ -1721,7 +1716,7 @@ struct ChatDetailView: View {
 
             TextField(store.delayedPrompts[chat.id] != nil
                         ? "Add to pending prompt\u{2026}"
-                        : summary.isRunning ? "Add something while it works\u{2026}" : "Message",
+                        : summary.isRunning ? "Queue a message while it works\u{2026}" : "Message",
                       text: Binding(get: { draft }, set: { draft = $0 }), axis: .vertical)
                 .accessibilityLabel("Message")
                 .accessibilityIdentifier("messageComposer")

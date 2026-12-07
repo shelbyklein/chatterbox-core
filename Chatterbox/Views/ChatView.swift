@@ -1053,10 +1053,11 @@ struct ChatView: View {
         canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
     }
 
-    /// When queued messages exist (and the draft isn't a `!` shell command), Return and the primary
+    /// While the session is turning (and the draft isn't a `!` shell command), Return and the primary
     /// composer button default to queuing; holding ⌘ (or pressing ⌘↩) sends instead (with timer).
+    /// When the session is idle, even with queued messages waiting, sending goes straight to the session.
     private var defaultsToQueue: Bool {
-        !session.queuedItems.isEmpty && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
+        session.isRunning && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
     }
 
     private var composerRow: some View {
@@ -1079,7 +1080,7 @@ struct ChatView: View {
             ComposerBox(text: $draft,
                         placeholder: model.delayedPrompts[session.id] != nil
                             ? "Add to pending prompt\u{2026}"
-                            : session.isRunning ? "Add something while it works\u{2026}"
+                            : session.isRunning ? "Queue a message while it works\u{2026}"
                             : nextSteps.first.map { "\($0)  \u{21E5}" } ?? "Message \(session.record.backend.label)",
                         isFocused: $composerFocused,
                         maxHeight: max(8 * 20, chatHeight * 0.45),
@@ -1303,10 +1304,6 @@ struct ChatView: View {
             return
         }
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !now, !queue, !bypassQueuePrompt, !session.queuedItems.isEmpty, !trimmed.hasPrefix("!") {
-            confirmingQueueChoice = true
-            return
-        }
         let text = draft
         let files = attachments
         draft = ""
