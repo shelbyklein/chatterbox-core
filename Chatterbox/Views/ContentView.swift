@@ -1197,9 +1197,16 @@ struct SidebarRow: View {
                     .help("Last active \(session.lastActivity.formatted(.relative(presentation: .named)))" + (stale ? " (stale)" : ""))
             }
         }
-        .padding(.trailing, (!inStudioList && model.linkedStudio(for: session.record.projectFolder) != nil) ? 28 : 0)
+        .padding(.trailing, {
+            let hasStudio = !inStudioList && model.linkedStudio(for: session.record.projectFolder) != nil
+            let hasBrowser = AgentBrowserClient.shared.tabCount(forSession: session.id) > 0
+            return (hasStudio && hasBrowser) ? 52 : (hasStudio || hasBrowser) ? 28 : 0
+        }())
         .overlay(alignment: .bottomTrailing) {
-            if !inStudioList { LinkedStudioShortcut(folder: session.record.projectFolder) }
+            HStack(spacing: 2) {
+                SessionBrowserShortcut(session: session)
+                if !inStudioList { LinkedStudioShortcut(folder: session.record.projectFolder) }
+            }
         }
         .task(id: session.record.studioID == nil ? "" : ThreadThumbnails.key(session)) {
             if session.record.studioID != nil { ThreadThumbnails.shared.refresh(session) }
@@ -2145,6 +2152,34 @@ struct LinkedStudioShortcut: View {
             .foregroundStyle(.secondary)
             .help("Open a session in \(studio.name)")
             .accessibilityLabel("Open linked Studio: \(studio.name)")
+        }
+    }
+}
+
+/// A session shortcut to its Agent Browser tabs (mirrors `LinkedStudioShortcut`).
+struct SessionBrowserShortcut: View {
+    @Environment(AppModel.self) private var model
+    let session: ChatSession
+    var compact = false
+    private var client: AgentBrowserClient { AgentBrowserClient.shared }
+    var body: some View {
+        let count = client.tabCount(forSession: session.id)
+        if count > 0 {
+            Button {
+                model.selectedID = session.id
+                client.selectSessionTab(session.id)
+                model.showingAgentBrowser = true
+            } label: {
+                Image(systemName: "globe")
+                    .font(.system(size: compact ? 12 : 14))
+                    .frame(width: compact ? 18 : 24, height: compact ? 18 : 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("\(count) browser tab\(count == 1 ? "" : "s") — click to open")
+            .accessibilityLabel("Open \(count) browser tab\(count == 1 ? "" : "s") for \(session.title)")
+            .accessibilityIdentifier("session-browser-shortcut")
         }
     }
 }

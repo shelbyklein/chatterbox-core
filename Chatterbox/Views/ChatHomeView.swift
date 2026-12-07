@@ -69,6 +69,13 @@ struct ThreadCard: View {
     private var compactPinnedCard: Bool { inPinnedSection && !expanded }
     private var showsStudioStage: Bool { compactStudioCard && showsThumbnail }
     private var hasLinkedStudioShortcut: Bool { !iconOnly && !isStudioProject && model.linkedStudio(for: session.record.projectFolder) != nil }
+    private var hasBrowserTabsShortcut: Bool { !iconOnly && AgentBrowserClient.shared.tabCount(forSession: session.id) > 0 }
+    private var trailingShortcutWidth: CGFloat {
+        let count = (hasLinkedStudioShortcut ? 1 : 0) + (hasBrowserTabsShortcut ? 1 : 0)
+        if count == 2 { return 40 * scale }
+        if count == 1 { return 22 * scale }
+        return 0
+    }
     private var projectIcon: NSImage? { session.record.projectFolder.flatMap { ProjectIcons.shared.icons[$0] } }
     private var gitDrift: (text: String, behind: Int)? {
         guard let status = GitStatusStore.shared.status(for: session.record.projectFolder),
@@ -313,7 +320,9 @@ struct ThreadCard: View {
                         Text(title).font(.system(size: 12 * scale, weight: .semibold))
                             .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                     }
+                    .padding(.trailing, hasBrowserTabsShortcut ? 22 * scale : 0)
                     .frame(height: 16 * scale)
+                    .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
                 } else {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -321,7 +330,7 @@ struct ThreadCard: View {
                             Text(title).font(.system(size: (expanded ? 15 : 12) * scale, weight: .semibold))
                                 .lineLimit(expanded ? 2 : 1).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .padding(.trailing, hasLinkedStudioShortcut ? 22 * scale : 0)
+                        .padding(.trailing, trailingShortcutWidth)
                         .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
                         if showsInlineStudioProjectBadge { StudioProjectBadge(scale: scale) }
                         if expanded, let parentID = session.record.sidechatOf {
@@ -429,12 +438,25 @@ struct ThreadCard: View {
         }
         .overlayPreferenceValue(TitleRowBoundsKey.self) { anchor in
             GeometryReader { proxy in
-                if hasLinkedStudioShortcut, let anchor {
+                let showStudio = !showsStudioStage && hasLinkedStudioShortcut
+                let showBrowser = hasBrowserTabsShortcut
+                if (showStudio || showBrowser), let anchor {
                     let rect = proxy[anchor]
-                    LinkedStudioShortcut(folder: session.record.projectFolder, compact: true)
-                        .fixedSize()
-                        .frame(width: 18, height: 18, alignment: .center)
-                        .offset(x: rect.maxX - 18, y: rect.midY - 9)
+                    let totalWidth: CGFloat = (showStudio && showBrowser) ? 38 : 18
+                    HStack(spacing: 2) {
+                        if showBrowser {
+                            SessionBrowserShortcut(session: session, compact: true)
+                                .fixedSize()
+                                .frame(width: 18, height: 18, alignment: .center)
+                        }
+                        if showStudio {
+                            LinkedStudioShortcut(folder: session.record.projectFolder, compact: true)
+                                .fixedSize()
+                                .frame(width: 18, height: 18, alignment: .center)
+                        }
+                    }
+                    .frame(width: totalWidth, height: 18, alignment: .trailing)
+                    .offset(x: rect.maxX - totalWidth, y: rect.midY - 9)
                 }
             }
         }

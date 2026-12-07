@@ -1302,6 +1302,7 @@ struct ChatView: View {
                     .help("This project's issue board")
                     .accessibilityIdentifier("open-issue-board")
             }
+            sessionBrowserButton
         }
         .padding(.horizontal, 24)
         .padding(.top, 12)
@@ -1310,6 +1311,41 @@ struct ChatView: View {
         .help(editingTitle ? "" : session.title + " (double-click to rename)")
         // Another session opened in this view: drop an unfinished rename.
         .onChange(of: session.id) { _, _ in editingTitle = false }
+    }
+
+    private var sessionBrowserButton: some View {
+        let client = AgentBrowserClient.shared
+        let count = client.tabCount(forSession: session.id)
+        let groupTint = client.group(forSession: session.id).map { AgentBrowserView.groupColor($0.color) }
+        return Button {
+            model.selectedID = session.id
+            client.selectSessionTab(session.id)
+            model.showingAgentBrowser = true
+            if !mainWindow { model.revealMainChatWindow?() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "globe")
+                    .font(.system(size: 13.5, weight: count > 0 ? .semibold : .regular))
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                }
+            }
+            .foregroundStyle(count > 0 ? (groupTint ?? Color.accentColor) : Color.secondary)
+            .padding(.horizontal, count > 0 ? 7 : 5)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule().fill(count > 0 ? (groupTint ?? Color.accentColor).opacity(0.14) : Color.clear)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+        .help(count > 0
+              ? "Open \(count) browser tab\(count == 1 ? "" : "s") for \(session.title)"
+              : "Open Agent Browser for \(session.title)")
+        .accessibilityLabel(count > 0 ? "Browser tabs (\(count))" : "Open Agent Browser")
+        .accessibilityIdentifier("open-session-browser-tabs")
     }
 
     private func beginTitleEdit() {

@@ -150,6 +150,11 @@ final class AgentBrowserClient {
         return groups.first { $0.sessionID?.lowercased() == lower }
     }
 
+    func tabCount(forSession chatID: UUID) -> Int {
+        guard let g = group(forSession: chatID) else { return 0 }
+        return !g.tabIDs.isEmpty ? g.tabIDs.count : g.savedTabs.count
+    }
+
     func group(containing tabID: String) -> Companion.BrowserTabGroup? {
         groups.first { $0.tabIDs.contains(tabID) }
     }
@@ -212,7 +217,7 @@ final class AgentBrowserClient {
 
     private var baseHTTPURL: String { "http://127.0.0.1:\(activePort)" }
 
-    /// Lightweight local status check (reads state.json + kill(pid, 0) — zero network sockets).
+    /// Lightweight local status check (reads state.json + tab-groups.json + kill(pid, 0) — zero network sockets).
     func refreshLocalStatus() {
         if let data = try? Data(contentsOf: stateFileURL),
            let parsed = try? JSONDecoder().decode(BrowserStateFile.self, from: data),
@@ -222,6 +227,12 @@ final class AgentBrowserClient {
         } else if !isAttached {
             isRunning = false
             browserMode = "stopped"
+        }
+        if !isAttached {
+            let loaded = groupStore.loadGroups()
+            if loaded != groups {
+                groups = loaded
+            }
         }
     }
 
