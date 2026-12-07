@@ -1948,52 +1948,101 @@ private struct DelayedPromptRow: View {
             let progress = SendDelayPreference.progress(from: prompt.startedAt, to: prompt.fireAt, now: context.date)
             let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
             VStack(alignment: .trailing, spacing: 4) {
-                VStack(alignment: .trailing, spacing: 4) {
-                    if !prompt.attachments.isEmpty {
-                        SentAttachments(attachments: prompt.attachments)
-                            .delayedAttachmentsStyle(delayStyle, progress: progress)
-                    }
-                    if !prompt.text.isEmpty {
-                        DelayedPromptBubble(
-                            style: delayStyle,
-                            progress: progress,
-                            bubbleColor: bubbleColor,
-                            fillOpacity: style.bubbleStrength,
-                            cornerRadius: 14,
-                            solidBubble: false,
-                            animationTime: max(0, context.date.timeIntervalSince(prompt.startedAt))
-                        ) {
-                            Text(prompt.text)
-                                .font(style.body)
-                                .lineSpacing(style.lineSpacing)
-                                .multilineTextAlignment(.leading)
-                                .padding(.horizontal, 13)
-                                .padding(.vertical, 9)
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .trailing, spacing: 4) {
+                        if !prompt.attachments.isEmpty {
+                            SentAttachments(attachments: prompt.attachments)
+                                .delayedAttachmentsStyle(delayStyle, progress: progress)
+                        }
+                        if !prompt.text.isEmpty {
+                            DelayedPromptBubble(
+                                style: delayStyle,
+                                progress: progress,
+                                bubbleColor: bubbleColor,
+                                fillOpacity: style.bubbleStrength,
+                                cornerRadius: 14,
+                                solidBubble: false,
+                                animationTime: max(0, context.date.timeIntervalSince(prompt.startedAt))
+                            ) {
+                                Text(prompt.text)
+                                    .font(style.body)
+                                    .lineSpacing(style.lineSpacing)
+                                    .multilineTextAlignment(.leading)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 9)
+                            }
                         }
                     }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { onRecall() }
-                .help("Click to recall and edit, or type in the message box to combine with this prompt")
+                    .contentShape(Rectangle())
+                    .onTapGesture { onRecall() }
+                    .help("Click to recall and edit, or type in the message box to combine with this prompt")
 
-                HStack(spacing: 10) {
-                    Label("Sending in \(remaining)s", systemImage: "clock")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Button("Recall & Edit") { onRecall() }
-                        .buttonStyle(.link)
-                        .font(.caption2.weight(.semibold))
-                        .help("Pull back into the message box to edit (Esc or \u{2191})")
-                    Button("Send Now") { onSendNow() }
-                        .buttonStyle(.link)
-                        .font(.caption2.weight(.semibold))
-                        .help("Send immediately (\u{2318}\u{21A9})")
+                    HStack(spacing: 6) {
+                        DelayedPromptActionButton(
+                            systemImage: "arrow.uturn.backward",
+                            label: "Recall & Edit",
+                            help: "Pull back into the message box to edit (Esc or \u{2191})",
+                            accent: nil,
+                            identifier: "delayed-recall",
+                            action: onRecall
+                        )
+                        DelayedPromptActionButton(
+                            systemImage: "arrow.up",
+                            label: "Send Now",
+                            help: "Send immediately (\u{2318}\u{21A9})",
+                            accent: bubbleColor,
+                            identifier: "delayed-send-now",
+                            action: onSendNow
+                        )
+                    }
                 }
+
+                Label("Sending in \(remaining)s", systemImage: "clock")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 80)
+        .padding(.leading, 40)
         .padding(.top, 6)
+    }
+}
+
+private struct DelayedPromptActionButton: View {
+    let systemImage: String
+    let label: String
+    let help: String
+    let accent: Color?
+    let identifier: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(accent != nil ? Color.white : Color.primary)
+                .frame(width: 28, height: 28)
+                .background(
+                    Circle().fill(
+                        accent.map { $0.opacity(hovering ? 1.0 : 0.88) }
+                            ?? Color.primary.opacity(hovering ? 0.16 : 0.09)
+                    )
+                )
+                .overlay(
+                    Circle().strokeBorder(
+                        accent.map { $0.opacity(0.25) }
+                            ?? Color.primary.opacity(hovering ? 0.24 : 0.14),
+                        lineWidth: 1
+                    )
+                )
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 }
 

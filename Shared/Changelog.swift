@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Replaced the Recall & Edit and Send Now links under delayed-send messages with circular icon buttons to the right of the sending bubble (on both Mac and iPhone/iPad).",
             "Fixed the Mac Agent Browser's tab strip and toolbar (back, forward, reload, address bar, bookmarks, viewport fit, downloads, and pop-out Chrome) being painted over by the browser canvas on macOS.",
             "Added a floating Hide Keyboard button above the open keyboard (next to the scroll-down button when scrolled up) so you can see and dismiss the keyboard with one tap.",
             "Made the floating scroll-up (↑) and scroll-down (↓) buttons smaller (32pt circles with the same easy 44pt tap target) and wired them to also hide the keyboard.",

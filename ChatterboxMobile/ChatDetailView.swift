@@ -2156,52 +2156,79 @@ private struct MobileDelayedPromptRow: View {
         TimelineView(.animation) { context in
             let progress = SendDelayPreference.progress(from: prompt.startedAt, to: prompt.fireAt, now: context.date)
             let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
-            VStack(alignment: .trailing, spacing: 6) {
-                VStack(alignment: .trailing, spacing: 6) {
-                    if !prompt.text.isEmpty {
-                        DelayedPromptBubble(
-                            style: delayStyle,
-                            progress: progress,
-                            bubbleColor: bubbleColor,
-                            fillOpacity: 1.0,
-                            cornerRadius: 20,
-                            solidBubble: true,
-                            animationTime: max(0, context.date.timeIntervalSince(prompt.startedAt))
-                        ) {
-                            Text(prompt.text)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 9)
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    if !prompt.images.isEmpty {
-                        HStack(spacing: 6) {
-                            ForEach(prompt.images) { pending in
-                                Image(uiImage: pending.preview)
-                                    .resizable().aspectRatio(contentMode: .fill)
-                                    .frame(width: 56, height: 56)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(alignment: .center, spacing: 4) {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        if !prompt.text.isEmpty {
+                            DelayedPromptBubble(
+                                style: delayStyle,
+                                progress: progress,
+                                bubbleColor: bubbleColor,
+                                fillOpacity: 1.0,
+                                cornerRadius: 20,
+                                solidBubble: true,
+                                animationTime: max(0, context.date.timeIntervalSince(prompt.startedAt))
+                            ) {
+                                Text(prompt.text)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 9)
+                                    .foregroundStyle(.white)
                             }
                         }
-                        .delayedAttachmentsStyle(delayStyle, progress: progress)
+                        if !prompt.images.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(prompt.images) { pending in
+                                    Image(uiImage: pending.preview)
+                                        .resizable().aspectRatio(contentMode: .fill)
+                                        .frame(width: 56, height: 56)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                            .delayedAttachmentsStyle(delayStyle, progress: progress)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { onRecall() }
+
+                    HStack(spacing: 2) {
+                        Button(action: onRecall) {
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(Color.primary.opacity(0.10)))
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 1))
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Recall & Edit")
+                        .accessibilityHint("Pulls the message back into the message box to edit")
+                        .accessibilityIdentifier("delayed-recall")
+
+                        Button(action: onSendNow) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 30, height: 30)
+                                .background(Circle().fill(bubbleColor))
+                                .frame(width: 36, height: 36)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Send Now")
+                        .accessibilityHint("Sends the message immediately")
+                        .accessibilityIdentifier("delayed-send-now")
                     }
                 }
-                .contentShape(Rectangle())
-                .onTapGesture { onRecall() }
 
-                HStack(spacing: 12) {
-                    Label("Sending in \(remaining)s", systemImage: "clock")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Button("Recall & Edit") { onRecall() }
-                        .font(.caption2.weight(.semibold))
-                    Button("Send Now") { onSendNow() }
-                        .font(.caption2.weight(.semibold))
-                }
+                Label("Sending in \(remaining)s", systemImage: "clock")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 40)
+        .padding(.leading, 16)
     }
 }
 
