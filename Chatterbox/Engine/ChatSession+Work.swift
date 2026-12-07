@@ -154,12 +154,13 @@ extension ChatSession {
             onChange?(self)
             return
         }
-        front.send(Prompts.workResult(title: title, agent: record.backend.label, reply: text, finished: reply != nil))
-        if let index = front.record.items.lastIndex(where: { $0.kind == .user }) {
-            front.record.items[index].automatic = true
-            front.record.items[index].detail = reply != nil ? "Work thread \u{201C}\(title)\u{201D} finished" : "Work thread \u{201C}\(title)\u{201D} reported"
-            front.record.items[index].sidequest = id
-        }
+        let detail = reply != nil ? "Work thread \u{201C}\(title)\u{201D} finished" : "Work thread \u{201C}\(title)\u{201D} reported"
+        front.sendAutomatic(.init(
+            text: Prompts.workResult(title: title, agent: record.backend.label, reply: text, finished: reply != nil),
+            automatic: true,
+            detail: detail,
+            sidequest: id
+        ))
         front.onChange?(front)
         onChange?(self)
     }

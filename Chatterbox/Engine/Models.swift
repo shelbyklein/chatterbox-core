@@ -241,6 +241,10 @@ struct ConversationRecord: Codable {
     /// A work thread held back while the Mac is under pressure (ChatSession+Pressure): what
     /// Chatterbox would have sent it, sent once the Mac is calm enough.
     var pressureHold: PressureHold?
+    /// Automatic incoming messages (such as a finished sidequest or work-thread report) waiting
+    /// for the current turn to finish before being sent through. Delivered ahead of any queued
+    /// user messages, disarming queued auto-send so the user can decide how to respond.
+    var pendingAutomaticMessages: [PressureHold.Message]?
     var sidechatFolder: String?
     /// Parent project scope for existing project-only secrets; no new access is granted.
     var sidechatProjectFolder: String?

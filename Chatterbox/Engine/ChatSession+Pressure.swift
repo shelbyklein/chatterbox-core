@@ -33,11 +33,23 @@ extension ChatSession {
     }
 
     /// Something Chatterbox sends this thread by itself (a sidequest's answer), labelled as its
-    /// own: sent now; or, in a work thread between turns while the Mac is overloaded (or behind
-    /// something already held), held until it's Busy or better. Mid-turn it joins the turn.
+    /// own: sent now when idle; held in `pressureHold` for a work thread under Mac overload; or,
+    /// while a turn is running, gracefully deferred in `pendingAutomaticMessages` until the turn
+    /// finishes (overriding any queued user messages and disarming queued auto-send so queued
+    /// messages wait for the user to decide how to respond).
     func sendAutomatic(_ message: PressureHold.Message) {
+        ensureHistory()
+        disarmQueuedSendNext()
         if record.pressureHold != nil || (!isRunning && !pressureAllows(.busy)) {
             hold(message, until: .busy, first: false)
+        } else if isRunning {
+            var pending = record.pendingAutomaticMessages ?? []
+            pending.append(message)
+            record.pendingAutomaticMessages = pending
+            let waiting = message.detail.map { "\($0) — waiting for this turn to finish before sending it through." }
+                ?? "Waiting for this turn to finish before sending the incoming report."
+            record.items.append(DisplayItem(kind: .notice, text: waiting, sidequest: message.sidequest))
+            onChange?(self)
         } else {
             deliver(message)
         }
@@ -73,7 +85,15 @@ extension ChatSession {
         record.pressureHold = nil
         notice(why)
         RuntimeHooks.note("Work thread \u{201C}\(title)\u{201D}: \(why)")
-        for message in hold.messages { deliver(message) }
+        for message in hold.messages {
+            if isRunning {
+                var pending = record.pendingAutomaticMessages ?? []
+                pending.append(message)
+                record.pendingAutomaticMessages = pending
+            } else {
+                deliver(message)
+            }
+        }
         onChange?(self)
         PressureHooks.holdsChanged()
     }
@@ -124,7 +144,7 @@ extension ChatSession {
     private func deliver(_ message: PressureHold.Message) {
         send(message.text)
         guard message.automatic != nil || message.detail != nil || message.sidequest != nil,
-              let index = record.items.lastIndex(where: { $0.kind == .user }) else { return }
+              let index = record.items.lastIndex(where: { $0.kind == .user && $0.queued != true }) else { return }
         if let automatic = message.automatic { record.items[index].automatic = automatic }
         if let detail = message.detail { record.items[index].detail = detail }
         if let sidequest = message.sidequest { record.items[index].sidequest = sidequest }

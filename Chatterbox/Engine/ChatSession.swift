@@ -374,6 +374,7 @@ final class ChatSession: Identifiable {
         merged.parentContext = merged.parentContext ?? disk.parentContext
         merged.pendingHandoff = merged.pendingHandoff ?? disk.pendingHandoff
         merged.pendingShellContext = merged.pendingShellContext ?? disk.pendingShellContext
+        merged.pendingAutomaticMessages = merged.pendingAutomaticMessages ?? disk.pendingAutomaticMessages
         merged.sentUserInstructions = merged.sentUserInstructions ?? disk.sentUserInstructions
         merged.sentStudioInstructions = merged.sentStudioInstructions ?? disk.sentStudioInstructions
         self.record = merged
@@ -618,13 +619,46 @@ final class ChatSession: Identifiable {
         onChange?(self)
     }
 
-    /// Runs any item(s) explicitly requested via Send Now / ⌘↩ once the stopped turn ends,
-    /// or (after a normal turn completion) a queued item armed with "Send Next".
-    /// Manual Stop or errors leave all other queued items waiting for the user.
+    /// Clears `sendNext` on every waiting queued user message so none auto-continue
+    /// without the user deciding how to respond (e.g. after a sidequest reports back).
+    func disarmQueuedSendNext() {
+        var changed = false
+        for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true && record.items[i].sendNext == true {
+            record.items[i].sendNext = nil
+            changed = true
+        }
+        if var projected = projectedQueuedItems {
+            for i in projected.indices where projected[i].sendNext == true {
+                projected[i].sendNext = nil
+                changed = true
+            }
+            projectedQueuedItems = projected
+        }
+        if changed { onChange?(self) }
+    }
+
+    /// Removes and returns the next waiting automatic message (e.g. a finished sidequest report).
+    func popPendingAutomaticMessage() -> PressureHold.Message? {
+        guard var pending = record.pendingAutomaticMessages, !pending.isEmpty else { return nil }
+        let first = pending.removeFirst()
+        record.pendingAutomaticMessages = pending.isEmpty ? nil : pending
+        return first
+    }
+
+    /// Runs any waiting sidequest / automatic report first (overriding queued messages and
+    /// disarming queued auto-send so the user can decide how to respond), then any item(s)
+    /// explicitly requested via Send Now / ⌘↩ once a stopped turn ends, or (after a normal
+    /// turn completion) a queued item armed with "Send Next".
+    /// Manual Stop or errors leave queued items waiting for the user.
     func dispatchPendingSendNowIfNeeded(allowSendNext: Bool = true) {
         let ids = pendingSendNowIDs
         pendingSendNowIDs.removeAll()
         guard !isRunning, !isRestartingThread else { return }
+        if allowSendNext, let nextAuto = popPendingAutomaticMessage() {
+            disarmQueuedSendNext()
+            sendAutomatic(nextAuto)
+            return
+        }
         if !ids.isEmpty {
             dispatchQueuedItems(ids)
             return
