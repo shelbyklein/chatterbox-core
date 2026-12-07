@@ -29,8 +29,8 @@ struct AgentBrowserView: View {
         .onDisappear {
             client.detach()
         }
-        .onChange(of: client.currentURL) { _, next in
-            if !urlFocused { urlDraft = next }
+        .onChange(of: client.currentURL) { old, next in
+            if !urlFocused || (old.isEmpty && urlDraft.isEmpty) { urlDraft = next }
         }
     }
 
@@ -248,6 +248,7 @@ struct AgentBrowserView: View {
                         viewportSize: CGSize(width: client.viewportWidth, height: client.viewportHeight),
                         onFocusAddressBar: { urlFocused = true }
                     )
+                    .clipped()
                     if client.currentFrame == nil {
                         VStack(spacing: 10) {
                             ProgressView()
@@ -262,6 +263,7 @@ struct AgentBrowserView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
     }
 }
 
@@ -336,6 +338,18 @@ private final class AgentBrowserNSView: NSView {
     private var tracking: NSTrackingArea?
     private var pressedButtonsMask = 0
 
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        clipsToBounds = true
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+        clipsToBounds = true
+    }
+
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { true }
 
@@ -371,7 +385,7 @@ private final class AgentBrowserNSView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor(white: 0.08, alpha: 1).setFill()
-        dirtyRect.fill()
+        bounds.fill()
         guard let image = frameImage else { return }
         let dest = renderedRect()
         NSGraphicsContext.current?.imageInterpolation = .high
