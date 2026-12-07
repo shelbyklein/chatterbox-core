@@ -125,14 +125,16 @@ struct ThreadSidebar: View {
             HeaderButton(title: "Images", icon: "photo.on.rectangle.angled", help: "Library: the images and files this thread made or shared",
                          action: actions.showLibrary)
                 .background(ColumnProbe(role: "threadSidebar:header:images"))
-            Spacer(minLength: 0)
-            Button(action: actions.close) {
-                Image(systemName: overlay ? "xmark" : "sidebar.right").frame(width: 26, height: 26).contentShape(Rectangle())
+            if overlay {
+                Spacer(minLength: 0)
+                Button(action: actions.close) {
+                    Image(systemName: "xmark").frame(width: 26, height: 26).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.metadata)
+                .help("Close")
+                .accessibilityLabel("Close About this thread")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.metadata)
-            .help(overlay ? "Close" : "Hide this sidebar (\u{2325}\u{2318}0)")
-            .accessibilityLabel(overlay ? "Close About this thread" : "Hide About this thread")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -186,9 +188,13 @@ struct ThreadSidebar: View {
         }
     }
 
-    /// Shown open or closed: Outputs keeps its newest pictures in view.
+    /// Shown open or closed: Outputs keeps its newest pictures in view, and Where keeps a direct
+    /// GitHub repo link one click away.
     @ViewBuilder private func always(_ section: ThreadSidebarSection) -> some View {
         if section == .outputs, !isOpen(.outputs) { thumbnailStrip }
+        if section == .place, !isOpen(.place), let repo = githubRepo {
+            githubRepoLink(repo)
+        }
     }
 
     // MARK: - Status
@@ -263,6 +269,19 @@ struct ThreadSidebar: View {
 
     private var studio: Studio? { model.studio(for: session) }
     private var git: GitStatus? { GitStatusStore.shared.status(for: session.record.projectFolder) }
+    private var githubRepo: String? {
+        git?.remote(preferring: session.record.gitRemote)?.repo ?? session.record.githubRepo
+    }
+
+    @ViewBuilder private func githubRepoLink(_ repo: String) -> some View {
+        if let url = URL(string: "https://github.com/\(repo)") {
+            SidebarRowButton(icon: "arrow.up.right.square", title: repo, middle: true,
+                             help: "Open \(repo) on GitHub") {
+                NSWorkspace.shared.open(url)
+            }
+            .accessibilityIdentifier("threadSidebar:githubRepo")
+        }
+    }
 
     private var placeSummary: String {
         let place = studio?.name ?? (session.record.projectFolder != nil ? session.projectName : URL(fileURLWithPath: session.workingFolder).lastPathComponent)
@@ -277,15 +296,14 @@ struct ThreadSidebar: View {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.workingFolder)])
             }
             if let git, let branch = git.branch {
-                let remote = git.remote(preferring: session.record.gitRemote)
                 VStack(alignment: .leading, spacing: 4) {
                     let sync = [(git.ahead ?? 0) > 0 ? "\u{2191}\(git.ahead!)" : nil, (git.behind ?? 0) > 0 ? "\u{2193}\(git.behind!)" : nil].compactMap { $0 }
                     SidebarRowLabel(icon: "arrow.triangle.branch", title: branch, trailing: sync.isEmpty ? nil : sync.joined(separator: " "))
                     if let drift = git.mainDriftText { Text(drift).font(.caption).foregroundStyle(Color.metadata).padding(.leading, 24) }
-                    if let repo = remote?.repo {
-                        RepoDetails(bridge: bridge, repo: repo).padding(.leading, 24)
-                    }
                 }
+            }
+            if let repo = githubRepo {
+                githubRepoLink(repo)
             }
             SidebarRowLabel(icon: "desktopcomputer", title: session.runMachine?.name ?? "This Mac")
         }
@@ -744,28 +762,6 @@ private struct StartActions: View {
         .controlSize(.small)
         .help(help)
         .accessibilityLabel(title == "Work Thread" ? "Start a Work Thread" : title)
-    }
-}
-
-/// The repository's name, with its branch details and issues behind a click.
-private struct RepoDetails: View {
-    let bridge: ChatToolbarBridge
-    let repo: String
-    @State private var open = false
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Button { open.toggle() } label: {
-                Text(repo).font(.caption).lineLimit(1).truncationMode(.middle)
-            }
-            .buttonStyle(.link)
-            .help("\(repo): branch, remote and issues")
-            .popover(isPresented: $open, arrowEdge: .leading) { RepoSlot(bridge: bridge).padding(14) }
-            if let panel = bridge.issuesPanel {
-                Button("Issues") { panel.show() }.buttonStyle(.link).font(.caption)
-                    .help("This repository's issues, in a panel on the right (\u{2318}\u{21E7}I)")
-            }
-        }
     }
 }
 

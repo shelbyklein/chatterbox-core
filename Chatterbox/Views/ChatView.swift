@@ -1365,14 +1365,10 @@ struct ChatView: View {
             if session.canStop {
                 stopTurnHeaderButton
             }
-            // A project's internal issue board (plans/project-issues.md).
-            if let folder = model.projectFolder(of: session) {
-                Button { model.issueBoardFolder = folder } label: { Label("Issues", systemImage: "checklist") }
-                    .buttonStyle(.borderless)
-                    .help("This project's issue board")
-                    .accessibilityIdentifier("open-issue-board")
-            }
             sessionBrowserButton
+            if hasThreadSidebar {
+                threadSidebarHeaderButton
+            }
         }
         .padding(.horizontal, 24)
         .padding(.top, 12)
@@ -1455,6 +1451,27 @@ struct ChatView: View {
               : "Open Agent Browser for \(session.title)")
         .accessibilityLabel(count > 0 ? "Browser tabs (\(count))" : "Open Agent Browser")
         .accessibilityIdentifier("open-session-browser-tabs")
+    }
+
+    /// Toggles the right-hand thread shelf ("About this thread") directly from the session header.
+    private var threadSidebarHeaderButton: some View {
+        let isOpen = threadSidebarDocked || threadSidebarOverlay
+        return Button(action: toggleThreadSidebar) {
+            Image(systemName: "sidebar.right")
+                .font(.system(size: 13.5, weight: isOpen ? .semibold : .regular))
+                .foregroundStyle(isOpen ? Color.primary : Color.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3.5)
+                .background(
+                    Capsule().fill(isOpen ? Color.primary.opacity(0.10) : Color.clear)
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+        .help("About this thread: status, place, work, outputs, notes and tools (\u{2325}\u{2318}0)")
+        .accessibilityLabel("About this thread")
+        .accessibilityIdentifier("toggle-thread-sidebar")
     }
 
     private func beginTitleEdit() {

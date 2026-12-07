@@ -82,7 +82,6 @@ struct ChatToolbarContent: ToolbarContent {
                 ToolbarItem { RemoteSlot(bridge: bridge) }
             }
             ToolbarItem { TerminalSlot(bridge: bridge) }
-            ToolbarItem { ThreadSidebarToggle() }
         }
     }
 }

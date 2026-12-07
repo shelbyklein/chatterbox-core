@@ -40,9 +40,10 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         /// How hard the Mac is working (MacPressureViews.swift): a dot, "Mac busy" under pressure.
         static let pressure = NSToolbarItem.Identifier("chatterbox.pressure")
         /// The views on the left (chat, Studios, Command Center), then the Desk; usage and the
-        /// terminal; Settings last. New chats start from the sidebar, the Studios page and Cmd-N.
+        /// terminal; Settings, then New Chat (+) by itself at the far right. The thread sidebar
+        /// toggle lives inside the session header.
         static let all: [NSToolbarItem.Identifier] = [title, views, desk, .flexibleSpace,
-                                                       pressure, browser, automations, usage, terminal, feedback, .space, settings, newChat, threadSidebar]
+                                                       pressure, browser, automations, usage, terminal, feedback, .space, settings, .space, newChat]
         static let chat: [NSToolbarItem.Identifier] = [usage, images, terminal]
     }
 
