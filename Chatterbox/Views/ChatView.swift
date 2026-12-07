@@ -919,6 +919,7 @@ struct ChatView: View {
             if session.canStop {
                 Image(systemName: "stop.circle.fill").font(.system(size: 26)).hidden()
             }
+            Image(systemName: "clock.circle.fill").font(.system(size: 26)).hidden()
             Image(systemName: "arrow.up.circle.fill").font(.system(size: 26)).hidden()
         }
     }
@@ -1022,6 +1023,10 @@ struct ChatView: View {
         !session.isRestartingThread && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 
+    private var canQueue: Bool {
+        canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
+    }
+
     private var composerRow: some View {
         HStack(alignment: .bottom, spacing: 10) {
             Button(action: chooseFiles) {
@@ -1045,6 +1050,10 @@ struct ChatView: View {
                         onKey: { key, modifiers in
                             switch key {
                             case .return:
+                                if modifiers.contains(.command), modifiers.contains(.shift) {
+                                    if canQueue { submit(now: false, queue: true) }
+                                    return true
+                                }
                                 if modifiers.contains(.command), session.isRunning || model.delayedPrompts[session.id] != nil {
                                     submit(now: true); return true
                                 }
@@ -1114,6 +1123,19 @@ struct ChatView: View {
                     }
                 }
             }
+
+            Button {
+                tileContext?.activate()
+                submit(now: false, queue: true, requiresActiveTile: false)
+            } label: {
+                Image(systemName: "clock.circle.fill").font(.system(size: 26))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(canQueue ? appearance.style.queuedColor : Color.secondary)
+            .disabled(!canQueue)
+            .accessibilityLabel("Queue")
+            .accessibilityIdentifier("queueComposerMessage")
+            .help("Queue message instead of sending (\u{21E7}\u{2318}\u{21A9})")
 
             Button {
                 tileContext?.activate()

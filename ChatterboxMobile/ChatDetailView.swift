@@ -253,6 +253,7 @@ struct ChatDetailView: View {
     @State private var showingAbout = false
     @Environment(MobileAboutColumn.self) private var aboutColumn: MobileAboutColumn?
     @Environment(\.railTab) private var railTab
+    @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
     /// A message About asked to see (a file or draft in it).
     @State private var revealRequest: UUID?
 
@@ -1236,6 +1237,10 @@ struct ChatDetailView: View {
         !sending && !retryingRateLimit && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty)
     }
 
+    private var canQueue: Bool {
+        canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
+    }
+
     private func rateLimitRetry(_ offer: Companion.RateLimitRetry) -> some View {
         let target = Backend.label(offer.backend)
         let source = offer.backend == "codex" ? "Claude" : "Codex"
@@ -1676,7 +1681,7 @@ struct ChatDetailView: View {
     }
 
     private var composerRow: some View {
-        HStack(alignment: .bottom, spacing: 8) {
+        HStack(alignment: .bottom, spacing: 6) {
             // The pickers open from the chat, not from inside the menu, where iOS doesn't
             // reliably show them.
             Menu {
@@ -1725,13 +1730,35 @@ struct ChatDetailView: View {
                 .accessibilityLabel("Stop")
             }
 
+            Button { Task { await send(queue: true) } } label: {
+                Image(systemName: "clock.circle.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 32, height: 32)
+                    .frame(width: 38, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .tint(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : .secondary)
+            .disabled(!canQueue)
+            .contextMenu {
+                if summary.isRunning {
+                    Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
+                        Label("Send Next (after this reply)", systemImage: "arrow.turn.down.right")
+                    }
+                    .disabled(!canQueue)
+                }
+            }
+            .accessibilityLabel("Queue")
+            .accessibilityHint("Adds this message to the queue without sending it yet")
+            .accessibilityIdentifier("queueComposerMessage")
+
             // While the agent works, the send button adds to the reply; hold it to Send Now.
             Button { Task { await send() } } label: {
                 Image(systemName: sending ? "ellipsis.circle.fill" : "arrow.up.circle.fill")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 34, height: 34)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 40, height: 44)
                     .contentShape(Rectangle())
             }
             .tint(agentAccent)
