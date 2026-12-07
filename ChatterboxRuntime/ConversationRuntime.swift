@@ -777,7 +777,11 @@ struct CommandReceipt: Codable {
         if s.record.codex?.threadId != nil || s.record.backend == .codex { codexIdleSince[s.record.runOn ?? ""] = nil }
         dirty.insert(s.id)
         let before=wasRunning[s.id] ?? false
-        if before != s.isRunning { publish(s,kind:s.isRunning ? "turn.started":"turn.finished") }
+        if before != s.isRunning {
+            let silent = !s.isRunning && s.skipFinishedAlert
+            if silent { s.skipFinishedAlert = false }
+            publish(s,kind:s.isRunning ? "turn.started":"turn.finished",payload:silent ? ["silent":.bool(true)] : nil)
+        }
         wasRunning[s.id]=s.isRunning
         // This runs for every streamed chunk, so it mustn't read a long chat's whole transcript
         // each time (that kept the service busy enough to stall every request). New cards
@@ -825,10 +829,10 @@ struct CommandReceipt: Codable {
             if !self.dirty.isEmpty { self.flushNow() }
         }
     }
-    private func publish(_ s: ChatSession, kind: String) {
+    private func publish(_ s: ChatSession, kind: String, payload: JSON? = nil) {
         state.sequence += 1;state.revisions[s.id.uuidString,default:0] += 1
         if kind != "turn.progress" { stateDirty = true }
-        let e=RuntimeEvent(sequence:state.sequence,chatID:s.id,revision:state.revisions[s.id.uuidString]!,kind:kind)
+        let e=RuntimeEvent(sequence:state.sequence,chatID:s.id,revision:state.revisions[s.id.uuidString]!,kind:kind,payload:payload)
         state.events.append(e);if state.events.count>4096 {state.events.removeFirst(state.events.count-4096)}
         onEvent?(e)
     }

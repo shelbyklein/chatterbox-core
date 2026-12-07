@@ -1550,6 +1550,10 @@ final class AppModel {
             // Connected again: changes the service hasn't confirmed go now, before the list.
             RuntimeOutbox.shared.reconnected()
         }
+        if event.kind == "turn.finished", event.payload?["silent"]?.bool == true,
+           let id = event.chatID, let session = sessions.first(where: { $0.id == id }) {
+            session.skipFinishedAlert = true
+        }
         if event.kind=="runtime.resync" || event.kind=="runtime.configuration" || event.kind=="chat.created" || event.kind=="chat.deleted" {
             requestResync()
         } else if let id = event.chatID {

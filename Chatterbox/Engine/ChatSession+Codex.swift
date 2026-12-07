@@ -102,8 +102,8 @@ extension ChatSession {
     }
 
     func codexInterrupt() {
+        codexStopRequested = true
         guard let thread = record.codex?.threadId, let turn = codexTurnID else {
-            codexStopRequested = true
             if !codexStartInFlight {
                 Task {
                     do {
@@ -437,6 +437,7 @@ extension ChatSession {
         }
         isRunning = false
         codexTurnID = nil
+        codexStopRequested = false
         codexItems = [:]
         record.updatedAt = Date()
         turnEnded()
@@ -637,6 +638,7 @@ extension ChatSession {
         }
         switch turn?["status"]?.string {
         case "interrupted":
+            skipFinishedAlert = true
             notice(stoppingToSend ? "Stopped to take your message." : "Stopped.")
             // "Send Now": the queued message starts the next turn right away.
             let sendQueued = stoppingToSend
@@ -646,7 +648,15 @@ extension ChatSession {
             notice("Codex hit an error: \(turn?["error"]?["message"]?.string ?? "unknown error")")
             codexFinish(startQueued: false, allowSendNext: false)
         default:
-            codexFinish(startQueued: true, allowSendNext: true)
+            if codexStopRequested {
+                skipFinishedAlert = true
+                notice(stoppingToSend ? "Stopped to take your message." : "Stopped.")
+                let sendQueued = stoppingToSend
+                stoppingToSend = false
+                codexFinish(startQueued: sendQueued, allowSendNext: false)
+            } else {
+                codexFinish(startQueued: true, allowSendNext: true)
+            }
         }
     }
 

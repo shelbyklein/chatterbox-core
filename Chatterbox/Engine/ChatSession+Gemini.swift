@@ -497,6 +497,7 @@ extension ChatSession {
         }
         let allowSendNext = !geminiStopRequested && stopReason != "cancelled" && stopReason != "error" && stopReason != "refusal"
         if geminiStopRequested || stopReason == "cancelled" {
+            skipFinishedAlert = true
             notice(stoppingToSend ? "Stopped to take your message." : "Stopped.")
             stoppingToSend = false
             markRunningToolsFailed()
@@ -527,6 +528,7 @@ extension ChatSession {
         }
         markRunningToolsFailed()
         expirePendingApprovals()
+        if geminiStopRequested { skipFinishedAlert = true }
         pendingSendNowIDs = []
         stoppingToSend = false
         geminiQueue = []

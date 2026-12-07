@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Stopping a session no longer sends a “reply finished” notification (on Mac or iPhone/iPad) or marks the session as an unread new reply.",
             "Sidequests (and work-thread reports) now gracefully wait for a main session's active turn to finish before sending their report through—overriding any queued messages and pausing queued auto-send so you can read the result and decide how to respond.",
             "Added an Activity tab to the Mac toolbar (⌘1, with a shortcut from the sidebar Activity header) showing Needs You, Working, New Replies, Queued, and Recent session cards in the left sidebar while keeping your current session open on the right.",
             "Replaced the Send Next, Send Now, Edit, and Remove buttons on queued messages with matching circular icon buttons (Return, Up Arrow, Pencil, and X) sized to match the composer's Send button on both Mac and iPhone/iPad.",

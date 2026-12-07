@@ -35,6 +35,7 @@ final class ChatSession: Identifiable {
         didSet {
             guard isRunning != oldValue else { return }
             if isRunning {
+                skipFinishedAlert = false
                 // A new turn hands the agent any notifications it was owed (see owedWakeups).
                 owedWakeups.removeAll()
                 if record.turnStartedAt == nil {
@@ -51,9 +52,11 @@ final class ChatSession: Identifiable {
                 let records = !RuntimeClient.usesDaemon
                 #endif
                 if records {
-                    let event = Companion.TurnCompletion(id: UUID(), chatID: id, title: title,
-                                                         backend: record.backend.rawValue, endedAt: Date())
-                    record.turnCompletions = Array(((record.turnCompletions ?? []) + [event]).suffix(500))
+                    if !skipFinishedAlert && !isRestartingThread {
+                        let event = Companion.TurnCompletion(id: UUID(), chatID: id, title: title,
+                                                             backend: record.backend.rawValue, endedAt: Date())
+                        record.turnCompletions = Array(((record.turnCompletions ?? []) + [event]).suffix(500))
+                    }
                     // A PC chat's new files come back to the Mac (a PC errand's, before its answer).
                     if !isPCErrand { mirrorPCWorkspace(changedSince: record.turnStartedAt) }
                     // What the turn made, shown under its reply (TurnOutputs).
@@ -491,7 +494,10 @@ final class ChatSession: Identifiable {
     /// leaving any other queued messages untouched.
     func sendNow(_ raw: String, attachments: [Attachment] = []) {
         guard !isRestartingThread else { return }
-        if let remoteCommand { remoteCommand("sendNow", ["text": .string(raw), "attachments": (try? .value(attachments)) ?? []]); return }
+        if let remoteCommand {
+            if isRunning { skipFinishedAlert = true }
+            remoteCommand("sendNow", ["text": .string(raw), "attachments": (try? .value(attachments)) ?? []]); return
+        }
         ensureHistory()
         let message = UserMessage(text: raw.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
         guard !message.text.isEmpty || !attachments.isEmpty else { return }
@@ -510,7 +516,10 @@ final class ChatSession: Identifiable {
     /// "Send" (when idle) or "Send Now" (while working: stops the active turn and sends this item).
     func sendQueuedNow(_ itemID: UUID) {
         guard !isRestartingThread else { return }
-        if let remoteCommand { remoteCommand("sendQueuedNow", ["itemID": .string(itemID.uuidString)]); return }
+        if let remoteCommand {
+            if isRunning { skipFinishedAlert = true }
+            remoteCommand("sendQueuedNow", ["itemID": .string(itemID.uuidString)]); return
+        }
         ensureHistory()
         guard record.items.contains(where: { $0.id == itemID && $0.kind == .user && $0.queued == true }) else { return }
         if !isRunning {
@@ -529,7 +538,10 @@ final class ChatSession: Identifiable {
     /// Combines all queued messages in order and sends them as one turn (stopping the current turn if running).
     func sendAllQueued() {
         guard !isRestartingThread else { return }
-        if let remoteCommand { remoteCommand("sendAllQueued", [:]); return }
+        if let remoteCommand {
+            if isRunning { skipFinishedAlert = true }
+            remoteCommand("sendAllQueued", [:]); return
+        }
         ensureHistory()
         let ids = queuedItems.map(\.id)
         guard !ids.isEmpty else { return }
@@ -703,7 +715,10 @@ final class ChatSession: Identifiable {
     var canStop: Bool { isRunning || hasShellJobs }
 
     func interrupt() {
-        if let remoteCommand {remoteCommand("stop",[:]);return}
+        if let remoteCommand {
+            if isRunning { skipFinishedAlert = true }
+            remoteCommand("stop", [:]); return
+        }
         stopShellJobs()
         switch record.backend {
         case .codex: codexInterrupt()

@@ -463,6 +463,7 @@ extension ChatSession {
         let isError = result["is_error"]?.bool == true || result["subtype"]?.string != "success"
         let allowSendNext = !claudeStopRequested && !isError
         if claudeStopRequested {
+            skipFinishedAlert = true
             notice(stoppingToSend ? "Stopped to take your message." : "Stopped.")
             stoppingToSend = false
         } else if isError {
@@ -505,6 +506,8 @@ extension ChatSession {
         }
         markRunningToolsFailed()
         expirePendingApprovals()
+        if claudeStopRequested { skipFinishedAlert = true }
+        claudeStopRequested = false
         pendingSendNowIDs = []
         stoppingToSend = false
         clearBackgroundTasks()
