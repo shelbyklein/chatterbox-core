@@ -11,44 +11,17 @@ struct AgentBrowserView: View {
     @State private var client = AgentBrowserClient.shared
     @State private var urlDraft = ""
     @FocusState private var urlFocused: Bool
-    @AppStorage("agentBrowserScopeOnly") private var sessionOnly = false
     @AppStorage("agentBrowserSidebarOpen") private var sidebarOpen = true
-    @State private var renamingGroup: Companion.BrowserTabGroup?
-    @State private var groupNameDraft = ""
-    @State private var creatingGroupForTab: AgentBrowserClient.Tab?
-    @State private var showingNewGroupAlert = false
-    @State private var newGroupName = ""
     var activeSessionID: UUID? = nil
     var activeSessionTitle: String? = nil
     var sessionTitleLookup: ((UUID) -> String?)? = nil
     let onClose: () -> Void
 
-    private var activeSessionGroup: Companion.BrowserTabGroup? {
-        guard let sid = activeSessionID else { return nil }
-        return client.group(forSession: sid)
-    }
-
-    private var tabsByID: [String: AgentBrowserClient.Tab] {
-        Dictionary(uniqueKeysWithValues: client.tabs.map { ($0.id, $0) })
-    }
-
-    private var ungroupedTabs: [AgentBrowserClient.Tab] {
-        let grouped = Set(client.groups.flatMap(\.tabIDs))
-        return client.tabs.filter { !grouped.contains($0.id) }
-    }
-
-    private var liveGroups: [Companion.BrowserTabGroup] {
-        client.groups.filter { !$0.tabIDs.isEmpty }
-    }
-
-    private var restorableGroups: [Companion.BrowserTabGroup] {
-        client.groups.filter { $0.isRestorable }
-    }
-
     var body: some View {
         HStack(spacing: 0) {
             if sidebarOpen {
-                tabSidebar
+                AgentBrowserTabSidebar(activeSessionID: activeSessionID, activeSessionTitle: activeSessionTitle,
+                                       sessionTitleLookup: sessionTitleLookup)
                 Divider()
             }
             VStack(spacing: 0) {
@@ -77,484 +50,6 @@ struct AgentBrowserView: View {
         }
         .onChange(of: client.currentURL) { old, next in
             if !urlFocused || (old.isEmpty && urlDraft.isEmpty) { urlDraft = next }
-        }
-        .alert("Rename Tab Group", isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
-            TextField("Group name", text: $groupNameDraft)
-            Button("Save") {
-                if let g = renamingGroup { client.renameGroup(g.id, to: groupNameDraft) }
-                renamingGroup = nil
-            }
-            Button("Cancel", role: .cancel) { renamingGroup = nil }
-        }
-        .alert("New Tab Group", isPresented: $showingNewGroupAlert) {
-            TextField("Group name", text: $newGroupName)
-            Button("Create") {
-                _ = client.createGroup(name: newGroupName.isEmpty ? "Tab Group" : newGroupName, initialTab: creatingGroupForTab)
-                creatingGroupForTab = nil
-                newGroupName = ""
-            }
-            Button("Cancel", role: .cancel) {
-                creatingGroupForTab = nil
-                newGroupName = ""
-            }
-        }
-    }
-
-    // MARK: - Vertical Tab Sidebar
-
-    private var tabSidebar: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if activeSessionID != nil {
-                    scopeFilterToggle
-                } else {
-                    Text("Tabs")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
-
-                if client.isRunning {
-                    groupMenuButton
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 38)
-
-            Divider()
-
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if sessionOnly, let sid = activeSessionID {
-                        sessionScopedTabs(sessionID: sid)
-                    } else {
-                        allGroupedTabs
-                    }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 8)
-            }
-
-            if client.isRunning {
-                Divider()
-                HStack(spacing: 4) {
-                    Button {
-                        openContextAwareNewTab()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(sessionOnly ? "New Tab in Session" : "New Tab")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Spacer(minLength: 0)
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help(sessionOnly ? "New tab in this session's group (⌘T)" : "New tab (⌘T)")
-                }
-                .padding(8)
-            }
-        }
-        .frame(width: 232)
-        .background(.bar)
-    }
-
-    private var groupMenuButton: some View {
-        Menu {
-            if let sid = activeSessionID, activeSessionGroup == nil {
-                Button {
-                    let selected = client.selectedTabID.flatMap { tabsByID[$0] }
-                    _ = client.createGroup(name: activeSessionTitle ?? "Session", sessionID: sid, initialTab: selected)
-                } label: {
-                    Label("Group for \"\(activeSessionTitle ?? "This Session")\"", systemImage: "link.badge.plus")
-                }
-            }
-            Button {
-                creatingGroupForTab = client.selectedTabID.flatMap { tabsByID[$0] }
-                newGroupName = ""
-                showingNewGroupAlert = true
-            } label: {
-                Label("New Tab Group…", systemImage: "rectangle.stack.badge.plus")
-            }
-            if !restorableGroups.isEmpty {
-                Divider()
-                Menu("Restore Saved Group") {
-                    ForEach(restorableGroups) { g in
-                        Button("\(displayName(for: g)) (\(g.savedTabs.count) tabs)") {
-                            client.restoreGroup(g.id)
-                        }
-                    }
-                }
-            }
-        } label: {
-            Image(systemName: "rectangle.stack.badge.plus")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 24, height: 24)
-                .contentShape(Rectangle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Tab groups")
-    }
-
-    private var scopeFilterToggle: some View {
-        HStack(spacing: 1) {
-            Button { sessionOnly = true } label: {
-                Text("Session")
-                    .font(.system(size: 11, weight: sessionOnly ? .semibold : .regular))
-                    .foregroundStyle(sessionOnly ? .primary : .secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3.5)
-                    .background(sessionOnly ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            Button { sessionOnly = false } label: {
-                Text("All (\(client.tabs.count))")
-                    .font(.system(size: 11, weight: !sessionOnly ? .semibold : .regular))
-                    .foregroundStyle(!sessionOnly ? .primary : .secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 3.5)
-                    .background(!sessionOnly ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(2)
-        .background(Color.primary.opacity(0.06), in: Capsule())
-        .help("Switch between this session's tab group and all open tabs")
-    }
-
-    @ViewBuilder
-    private func sessionScopedTabs(sessionID: UUID) -> some View {
-        if let group = activeSessionGroup {
-            if group.isRestorable {
-                restorableGroupRow(group)
-            } else {
-                groupSection(group, allowCollapse: false)
-            }
-        } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("No tabs linked to \(activeSessionTitle ?? "this session") yet.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 8)
-        }
-    }
-
-    @ViewBuilder
-    private var allGroupedTabs: some View {
-        ForEach(liveGroups) { group in
-            groupSection(group, allowCollapse: true)
-        }
-        if !ungroupedTabs.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                if !liveGroups.isEmpty {
-                    Text("Ungrouped")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .textCase(.uppercase)
-                        .padding(.horizontal, 8)
-                        .padding(.top, 4)
-                        .padding(.bottom, 2)
-                }
-                ForEach(ungroupedTabs) { tab in
-                    tabRow(tab, groupColor: nil, groupID: nil)
-                }
-            }
-        }
-        if !restorableGroups.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Saved Groups")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .textCase(.uppercase)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 4)
-                ForEach(restorableGroups) { group in
-                    restorableGroupRow(group)
-                }
-            }
-        }
-    }
-
-    private func displayName(for group: Companion.BrowserTabGroup) -> String {
-        if !group.name.isEmpty, group.name != "Session" { return group.name }
-        if let sidStr = group.sessionID, let sid = UUID(uuidString: sidStr),
-           let title = sessionTitleLookup?(sid)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
-            return title
-        }
-        if let firstTab = group.tabIDs.compactMap({ tabsByID[$0] }).first,
-           let host = URL(string: firstTab.url)?.host, !host.isEmpty {
-            return host.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-        }
-        if let firstSaved = group.savedTabs.first,
-           let host = URL(string: firstSaved.url)?.host, !host.isEmpty {
-            return host.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-        }
-        return group.name.isEmpty ? "Tab Group" : group.name
-    }
-
-    @ViewBuilder
-    private func groupSection(_ group: Companion.BrowserTabGroup, allowCollapse: Bool) -> some View {
-        let tint = Self.groupColor(group.color)
-        let groupTabs = group.tabIDs.compactMap { tabsByID[$0] }
-        let title = displayName(for: group)
-        let isLinkedToActive = activeSessionID.map { group.sessionID?.lowercased() == $0.uuidString.lowercased() } ?? false
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                Button {
-                    if allowCollapse {
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            client.toggleGroupCollapsed(group.id)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        if allowCollapse {
-                            Image(systemName: group.collapsed ? "chevron.right" : "chevron.down")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(tint)
-                                .frame(width: 10)
-                        }
-                        Circle()
-                            .fill(tint)
-                            .frame(width: 7, height: 7)
-                        Text(title)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(isLinkedToActive ? .primary : .secondary)
-                            .lineLimit(1)
-                        if group.sessionID != nil {
-                            Image(systemName: "link")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(tint.opacity(0.9))
-                        }
-                        Spacer(minLength: 4)
-                        Text("\(groupTabs.count)")
-                            .font(.system(size: 9.5, weight: .bold).monospacedDigit())
-                            .foregroundStyle(tint)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(tint.opacity(0.16), in: Capsule())
-                    }
-                    .padding(.leading, 7)
-                    .padding(.trailing, 4)
-                    .padding(.vertical, 5)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(allowCollapse ? (group.collapsed ? "Expand group (\(groupTabs.count) tabs)" : "Collapse group") : title)
-
-                Button {
-                    client.newTab(inGroup: group.id)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(tint.opacity(0.9))
-                        .frame(width: 22, height: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("New tab in \(title)")
-            }
-            .background(tint.opacity(group.collapsed ? 0.12 : 0.16), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(tint.opacity(isLinkedToActive ? 0.50 : 0.25), lineWidth: 1)
-            )
-            .contextMenu { groupContextMenu(group) }
-
-            if !allowCollapse || !group.collapsed {
-                ForEach(groupTabs) { tab in
-                    tabRow(tab, groupColor: tint, groupID: group.id)
-                        .padding(.leading, 8)
-                }
-            }
-        }
-    }
-
-    private func restorableGroupRow(_ group: Companion.BrowserTabGroup) -> some View {
-        let tint = Self.groupColor(group.color)
-        let title = displayName(for: group)
-        return Button {
-            client.restoreGroup(group.id)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(tint)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text("Restore \(group.savedTabs.count) saved tab\(group.savedTabs.count == 1 ? "" : "s")")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(tint.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .help("Restore \(group.savedTabs.count) saved tab\(group.savedTabs.count == 1 ? "" : "s") from \(title)")
-        .contextMenu { groupContextMenu(group) }
-    }
-
-    private func tabRow(_ tab: AgentBrowserClient.Tab, groupColor: Color?, groupID: String?) -> some View {
-        let active = tab.id == client.selectedTabID
-        let host = URL(string: tab.url)?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
-        return AgentBrowserSidebarTabRow(
-            title: tab.displayTitle,
-            subtitle: host,
-            active: active,
-            accent: groupColor,
-            onSelect: { client.selectTab(tab) },
-            onClose: { client.closeTab(tab) }
-        )
-        .contextMenu {
-            if let sid = activeSessionID {
-                let alreadyInActiveSession = activeSessionGroup?.tabIDs.contains(tab.id) ?? false
-                if !alreadyInActiveSession {
-                    Button {
-                        client.assignTab(tab, toSession: sid, sessionTitle: activeSessionTitle ?? "Session")
-                    } label: {
-                        Label("Add to \"\(activeSessionTitle ?? "This Session")\"", systemImage: "link")
-                    }
-                }
-            }
-            Menu("Move to Group") {
-                ForEach(client.groups) { g in
-                    if g.id != groupID {
-                        Button(displayName(for: g)) { client.assignTab(tab, toGroup: g.id) }
-                    }
-                }
-                if !client.groups.isEmpty { Divider() }
-                Button("New Group…") {
-                    creatingGroupForTab = tab
-                    newGroupName = ""
-                    showingNewGroupAlert = true
-                }
-            }
-            if groupID != nil {
-                Button("Remove from Group") {
-                    client.assignTab(tab, toGroup: nil)
-                }
-            }
-            Divider()
-            Button("Close Tab", role: .destructive) {
-                client.closeTab(tab)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func groupContextMenu(_ group: Companion.BrowserTabGroup) -> some View {
-        if group.isRestorable {
-            Button {
-                client.restoreGroup(group.id)
-            } label: {
-                Label("Restore \(group.savedTabs.count) Saved Tab\(group.savedTabs.count == 1 ? "" : "s")", systemImage: "arrow.counterclockwise")
-            }
-        } else {
-            Button {
-                client.newTab(inGroup: group.id)
-            } label: {
-                Label("New Tab in Group", systemImage: "plus")
-            }
-        }
-        Button {
-            renamingGroup = group
-            groupNameDraft = group.name
-        } label: {
-            Label("Rename Group…", systemImage: "pencil")
-        }
-        Menu("Color") {
-            ForEach(Companion.BrowserTabGroup.palette, id: \.self) { name in
-                Button {
-                    client.setGroupColor(name, forGroup: group.id)
-                } label: {
-                    if group.color == name {
-                        Label(name.capitalized, systemImage: "checkmark")
-                    } else {
-                        Text(name.capitalized)
-                    }
-                }
-            }
-        }
-        if let sid = activeSessionID {
-            let linkedHere = group.sessionID?.lowercased() == sid.uuidString.lowercased()
-            if linkedHere {
-                Button {
-                    client.linkGroup(group.id, toSession: nil, sessionTitle: nil)
-                } label: {
-                    Label("Unlink from Session", systemImage: "link.badge.minus")
-                }
-            } else {
-                Button {
-                    client.linkGroup(group.id, toSession: sid, sessionTitle: activeSessionTitle)
-                } label: {
-                    Label("Link to \"\(activeSessionTitle ?? "This Session")\"", systemImage: "link")
-                }
-            }
-        } else if group.sessionID != nil {
-            Button {
-                client.linkGroup(group.id, toSession: nil, sessionTitle: nil)
-            } label: {
-                Label("Unlink from Session", systemImage: "link.badge.minus")
-            }
-        }
-        Divider()
-        if !group.tabIDs.isEmpty {
-            Button("Ungroup Tabs") {
-                client.ungroup(group.id)
-            }
-        }
-        Button(group.isRestorable ? "Remove Saved Group" : "Close Group", role: .destructive) {
-            client.closeGroup(group.id)
-        }
-    }
-
-    private func openContextAwareNewTab() {
-        if sessionOnly, let sid = activeSessionID {
-            if let existing = activeSessionGroup {
-                client.newTab(inGroup: existing.id)
-            } else {
-                client.newTab(sessionID: sid, sessionTitle: activeSessionTitle ?? "Session")
-            }
-        } else if let sel = client.selectedTabID, let g = client.group(containing: sel) {
-            client.newTab(inGroup: g.id)
-        } else {
-            client.newTab()
-        }
-    }
-
-    static func groupColor(_ name: String) -> Color {
-        switch name.lowercased() {
-        case "purple": return .purple
-        case "teal": return .teal
-        case "orange": return .orange
-        case "pink": return .pink
-        case "green": return .green
-        case "amber", "yellow": return .yellow
-        case "indigo": return .indigo
-        default: return .blue
         }
     }
 
@@ -761,31 +256,525 @@ struct AgentBrowserView: View {
     }
 }
 
+/// The Agent Browser's tab list (Shelby, 2026-12-08): the chat you're in on top and open, other
+/// chats' tabs closed, everything else folded at the bottom (BrowserTabListLayout); no group
+/// colors, and the tab that's showing in solid accent blue. Its own view so a test can render it
+/// without a browser (tests/agent-browser-tabs).
+struct AgentBrowserTabSidebar: View {
+    @State private var client = AgentBrowserClient.shared
+    @AppStorage("agentBrowserScopeOnly") private var sessionOnly = false
+    @State private var renamingGroup: Companion.BrowserTabGroup?
+    @State private var groupNameDraft = ""
+    @State private var creatingGroupForTab: AgentBrowserClient.Tab?
+    @State private var showingNewGroupAlert = false
+    @State private var newGroupName = ""
+    /// Groups opened or closed by hand; untouched ones follow BrowserTabListLayout.isOpen.
+    @State private var openChoice: [String: Bool] = [:]
+    @State private var foldChoice: Bool?
+    var activeSessionID: UUID? = nil
+    var activeSessionTitle: String? = nil
+    var sessionTitleLookup: ((UUID) -> String?)? = nil
+
+    private var activeSessionGroup: Companion.BrowserTabGroup? {
+        guard let sid = activeSessionID else { return nil }
+        return client.group(forSession: sid)
+    }
+
+    private var tabsByID: [String: AgentBrowserClient.Tab] {
+        Dictionary(client.tabs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private var restorableGroups: [Companion.BrowserTabGroup] {
+        client.groups.filter { $0.isRestorable }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                if activeSessionID != nil {
+                    scopeFilterToggle
+                } else {
+                    Text("Tabs")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+
+                if client.isRunning {
+                    groupMenuButton
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 38)
+
+            Divider()
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if sessionOnly, activeSessionID != nil {
+                        sessionScopedTabs
+                    } else {
+                        allGroupedTabs
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 8)
+            }
+
+            if client.isRunning {
+                Divider()
+                HStack(spacing: 4) {
+                    Button {
+                        openContextAwareNewTab()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(sessionOnly ? "New Tab in Session" : "New Tab")
+                                .font(.system(size: 11.5, weight: .medium))
+                            Spacer(minLength: 0)
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(sessionOnly ? "New tab in this session's group (⌘T)" : "New tab (⌘T)")
+                }
+                .padding(8)
+            }
+        }
+        .frame(width: 232)
+        .background(.bar)
+        .alert("Rename Tab Group", isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
+            TextField("Group name", text: $groupNameDraft)
+            Button("Save") {
+                if let g = renamingGroup { client.renameGroup(g.id, to: groupNameDraft) }
+                renamingGroup = nil
+            }
+            Button("Cancel", role: .cancel) { renamingGroup = nil }
+        }
+        .alert("New Tab Group", isPresented: $showingNewGroupAlert) {
+            TextField("Group name", text: $newGroupName)
+            Button("Create") {
+                _ = client.createGroup(name: newGroupName.isEmpty ? "Tab Group" : newGroupName, initialTab: creatingGroupForTab)
+                creatingGroupForTab = nil
+                newGroupName = ""
+            }
+            Button("Cancel", role: .cancel) {
+                creatingGroupForTab = nil
+                newGroupName = ""
+            }
+        }
+    }
+
+    private var groupMenuButton: some View {
+        Menu {
+            if let sid = activeSessionID, activeSessionGroup == nil {
+                Button {
+                    let selected = client.selectedTabID.flatMap { tabsByID[$0] }
+                    _ = client.createGroup(name: activeSessionTitle ?? "Session", sessionID: sid, initialTab: selected)
+                } label: {
+                    Label("Group for \"\(activeSessionTitle ?? "This Session")\"", systemImage: "link.badge.plus")
+                }
+            }
+            Button {
+                creatingGroupForTab = client.selectedTabID.flatMap { tabsByID[$0] }
+                newGroupName = ""
+                showingNewGroupAlert = true
+            } label: {
+                Label("New Tab Group…", systemImage: "rectangle.stack.badge.plus")
+            }
+            if !restorableGroups.isEmpty {
+                Divider()
+                Menu("Restore Saved Group") {
+                    ForEach(restorableGroups) { g in
+                        Button("\(displayName(for: g)) (\(g.savedTabs.count) tabs)") {
+                            client.restoreGroup(g.id)
+                        }
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "rectangle.stack.badge.plus")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Tab groups")
+    }
+
+    private var scopeFilterToggle: some View {
+        HStack(spacing: 1) {
+            Button { sessionOnly = true } label: {
+                Text("Session")
+                    .font(.system(size: 11, weight: sessionOnly ? .semibold : .regular))
+                    .foregroundStyle(sessionOnly ? .primary : .secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3.5)
+                    .background(sessionOnly ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            Button { sessionOnly = false } label: {
+                Text("All (\(client.tabs.count))")
+                    .font(.system(size: 11, weight: !sessionOnly ? .semibold : .regular))
+                    .foregroundStyle(!sessionOnly ? .primary : .secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 3.5)
+                    .background(!sessionOnly ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+        .help("Switch between this session's tab group and all open tabs")
+    }
+
+    @ViewBuilder
+    private var sessionScopedTabs: some View {
+        if let group = activeSessionGroup {
+            if group.isRestorable {
+                restorableGroupRow(group)
+            } else {
+                groupSection(group, allowCollapse: false)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("No tabs linked to \(activeSessionTitle ?? "this session") yet.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder
+    private var allGroupedTabs: some View {
+        let groups = BrowserTabListLayout.ordered(client.groups, activeSessionID: activeSessionID)
+        let loose = BrowserTabListLayout.looseTabIDs(client.tabs.map(\.id), groups: client.groups).compactMap { tabsByID[$0] }
+        ForEach(groups) { group in
+            groupSection(group, allowCollapse: true)
+        }
+        if groups.isEmpty {
+            // No chat has tabs: the loose tabs are the whole list, so nothing folds them away.
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(loose) { tab in tabRow(tab, groupID: nil) }
+            }
+        }
+        foldSection(otherTabs: groups.isEmpty ? [] : loose)
+    }
+
+    /// Tabs no chat uses and saved groups, in one row that stays closed until you open it (or
+    /// it holds the tab that's showing).
+    @ViewBuilder
+    private func foldSection(otherTabs: [AgentBrowserClient.Tab]) -> some View {
+        if let title = BrowserTabListLayout.foldTitle(otherTabs: otherTabs.count, savedGroups: restorableGroups.count) {
+            let open = BrowserTabListLayout.isFoldOpen(otherTabIDs: otherTabs.map(\.id), selectedTabID: client.selectedTabID, choice: foldChoice)
+            VStack(alignment: .leading, spacing: 2) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { foldChoice = !open }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: open ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .frame(width: 10)
+                        Text(title)
+                            .font(.system(size: 11, weight: .medium))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("\(otherTabs.count + restorableGroups.count)")
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(open ? "Hide \(title.lowercased())" : "Show \(title.lowercased())")
+                .accessibilityIdentifier("browser-fold")
+
+                if open {
+                    ForEach(otherTabs) { tab in
+                        tabRow(tab, groupID: nil).padding(.leading, 8)
+                    }
+                    ForEach(restorableGroups) { group in
+                        restorableGroupRow(group).padding(.leading, 8)
+                    }
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func displayName(for group: Companion.BrowserTabGroup) -> String {
+        if !group.name.isEmpty, group.name != "Session" { return group.name }
+        if let sidStr = group.sessionID, let sid = UUID(uuidString: sidStr),
+           let title = sessionTitleLookup?(sid)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            return title
+        }
+        if let firstTab = group.tabIDs.compactMap({ tabsByID[$0] }).first,
+           let host = URL(string: firstTab.url)?.host, !host.isEmpty {
+            return host.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+        }
+        if let firstSaved = group.savedTabs.first,
+           let host = URL(string: firstSaved.url)?.host, !host.isEmpty {
+            return host.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+        }
+        return group.name.isEmpty ? "Tab Group" : group.name
+    }
+
+    /// A chat's tabs under its name (a chat bubble; a stack for a group you made yourself), with
+    /// "This chat" on the one you're in.
+    @ViewBuilder
+    private func groupSection(_ group: Companion.BrowserTabGroup, allowCollapse: Bool) -> some View {
+        let groupTabs = group.tabIDs.compactMap { tabsByID[$0] }
+        let title = displayName(for: group)
+        let isThisChat = BrowserTabListLayout.isActiveChat(group, activeSessionID: activeSessionID)
+        let open = !allowCollapse || BrowserTabListLayout.isOpen(group, activeSessionID: activeSessionID,
+                                                                 selectedTabID: client.selectedTabID, choice: openChoice[group.id])
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Button {
+                    if allowCollapse {
+                        withAnimation(.easeOut(duration: 0.15)) { openChoice[group.id] = !open }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        if allowCollapse {
+                            Image(systemName: open ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 10)
+                        }
+                        Image(systemName: group.sessionID != nil ? "bubble.left" : "square.stack")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(title)
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if isThisChat {
+                            Text("This chat")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Color.primary.opacity(0.09), in: Capsule())
+                                .fixedSize()
+                        }
+                        Spacer(minLength: 4)
+                        Text("\(groupTabs.count)")
+                            .font(.system(size: 10, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.leading, 7)
+                    .padding(.trailing, 4)
+                    .padding(.vertical, 5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(allowCollapse ? (open ? "Hide \(title)'s tabs" : "Show \(title)'s tabs (\(groupTabs.count))") : title)
+                .accessibilityIdentifier("browser-group-\(group.id)")
+                .accessibilityValue(open ? "Open" : "Closed")
+
+                Button {
+                    client.newTab(inGroup: group.id)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New tab in \(title)")
+            }
+            .contextMenu { groupContextMenu(group) }
+
+            if open {
+                ForEach(groupTabs) { tab in
+                    tabRow(tab, groupID: group.id)
+                        .padding(.leading, 8)
+                }
+            }
+        }
+    }
+
+    private func restorableGroupRow(_ group: Companion.BrowserTabGroup) -> some View {
+        let title = displayName(for: group)
+        return Button {
+            client.restoreGroup(group.id)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("Restore \(group.savedTabs.count) saved tab\(group.savedTabs.count == 1 ? "" : "s")")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help("Restore \(group.savedTabs.count) saved tab\(group.savedTabs.count == 1 ? "" : "s") from \(title)")
+        .contextMenu { groupContextMenu(group) }
+    }
+
+    private func tabRow(_ tab: AgentBrowserClient.Tab, groupID: String?) -> some View {
+        let active = tab.id == client.selectedTabID
+        let host = URL(string: tab.url)?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+        return AgentBrowserSidebarTabRow(
+            title: tab.displayTitle,
+            subtitle: host,
+            active: active,
+            onSelect: { client.selectTab(tab) },
+            onClose: { client.closeTab(tab) }
+        )
+        .accessibilityIdentifier("browser-tab-\(tab.id)")
+        .contextMenu {
+            if let sid = activeSessionID {
+                let alreadyInActiveSession = activeSessionGroup?.tabIDs.contains(tab.id) ?? false
+                if !alreadyInActiveSession {
+                    Button {
+                        client.assignTab(tab, toSession: sid, sessionTitle: activeSessionTitle ?? "Session")
+                    } label: {
+                        Label("Add to \"\(activeSessionTitle ?? "This Session")\"", systemImage: "link")
+                    }
+                }
+            }
+            Menu("Move to Group") {
+                ForEach(client.groups) { g in
+                    if g.id != groupID {
+                        Button(displayName(for: g)) { client.assignTab(tab, toGroup: g.id) }
+                    }
+                }
+                if !client.groups.isEmpty { Divider() }
+                Button("New Group…") {
+                    creatingGroupForTab = tab
+                    newGroupName = ""
+                    showingNewGroupAlert = true
+                }
+            }
+            if groupID != nil {
+                Button("Remove from Group") {
+                    client.assignTab(tab, toGroup: nil)
+                }
+            }
+            Divider()
+            Button("Close Tab", role: .destructive) {
+                client.closeTab(tab)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func groupContextMenu(_ group: Companion.BrowserTabGroup) -> some View {
+        if group.isRestorable {
+            Button {
+                client.restoreGroup(group.id)
+            } label: {
+                Label("Restore \(group.savedTabs.count) Saved Tab\(group.savedTabs.count == 1 ? "" : "s")", systemImage: "arrow.counterclockwise")
+            }
+        } else {
+            Button {
+                client.newTab(inGroup: group.id)
+            } label: {
+                Label("New Tab in Group", systemImage: "plus")
+            }
+        }
+        Button {
+            renamingGroup = group
+            groupNameDraft = group.name
+        } label: {
+            Label("Rename Group…", systemImage: "pencil")
+        }
+        if let sid = activeSessionID {
+            let linkedHere = group.sessionID?.lowercased() == sid.uuidString.lowercased()
+            if linkedHere {
+                Button {
+                    client.linkGroup(group.id, toSession: nil, sessionTitle: nil)
+                } label: {
+                    Label("Unlink from Session", systemImage: "link.badge.minus")
+                }
+            } else {
+                Button {
+                    client.linkGroup(group.id, toSession: sid, sessionTitle: activeSessionTitle)
+                } label: {
+                    Label("Link to \"\(activeSessionTitle ?? "This Session")\"", systemImage: "link")
+                }
+            }
+        } else if group.sessionID != nil {
+            Button {
+                client.linkGroup(group.id, toSession: nil, sessionTitle: nil)
+            } label: {
+                Label("Unlink from Session", systemImage: "link.badge.minus")
+            }
+        }
+        Divider()
+        if !group.tabIDs.isEmpty {
+            Button("Ungroup Tabs") {
+                client.ungroup(group.id)
+            }
+        }
+        Button(group.isRestorable ? "Remove Saved Group" : "Close Group", role: .destructive) {
+            client.closeGroup(group.id)
+        }
+    }
+
+    private func openContextAwareNewTab() {
+        if sessionOnly, let sid = activeSessionID {
+            if let existing = activeSessionGroup {
+                client.newTab(inGroup: existing.id)
+            } else {
+                client.newTab(sessionID: sid, sessionTitle: activeSessionTitle ?? "Session")
+            }
+        } else if let sel = client.selectedTabID, let g = client.group(containing: sel) {
+            client.newTab(inGroup: g.id)
+        } else {
+            client.newTab()
+        }
+    }
+}
+
+/// One tab: the one that's showing in solid accent blue with white text, so it can't be missed.
 private struct AgentBrowserSidebarTabRow: View {
     let title: String
     let subtitle: String?
     let active: Bool
-    var accent: Color? = nil
     let onSelect: () -> Void
     let onClose: () -> Void
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 6) {
-            if let accent {
-                Capsule()
-                    .fill(accent.opacity(active ? 0.95 : 0.45))
-                    .frame(width: 2.5, height: 22)
-            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.system(size: 11.5, weight: active ? .semibold : .regular))
-                    .foregroundStyle(active ? .primary : .secondary)
+                    .foregroundStyle(active ? AnyShapeStyle(Color.white) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(active ? AnyShapeStyle(Color.white.opacity(0.75)) : AnyShapeStyle(.tertiary))
                         .lineLimit(1)
                 }
             }
@@ -793,7 +782,7 @@ private struct AgentBrowserSidebarTabRow: View {
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(active ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(.secondary))
                     .frame(width: 16, height: 16)
                     .contentShape(Rectangle())
             }
@@ -805,11 +794,7 @@ private struct AgentBrowserSidebarTabRow: View {
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(
-                    active
-                        ? (accent?.opacity(0.20) ?? Color.primary.opacity(0.14))
-                        : hovered ? Color.primary.opacity(0.07) : Color.clear
-                )
+                .fill(active ? Color.accentColor : hovered ? Color.primary.opacity(0.07) : Color.clear)
         )
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onTapGesture(perform: onSelect)

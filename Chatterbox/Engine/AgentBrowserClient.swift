@@ -160,6 +160,15 @@ final class AgentBrowserClient {
         groups.first { $0.tabIDs.contains(tabID) }
     }
 
+    /// Test renders only (tests/agent-browser-tabs): shows these tabs and groups as if Chrome were
+    /// running, without attaching to it.
+    func showForTesting(tabs: [Tab], groups: [Companion.BrowserTabGroup], selectedTabID: String?) {
+        self.tabs = tabs
+        self.groups = groups
+        self.selectedTabID = selectedTabID
+        isRunning = true
+    }
+
     /// Selects the active tab in `chatID`'s group (or schedules on-demand restore of its saved
     /// tabs if Chrome restarted since it was last used) before/while showing the browser.
     func selectSessionTab(_ chatID: UUID) {
