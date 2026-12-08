@@ -1085,9 +1085,7 @@ struct ChatView: View {
             .frame(maxHeight: 360)
             .fixedSize(horizontal: false, vertical: true)
             Color.clear.frame(width: 18, height: 1)
-            if !defaultsToQueue {
-                Color.clear.frame(width: 26, height: 1)
-            }
+            Color.clear.frame(width: 26, height: 1)
             Color.clear.frame(width: 26, height: 1)
         }
     }
@@ -1287,6 +1285,27 @@ struct ChatView: View {
 
             if defaultsToQueue {
                 let sendOnClick = commandHeld
+                Button {
+                    tileContext?.activate()
+                    submit(now: false, queue: true, sendNext: true, bypassQueuePrompt: true, requiresActiveTile: false)
+                } label: {
+                    ZStack {
+                        Circle().fill(canQueue ? Color.primary : Color.secondary)
+                        Image(systemName: "return")
+                            .font(.system(size: 12, weight: .bold))
+                            .blendMode(.destinationOut)
+                    }
+                    .compositingGroup()
+                    .frame(width: 26, height: 26)
+                    .frame(width: 26, height: Self.composerControlHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canQueue)
+                .accessibilityLabel("Send Next")
+                .accessibilityIdentifier("sendNextComposerMessage")
+                .help("Send next as soon as this turn finishes")
+
                 Button {
                     tileContext?.activate()
                     let heldNow = commandHeld || NSEvent.modifierFlags.contains(.command)

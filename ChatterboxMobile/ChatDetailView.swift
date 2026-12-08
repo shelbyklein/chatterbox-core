@@ -1746,12 +1746,30 @@ struct ChatDetailView: View {
                     agentAccent.opacity(0.35), lineWidth: 1))
 
             if defaultsToQueue {
+                Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
+                    ZStack {
+                        Circle().fill(canQueue ? agentAccent : Color.secondary)
+                        Image(systemName: "return")
+                            .font(.system(size: 14, weight: .bold))
+                            .blendMode(.destinationOut)
+                    }
+                    .compositingGroup()
+                    .frame(width: 32, height: 32)
+                    .frame(width: 38, height: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canQueue)
+                .accessibilityLabel("Send Next")
+                .accessibilityHint("Queues this message to send right after the current reply finishes")
+                .accessibilityIdentifier("sendNextComposerMessage")
+
                 Button { Task { await send(queue: true, bypassQueuePrompt: true) } } label: {
                     Image(systemName: sending ? "ellipsis.circle.fill" : "clock.circle.fill")
                         .resizable()
                         .scaledToFit()
                         .frame(width: 34, height: 34)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 40, height: 44)
                         .contentShape(Rectangle())
                 }
                 .tint(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : .secondary)
@@ -1763,7 +1781,7 @@ struct ChatDetailView: View {
                     .disabled(!canSend)
                     if summary.isRunning {
                         Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
-                            Label("Send Next (after this reply)", systemImage: "arrow.turn.down.right")
+                            Label("Send Next (after this reply)", systemImage: "return")
                         }
                         .disabled(!canQueue)
                         Button { Task { await send(now: true, bypassQueuePrompt: true) } } label: {
