@@ -1473,6 +1473,8 @@ struct ChatCard: View {
     var status: String? = nil
     /// Inside a family card (ChatListView.familyCard), which draws the card around it.
     var embedded = false
+    /// Its accessibility name, when not "chat-<id>" (a Desk card's session: its Open's name).
+    var identifier: String? = nil
     var open: () -> Void
 
     private static func shortAge(since date: Date, now: Date = Date()) -> String {
@@ -1569,7 +1571,7 @@ struct ChatCard: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("chat-\(chat.id.uuidString)")
+        .accessibilityIdentifier(identifier ?? "chat-\(chat.id.uuidString)")
         // Restarts on another address too, as a chat's images do (RemoteImage); a picture
         // already showing stays.
         .task(id: "\(thumbnailKey)|\(store.connection?.hosts.first ?? "")") {

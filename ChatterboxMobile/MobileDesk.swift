@@ -1476,6 +1476,7 @@ private struct DeskSilencedList: View {
 
 /// A session working now: its name, place and what it's doing; a tap (or Open) opens it.
 private struct DeskWorkingCard: View {
+    @Environment(MobileStore.self) private var store
     let item: Companion.DeskWorking
     let open: () -> Void
     /// The Mac can't be reached: as last seen, not spinning.
@@ -1485,7 +1486,20 @@ private struct DeskWorkingCard: View {
     var editGoal: (() -> Void)? = nil
 
     var body: some View {
+        let session = store.deskSession(item.id)
         VStack(alignment: .leading, spacing: 12) {
+            if let session {
+                // The session itself, as its own card (Shelby, 2026-12-08): agent, title, what it's
+                // doing and its spinner, in place of the lines and Open below; a tap opens it.
+                if let place = item.place { DeskPlaceTag(name: place) }
+                ChatCard(chat: session, activity: item.activity, embedded: true, identifier: "desk-working-\(item.id.uuidString)", open: open)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+                if let task = item.taskText, ![item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
+                if let goal = item.goal, !goal.isEmpty {
+                    MobileDeskGoalLine(goal: goal)
+                        .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
+                }
+            } else {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 6) {
                     if let place = item.place { DeskPlaceTag(name: place) }
@@ -1520,14 +1534,17 @@ private struct DeskWorkingCard: View {
             .accessibilityLabel("\(item.title)\(item.subtitle.map { ", " + $0 } ?? ""), \(stale ? "last seen working" : "working")\(item.place.flatMap { $0 != item.title ? ", in \($0)" : nil } ?? "")\(item.activity.map { ": " + $0 } ?? "")")
             .accessibilityHint("Opens the session")
             .accessibilityIdentifier("desk-working-\(item.id.uuidString)")
+            }
             if item.autoStarted == true { MobileDeskAutoStartedTag() }
             if let assistantName = item.assistantName {
                 MobileDeskAssistantMetaLine(name: assistantName, note: item.lastAssistantNote, at: item.lastUpdatedByAssistantAt)
             }
             MobileDeskSourceLine(id: (item.task ?? item.id).uuidString, origin: item.origin, check: item.check, writeBack: writeBack)
-            Button("Open", action: open)
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("desk-working-open-\(item.id.uuidString)")
+            if session == nil {
+                Button("Open", action: open)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("desk-working-open-\(item.id.uuidString)")
+            }
         }
         .deskCard()
         .contextMenu {
@@ -1541,6 +1558,7 @@ private struct DeskWorkingCard: View {
 /// A session that finished and asks nothing: Mark Complete (or swipe it left) archives it into
 /// Done; long-press for Open, Mark Complete and Silence (hidden until something new happens).
 private struct DeskReadyCard: View {
+    @Environment(MobileStore.self) private var store
     let item: Companion.DeskReady
     var busy = false
     /// Side by side, a sideways drag scrolls the board instead: no swipe.
@@ -1575,6 +1593,11 @@ private struct DeskReadyCard: View {
                 .accessibilityAction(named: "Mark Complete", complete)
                 .accessibilityAction(named: "Silence", silence)
                 .accessibilityIdentifier("desk-ready-\(item.id.uuidString)")
+            // The session itself, as its own card, in place of Open (Shelby, 2026-12-08).
+            if let session = store.deskSession(item.id) {
+                ChatCard(chat: session, embedded: true, identifier: "desk-ready-open-\(item.id.uuidString)", open: taps(open))
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+            }
             if expanded {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
@@ -1623,9 +1646,18 @@ private struct DeskReadyCard: View {
                                  writeBack: writeBack, taps: { taps($0) })
             }
             // Small, one-line buttons with short labels, so the row stays one compact line.
-            ViewThatFits(in: .horizontal) {
-                readyActionRow(taps, compact: false)
-                readyActionRow(taps, compact: true)
+            HStack(spacing: 6) {
+                ViewThatFits(in: .horizontal) {
+                    readyActionRow(taps, compact: false)
+                    readyActionRow(taps, compact: true)
+                }
+                Spacer(minLength: 0)
+                // Complete: a green check at the right end (Shelby, 2026-11-23), whatever fits left of it.
+                Button(action: taps(complete)) { Image(systemName: "checkmark").fontWeight(.bold).padding(.horizontal, 4) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .accessibilityLabel("Mark Complete")
+                    .accessibilityIdentifier("desk-complete-\(item.id.uuidString)")
             }
             .controlSize(.small)
             .font(.subheadline.weight(.medium))
@@ -1648,10 +1680,12 @@ private struct DeskReadyCard: View {
 
     private func readyActionRow(_ taps: DeskSwipeTaps, compact: Bool) -> some View {
         HStack(spacing: compact ? 4 : 6) {
-            Button(action: taps(open)) { Label("Open", systemImage: "arrow.up.forward") }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Open")
-                .accessibilityIdentifier("desk-ready-open-\(item.id.uuidString)")
+            if store.deskSession(item.id) == nil {
+                Button(action: taps(open)) { Label("Open", systemImage: "arrow.up.forward") }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Open")
+                    .accessibilityIdentifier("desk-ready-open-\(item.id.uuidString)")
+            }
             if let sync {
                 Button(action: taps(sync)) {
                     if compact { Image(systemName: "arrow.triangle.2.circlepath") }
@@ -1677,13 +1711,6 @@ private struct DeskReadyCard: View {
                     .accessibilityLabel("On Hold")
                     .accessibilityIdentifier("desk-ready-hold-\(item.id.uuidString)")
             }
-            Spacer(minLength: 0)
-            // Complete: a green check at the right end (Shelby, 2026-11-23).
-            Button(action: taps(complete)) { Image(systemName: "checkmark").fontWeight(.bold).padding(.horizontal, 4) }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .accessibilityLabel("Mark Complete")
-                .accessibilityIdentifier("desk-complete-\(item.id.uuidString)")
         }
         .fixedSize(horizontal: !compact, vertical: false)
     }
@@ -2624,6 +2651,7 @@ private struct MobileDeskCardTitle: View {
 }
 
 private struct MobileDeskHeldCard: View {
+    @Environment(MobileStore.self) private var store
     let item: Companion.DeskHeld
     let busy: Bool
     let resume: () -> Void
@@ -2636,6 +2664,7 @@ private struct MobileDeskHeldCard: View {
     var markDone: (() -> Void)? = nil
     @AppStorage(Companion.DeskCardExpansion.key) private var openCards = ""
     private var expanded: Bool { Companion.DeskCardExpansion.isOpen(item.id, in: openCards) }
+    private var heldSession: Companion.ChatSummary? { item.chatID.flatMap { store.deskSession($0) } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2644,6 +2673,13 @@ private struct MobileDeskHeldCard: View {
             MobileDeskCardTitle(title: item.text, expanded: expanded, mark: item.isWaitingForResponse ? "ellipsis.bubble" : nil,
                                 toggle: { openCards = Companion.DeskCardExpansion.toggled(item.id, in: openCards) })
                 .accessibilityIdentifier("desk-held-toggle-" + item.id.uuidString)
+            // Its session as its own card (Shelby, 2026-12-08); a tap takes it off hold and opens
+            // it, as Open did (Shelby, 2026-11-23).
+            if let session = heldSession {
+                ChatCard(chat: session, embedded: true, identifier: "desk-resume-" + item.id.uuidString) { resume(); open?() }
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
+                    .accessibilityHint("Takes it off hold and opens its session")
+            }
             if expanded {
             HStack {
                 Label(item.label, systemImage: item.isWaitingForResponse ? "ellipsis.bubble" : "pause.circle")
@@ -2660,10 +2696,13 @@ private struct MobileDeskHeldCard: View {
             if let note = item.note { Text(note).font(.footnote).foregroundStyle(Color.metadata).lineLimit(3) }
             }
             HStack(spacing: 6) {
-                // One button: Open takes it off hold and opens its session (Shelby, 2026-11-23).
-                Button("Open") { resume(); open?() }.buttonStyle(.bordered)
-                    .accessibilityHint("Takes it off hold and opens its session")
-                    .accessibilityIdentifier("desk-resume-" + item.id.uuidString)
+                // One button: Open takes it off hold and opens its session (Shelby, 2026-11-23);
+                // with the session's card above, the card does it.
+                if heldSession == nil {
+                    Button("Open") { resume(); open?() }.buttonStyle(.bordered)
+                        .accessibilityHint("Takes it off hold and opens its session")
+                        .accessibilityIdentifier("desk-resume-" + item.id.uuidString)
+                }
                 if let sync {
                     Button(action: sync) { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
                         .buttonStyle(.bordered)
@@ -3084,5 +3123,13 @@ private struct MobileDeskAssistantEditorSheet: View {
                 onError(error.localizedDescription)
             }
         }
+    }
+}
+
+
+extension MobileStore {
+    /// A Desk card's session, as the session lists have it, for its card inside the Desk card.
+    func deskSession(_ id: UUID) -> Companion.ChatSummary? {
+        chatList?.groups.lazy.flatMap(\.chats).first { $0.id == id }
     }
 }

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "On the Desk (Mac and phone), a card linked to a session holds that session's own card (agent, title, time, spinner) in place of its Open button; click it to open the session (on an On hold card, it also takes the task off hold).",
             "On the phone, a queued card with one prompt no longer has ⋯ in its header; expand it and the ⋯ is beside the prompt, as with several.",
             "Shake to Screenshot is gone from the phone (and its switch in Settings); Feedback in the ⋯ menu still takes a screenshot to mark up.",
             "Every Desk card starts with its scope (the Studio or project it belongs to) as a tag above the title, each scope in its own color; the filter chips at the top match (Mac and phone).",

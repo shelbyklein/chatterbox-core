@@ -2496,26 +2496,32 @@ private struct DeskWorkingCard: View {
     @Environment(AppModel.self) private var model
     let item: Companion.DeskWorking
     let desk: DeskModel
-    private let appearance = ReaderStyleSettings()
     @State private var hovered = false
 
     var body: some View {
         let session = model.sessions.first { $0.id == item.id }
         VStack(alignment: .leading, spacing: 6) {
             if let place = item.place { DeskScopeTag(name: place) }
-            HStack(spacing: 6) {
-                ActivitySpinner(color: session.map { appearance.style.color(for: $0) } ?? .blue)
-                    .frame(width: 10, height: 10)
-                Text(item.since.map { "Working · \(DeskText.ago($0))" } ?? "Working").font(.caption.weight(.semibold)).foregroundStyle(Color.metadata)
-                Spacer(minLength: 0)
+            if let session {
+                // The session itself, as its own card (Shelby, 2026-12-08): its icon, agent, title,
+                // time and spinner in place of the lines below; a click opens it.
+                DeskSessionCard(session: session) { desk.openWorking(item.id, in: model) }
+                    .deskFrame("workingOpen:\(item.id)")
+            } else {
+                HStack(spacing: 6) {
+                    ActivitySpinner(color: .blue).frame(width: 10, height: 10)
+                    Text(item.since.map { "Working · \(DeskText.ago($0))" } ?? "Working").font(.caption.weight(.semibold)).foregroundStyle(Color.metadata)
+                    Spacer(minLength: 0)
+                }
+                Text(item.title).font(.headline).lineLimit(2)
+                if let subtitle = item.subtitle { Text(subtitle).font(.subheadline.weight(.medium)).lineLimit(2) }
             }
-            Text(item.title).font(.headline).lineLimit(2)
-            if let subtitle = item.subtitle { Text(subtitle).font(.subheadline.weight(.medium)).lineLimit(2) }
             DeskTaskText(text: item.taskText, title: item.title, subtitle: item.subtitle)
             if let goal = item.goal, !goal.isEmpty {
                 DeskGoalLine(goal: goal, edit: item.task.map { id in { desk.editingGoal = .init(id: id, title: item.taskText ?? item.title, goal: goal) } })
                     .deskFrame("goal:\(item.id)")
             }
+            // What it's doing now: the session's card doesn't say.
             if let activity = item.activity, !activity.isEmpty {
                 Text(activity).font(.subheadline).foregroundStyle(Color.metadata).lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2524,9 +2530,11 @@ private struct DeskWorkingCard: View {
             // Working can't be completed mid-reply: only the write-back.
             DeskSourceLine(id: item.task ?? item.id, origin: item.origin, check: item.check,
                            writeBack: item.task.map { task in { Task { await desk.writeBack(task, in: model) } } })
-            Button("Open") { desk.openWorking(item.id, in: model) }
-                .padding(.top, 4)
-                .deskFrame("workingOpen:\(item.id)")
+            if session == nil {
+                Button("Open") { desk.openWorking(item.id, in: model) }
+                    .padding(.top, 4)
+                    .deskFrame("workingOpen:\(item.id)")
+            }
         }
         .deskCard(fill: Color(nsColor: .controlBackgroundColor).opacity(hovered ? 0.8 : 1))
         .contentShape(Rectangle())
@@ -2566,6 +2574,11 @@ private struct DeskReadyRow: View {
                 if !open { for part in ["readySilence", "auto", "source"] { DeskDebug.frames["\(part):\(item.id)"] = nil } }
             }
             #endif
+            // The session itself, as its own card, in place of Open (Shelby, 2026-12-08).
+            if let session = model.sessions.first(where: { $0.id == item.id }) {
+                DeskSessionCard(session: session) { desk.open(item.id, in: model) }
+                    .deskFrame("readyOpen:\(item.id)")
+            }
             if expanded {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle").foregroundStyle(.green)
@@ -2580,7 +2593,6 @@ private struct DeskReadyRow: View {
                         .deskFrame("readySilence:\(item.id)")
                 }
             }
-            if let subtitle = item.subtitle { Text(subtitle).font(.subheadline.weight(.medium)).lineLimit(2) }
             DeskTaskText(text: item.taskText, title: Companion.deskTitle(item.title, task: item.taskText), subtitle: item.subtitle)
             if let goal = item.goal, !goal.isEmpty {
                 DeskGoalLine(goal: goal, edit: item.task.map { id in { desk.editingGoal = .init(id: id, title: item.taskText ?? item.title, goal: goal) } })
@@ -2601,8 +2613,10 @@ private struct DeskReadyRow: View {
                            writeBack: item.task.map { task in { Task { await desk.writeBack(task, in: model) } } })
             }
             HStack(spacing: 8) {
-                Button("Open") { desk.open(item.id, in: model) }
-                    .deskFrame("readyOpen:\(item.id)")
+                if !model.sessions.contains(where: { $0.id == item.id }) {
+                    Button("Open") { desk.open(item.id, in: model) }
+                        .deskFrame("readyOpen:\(item.id)")
+                }
                 let syncID = item.task ?? item.id
                 Button { Task { await desk.syncTask(syncID, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
                     .disabled(desk.busy.contains(syncID))
@@ -2886,6 +2900,18 @@ private struct DeskHeldRow: View {
                 openCards = Companion.DeskCardExpansion.toggled(item.id, in: openCards)
             }
             .deskFrame("heldToggle:\(item.id)")
+            // Its session as its own card (Shelby, 2026-12-08); a click takes it off hold and opens
+            // it, as Open did (Shelby, 2026-11-23: "resume should just be open").
+            if let chat = item.chatID, let session = model.sessions.first(where: { $0.id == chat }) {
+                DeskSessionCard(session: session) {
+                    Task {
+                        await desk.hold(item.id, resume: true)
+                        desk.open(chat, in: model)
+                    }
+                }
+                .help("Take it off hold and open its session")
+                .deskFrame("resume:\(item.id)")
+            }
             if expanded {
             HStack {
                 Label(item.label, systemImage: item.isWaitingForResponse ? "ellipsis.bubble" : "pause.circle").font(.caption.weight(item.isWaitingForResponse ? .semibold : .regular))
@@ -2917,16 +2943,16 @@ private struct DeskHeldRow: View {
             }
             }
             HStack(spacing: 8) {
-                // One button: Open brings it back from On hold and opens its session
-                // (Shelby, 2026-11-23: "resume should just be open").
-                Button("Open") {
-                    Task {
-                        await desk.hold(item.id, resume: true)
-                        if let chat = item.chatID { desk.open(chat, in: model) }
+                if item.chatID.flatMap({ chat in model.sessions.first { $0.id == chat } }) == nil {
+                    Button("Open") {
+                        Task {
+                            await desk.hold(item.id, resume: true)
+                            if let chat = item.chatID { desk.open(chat, in: model) }
+                        }
                     }
+                    .help(item.chatID == nil ? "Take it off hold" : "Take it off hold and open its session")
+                    .deskFrame("resume:\(item.id)")
                 }
-                .help("Take it off hold and open its session")
-                .deskFrame("resume:\(item.id)")
                 Button { Task { await desk.syncTask(item.id, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
                     .help("Check email and ClickUp for updates just for this task")
                     .deskFrame("heldSync:\(item.id)")
@@ -3360,5 +3386,17 @@ private struct DeskAssistantEditorSheet: View {
             }
             dismiss()
         }
+    }
+}
+
+
+/// The session a Desk card's task runs in, as its own card (Shelby, 2026-12-08): the sidebar's
+/// card (icon, agent, title, time, queue and spinner); a click runs `open`.
+private struct DeskSessionCard: View {
+    let session: ChatSession
+    let open: () -> Void
+    var body: some View {
+        ThreadCard(session: session, open: open)
+            .accessibilityIdentifier("desk-session-card")
     }
 }
