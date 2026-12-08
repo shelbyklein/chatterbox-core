@@ -197,6 +197,62 @@ struct DeskMemory {
 
     func read(_ name: String) -> String { (try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8)) ?? "" }
 
+    /// Lists all text/markdown memory files in this directory, core files first (`projects.md`,
+    /// `instructions.md`, `index.md`, `reported.md`), then nested notes/progress files alphabetically.
+    func listFiles(assistantName: String? = nil, scopeLabel: String? = nil) -> [Companion.DeskAssistantMemoryFile] {
+        ensure(assistantName: assistantName, scopeLabel: scopeLabel)
+        let fm = FileManager.default
+        let root = directory.standardizedFileURL
+        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        let coreOrder = ["projects.md", "instructions.md", "index.md", "reported.md"]
+        var found: [String: URL] = [:]
+
+        if let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let url as URL in enumerator {
+                let std = url.standardizedFileURL
+                guard std.path.hasPrefix(rootPrefix) else { continue }
+                let values = try? std.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                guard values?.isRegularFile == true else { continue }
+                if let size = values?.fileSize, size > 512_000 { continue }
+                let rel = String(std.path.dropFirst(rootPrefix.count))
+                found[rel] = std
+            }
+        }
+
+        let extras = found.keys.filter { !coreOrder.contains($0) }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let orderedPaths = coreOrder.filter { found[$0] != nil } + extras
+        return orderedPaths.compactMap { rel in
+            guard let url = found[rel], let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+            let updatedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            return Companion.DeskAssistantMemoryFile(path: rel, content: content, updatedAt: updatedAt)
+        }
+    }
+
+    /// Safely writes a UTF-8 file strictly inside this memory directory.
+    func writeFile(relativePath: String, content: String, assistantName: String? = nil, scopeLabel: String? = nil) throws {
+        ensure(assistantName: assistantName, scopeLabel: scopeLabel)
+        let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("\\") else {
+            throw NSError(domain: "DeskMemory", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid memory file path."])
+        }
+        let segments = trimmed.split(separator: "/").map(String.init)
+        guard !segments.isEmpty, segments.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !$0.hasPrefix(".") }) else {
+            throw NSError(domain: "DeskMemory", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid memory file path."])
+        }
+        let root = directory.standardizedFileURL
+        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        let target = root.appendingPathComponent(segments.joined(separator: "/")).standardizedFileURL
+        guard target.path.hasPrefix(rootPrefix) else {
+            throw NSError(domain: "DeskMemory", code: 400, userInfo: [NSLocalizedDescriptionKey: "Path escapes Assistant memory directory."])
+        }
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try content.write(to: target, atomically: true, encoding: .utf8)
+    }
+
     func appendReported(_ line: String, at date: Date = Date()) {
         ensure()
         let stamp = date.formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false))

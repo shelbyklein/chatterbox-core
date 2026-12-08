@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "Every Assistant card (Mac and phone) now has a Memory button to read and edit the Assistant's memory files (projects.md, instructions.md, index.md, reported.md, and notes).",
+            "Removed the Usage button from the phone and Duo side rail / toolbar (Usage stays available in the ⋯ menu).",
             "Assistants now have their own top-level view on both Mac (⌘5, beside Chats in the toolbar) and phone (Assistants tab), and Assistant sessions stay out of Projects, Studios, and Chats.",
             "Desk Assistants now keep an updated projects.md memory file of current and past projects in their scope (with task IDs, linked threads, and sources) and delegate relevant incoming updates straight to the matching active thread via session messages.",
             "You can now dismiss individual cards from the Desk's Done column (click/tap × beside Reopen, or swipe left on iPhone) or clear the Done column at once (Clear / Clear Done) on both Mac and phone—removing them from the board while keeping their archived sessions intact.",

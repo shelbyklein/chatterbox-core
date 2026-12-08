@@ -458,12 +458,6 @@ struct ChatListView: View {
                             .foregroundStyle(.primary)
                             .frame(width: 34, height: 34)
                             .contentShape(Rectangle())
-                        UsageButton()
-                            .buttonStyle(.plain)
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: 34, height: 34)
-                            .contentShape(Rectangle())
                     }
                 }
             })
@@ -478,7 +472,6 @@ struct ChatListView: View {
                 // New Chat into an overflow menu.
                 if !useWideHeader {
                     ToolbarItem(placement: .topBarTrailing) { pageMenu }
-                    ToolbarItem(placement: .topBarTrailing) { UsageButton() }
                     // New Chat beside the title, in the title's own place: on a closed iPhone Duo
                     // every bar button (leading or trailing) runs down the side rail, leaving the
                     // title row empty; this one stays up top, by the page's name.

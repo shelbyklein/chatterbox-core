@@ -286,7 +286,6 @@ struct MobileDeskView: View {
                         .accessibilityLabel("Automations")
                         .accessibilityIdentifier("desk-automations")
                 }
-                ToolbarItem(placement: .topBarTrailing) { UsageButton() }
             }
         }
         .onChange(of: store.dismissSheetsToken) {
@@ -3191,6 +3190,7 @@ struct MobileAssistantsList: View {
 
     @State private var cachedPlaces: [Companion.DeskPlace] = []
     @State private var editing: Companion.DeskAssistant?
+    @State private var viewingMemoryFor: Companion.DeskAssistant?
     @State private var runningIDs: Set<UUID> = []
     @State private var migrating = false
     @State private var actionProblem: String?
@@ -3274,6 +3274,10 @@ struct MobileAssistantsList: View {
         }
         .sheet(item: $editing) { assistant in
             MobileDeskAssistantEditorSheet(existing: assistant, initialPlace: nil, places: cachedPlaces) { actionProblem = $0 }
+                .environment(store)
+        }
+        .sheet(item: $viewingMemoryFor) { assistant in
+            MobileAssistantMemorySheet(assistant: assistant)
                 .environment(store)
         }
         .alert("Couldn't Update Assistant", isPresented: Binding(get: { actionProblem != nil }, set: { if !$0 { actionProblem = nil } })) {
@@ -3381,6 +3385,13 @@ struct MobileAssistantsList: View {
                 .controlSize(.small)
                 .disabled(running)
 
+                Button { viewingMemoryFor = assistant } label: {
+                    Label("Memory", systemImage: "brain")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("assistant-memory-\(assistant.id.uuidString)")
+
                 Spacer(minLength: 0)
 
                 Button { editing = assistant } label: { Image(systemName: "slider.horizontal.3") }
@@ -3431,6 +3442,182 @@ struct MobileAssistantsList: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("assistant-chat-\(chat.id.uuidString)")
+    }
+}
+
+/// Viewer and editor for an Assistant's memory files on iPhone/iPad/Duo (`projects.md`, `instructions.md`, `index.md`, `reported.md`, and notes).
+private struct MobileAssistantMemorySheet: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let assistant: Companion.DeskAssistant
+
+    @State private var memory: Companion.DeskAssistantMemory?
+    @State private var selectedPath: String?
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var loading = false
+    @State private var saving = false
+    @State private var problem: String?
+
+    private var selectedFile: Companion.DeskAssistantMemoryFile? {
+        guard let files = memory?.files else { return nil }
+        if let selectedPath, let match = files.first(where: { $0.path == selectedPath }) { return match }
+        return files.first
+    }
+
+    private func label(for path: String) -> String {
+        switch path {
+        case "projects.md": "Projects"
+        case "instructions.md": "Instructions"
+        case "index.md": "Index"
+        case "reported.md": "Reported"
+        default: path
+        }
+    }
+
+    @ViewBuilder
+    private var fileBar: some View {
+        if let files = memory?.files, !files.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(files) { file in
+                        let isSelected = file.path == selectedFile?.path
+                        Button {
+                            selectedPath = file.path
+                            editing = false
+                            draft = file.content
+                        } label: {
+                            Text(label(for: file.path))
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Capsule().fill(isSelected ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("assistant-memory-tab-\(file.path)")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let problem {
+                    VStack(spacing: 12) {
+                        Text(problem).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Button("Try Again") { Task { await reload() } }.buttonStyle(.bordered)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if loading && memory == nil {
+                    ProgressView("Loading memory…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let file = selectedFile {
+                    if editing {
+                        VStack(spacing: 0) {
+                            fileBar
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                            Divider()
+                            TextEditor(text: $draft)
+                                .font(.system(.body, design: .monospaced))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                        }
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                fileBar
+                                HStack(spacing: 6) {
+                                    Text(file.path).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    if let updated = file.updatedAt {
+                                        Text("\u{00B7} Updated \(MobileDeskView.ago(updated))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                let trimmed = file.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if trimmed.isEmpty {
+                                    Text("Empty file").font(.body).foregroundStyle(.secondary)
+                                } else {
+                                    MarkdownText(text: file.content)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                        }
+                        .refreshable { await reload() }
+                    }
+                } else {
+                    ContentUnavailableView("No Memory Files", systemImage: "brain", description: Text("This Assistant hasn't saved any memory files yet."))
+                }
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("Memory")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if editing {
+                        Button("Cancel") {
+                            if let file = selectedFile { draft = file.content }
+                            editing = false
+                        }
+                    } else {
+                        Button("Done") { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if let file = selectedFile {
+                        if editing {
+                            Button(saving ? "Saving…" : "Save") { save(file.path) }
+                                .disabled(saving)
+                        } else {
+                            Button("Edit") {
+                                draft = file.content
+                                editing = true
+                            }
+                        }
+                    }
+                }
+            }
+            .task { await reload() }
+        }
+    }
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let loaded = try await store.deskAssistantMemory(assistant.id)
+            memory = loaded
+            problem = nil
+            if selectedPath == nil || !loaded.files.contains(where: { $0.path == selectedPath }) {
+                selectedPath = loaded.files.first?.path
+            }
+            if !editing, let current = selectedFile { draft = current.content }
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    private func save(_ path: String) {
+        saving = true
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                let updated = try await store.writeDeskAssistantMemory(assistant.id, path: path, content: draft)
+                memory = updated
+                problem = nil
+                editing = false
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
     }
 }
 

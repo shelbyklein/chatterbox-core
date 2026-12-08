@@ -1438,6 +1438,16 @@ final class DeskStore {
             let automationID = body["automationID"]?.string.flatMap(UUID.init(uuidString:))
             try runAssistant(id, automationID: automationID)
             return try .value(snapshot())
+        case "assistantMemory":
+            let id = try Self.requestID(body)
+            return try .value(assistantMemory(id))
+        case "writeAssistantMemory":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can write Assistant memory through this action.") }
+            let id = try Self.requestID(body)
+            guard let request = try? body.decode(Companion.DeskAssistantMemoryWriteRequest.self) else {
+                throw Failure(status: 400, message: "Give path and content.")
+            }
+            return try .value(writeAssistantMemory(id, path: request.path, content: request.content))
         case "adoptAutomation":
             guard !agent else { throw Failure(status: 403, message: "Only Shelby can assign automations to an Assistant.") }
             guard let automationID = body["automationID"]?.string.flatMap(UUID.init(uuidString:)),
@@ -2336,6 +2346,29 @@ final class DeskStore {
             session.onChange?(session)
         }
         changed()
+    }
+
+    func assistantMemory(_ id: UUID) throws -> Companion.DeskAssistantMemory {
+        guard let assistant = assistants.first(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Assistant is gone.")
+        }
+        let memory = DeskMemory.forAssistant(assistant.id)
+        let files = memory.listFiles(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
+        return Companion.DeskAssistantMemory(assistantID: assistant.id, directory: memory.directory.path, files: files)
+    }
+
+    func writeAssistantMemory(_ id: UUID, path: String, content: String) throws -> Companion.DeskAssistantMemory {
+        guard let assistant = assistants.first(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Assistant is gone.")
+        }
+        let memory = DeskMemory.forAssistant(assistant.id)
+        do {
+            try memory.writeFile(relativePath: path, content: content, assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
+        } catch {
+            throw Failure(status: 400, message: error.localizedDescription)
+        }
+        let files = memory.listFiles(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
+        return Companion.DeskAssistantMemory(assistantID: assistant.id, directory: memory.directory.path, files: files)
     }
 
     func adoptAutomation(_ automationID: UUID, assistantID: UUID) throws {

@@ -1257,6 +1257,15 @@ final class MobileStore {
         try await changeDesk { try await self.call("/v1/desk/assistants/migrate-usaa", method: "POST", body: Data("{}".utf8)) }
     }
 
+    func deskAssistantMemory(_ id: UUID) async throws -> Companion.DeskAssistantMemory {
+        try await call("/v1/desk/assistants/\(id.uuidString)/memory")
+    }
+
+    func writeDeskAssistantMemory(_ id: UUID, path: String, content: String) async throws -> Companion.DeskAssistantMemory {
+        let body = try Companion.encoder.encode(Companion.DeskAssistantMemoryWriteRequest(path: path, content: content))
+        return try await call("/v1/desk/assistants/\(id.uuidString)/memory", method: "POST", body: body)
+    }
+
     /// Every project's routines, the soonest to run first.
     func automations() async throws -> [Companion.AutomationRoutine] {
         try await call("/v1/automations")

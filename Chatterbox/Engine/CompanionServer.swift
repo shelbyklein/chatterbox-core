@@ -629,6 +629,15 @@ final class CompanionServer {
                 .flatMap { $0 as? String }.flatMap(UUID.init(uuidString:))
             do { try DeskStore.shared.runAssistant(id, automationID: automationID) } catch { return failure(error) }
             return .json(DeskStore.shared.snapshot())
+        case ("GET", 5) where parts[1] == "desk" && parts[2] == "assistants" && parts[4] == "memory":
+            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Assistant is gone.") }
+            do { return .json(try DeskStore.shared.assistantMemory(id)) } catch { return failure(error) }
+        case ("POST", 5) where parts[1] == "desk" && parts[2] == "assistants" && parts[4] == "memory":
+            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Assistant is gone.") }
+            guard let body = try? Companion.decoder.decode(Companion.DeskAssistantMemoryWriteRequest.self, from: request.body) else {
+                return .error(400, "Give path and content.")
+            }
+            do { return .json(try DeskStore.shared.writeAssistantMemory(id, path: body.path, content: body.content)) } catch { return failure(error) }
         case ("POST", 4) where parts[1] == "desk" && (parts[3] == "update" || parts[3] == "suggest-done"):
             guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That task is gone.") }
             do {

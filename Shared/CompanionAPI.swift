@@ -569,6 +569,24 @@ enum Companion {
         var instructions: String? = nil
     }
 
+    struct DeskAssistantMemoryFile: Codable, Identifiable, Hashable {
+        var path: String
+        var content: String
+        var updatedAt: Date? = nil
+        var id: String { path }
+    }
+
+    struct DeskAssistantMemory: Codable {
+        var assistantID: UUID
+        var directory: String
+        var files: [DeskAssistantMemoryFile]
+    }
+
+    struct DeskAssistantMemoryWriteRequest: Codable {
+        var path: String
+        var content: String
+    }
+
     struct DeskTaskUpdateRequest: Codable {
         var title: String? = nil
         var note: String? = nil

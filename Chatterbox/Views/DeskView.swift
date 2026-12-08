@@ -326,6 +326,54 @@ final class DeskModel {
         } catch { note(error, "migrate USAA Updates"); return nil }
     }
 
+    func assistantMemory(_ id: UUID, name: String? = nil, scopeLabel: String? = nil) async -> Companion.DeskAssistantMemory? {
+        if canReachService {
+            do {
+                let reply = try await send(["action": "assistantMemory", "id": .string(id.uuidString)])
+                problem = nil
+                return try reply.decode(Companion.DeskAssistantMemory.self)
+            } catch {
+                note(error, "load Assistant memory")
+            }
+        }
+        let memory = DeskMemory.forAssistant(id)
+        return Companion.DeskAssistantMemory(
+            assistantID: id,
+            directory: memory.directory.path,
+            files: memory.listFiles(assistantName: name, scopeLabel: scopeLabel)
+        )
+    }
+
+    func writeAssistantMemory(_ id: UUID, path: String, content: String, name: String? = nil, scopeLabel: String? = nil) async -> Companion.DeskAssistantMemory? {
+        if canReachService {
+            do {
+                let reply = try await send([
+                    "action": "writeAssistantMemory",
+                    "id": .string(id.uuidString),
+                    "path": .string(path),
+                    "content": .string(content)
+                ])
+                problem = nil
+                return try reply.decode(Companion.DeskAssistantMemory.self)
+            } catch {
+                note(error, "save Assistant memory")
+                return nil
+            }
+        }
+        let memory = DeskMemory.forAssistant(id)
+        do {
+            try memory.writeFile(relativePath: path, content: content, assistantName: name, scopeLabel: scopeLabel)
+            return Companion.DeskAssistantMemory(
+                assistantID: id,
+                directory: memory.directory.path,
+                files: memory.listFiles(assistantName: name, scopeLabel: scopeLabel)
+            )
+        } catch {
+            note(error, "save Assistant memory")
+            return nil
+        }
+    }
+
     /// The service's Desk as it is now (a reply, an event, or a test's stand-in).
     func load(_ desk: Companion.Desk) {
         snapshot = desk
@@ -3448,6 +3496,7 @@ struct AssistantsSidebar: View {
 
     @State private var adding = false
     @State private var editing: Companion.DeskAssistant?
+    @State private var viewingMemoryFor: Companion.DeskAssistant?
     @State private var managingAutomationsFor: Companion.DeskAssistant?
     @State private var migrating = false
 
@@ -3568,6 +3617,9 @@ struct AssistantsSidebar: View {
             AutomationsSheet(projectFolder: nil, projectName: assistant.name, assistant: assistant)
                 .environment(model)
         }
+        .sheet(item: $viewingMemoryFor) { assistant in
+            DeskAssistantMemorySheet(assistant: assistant, desk: desk)
+        }
     }
 
     private var migrationBanner: some View {
@@ -3663,6 +3715,15 @@ struct AssistantsSidebar: View {
 
                 Spacer(minLength: 0)
 
+                Button { viewingMemoryFor = assistant } label: {
+                    Image(systemName: "brain")
+                }
+                .controlSize(.mini)
+                .buttonStyle(.borderless)
+                .help("View and edit \(assistant.name) memory files")
+                .accessibilityLabel("Memory")
+                .accessibilityIdentifier("assistant-memory-\(assistant.id.uuidString)")
+
                 Button { managingAutomationsFor = assistant } label: {
                     Image(systemName: "clock.arrow.circlepath")
                 }
@@ -3701,6 +3762,7 @@ struct AssistantsSidebar: View {
         .contextMenu {
             Button("Check Now") { Task { await desk.runAssistant(assistant.id) } }
                 .disabled(running)
+            Button("Memory\u{2026}") { viewingMemoryFor = assistant }
             Button("Automations\u{2026}") { managingAutomationsFor = assistant }
             Button("Edit Assistant\u{2026}") { editing = assistant }
             if let session {
@@ -3728,6 +3790,200 @@ struct AssistantsSidebar: View {
             .contentShape(Rectangle())
             .onTapGesture { model.selectedID = session.id }
             .contextMenu { menu(session) }
+    }
+}
+
+/// Viewer and editor for an Assistant's memory folder (`projects.md`, `instructions.md`, `index.md`, `reported.md`, and notes).
+private struct DeskAssistantMemorySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let assistant: Companion.DeskAssistant
+    let desk: DeskModel
+
+    @State private var memory: Companion.DeskAssistantMemory?
+    @State private var selectedPath: String?
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var loading = false
+    @State private var saving = false
+
+    private var selectedFile: Companion.DeskAssistantMemoryFile? {
+        guard let files = memory?.files else { return nil }
+        if let selectedPath, let match = files.first(where: { $0.path == selectedPath }) { return match }
+        return files.first
+    }
+
+    private func label(for path: String) -> String {
+        switch path {
+        case "projects.md": "Projects"
+        case "instructions.md": "Instructions"
+        case "index.md": "Index"
+        case "reported.md": "Reported"
+        default: path
+        }
+    }
+
+    private func icon(for path: String) -> String {
+        switch path {
+        case "projects.md": "list.bullet.rectangle"
+        case "instructions.md": "doc.text"
+        case "index.md": "book.pages"
+        case "reported.md": "clock.arrow.circlepath"
+        default: "note.text"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "brain").font(.title3).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(assistant.name) Memory").font(.title3.weight(.semibold))
+                    Text(assistant.scopeLabel).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }
+                    .disabled(loading)
+                    .help("Reload memory files")
+                if let dir = memory?.directory {
+                    Button("Reveal in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: dir)])
+                    }
+                }
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+            Divider()
+
+            HStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let files = memory?.files, !files.isEmpty {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(files) { file in
+                                    let isSelected = file.path == selectedFile?.path
+                                    Button {
+                                        selectedPath = file.path
+                                        editing = false
+                                        draft = file.content
+                                    } label: {
+                                        HStack(spacing: 8) {
+                                            Image(systemName: icon(for: file.path))
+                                                .font(.caption)
+                                                .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                                .frame(width: 16)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(label(for: file.path))
+                                                    .font(.callout.weight(isSelected ? .semibold : .regular))
+                                                    .lineLimit(1)
+                                                if label(for: file.path) != file.path {
+                                                    Text(file.path).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                                                }
+                                            }
+                                            Spacer(minLength: 0)
+                                        }
+                                        .padding(.horizontal, 10).padding(.vertical, 7)
+                                        .background(RoundedRectangle(cornerRadius: 8).fill(isSelected ? Color.accentColor.opacity(0.14) : Color.clear))
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(10)
+                        }
+                    } else if loading {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        Text("No memory files yet").font(.caption).foregroundStyle(.secondary).padding(14)
+                        Spacer()
+                    }
+                }
+                .frame(width: 200)
+                .background(Color.primary.opacity(0.025))
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 0) {
+                    if let file = selectedFile {
+                        HStack(spacing: 8) {
+                            Text(file.path).font(.headline.monospaced())
+                            if let updated = file.updatedAt {
+                                Text("Updated \(DeskText.ago(updated))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if editing {
+                                Button("Cancel") {
+                                    draft = file.content
+                                    editing = false
+                                }
+                                Button(saving ? "Saving…" : "Save") { save(file.path) }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(saving)
+                                    .keyboardShortcut("s", modifiers: .command)
+                            } else {
+                                Button("Edit") {
+                                    draft = file.content
+                                    editing = true
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        Divider()
+
+                        if editing {
+                            TextEditor(text: $draft)
+                                .font(.system(.body, design: .monospaced))
+                                .padding(12)
+                        } else {
+                            ScrollView {
+                                let trimmed = file.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if trimmed.isEmpty {
+                                    Text("Empty file").font(.callout).foregroundStyle(.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(16)
+                                } else {
+                                    MarkdownText(text: file.content)
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(16)
+                                }
+                            }
+                        }
+                    } else if loading {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ContentUnavailableView("No Memory File Selected", systemImage: "brain")
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(width: 760, height: 540)
+        .task { await reload() }
+    }
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+        if let loaded = await desk.assistantMemory(assistant.id, name: assistant.name, scopeLabel: assistant.scopeLabel) {
+            memory = loaded
+            if selectedPath == nil || !loaded.files.contains(where: { $0.path == selectedPath }) {
+                selectedPath = loaded.files.first?.path
+            }
+            if !editing, let current = selectedFile { draft = current.content }
+        }
+    }
+
+    private func save(_ path: String) {
+        saving = true
+        Task {
+            defer { saving = false }
+            if let updated = await desk.writeAssistantMemory(assistant.id, path: path, content: draft, name: assistant.name, scopeLabel: assistant.scopeLabel) {
+                memory = updated
+                editing = false
+            }
+        }
     }
 }
 
