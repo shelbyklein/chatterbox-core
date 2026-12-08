@@ -436,10 +436,11 @@ struct ChatView: View {
             }
         }
         .onAppear {
-            composerFocused = !switchingChats && tileActive
+            composerFocused = !switchingChats && tileActive && !isAskingQuestion
             installPasteMonitor()
         }
-        .onChange(of: switchingChats) { _, switching in composerFocused = !switching && tileActive }
+        .onChange(of: switchingChats) { _, switching in composerFocused = !switching && tileActive && !isAskingQuestion }
+        .onChange(of: isAskingQuestion) { _, asking in if asking { composerFocused = false } }
         .onChange(of: tileActive) { _, active in if !active { composerFocused = false } }
         .onChange(of: composerFocused) { _, focused in if focused { tileContext?.activate() } }
         .onChange(of: draft) { _, text in session.draft = text }
@@ -1091,6 +1092,8 @@ struct ChatView: View {
 
     /// The earliest waiting card; the rest follow once it's answered.
     private var waitingCard: DisplayItem? { session.pendingRequests.first(where: isWaitingOnYou) }
+    /// True while an agent question is actively waiting for an answer, replacing the composer input.
+    private var isAskingQuestion: Bool { waitingCard?.kind == .questions }
 
     private func waitingMarker(_ item: DisplayItem) -> some View {
         Label(item.kind == .questions ? "Waiting for your answer below" : "Waiting for your approval below",
@@ -1107,10 +1110,12 @@ struct ChatView: View {
     private static let composerTextLeading: CGFloat = 27
 
     private var waitingTray: some View {
-        // Hidden copies of the paperclip and send/queue buttons, so the card lines up exactly
-        // with the text field below it.
-        HStack(alignment: .top, spacing: 10) {
-            Color.clear.frame(width: 17, height: 1)
+        let maxTrayHeight = max(220, chatHeight > 0 ? chatHeight * 0.5 : 360)
+        // Approvals align above the text field; questions replace the text field and span full composer width.
+        return HStack(alignment: .top, spacing: 10) {
+            if !isAskingQuestion {
+                Color.clear.frame(width: 17, height: 1)
+            }
             ScrollView {
                 if let item = waitingCard {
                     ItemView(item: item, agent: session.record.backend,
@@ -1121,12 +1126,14 @@ struct ChatView: View {
                         .id(item.id)
                 }
             }
-            // Tall cards (a long plan) scroll inside the tray instead of pushing the chat away.
-            .frame(maxHeight: 360)
+            // Tall cards (a long plan or multi-option question) scroll inside the tray instead of pushing the chat away.
+            .frame(maxHeight: maxTrayHeight)
             .fixedSize(horizontal: false, vertical: true)
-            Color.clear.frame(width: 18, height: 1)
-            Color.clear.frame(width: 26, height: 1)
-            Color.clear.frame(width: 26, height: 1)
+            if !isAskingQuestion {
+                Color.clear.frame(width: 18, height: 1)
+                Color.clear.frame(width: 26, height: 1)
+                Color.clear.frame(width: 26, height: 1)
+            }
         }
     }
 
@@ -1143,23 +1150,28 @@ struct ChatView: View {
         VStack(alignment: .leading, spacing: 8) {
             if session.hasBackgroundWork {
                 BackgroundWorkBar(session: session, color: appearance.style.agentColor(for: session))
-                    .padding(.leading, Self.composerTextLeading)
+                    .padding(.leading, isAskingQuestion ? 0 : Self.composerTextLeading)
             }
             if waitingCard != nil { waitingTray }
-            if RuntimeOutbox.shared.status(session.id) != nil { PendingSaveLabel(session: session).padding(.leading, Self.composerTextLeading) }
-            if !commandMatches.isEmpty { commandMenu }
-            if draft.hasPrefix("!") {
-                Label("Runs in your shell in \((session.workingFolder as NSString).abbreviatingWithTildeInPath). The output goes to \(session.record.backend.label) with your next message.",
-                      systemImage: "terminal")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .padding(.leading, Self.composerTextLeading)
+            if RuntimeOutbox.shared.status(session.id) != nil {
+                PendingSaveLabel(session: session)
+                    .padding(.leading, isAskingQuestion ? 0 : Self.composerTextLeading)
             }
-            if !attachments.isEmpty { attachmentTray }
-            if !nextSteps.isEmpty && !session.isRunning { nextStepsRow }
-            if let attachError {
-                Label(attachError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+            if !isAskingQuestion {
+                if !commandMatches.isEmpty { commandMenu }
+                if draft.hasPrefix("!") {
+                    Label("Runs in your shell in \((session.workingFolder as NSString).abbreviatingWithTildeInPath). The output goes to \(session.record.backend.label) with your next message.",
+                          systemImage: "terminal")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.leading, Self.composerTextLeading)
+                }
+                if !attachments.isEmpty { attachmentTray }
+                if !nextSteps.isEmpty && !session.isRunning { nextStepsRow }
+                if let attachError {
+                    Label(attachError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+                composerRow
             }
-            composerRow
             modelStatus
         }
         .padding(.horizontal, compact ? 12 : 20)

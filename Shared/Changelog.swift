@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "When an agent asks a question on Mac, iPhone, or iPad, the Question card now replaces the message input box until answered or skipped so you don't accidentally send a separate message without answering.",
             "Removed the minimized prompt preview row from the queued card on Mac, iPhone, and iPad so the collapsed tray is a single compact bar.",
             "Simplified queued prompt rows on iPhone and iPad to a single … button that overlays reorder, send, edit, and delete controls directly over that prompt.",
             "Tapping × to clear multiple queued messages now asks for confirmation first on Mac, iPhone, and iPad so an accidental tap won't wipe your queue.",

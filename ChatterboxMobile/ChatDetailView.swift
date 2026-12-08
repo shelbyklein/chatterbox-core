@@ -257,6 +257,11 @@ struct ChatDetailView: View {
     /// A message About asked to see (a file or draft in it).
     @State private var revealRequest: UUID?
     @State private var chatHeight: CGFloat = 0
+    @State private var questionContentHeight: CGFloat = 0
+
+    private var pendingQuestion: Companion.Item? {
+        detail?.items.first { $0.kind == .questions && $0.isPending && !($0.questions ?? []).isEmpty }
+    }
 
     private var queuedItems: [Companion.Item] {
         (detail?.items ?? []).filter { $0.kind == .user && $0.isQueued == true }
@@ -535,7 +540,8 @@ struct ChatDetailView: View {
                 // the at most Companion.itemLimit (300) rows once and never froze.
                 VStack(alignment: .leading, spacing: 14) {
                     if let detail {
-                        let visibleItems = detail.items.filter { !($0.kind == .user && $0.isQueued) }
+                        let activeQuestionID = pendingQuestion?.id
+                        let visibleItems = detail.items.filter { !($0.kind == .user && $0.isQueued) && $0.id != activeQuestionID }
                         let queuedItems = detail.items.filter { $0.kind == .user && $0.isQueued }
                         if detail.earlierCount > 0 {
                             Text("\(detail.earlierCount) earlier messages are on the Mac.")
@@ -1587,19 +1593,41 @@ struct ChatDetailView: View {
 
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let maxQuestionHeight = max(180, (chatHeight > 0 ? chatHeight : UIScreen.main.bounds.height) * 0.52)
+        return VStack(alignment: .leading, spacing: 8) {
             if let detail, detail.turnStartedAt != nil || !(detail.backgroundTasks ?? []).isEmpty || detail.contextFraction != nil {
                 ChatStatusBar(detail: detail).padding(.horizontal, 4)
             }
-            if !pendingImages.isEmpty || preparingVideo { pendingTray }
-            if let steps = detail?.nextSteps, !steps.isEmpty, !summary.isRunning, dismissedSteps != steps { nextStepsChips(steps) }
-            if draft.hasPrefix("!") {
-                Label("Runs in your shell on the Mac\(detail?.folder.map { " in " + ($0 as NSString).abbreviatingWithTildeInPath } ?? ""). The output goes to the agent with your next message.",
-                      systemImage: "terminal")
-                    .font(.caption).foregroundStyle(.secondary)
+            if let questionItem = pendingQuestion, let questions = questionItem.questions, !questions.isEmpty {
+                ScrollView {
+                    QuestionsCard(item: questionItem, questions: questions) { actions.answer(questionItem.id, $0) }
+                        .id(questionItem.id)
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { questionContentHeight = geo.size.height }
+                                    .onChange(of: geo.size.height) { _, h in questionContentHeight = h }
+                            }
+                        }
+                }
+                .frame(height: questionContentHeight > 0 ? min(questionContentHeight, maxQuestionHeight) : nil)
+                .frame(maxHeight: maxQuestionHeight)
+                .accessibilityIdentifier("active-question-composer")
+            } else {
+                if !pendingImages.isEmpty || preparingVideo { pendingTray }
+                if let steps = detail?.nextSteps, !steps.isEmpty, !summary.isRunning, dismissedSteps != steps { nextStepsChips(steps) }
+                if draft.hasPrefix("!") {
+                    Label("Runs in your shell on the Mac\(detail?.folder.map { " in " + ($0 as NSString).abbreviatingWithTildeInPath } ?? ""). The output goes to the agent with your next message.",
+                          systemImage: "terminal")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if !commandMatches.isEmpty { commandMenu }
+                composerRow
             }
-            if !commandMatches.isEmpty { commandMenu }
-            composerRow
+        }
+        .onChange(of: pendingQuestion?.id) { _, id in
+            questionContentHeight = 0
+            if id != nil { composing = false }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
