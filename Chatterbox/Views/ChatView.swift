@@ -2064,6 +2064,7 @@ private struct QueuedMessagesTray: View {
     let onClearAll: () -> Void
 
     @State private var expanded = false
+    @State private var confirmingClearAll = false
     @State private var headerHeight: CGFloat = 48
     @State private var contentHeight: CGFloat = 0
     @State private var draggingID: UUID?
@@ -2084,6 +2085,14 @@ private struct QueuedMessagesTray: View {
         .padding(.top, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("queued-messages-tray")
+        .confirmationDialog(
+            "Clear all \(items.count) queued messages?",
+            isPresented: $confirmingClearAll,
+            titleVisibility: .visible
+        ) {
+            Button("Clear All", role: .destructive) { onClearAll() }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     private func moveItem(at index: Int, by delta: Int) {
@@ -2137,7 +2146,9 @@ private struct QueuedMessagesTray: View {
             style: .neutral(emphasized: false),
             identifier: singleItem != nil ? "queued-remove" : "queued-clear-all"
         ) {
-            if let singleItem { onRemove(singleItem.id) } else { onClearAll() }
+            if let singleItem { onRemove(singleItem.id) }
+            else if items.count > 1 { confirmingClearAll = true }
+            else { onClearAll() }
         }
     }
 
