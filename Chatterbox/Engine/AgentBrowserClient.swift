@@ -287,15 +287,13 @@ final class AgentBrowserClient {
         fitDebounceTask?.cancel()
         fitDebounceTask = nil
         let taskToClose = wsTask
-        let wasFit = fitWindow
         tearDownSocket(clearFrame: true)
         if let taskToClose {
-            // Best-effort stopScreencast + clearDeviceMetricsOverride before closing socket.
+            // Best-effort stopScreencast + clearDeviceMetricsOverride before closing socket: the
+            // viewer's size and density (set in both modes) go with it, so agents get the page as before.
             Task.detached(priority: .utility) {
-                if wasFit {
-                    let clear = #"{"id":999998,"method":"Emulation.clearDeviceMetricsOverride","params":{}}"#
-                    try? await taskToClose.send(.string(clear))
-                }
+                let clear = #"{"id":999998,"method":"Emulation.clearDeviceMetricsOverride","params":{}}"#
+                try? await taskToClose.send(.string(clear))
                 let stop = #"{"id":999999,"method":"Page.stopScreencast","params":{}}"#
                 try? await taskToClose.send(.string(stop))
                 try? await Task.sleep(for: .milliseconds(40))
@@ -591,28 +589,41 @@ final class AgentBrowserClient {
         guard wsTask != nil else { return }
         let targetWidth: Int
         let targetHeight: Int
+        // Frames at the screen's own density (Shelby, 2026-12-08: "why is the resolution so bad?"):
+        // at 1x, a Retina window stretched every frame to twice its size.
+        let density = Double(max(1, NSScreen.main?.backingScaleFactor ?? 2))
         if fitWindow, lastFitSize.width >= 360, lastFitSize.height >= 280 {
             targetWidth = Int(lastFitSize.width)
             targetHeight = Int(lastFitSize.height)
             _ = try? await sendCDP("Emulation.setDeviceMetricsOverride", params: [
                 "width": targetWidth,
                 "height": targetHeight,
-                "deviceScaleFactor": 1,
+                "deviceScaleFactor": density,
                 "mobile": false,
             ])
         } else {
             targetWidth = Self.defaultViewportWidth
             targetHeight = Self.defaultViewportHeight
-            _ = try? await sendCDP("Emulation.clearDeviceMetricsOverride")
+            if browserMode == "visible" {
+                // A real Chrome window draws itself at the screen's density already.
+                _ = try? await sendCDP("Emulation.clearDeviceMetricsOverride")
+            } else {
+                _ = try? await sendCDP("Emulation.setDeviceMetricsOverride", params: [
+                    "width": targetWidth,
+                    "height": targetHeight,
+                    "deviceScaleFactor": density,
+                    "mobile": false,
+                ])
+            }
         }
         viewportWidth = CGFloat(targetWidth)
         viewportHeight = CGFloat(targetHeight)
         _ = try? await sendCDP("Page.stopScreencast")
         _ = try await sendCDP("Page.startScreencast", params: [
             "format": "jpeg",
-            "quality": 78,
-            "maxWidth": targetWidth,
-            "maxHeight": targetHeight,
+            "quality": 88,
+            "maxWidth": Int(Double(targetWidth) * density),
+            "maxHeight": Int(Double(targetHeight) * density),
             "everyNthFrame": 1,
         ])
     }

@@ -465,8 +465,9 @@ struct ChatDetailView: View {
         .toolbar { chatToolbar }
         .modifier(WideChatHeader(column: aboutColumn) { titleButton } trailing: {
             HStack(spacing: 8) {
-                if summary.isRunning { stopTurnButton }
                 browserButton
+                // Right beside the agent it stops (Shelby, 2026-12-08).
+                if summary.isRunning { stopTurnButton }
                 modelButton(pill: true)
                 // The session's sidebar, right of the model (Shelby, 2026-11-20; was in the rail).
                 sidebarButton
@@ -930,8 +931,9 @@ struct ChatDetailView: View {
             HStack(spacing: 6) {
                 titleButton.layoutPriority(1)
                 Spacer(minLength: 4)
-                if summary.isRunning { stopTurnButton }
                 browserButton
+                // Right beside the agent it stops (Shelby, 2026-12-08).
+                if summary.isRunning { stopTurnButton }
                 // The same pill as the open Duo's (Shelby, 2026-11-20).
                 modelButton(pill: true)
             }
@@ -948,12 +950,13 @@ struct ChatDetailView: View {
         }
     }
 
-    /// Stops the active turn from the top-right of the session header.
+    /// Stops the active turn from the top-right of the session header: a plain white icon like
+    /// the globe beside it (Shelby, 2026-12-08; it was a red disc).
     private var stopTurnButton: some View {
         Button { controlSession(restart: false) } label: {
-            Image(systemName: "stop.circle.fill")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(.red)
+            Image(systemName: "stop.circle")
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(.primary)
                 .frame(width: 34, height: 34)
                 .contentShape(Circle())
         }
@@ -1060,11 +1063,11 @@ struct ChatDetailView: View {
             // elsewhere (the title opens About, which has the actions; the model is under the
             // title; Feedback is on the list's bar).
             if aboutColumn == nil {
-                if !hasSideRail, summary.isRunning {
-                    ToolbarItem(placement: .topBarTrailing) { stopTurnButton }
-                }
                 if !hasSideRail {
                     ToolbarItem(placement: .topBarTrailing) { browserButton }
+                }
+                if !hasSideRail, summary.isRunning {
+                    ToolbarItem(placement: .topBarTrailing) { stopTurnButton }
                 }
                 // The sidebar's button where the agent's glyph was (Shelby, 2026-11-20): the
                 // model text opens Session Settings.

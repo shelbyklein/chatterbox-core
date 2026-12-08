@@ -22,6 +22,9 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "Every Desk card starts with its scope (the Studio or project it belongs to) as a tag above the title, each scope in its own color; the filter chips at the top match (Mac and phone).",
+            "On the phone, Stop in a session's header is a plain white icon right beside the agent.",
+            "The Agent Browser on the Mac shows pages sharp: it draws them at your screen's full resolution instead of stretching half-size frames.",
             "The Desk has no Needs you column (Mac and phone): approvals and questions waiting on you sit at the top of Working, whose count turns yellow while something does. On hold now comes before Review.",
             "On the Mac, session cards side by side are the same height: the shorter one stretches to match.",
             "On the Mac, session card titles wrap onto a second line instead of being cut off after one.",

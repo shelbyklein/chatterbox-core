@@ -263,6 +263,8 @@ struct MobileDeskView: View {
             Group {
                 if wide { board } else { tabbed }
             }
+            // Each scope on the Desk in its own color, on its cards and filter chips (DeskScopeColor).
+            .environment(\.deskScopeColors, DeskScopeColor.assign(tagSummaries.tags.map(\.name)))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .background(Color(uiColor: .systemGroupedBackground))
@@ -929,9 +931,11 @@ struct MobileDeskView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 filterChip(title: "All", icon: nil, count: info.totalOpen, filter: .all, id: "all")
+                let colors = DeskScopeColor.assign(info.tags.map(\.name))
                 ForEach(info.tags) { tag in
                     let icon = tag.kind == "studio" ? "paintpalette" : tag.kind == "project" ? "folder" : "tag"
-                    filterChip(title: tag.name, icon: icon, count: tag.openCount, filter: .place(tag.name), id: tag.name.lowercased())
+                    filterChip(title: tag.name, icon: icon, count: tag.openCount, filter: .place(tag.name), id: tag.name.lowercased(),
+                               tint: DeskScopeColor.color(tag.name, in: colors))
                 }
                 if case .place(let activeName) = tagFilter,
                    !info.tags.contains(where: { $0.name.caseInsensitiveCompare(activeName) == .orderedSame }) {
@@ -947,7 +951,8 @@ struct MobileDeskView: View {
         .accessibilityIdentifier("desk-tag-filter-bar")
     }
 
-    private func filterChip(title: String, icon: String?, count: Int, filter: Companion.DeskTagFilter, id: String) -> some View {
+    /// `tint`: a scope's own color, the same as its tag on the cards.
+    private func filterChip(title: String, icon: String?, count: Int, filter: Companion.DeskTagFilter, id: String, tint: Color? = nil) -> some View {
         let selected = tagFilter == filter
         return Button {
             withAnimation(.snappy(duration: 0.18)) {
@@ -958,6 +963,7 @@ struct MobileDeskView: View {
             HStack(spacing: 5) {
                 if let icon {
                     Image(systemName: icon).font(.caption2.weight(.semibold))
+                        .foregroundStyle(selected ? Color.white : tint ?? Color.primary)
                 }
                 Text(title)
                     .font(.caption.weight(selected ? .semibold : .medium))
@@ -970,8 +976,8 @@ struct MobileDeskView: View {
             }
             .foregroundStyle(selected ? Color.white : Color.primary)
             .padding(.horizontal, 11).padding(.vertical, 6)
-            .background(Capsule().fill(selected ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground)))
-            .overlay(Capsule().strokeBorder(selected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 1))
+            .background(Capsule().fill(selected ? (tint ?? Color.accentColor) : (tint?.opacity(0.14) ?? Color(uiColor: .secondarySystemGroupedBackground))))
+            .overlay(Capsule().strokeBorder(selected ? Color.clear : (tint?.opacity(0.3) ?? Color.primary.opacity(0.08)), lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1267,12 +1273,7 @@ enum MobileDeskPlaces {
 /// A Studio or project's name, small, with its kind's symbol.
 private struct DeskPlaceTag: View {
     let name: String
-    var body: some View {
-        Text(name)
-            .font(.caption.weight(.medium)).foregroundStyle(Color.metadata).lineLimit(1)
-            .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(Capsule().fill(Color.primary.opacity(0.06)))
-    }
+    var body: some View { DeskScopeTag(name: name) }
 }
 
 /// A card's surface: the grouped background's raised fill, with a hairline (or `stroke`).
@@ -1312,7 +1313,12 @@ private struct DeskWaitingCard: View {
     var editGoal: (() -> Void)? = nil
 
     private var decides: Bool { item.kind == "approval" || item.kind == "plan" }
-    private var context: String { deskContext(title: item.title, place: item.place, subtitle: item.subtitle) }
+    /// Where it is shows as the tag above, so the title line names only the session (its own
+    /// subtitle when the session is the project itself, named as the tag is).
+    private var context: String {
+        if let place = item.place, place == item.title, let subtitle = item.subtitle { return subtitle }
+        return deskContext(title: item.title, place: nil, subtitle: item.subtitle)
+    }
 
     var hold: (() -> Void)? = nil
     /// On hold because you're waiting for someone's response.
@@ -1326,6 +1332,7 @@ private struct DeskWaitingCard: View {
     private func card(_ taps: DeskSwipeTaps) -> some View {
         let id = item.id.uuidString
         return VStack(alignment: .leading, spacing: 12) {
+            if let place = item.place { DeskPlaceTag(name: place) }
             if decides {
                 ApprovalPanel(context: context, ask: item.text, command: item.detail, isPlan: item.kind == "plan", busy: busy,
                               identifier: { $0 == "open-card" ? "desk-waiting-\(id)" : "desk-\($0)-\(id)" },
@@ -1481,6 +1488,7 @@ private struct DeskWorkingCard: View {
         VStack(alignment: .leading, spacing: 12) {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 6) {
+                    if let place = item.place { DeskPlaceTag(name: place) }
                     HStack(spacing: 8) {
                         if stale {
                             Label("Last seen working", systemImage: "clock")
@@ -1491,7 +1499,6 @@ private struct DeskWorkingCard: View {
                                 .font(.caption.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(1)
                         }
                         Spacer(minLength: 8)
-                        if let place = item.place, place != item.title { DeskPlaceTag(name: place) }
                     }
                     Text(item.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
                     if let subtitle = item.subtitle {
@@ -1559,6 +1566,7 @@ private struct DeskReadyCard: View {
 
     private func card(_ taps: DeskSwipeTaps) -> some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let place = item.place { DeskPlaceTag(name: place) }
             // An accordion: the title and the buttons; a tap on the title shows the rest. The
             // details themselves aren't a button (a touch there is often a scroll starting).
             MobileDeskCardTitle(title: Companion.deskTitle(item.title, task: item.taskText), expanded: expanded,
@@ -1576,7 +1584,6 @@ private struct DeskReadyCard: View {
                         }
                         .font(.caption.weight(.semibold)).lineLimit(1)
                         Spacer(minLength: 8)
-                        if let place = item.place, place != item.title { DeskPlaceTag(name: place) }
                     }
                     if let subtitle = item.subtitle {
                         Text(subtitle).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
@@ -1693,6 +1700,7 @@ private struct DeskDoneCard: View {
         VStack(alignment: .leading, spacing: 8) {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
+                if let place = item.place { DeskPlaceTag(name: place) }
                 Label("Completed \(MobileDeskView.ago(item.completedAt))", systemImage: "checkmark.circle.fill")
                     .font(.caption.weight(.medium)).foregroundStyle(Color.metadata).lineLimit(1)
                 Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(2)
@@ -1703,7 +1711,6 @@ private struct DeskDoneCard: View {
                 if let goal = item.goal, !goal.isEmpty {
                     MobileDeskGoalLine(goal: goal, quiet: true)
                 }
-                if let place = item.place, place != item.title { DeskPlaceTag(name: place).padding(.top, 2) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
@@ -1871,6 +1878,7 @@ private struct DeskSwipe<Content: View>: View {
 /// Work waiting to be placed: where the Desk proposes it goes, and why.
 private struct DeskRequestCard: View {
     @State private var noteOpen = false
+    @Environment(\.deskScopeColors) private var scopeColors
     let request: Companion.DeskRequest
     let place: Companion.DeskPlace?
     /// Picked here from the place chip, instead of the Desk's proposal.
@@ -1917,6 +1925,23 @@ private struct DeskRequestCard: View {
     /// The card; its buttons go through `taps`, so letting go of a swipe doesn't press them.
     private func card(_ taps: DeskSwipeTaps) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            // Its scope (where it starts), above the title like every card's, in the scope's color; a tap changes it.
+            Button(action: taps(change)) {
+                let tint = place.map { DeskScopeColor.color($0.name, in: scopeColors) }
+                HStack(spacing: 6) {
+                    Image(systemName: MobileDeskPlaces.icon(place))
+                    Text(place?.name ?? "Choose a place").lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(tint ?? Color.metadata)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(Capsule().fill(tint?.opacity(0.18) ?? Color.primary.opacity(0.06)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(place.map { "Place: \($0.name)\(changed ? ", changed" : "")" } ?? "Choose a place")
+            .accessibilityHint("Shows the Studios and projects it could go to")
+            .accessibilityIdentifier("desk-place-\(request.id.uuidString)")
             Text(request.text)
                 .font(.body).lineLimit(6)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1935,21 +1960,6 @@ private struct DeskRequestCard: View {
                 MobileDeskGoalLine(goal: goal, edit: editGoal.map { action in taps(action) })
                     .accessibilityIdentifier("desk-goal-\(request.id.uuidString)")
             }
-            Button(action: taps(change)) {
-                HStack(spacing: 6) {
-                    Image(systemName: MobileDeskPlaces.icon(place))
-                    Text(place?.name ?? "Choose a place").lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(place == nil ? Color.metadata : Color.accentColor)
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Capsule().fill(place == nil ? Color.primary.opacity(0.06) : Color.accentColor.opacity(0.12)))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(place.map { "Place: \($0.name)\(changed ? ", changed" : "")" } ?? "Choose a place")
-            .accessibilityHint("Shows the Studios and projects it could go to")
-            .accessibilityIdentifier("desk-place-\(request.id.uuidString)")
             if let note = request.note, !note.isEmpty {
                 // Two lines; tap for the rest (Shelby, November 24: the notes were too wordy).
                 Text(note).font(.footnote).foregroundStyle(Color.metadata)
@@ -2629,6 +2639,7 @@ private struct MobileDeskHeldCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let place = item.place { DeskPlaceTag(name: place) }
             // An accordion: the title (and that it's waiting for a response) and the buttons.
             MobileDeskCardTitle(title: item.text, expanded: expanded, mark: item.isWaitingForResponse ? "ellipsis.bubble" : nil,
                                 toggle: { openCards = Companion.DeskCardExpansion.toggled(item.id, in: openCards) })
@@ -2640,7 +2651,6 @@ private struct MobileDeskHeldCard: View {
                     .foregroundStyle(item.isWaitingForResponse ? Color.purple : Color.metadata)
                     .accessibilityIdentifier("desk-held-label-" + item.id.uuidString)
                 Spacer(minLength: 4)
-                if let place = item.place { Text(place).font(.caption).foregroundStyle(Color.metadata).lineLimit(1) }
             }
             Text("Held " + MobileDeskView.ago(item.heldAt)).font(.footnote).foregroundStyle(Color.metadata)
             if let goal = item.goal, !goal.isEmpty {

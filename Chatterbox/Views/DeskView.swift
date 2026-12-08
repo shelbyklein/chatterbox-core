@@ -1095,6 +1095,8 @@ struct DeskView: View {
         let allSections = desk.sections(in: model)
         let tagsInfo = allSections.tagSummaries(knownPlaces: knownPlaces, placeForRequest: desk.place(for:))
         let sections = allSections.filtered(by: tagFilter, placeForRequest: desk.place(for:))
+        // Shared out among the scopes on the Desk, so no two of them match.
+        let scopeColors = DeskScopeColor.assign(tagsInfo.tags.map(\.name))
         VStack(spacing: 0) {
             header(sections, tagsInfo: tagsInfo).padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 16)
             Divider()
@@ -1115,6 +1117,7 @@ struct DeskView: View {
                 }
             }
         }
+        .environment(\.deskScopeColors, scopeColors)
         .onAppear { desk.appeared() }
         .onDisappear { desk.disappeared() }
         .sheet(item: Binding(get: { desk.editingGoal }, set: { desk.editingGoal = $0 })) { draft in
@@ -1356,9 +1359,11 @@ struct DeskView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 filterChip(title: "All", icon: nil, count: info.totalOpen, filter: .all, key: "all")
+                let colors = DeskScopeColor.assign(info.tags.map(\.name))
                 ForEach(info.tags) { tag in
                     let icon = tag.kind == "studio" ? "paintpalette" : tag.kind == "project" ? "folder" : "tag"
-                    filterChip(title: tag.name, icon: icon, count: tag.openCount, filter: .place(tag.name), key: tag.name.lowercased())
+                    filterChip(title: tag.name, icon: icon, count: tag.openCount, filter: .place(tag.name), key: tag.name.lowercased(),
+                               tint: DeskScopeColor.color(tag.name, in: colors))
                 }
                 if case .place(let activeName) = tagFilter,
                    !info.tags.contains(where: { $0.name.caseInsensitiveCompare(activeName) == .orderedSame }) {
@@ -1373,7 +1378,8 @@ struct DeskView: View {
         .deskFrame("tagFilterBar")
     }
 
-    private func filterChip(title: String, icon: String?, count: Int, filter: Companion.DeskTagFilter, key: String) -> some View {
+    /// `tint`: a scope's own color (DeskScopeColor), the same as its tag on the cards.
+    private func filterChip(title: String, icon: String?, count: Int, filter: Companion.DeskTagFilter, key: String, tint: Color? = nil) -> some View {
         let selected = tagFilter == filter
         return Button {
             withAnimation(.easeOut(duration: 0.16)) {
@@ -1385,6 +1391,7 @@ struct DeskView: View {
                 if let icon {
                     Image(systemName: icon)
                         .font(.caption2.weight(.medium))
+                        .foregroundStyle(selected ? Color.white : tint ?? Color.primary)
                 }
                 Text(title)
                     .font(.caption.weight(selected ? .semibold : .medium))
@@ -1397,8 +1404,8 @@ struct DeskView: View {
             }
             .foregroundStyle(selected ? Color.white : Color.primary)
             .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(Capsule().fill(selected ? Color.accentColor : Color.primary.opacity(0.065)))
-            .overlay(Capsule().strokeBorder(selected ? Color.clear : Color.primary.opacity(0.08), lineWidth: 1))
+            .background(Capsule().fill(selected ? (tint ?? Color.accentColor) : (tint?.opacity(0.14) ?? Color.primary.opacity(0.065))))
+            .overlay(Capsule().strokeBorder(selected ? Color.clear : (tint?.opacity(0.3) ?? Color.primary.opacity(0.08)), lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1614,10 +1621,16 @@ private struct DeskNeedRow: View {
     @State private var hovered = false
 
     private var waiting: Companion.DeskWaiting { need.waiting }
-    private var context: String { DeskText.context(title: waiting.title, place: waiting.place, subtitle: waiting.subtitle) }
+    /// Where it is shows as the tag above, so the title line names only the session (its own
+    /// subtitle when the session is the project itself, named as the tag is).
+    private var context: String {
+        if let place = waiting.place, place == waiting.title, let subtitle = waiting.subtitle { return subtitle }
+        return DeskText.context(title: waiting.title, place: nil, subtitle: waiting.subtitle)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let place = waiting.place { DeskScopeTag(name: place) }
             if need.canDecide {
                 ApprovalPanel(context: context, ask: waiting.text, command: need.detail, isPlan: waiting.kind == "plan",
                               frame: { name, rect in
@@ -1744,15 +1757,6 @@ private struct DeskSilencedRows: View {
 }
 
 /// A session's Studio or project, quietly.
-private struct DeskPlaceLabel: View {
-    let name: String
-    var body: some View {
-        Text(name).font(.caption.weight(.medium)).foregroundStyle(Color.metadata).lineLimit(1)
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(Capsule().fill(Color.primary.opacity(0.08)))
-    }
-}
-
 // MARK: - To do
 
 private struct DeskRequestRow: View {
@@ -1767,6 +1771,14 @@ private struct DeskRequestRow: View {
         let place = desk.place(for: request)
         let busy = desk.busy.contains(request.id)
         VStack(alignment: .leading, spacing: 8) {
+            // Its scope (where it starts), above the title like every card's; a click changes it.
+            Button { choosing = true } label: { DeskPlaceChip(place: place) }
+                .buttonStyle(.plain)
+                .help(place == nil ? "Nothing clearly fits: choose where this goes" : "Where it starts. Click to choose another place.")
+                .popover(isPresented: $choosing, arrowEdge: .bottom) {
+                    DeskPlacePicker(request: request, desk: desk) { choosing = false }
+                }
+                .deskFrame("chip:\(request.id)")
             Text(request.text).font(.body.weight(.medium)).lineLimit(5)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
@@ -1798,16 +1810,9 @@ private struct DeskRequestRow: View {
             // Mark done is already on the card: the warning is enough.
             DeskSourceLine(id: request.id, origin: request.origin, check: request.check,
                            writeBack: { Task { await desk.writeBack(request.id, in: model) } })
-            Button { choosing = true } label: { DeskPlaceChip(place: place) }
-                .buttonStyle(.plain)
-                .help(place == nil ? "Nothing clearly fits: choose where this goes" : "Where it starts. Click to choose another place.")
-                .popover(isPresented: $choosing, arrowEdge: .bottom) {
-                    DeskPlacePicker(request: request, desk: desk) { choosing = false }
-                }
-                .deskFrame("chip:\(request.id)")
             HStack(spacing: 8) {
                 if busy { ProgressView().controlSize(.small) }
-                // The place chip above changes the place; with none yet, Start asks for one first.
+                // The place chip at the top changes the place; with none yet, Start asks for one first.
                 Button(busy ? "Starting\u{2026}" : "Start") { if place == nil { choosing = true } else { starting = true } }
                     .buttonStyle(.accent)
                     .disabled(busy)
@@ -1862,17 +1867,19 @@ private struct DeskRequestRow: View {
 /// Where a request will start, or "Choose a place" when nothing clearly fits.
 private struct DeskPlaceChip: View {
     let place: Companion.DeskPlace?
+    @Environment(\.deskScopeColors) private var colors
     var body: some View {
+        let tint = place.map { DeskScopeColor.color($0.name, in: colors) }
         HStack(spacing: 5) {
             Image(systemName: place.map(DeskText.icon(place:)) ?? "mappin.and.ellipse")
             Text(place?.name ?? "Choose a place").lineLimit(1)
             Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Color.metadata)
         }
         .font(.callout.weight(.medium))
-        .foregroundStyle(place == nil ? Color.attention : Color.primary)
+        .foregroundStyle(tint ?? Color.attention)
         .padding(.horizontal, 10).padding(.vertical, 5)
-        .background(Capsule().fill(place == nil ? Color.attention.opacity(0.12) : Color.primary.opacity(0.08)))
-        .overlay(Capsule().strokeBorder(place == nil ? Color.attention.opacity(0.6) : Color.primary.opacity(0.14)))
+        .background(Capsule().fill((tint ?? Color.attention).opacity(tint == nil ? 0.12 : 0.18)))
+        .overlay(Capsule().strokeBorder((tint ?? Color.attention).opacity(tint == nil ? 0.6 : 0.35)))
         .contentShape(Capsule())
     }
 }
@@ -2495,11 +2502,11 @@ private struct DeskWorkingCard: View {
     var body: some View {
         let session = model.sessions.first { $0.id == item.id }
         VStack(alignment: .leading, spacing: 6) {
+            if let place = item.place { DeskScopeTag(name: place) }
             HStack(spacing: 6) {
                 ActivitySpinner(color: session.map { appearance.style.color(for: $0) } ?? .blue)
                     .frame(width: 10, height: 10)
                 Text(item.since.map { "Working · \(DeskText.ago($0))" } ?? "Working").font(.caption.weight(.semibold)).foregroundStyle(Color.metadata)
-                if let place = item.place, place != item.title { DeskPlaceLabel(name: place) }
                 Spacer(minLength: 0)
             }
             Text(item.title).font(.headline).lineLimit(2)
@@ -2547,6 +2554,7 @@ private struct DeskReadyRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let place = item.place { DeskScopeTag(name: place) }
             // An accordion: the title and the actions; a click on the title shows the rest.
             DeskCardTitle(title: Companion.deskTitle(item.title, task: item.taskText), expanded: expanded) {
                 openCards = Companion.DeskCardExpansion.toggled(item.id, in: openCards)
@@ -2562,7 +2570,6 @@ private struct DeskReadyRow: View {
             HStack(spacing: 6) {
                 Image(systemName: "checkmark.circle").foregroundStyle(.green)
                 Text("Finished \(DeskText.ago(item.finishedAt))").font(.caption.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(1)
-                if let place = item.place, place != item.title { DeskPlaceLabel(name: place) }
                 Spacer(minLength: 4)
                 if desk.canSilence {
                     Button { Task { await desk.silence(item) } } label: { Image(systemName: "bell.slash") }
@@ -2655,6 +2662,7 @@ private struct DeskDoneRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
+                if let place = item.place { DeskScopeTag(name: place) }
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                     Text("Completed \(DeskText.ago(item.completedAt))").lineLimit(1)
@@ -2666,7 +2674,6 @@ private struct DeskDoneRow: View {
                 if let goal = item.goal, !goal.isEmpty {
                     DeskGoalLine(goal: goal, quiet: true)
                 }
-                if let place = item.place, place != item.title { DeskPlaceLabel(name: place).padding(.top, 2) }
                 if item.autoStarted == true { DeskAutoStartedTag() }
                 DeskSourceLine(id: item.task ?? item.id, origin: item.origin, check: item.check,
                                writeBack: item.task.map { task in { Task { await desk.writeBack(task, in: model) } } })
@@ -2873,6 +2880,7 @@ private struct DeskHeldRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let place = item.place { DeskScopeTag(name: place) }
             // An accordion: the title (and that it's waiting for a response) and the actions.
             DeskCardTitle(title: item.text, expanded: expanded, mark: item.isWaitingForResponse ? "ellipsis.bubble" : nil) {
                 openCards = Companion.DeskCardExpansion.toggled(item.id, in: openCards)
@@ -2884,7 +2892,6 @@ private struct DeskHeldRow: View {
                     .foregroundStyle(item.isWaitingForResponse ? Color.purple : Color.metadata)
                     .deskFrame("heldLabel:\(item.id)")
                 Spacer(minLength: 4)
-                if let place = item.place { DeskPlaceLabel(name: place) }
             }
             Text("Held " + DeskText.ago(item.heldAt)).font(.caption).foregroundStyle(Color.metadata)
             if let goal = item.goal, !goal.isEmpty {
