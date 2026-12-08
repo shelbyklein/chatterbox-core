@@ -1972,32 +1972,32 @@ private struct MobileQueuedMessagesTray: View {
     }
 
     private var autoResumeToggleButton: some View {
-        Button {
+        MobileQueuedActionIconButton(
+            systemImage: isPaused ? "pause.fill" : "repeat",
+            glyphSize: 14,
+            label: autoResume ? (isPaused ? "Auto-resume paused" : "Auto-resume on") : "Auto-resume off",
+            hint: autoResume
+                ? "Auto-sends selected queued prompts after each turn; tap to turn off"
+                : "Turn on Auto-resume for queued prompts",
+            style: autoResume ? .filled(isPaused ? Color.orange : accent) : .neutral(emphasized: true),
+            identifier: "queued-auto-resume-toggle"
+        ) {
             let next = !autoResume
             onToggleAutoResume(next)
             if next && items.count > 1 && !expanded {
                 withAnimation(.snappy(duration: 0.2)) { expanded = true }
             }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: isPaused ? "pause.fill" : "repeat")
-                    .font(.caption2.weight(.bold))
-                Text("Auto")
-                    .font(.caption.weight(.semibold))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                autoResume
-                    ? (isPaused ? Color.orange : accent)
-                    : Color(uiColor: .tertiarySystemFill),
-                in: Capsule()
-            )
-            .foregroundStyle(autoResume ? .white : .primary)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(autoResume ? "Auto-resume on" : "Auto-resume off")
-        .accessibilityIdentifier("queued-auto-resume-toggle")
+    }
+
+    private var sendAllIconButton: some View {
+        MobileQueuedDoubleArrowIconButton(
+            label: isRunning ? "Send All Now" : "Send All",
+            hint: isRunning ? "Stops the current turn and sends all queued messages together" : "Sends all queued messages together",
+            style: expanded && !autoResume ? .filled(accent) : .neutral(emphasized: true),
+            identifier: "queued-send-all",
+            action: onSendAll
+        )
     }
 
     @ViewBuilder
@@ -2123,53 +2123,41 @@ private struct MobileQueuedMessagesTray: View {
                         if let target, !expanded {
                             if autoResume {
                                 if !isRunning, let firstSelected = armedItem {
-                                    Button { onSend(firstSelected.id) } label: {
-                                        Text("Start")
-                                            .font(.caption.weight(.semibold))
-                                            .padding(.horizontal, 11)
-                                            .padding(.vertical, 6)
-                                            .background(accent, in: Capsule())
-                                            .foregroundStyle(.white)
+                                    MobileQueuedActionIconButton(
+                                        systemImage: "return",
+                                        label: "Start Auto-resume",
+                                        hint: "Sends the first selected prompt and continues automatically",
+                                        style: .filled(accent),
+                                        identifier: "queued-send-next"
+                                    ) {
+                                        onSend(firstSelected.id)
                                     }
-                                    .buttonStyle(.plain)
                                 }
                             } else if isRunning {
-                                Button { onSendNext(target.id) } label: {
-                                    HStack(spacing: 4) {
-                                        if isNextArmed {
-                                            Image(systemName: "checkmark")
-                                                .font(.caption2.weight(.bold))
-                                        }
-                                        Text(isNextArmed ? "Sending Next" : "Send Next")
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
-                                    .background(isNextArmed ? accent : accent.opacity(0.18), in: Capsule())
-                                    .foregroundStyle(isNextArmed ? .white : accent)
+                                MobileQueuedActionIconButton(
+                                    systemImage: "return",
+                                    label: isNextArmed ? "Sending Next" : "Send Next",
+                                    hint: isNextArmed
+                                        ? "Auto-sends after this turn finishes; tap to cancel"
+                                        : "Auto-sends the first queued message once this turn finishes",
+                                    style: isNextArmed ? .filled(accent) : .tinted(accent),
+                                    identifier: "queued-send-next"
+                                ) {
+                                    onSendNext(target.id)
                                 }
-                                .buttonStyle(.plain)
                             } else {
-                                Button { onSend(target.id) } label: {
-                                    Text("Send Next")
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 11)
-                                        .padding(.vertical, 6)
-                                        .background(accent, in: Capsule())
-                                        .foregroundStyle(.white)
+                                MobileQueuedActionIconButton(
+                                    systemImage: "return",
+                                    label: "Send Next",
+                                    hint: "Sends the next queued message",
+                                    style: .filled(accent),
+                                    identifier: "queued-send-next"
+                                ) {
+                                    onSend(target.id)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
-                        Button { onSendAll() } label: {
-                            Text(isRunning ? "Send All Now" : "Send All")
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 6)
-                                .background(expanded && !autoResume ? accent : Color(uiColor: .tertiarySystemFill), in: Capsule())
-                                .foregroundStyle(expanded && !autoResume ? .white : .primary)
-                        }
-                        .buttonStyle(.plain)
+                        sendAllIconButton
                         Spacer(minLength: 4)
                         Button("Clear") { onClearAll() }
                             .font(.caption.weight(.medium))
@@ -2434,6 +2422,50 @@ private struct MobileQueuedReorderDropDelegate: DropDelegate {
         let handled = draggingID != nil
         draggingID = nil
         return handled
+    }
+}
+
+private struct MobileQueuedDoubleArrowIconButton: View {
+    let label: String
+    let hint: String
+    let style: MobileQueuedActionIconButton.Style
+    let identifier: String
+    let action: () -> Void
+
+    private var iconColor: Color {
+        switch style {
+        case .filled: return .white
+        case .tinted(let accent): return accent
+        case .neutral(let emphasized): return emphasized ? .primary : .secondary
+        }
+    }
+
+    private var fillColor: Color {
+        switch style {
+        case .filled(let accent): return accent
+        case .tinted(let accent): return accent.opacity(0.18)
+        case .neutral(let emphasized): return Color(uiColor: emphasized ? .tertiarySystemFill : .quaternarySystemFill)
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: -3.5) {
+                Image(systemName: "arrow.up")
+                Image(systemName: "arrow.up")
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(iconColor)
+            .frame(width: 32, height: 32)
+            .background(Circle().fill(fillColor))
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .frame(minWidth: 36, minHeight: 36)
+        .contentShape(Rectangle())
+        .accessibilityLabel(label)
+        .accessibilityHint(hint)
+        .accessibilityIdentifier(identifier)
     }
 }
 

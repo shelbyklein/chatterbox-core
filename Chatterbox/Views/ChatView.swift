@@ -2098,39 +2098,34 @@ private struct QueuedMessagesTray: View {
     }
 
     private var autoResumeToggleButton: some View {
-        Button {
+        QueuedActionIconButton(
+            systemImage: isPaused ? "pause.fill" : "repeat",
+            glyphSize: 12,
+            label: autoResume ? (isPaused ? "Auto-resume paused" : "Auto-resume on") : "Auto-resume off",
+            help: autoResume
+                ? (isPaused
+                   ? "Auto-resume paused (\(autoResumePausedReason ?? "needs input")). Click to turn off."
+                   : "Auto-resume on: sends selected queued prompts one by one when each turn finishes (pauses if a reply needs you). Click to turn off.")
+                : "Turn on Auto-resume to send selected queued prompts automatically after each turn (unless a reply needs you)",
+            style: autoResume ? .filled(isPaused ? Color.attention : accent) : .neutral(emphasized: true),
+            identifier: "queued-auto-resume-toggle"
+        ) {
             let next = !autoResume
             onToggleAutoResume(next)
             if next && items.count > 1 && !expanded {
                 withAnimation(.snappy(duration: 0.2)) { expanded = true }
             }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: isPaused ? "pause.fill" : "repeat")
-                    .font(.caption2.weight(.bold))
-                Text("Auto")
-                    .font(.caption.weight(.semibold))
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .foregroundStyle(autoResume ? .white : .primary)
-            .background(
-                Capsule().fill(
-                    autoResume
-                        ? (isPaused ? Color.attention : accent)
-                        : Color.primary.opacity(0.08)
-                )
-            )
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .help(autoResume
-              ? (isPaused
-                 ? "Auto-resume paused (\(autoResumePausedReason ?? "needs input")). Click to turn off."
-                 : "Auto-resume on: sends selected queued prompts one by one when each turn finishes (pauses if a reply needs you). Click to turn off.")
-              : "Turn on Auto-resume to send selected queued prompts automatically after each turn (unless a reply needs you)")
-        .accessibilityLabel(autoResume ? "Auto-resume on" : "Auto-resume off")
-        .accessibilityIdentifier("queued-auto-resume-toggle")
+    }
+
+    private var sendAllIconButton: some View {
+        QueuedDoubleArrowIconButton(
+            label: isRunning ? "Send All Now" : "Send All",
+            help: isRunning ? "Stop the current turn and send all queued messages together" : "Send all queued messages together",
+            style: expanded && !autoResume ? .filled(accent) : .neutral(emphasized: true),
+            identifier: "queued-send-all",
+            action: onSendAll
+        )
     }
 
     @ViewBuilder
@@ -2277,38 +2272,41 @@ private struct QueuedMessagesTray: View {
                     if let target, !expanded {
                         if autoResume {
                             if !isRunning, let firstSelected = armedItem {
-                                Button("Start") { onSend(firstSelected.id) }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
-                                    .tint(accent)
-                                    .help("Send the first selected prompt and continue through the rest automatically")
+                                QueuedActionIconButton(
+                                    systemImage: "return",
+                                    label: "Start Auto-resume",
+                                    help: "Send the first selected prompt and continue through the rest automatically",
+                                    style: .filled(accent),
+                                    identifier: "queued-send-next"
+                                ) {
+                                    onSend(firstSelected.id)
+                                }
                             }
                         } else if isRunning {
-                            if isNextArmed {
-                                Button { onSendNext(target.id) } label: {
-                                    Label("Sending Next", systemImage: "checkmark")
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .tint(accent)
-                                .help("Will auto-send right after this turn finishes (click to cancel)")
-                            } else {
-                                Button("Send Next") { onSendNext(target.id) }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                    .tint(accent)
-                                    .help("Auto-send the first queued message once this turn finishes")
+                            QueuedActionIconButton(
+                                systemImage: "return",
+                                label: isNextArmed ? "Sending Next" : "Send Next",
+                                help: isNextArmed
+                                    ? "Will auto-send right after this turn finishes (click to cancel)"
+                                    : "Auto-send the first queued message once this turn finishes",
+                                style: isNextArmed ? .filled(accent) : .tinted(accent),
+                                identifier: "queued-send-next"
+                            ) {
+                                onSendNext(target.id)
                             }
                         } else {
-                            Button("Send Next") { onSend(target.id) }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
-                                .tint(accent)
+                            QueuedActionIconButton(
+                                systemImage: "return",
+                                label: "Send Next",
+                                help: "Send the next queued message",
+                                style: .filled(accent),
+                                identifier: "queued-send-next"
+                            ) {
+                                onSend(target.id)
+                            }
                         }
                     }
-                    Button(isRunning ? "Send All Now" : "Send All") { onSendAll() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                    sendAllIconButton
                     Button("Clear") { onClearAll() }
                         .buttonStyle(.plain)
                         .font(.caption)
@@ -2543,6 +2541,50 @@ private struct QueuedReorderDropDelegate: DropDelegate {
         let handled = draggingID != nil
         draggingID = nil
         return handled
+    }
+}
+
+private struct QueuedDoubleArrowIconButton: View {
+    let label: String
+    let help: String
+    let style: QueuedActionIconButton.Style
+    let identifier: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    private var iconColor: Color {
+        switch style {
+        case .filled: return .white
+        case .tinted(let accent): return accent
+        case .neutral(let emphasized): return (emphasized || hovering) ? .primary : .secondary
+        }
+    }
+
+    private var fillColor: Color {
+        switch style {
+        case .filled(let accent): return accent.opacity(hovering ? 0.9 : 1)
+        case .tinted(let accent): return accent.opacity(hovering ? 0.28 : 0.18)
+        case .neutral(let emphasized): return Color.primary.opacity(hovering ? 0.16 : (emphasized ? 0.11 : 0.06))
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: -3) {
+                Image(systemName: "arrow.up")
+                Image(systemName: "arrow.up")
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(iconColor)
+            .frame(width: 28, height: 28)
+            .background(Circle().fill(fillColor))
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help(help)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
     }
 }
 

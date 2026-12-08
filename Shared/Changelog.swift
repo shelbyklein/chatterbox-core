@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Replaced the queued-tray header's Auto, Send Next, and Send All text buttons with compact circular icon buttons (repeat, return arrow, and double up-arrow) on Mac, iPhone, and iPad.",
             "Added Auto-Resume and drag/button reordering to queued prompts on Mac, iPhone, and iPad: toggle Auto to pick which queued messages automatically run one after another when each turn finishes, automatically pausing whenever a reply asks a question, shows action buttons, or needs your input.",
             "The session header's Agent Browser button on Mac is now white when tabs are active for that session (greyed out when none are active), and clicking it opens a live Picture-in-Picture preview in the top-right corner with an “Open to Full Screen” button centered on hover.",
             "Agent Browser now preserves session-only login cookies (like Dropbox and SSO sessions) when switching between visible Chrome and headless mode or restarting the browser.",
