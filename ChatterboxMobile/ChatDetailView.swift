@@ -757,7 +757,7 @@ struct ChatDetailView: View {
             }
             // Its counterpart on the left: jump to the start of the current reply, then step back
             // through earlier turns one reply at a time (Shelby, 2026-11-20 & 2026-12-05).
-            // Appears when the session is scrolled and fades out after 5s of no scrolling.
+            // Slides/fades in when the session is scrolled and slides/fades out after 2s idle.
             .overlay(alignment: .bottomLeading) {
                 let starts = replyStarts
                 Group {
@@ -781,7 +781,8 @@ struct ChatDetailView: View {
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                        // Slides in from the left edge and fades; slides back out the same way.
+                        .transition(.move(edge: .leading).combined(with: .opacity))
                         .accessibilityLabel("Start of reply")
                         .accessibilityHint("Jumps to the top of this reply, or the previous reply")
                         .accessibilityIdentifier("scroll-reply-start")
@@ -789,7 +790,7 @@ struct ChatDetailView: View {
                 }
                 .padding(.leading, 8)
                 .padding(.bottom, 6)
-                .animation(.easeOut(duration: 0.18), value: showReplyScrollButton)
+                .animation(.easeInOut(duration: 0.28), value: showReplyScrollButton)
             }
             .onChange(of: pinRequests) { pin(proxy, for: 1.5) }
             // About's Outputs: the message a file or draft is in.
@@ -844,12 +845,16 @@ struct ChatDetailView: View {
         scheduleReplyScrollButtonHide()
     }
 
+    /// How long ↑ stays after scrolling stops (Shelby, 2026-12-08: 2 s). Tests that tap it after
+    /// opening the keyboard give it longer, since each XCUITest step waits for the app to settle.
+    private static let replyButtonIdle: Double = ProcessInfo.processInfo.environment["CHATTERBOX_TEST_REPLY_BUTTON_IDLE"].flatMap(Double.init) ?? 2
+
     private func scheduleReplyScrollButtonHide() {
         replyScrollHideTask?.cancel()
         replyScrollHideTask = Task {
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(Self.replyButtonIdle))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.25)) { showReplyScrollButton = false }
+            withAnimation(.easeInOut(duration: 0.28)) { showReplyScrollButton = false }
         }
     }
 
