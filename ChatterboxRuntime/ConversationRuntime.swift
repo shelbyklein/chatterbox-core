@@ -27,6 +27,55 @@ struct RuntimeEvent: Codable {
     var date: Date = Date()
     var payload:JSON? = nil
 }
+/// Lightweight index of a prompt/response turn in a session, sent with paged `get` replies
+/// so the UI can show turn-shortcut dots and jump back to any earlier turn before loading it.
+struct RuntimeTurnSummary: Codable, Identifiable, Hashable {
+    var id: UUID
+    var index: Int
+    var preview: String
+    var timestamp: Date?
+
+    /// Every non-queued user prompt starts a turn (plus index 0 if the chat opens with
+    /// non-user content before the first prompt).
+    static func turns(in items: [DisplayItem]) -> [RuntimeTurnSummary] {
+        var result: [RuntimeTurnSummary] = []
+        var sawTurn = false
+        for (index, item) in items.enumerated() {
+            if item.kind == .user && item.queued != true {
+                result.append(RuntimeTurnSummary(
+                    id: item.id,
+                    index: index,
+                    preview: previewText(for: item),
+                    timestamp: item.timestamp
+                ))
+                sawTurn = true
+            } else if !sawTurn, item.kind != .thought, !(item.kind == .user && item.queued == true) {
+                result.append(RuntimeTurnSummary(
+                    id: item.id,
+                    index: index,
+                    preview: previewText(for: item),
+                    timestamp: item.timestamp
+                ))
+                sawTurn = true
+            }
+        }
+        return result
+    }
+
+    static func previewText(for item: DisplayItem) -> String {
+        let trimmed = item.text
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            return trimmed.count > 90 ? String(trimmed.prefix(90)) + "…" : trimmed
+        }
+        if let names = item.attachments?.map(\.name), !names.isEmpty {
+            return names.joined(separator: ", ")
+        }
+        return item.kind == .user ? "Prompt" : "Reply"
+    }
+}
+
 struct RuntimeChatState: Codable {
     var record: ConversationRecord
     var running: Bool
@@ -38,6 +87,7 @@ struct RuntimeChatState: Codable {
     var summary: SessionListSummary? = nil
     var summaryOnly: Bool? = nil
     var historyStart: Int? = nil
+    var turns: [RuntimeTurnSummary]? = nil
 }
 struct RuntimeState: Codable {
     var schema = 1

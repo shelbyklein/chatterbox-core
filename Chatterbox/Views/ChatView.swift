@@ -233,8 +233,14 @@ struct ChatView: View {
     @State private var previewLink: PreviewLink?
     @State private var selectedPreview: (URL, PreviewDestination)?
     @State private var previewOpenError: String?
-    /// Keep the recent transcript small. Only an explicit click reveals another chunk.
+    /// Keep the recent transcript small. Only an explicit click reveals another turn or jumps via the dots rail.
     @State private var shownRowCount = ChatView.firstRows
+    /// Explicit start item once the user reveals an earlier turn or jumps via the left turn-dots rail.
+    @State private var shownStartID: UUID? = nil
+    /// Set while fetching the previous prompt/response from the daemon after clicking "Load earlier messages".
+    @State private var pendingTurnReveal = false
+    /// Set while fetching earlier history to jump back to a specific dot in the left turn rail.
+    @State private var pendingTurnJumpID: UUID? = nil
     /// ⌘F: searching this chat (ChatFind.swift).
     @State private var find = ChatFind()
     /// Messages around a match far back in the history, drawn in place of the latest ones.
@@ -285,6 +291,12 @@ struct ChatView: View {
         .onChange(of: session.id) { _, id in
             if let retainedTranscript { model.releaseTranscript(retainedTranscript) }
             model.retainTranscript(session); retainedTranscript = id
+            shownStartID = nil
+            shownRowCount = ChatView.firstRows
+            pendingTurnReveal = false
+            pendingTurnJumpID = nil
+            olderPageAnchor = nil
+            findWindow = nil
         }
         .onDisappear {
             if let retainedTranscript { model.releaseTranscript(retainedTranscript) }
@@ -581,6 +593,9 @@ struct ChatView: View {
 
     private var transcript: some View {
         ScrollViewReader { proxy in
+            let page = findWindow.map(windowPage) ?? transcriptPage()
+            let allTurns = session.transcriptLoaded ? session.allTurns : []
+            let firstShownIndex = session.transcriptStart + page.start
             ScrollView {
                 if !session.transcriptLoaded {
                     VStack(spacing: 12) {
@@ -599,7 +614,6 @@ struct ChatView: View {
                     // The rows take the chat's width; the widest one can't widen the column.
                     FlexibleWidth {
                     Group {
-                    let page = findWindow.map(windowPage) ?? transcriptPage(rows: shownRowCount)
                     let agents = page.agents
                     // A bounded eager stack keeps WebKit views and hit regions in the same
                     // layout pass. LazyVStack + bottom anchoring can blank the transcript
@@ -615,19 +629,20 @@ struct ChatView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.bottom, 10)
                         }
-                        // Long chats draw only their newest rows; the rest wait behind a button.
+                        // Long chats draw only their newest turns; clicking reveals the previous prompt + reply.
                         if page.hasEarlier || session.hasEarlierTranscript {
-                            let earlier = earlierRowCount(before: page.start) + session.transcriptStart
-                            Button {
-                                let anchor = page.rows.first?.id
-                                shownRowCount = page.rows.count + Self.rowPage
-                                if !page.hasEarlier {
-                                    olderPageAnchor = anchor
-                                    model.loadEarlierTranscript(session)
-                                } else if let anchor {
-                                    // Prepending must leave the message you were reading in place.
-                                    DispatchQueue.main.async { proxy.scrollTo(anchor, anchor: .top) }
+                            let earlierTurns = allTurns.filter { $0.index < firstShownIndex }
+                            let previousTurn = earlierTurns.last
+                            let helpText: String = {
+                                if let previousTurn {
+                                    let more = earlierTurns.count > 1 ? " (\(earlierTurns.count) earlier turns)" : ""
+                                    return "Load previous prompt & reply\(more): \(previousTurn.preview)"
                                 }
+                                let earlier = earlierRowCount(before: page.start) + session.transcriptStart
+                                return "\(earlier) earlier rows in this session"
+                            }()
+                            Button {
+                                loadPreviousTurn(page: page, proxy: proxy)
                             } label: {
                                 Label(session.transcriptLoading ? "Loading earlier messages…" : "Load earlier messages", systemImage: "arrow.up.circle")
                                     .font(.callout)
@@ -639,8 +654,9 @@ struct ChatView: View {
                             .disabled(session.transcriptLoading)
                             .frame(maxWidth: .infinity)
                             .padding(.bottom, 10)
+                            .id("loadEarlierMessages")
                             .accessibilityIdentifier("loadEarlierMessages")
-                            .help("\(earlier) earlier rows in this session")
+                            .help(helpText)
                             if let problem = session.transcriptProblem {
                                 Text(problem).font(.caption).foregroundStyle(.secondary)
                             }
@@ -712,6 +728,21 @@ struct ChatView: View {
                 }
             }
             .defaultScrollAnchor(.bottom)
+            .overlay(alignment: .leading) {
+                if !compact, session.transcriptLoaded, findWindow == nil, allTurns.count >= 2 {
+                    TurnDotsRail(
+                        turns: allTurns,
+                        firstShownIndex: firstShownIndex,
+                        loadingTurnID: pendingTurnJumpID,
+                        availableHeight: chatHeight,
+                        accent: appearance.style.agentColor(for: session)
+                    ) { turn in
+                        jumpToTurn(turn, page: page, proxy: proxy)
+                    }
+                    .padding(.leading, 6)
+                    .zIndex(20)
+                }
+            }
             .task(id: session.id) {
                 // The eager stack needs its first layout before ScrollViewReader can
                 // find the bottom. Do this only on entry, not when loading older rows.
@@ -726,19 +757,23 @@ struct ChatView: View {
                 // The typing dots appear when the agent starts, after the message showed: keep them in view.
                 else if !find.isOpen { keepBottom(proxy) }
             }
-            .onChange(of: session.items.count) { if find.isOpen { find.recompute() } else if olderPageAnchor == nil { scrollToBottom(proxy) } }
+            .onChange(of: session.items.count) { if find.isOpen { find.recompute() } else if olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil { scrollToBottom(proxy) } }
             .onChange(of: model.delayedPrompts[session.id]) { _, delayed in
                 if delayed != nil, !find.isOpen { scrollToBottom(proxy) }
             }
             .onChange(of: session.historyPage) {
-                if let anchor = olderPageAnchor {
+                if !pendingTurnReveal, pendingTurnJumpID == nil, let anchor = olderPageAnchor {
                     olderPageAnchor = nil
                     DispatchQueue.main.async { proxy.scrollTo(anchor, anchor: .top) }
                 }
                 if let id = pinJump { pinJump = nil; jump(to: id, proxy) }
             }
             .onChange(of: session.transcriptProblem) { _, problem in
-                if problem != nil { olderPageAnchor = nil }
+                if problem != nil {
+                    olderPageAnchor = nil
+                    pendingTurnReveal = false
+                    pendingTurnJumpID = nil
+                }
             }
             .onChange(of: find.jumpRequest) { jumpToMatch(proxy) }
             .onChange(of: pinJump) { _, id in
@@ -783,13 +818,16 @@ struct ChatView: View {
     /// Brings message `id` into view, drawing older rows or opening its step group as needed.
     private func jump(to id: UUID, _ proxy: ScrollViewProxy) {
         guard let index = session.items.firstIndex(where: { $0.id == id }) else { return }
-        var page = paging.page(session.items, limit: shownRowCount)
+        var page = currentPagingSlice()
         if page.start > index {
             // Within a few pages: draw them. Further back: show the messages around it instead.
-            let grown = paging.page(session.items, limit: shownRowCount + 3 * Self.rowPage)
+            let grown = paging.page(session.items, limit: max(shownRowCount, page.rows.count) + 3 * Self.rowPage)
             if grown.start <= index {
-                shownRowCount += 3 * Self.rowPage
-                page = grown
+                let targetStart = TranscriptPaging.isTurnPrompt(session.items[index])
+                    ? index
+                    : (TranscriptPaging.previousTurnStart(in: session.items, before: index) ?? index)
+                shownStartID = session.items[targetStart].id
+                page = paging.page(session.items, from: targetStart)
                 findWindow = nil
             } else {
                 let window = max(0, index - 30)..<min(session.items.count, index + 30)
@@ -813,6 +851,102 @@ struct ChatView: View {
         }
     }
 
+    /// Loads one earlier prompt/response turn above the currently shown top.
+    private func loadPreviousTurn(
+        page: (rows: [TranscriptRow], agents: [UUID: Backend], start: Int, hasEarlier: Bool),
+        proxy: ScrollViewProxy
+    ) {
+        // Already held in memory: reveal back to the immediately preceding prompt.
+        if let prevIndex = TranscriptPaging.previousTurnStart(in: session.items, before: page.start) {
+            let targetID = session.items[prevIndex].id
+            let stillHasEarlier = prevIndex > 0 || session.hasEarlierTranscript
+            findWindow = nil
+            shownStartID = targetID
+            DispatchQueue.main.async {
+                if stillHasEarlier {
+                    proxy.scrollTo("loadEarlierMessages", anchor: .top)
+                } else {
+                    proxy.scrollTo(targetID, anchor: .top)
+                }
+            }
+            return
+        }
+        // Not in memory yet: fetch from the daemon until the previous prompt is loaded (or start of history).
+        if session.hasEarlierTranscript {
+            pendingTurnReveal = true
+            olderPageAnchor = page.rows.first?.id
+            let beforeFirstID = session.items.first?.id
+            model.loadEarlierTranscript(session, oneTurn: true) {
+                guard pendingTurnReveal else { return }
+                pendingTurnReveal = false
+                olderPageAnchor = nil
+                let boundary = beforeFirstID.flatMap { id in session.items.firstIndex(where: { $0.id == id }) } ?? page.start
+                if let prevIndex = TranscriptPaging.previousTurnStart(in: session.items, before: boundary) {
+                    let targetID = session.items[prevIndex].id
+                    let stillHasEarlier = prevIndex > 0 || session.hasEarlierTranscript
+                    shownStartID = targetID
+                    DispatchQueue.main.async {
+                        if stillHasEarlier {
+                            proxy.scrollTo("loadEarlierMessages", anchor: .top)
+                        } else {
+                            proxy.scrollTo(targetID, anchor: .top)
+                        }
+                    }
+                } else if let first = session.items.first {
+                    shownStartID = first.id
+                    DispatchQueue.main.async { proxy.scrollTo(first.id, anchor: .top) }
+                }
+            }
+            return
+        }
+        // Only leading non-user rows remain at the very start of the chat.
+        if page.start > 0, let first = session.items.first {
+            findWindow = nil
+            shownStartID = first.id
+            DispatchQueue.main.async { proxy.scrollTo(first.id, anchor: .top) }
+        }
+    }
+
+    /// Loads all turns back to `turn` (fetching from the daemon if needed) and scrolls straight to it.
+    private func jumpToTurn(
+        _ turn: RuntimeTurnSummary,
+        page: (rows: [TranscriptRow], agents: [UUID: Backend], start: Int, hasEarlier: Bool),
+        proxy: ScrollViewProxy
+    ) {
+        findWindow = nil
+        if let idx = session.items.firstIndex(where: { $0.id == turn.id }) {
+            if idx < page.start { shownStartID = turn.id }
+            scrollToTurn(turn.id, proxy: proxy)
+            return
+        }
+        guard session.hasEarlierTranscript else { return }
+        pendingTurnJumpID = turn.id
+        olderPageAnchor = page.rows.first?.id
+        model.loadEarlierTranscript(session, untilTurnID: turn.id, untilIndex: turn.index) {
+            guard pendingTurnJumpID == turn.id else { return }
+            pendingTurnJumpID = nil
+            olderPageAnchor = nil
+            if session.items.contains(where: { $0.id == turn.id }) {
+                shownStartID = turn.id
+                scrollToTurn(turn.id, proxy: proxy)
+            } else if let first = session.items.first {
+                shownStartID = first.id
+                scrollToTurn(first.id, proxy: proxy)
+            }
+        }
+    }
+
+    private func scrollToTurn(_ id: UUID, proxy: ScrollViewProxy) {
+        flashedID = id
+        DispatchQueue.main.async {
+            withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(id, anchor: .top) }
+        }
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            if flashedID == id { withAnimation { flashedID = nil } }
+        }
+    }
+
     /// The rows for messages `window` (a find match far back), in the transcript's shape.
     private func windowPage(_ window: Range<Int>) -> (rows: [TranscriptRow], agents: [UUID: Backend], start: Int, hasEarlier: Bool) {
         let window = window.clamped(to: 0..<session.items.count)
@@ -825,10 +959,17 @@ struct ChatView: View {
                          liveNotes: groupSteps ? session.liveCommentaryIDs : [])
     }
 
-    /// The newest `rows` rows to draw, and the agent each user message in them went to (worked
+    private func currentPagingSlice() -> (rows: [TranscriptRow], start: Int, hasEarlier: Bool) {
+        if let startID = shownStartID, let idx = session.items.firstIndex(where: { $0.id == startID }) {
+            return paging.page(session.items, from: idx)
+        }
+        return paging.turnAlignedInitialPage(session.items, limit: shownRowCount)
+    }
+
+    /// The currently shown rows, and the agent each user message in them went to (worked
     /// out walking back from the agent answering now, so the drawn tail alone is enough).
-    private func transcriptPage(rows limit: Int) -> (rows: [TranscriptRow], agents: [UUID: Backend], start: Int, hasEarlier: Bool) {
-        let page = paging.page(session.items, limit: limit)
+    private func transcriptPage() -> (rows: [TranscriptRow], agents: [UUID: Backend], start: Int, hasEarlier: Bool) {
+        let page = currentPagingSlice()
         return (page.rows, session.agents(forItemsFrom: page.start), page.start, page.hasEarlier)
     }
 
@@ -2688,5 +2829,146 @@ private struct DoubleClickCatcher: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             if event.clickCount == 2 { action?() } else { super.mouseDown(with: event) }
         }
+    }
+}
+
+/// Slim vertical dot rail along the left edge of the session transcript.
+/// Each dot represents a prompt/response turn (oldest at top, newest at bottom):
+/// hollow dots are earlier unloaded turns, filled dots are currently shown turns.
+/// Hovering previews that turn's prompt; clicking loads all turns back to it and jumps there.
+private struct TurnDotsRail: View {
+    let turns: [RuntimeTurnSummary]
+    let firstShownIndex: Int
+    let loadingTurnID: UUID?
+    let availableHeight: CGFloat
+    let accent: Color
+    let onSelect: (RuntimeTurnSummary) -> Void
+
+    @State private var hoveredID: UUID? = nil
+
+    private struct DotEntry: Identifiable {
+        let number: Int // 1-based turn number
+        let arrayIndex: Int
+        let turn: RuntimeTurnSummary
+        var id: UUID { turn.id }
+    }
+
+    private var firstShownTurnArrayIndex: Int {
+        turns.firstIndex(where: { $0.index >= firstShownIndex }) ?? max(0, turns.count - 1)
+    }
+
+    private var entries: [DotEntry] {
+        let maxDots = max(12, min(42, Int((max(240, availableHeight) - 120) / 11)))
+        guard turns.count > maxDots else {
+            return turns.enumerated().map { DotEntry(number: $0.offset + 1, arrayIndex: $0.offset, turn: $0.element) }
+        }
+        var picked = Set<Int>([0, turns.count - 1, firstShownTurnArrayIndex])
+        let step = Double(turns.count - 1) / Double(maxDots - 1)
+        for slot in 0..<maxDots {
+            let idx = min(turns.count - 1, max(0, Int((Double(slot) * step).rounded())))
+            picked.insert(idx)
+        }
+        return picked.sorted().map { DotEntry(number: $0 + 1, arrayIndex: $0, turn: turns[$0]) }
+    }
+
+    var body: some View {
+        let shownStartIdx = firstShownTurnArrayIndex
+        let list = entries
+        let dotRowHeight: CGFloat = list.count > 28 ? 9 : 11
+        VStack(spacing: 0) {
+            ForEach(list) { entry in
+                let isShown = entry.turn.index >= firstShownIndex
+                let isHovered = hoveredID == entry.id
+                let isLoading = loadingTurnID == entry.id
+                let turnsToLoad = max(0, shownStartIdx - entry.arrayIndex)
+                Button {
+                    onSelect(entry.turn)
+                } label: {
+                    ZStack {
+                        if isHovered || isLoading {
+                            Circle()
+                                .fill(accent.opacity(0.22))
+                                .frame(width: 14, height: 14)
+                        }
+                        if isHovered || isLoading {
+                            Circle()
+                                .fill(accent)
+                                .frame(width: 7.5, height: 7.5)
+                        } else if isShown {
+                            Circle()
+                                .fill(Color.primary.opacity(0.48))
+                                .frame(width: 5, height: 5)
+                        } else {
+                            Circle()
+                                .strokeBorder(Color.primary.opacity(0.36), lineWidth: 1.15)
+                                .frame(width: 5, height: 5)
+                        }
+                    }
+                    .frame(width: 16, height: dotRowHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("turnDot-\(entry.number)")
+                .accessibilityLabel("Turn \(entry.number) of \(turns.count): \(entry.turn.preview)")
+                .onHover { inside in
+                    if inside {
+                        hoveredID = entry.id
+                    } else if hoveredID == entry.id {
+                        hoveredID = nil
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    if isHovered || isLoading {
+                        hoverPreview(entry: entry, isShown: isShown, isLoading: isLoading, turnsToLoad: turnsToLoad)
+                            .offset(x: 20)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 6)
+        .background {
+            Capsule()
+                .fill(Color.primary.opacity(hoveredID != nil ? 0.06 : 0))
+                .frame(width: 16)
+        }
+        .animation(.easeOut(duration: 0.12), value: hoveredID)
+        .accessibilityIdentifier("turnDotsRail")
+    }
+
+    private func hoverPreview(entry: DotEntry, isShown: Bool, isLoading: Bool, turnsToLoad: Int) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text("Turn \(entry.number) of \(turns.count)")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                if isLoading {
+                    Text("Loading…")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(accent)
+                } else if !isShown {
+                    Text("Load \(turnsToLoad) \(turnsToLoad == 1 ? "turn" : "turns")")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(accent)
+                } else {
+                    Text("Shown")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Text(entry.turn.preview)
+                .font(.caption)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .frame(width: 240, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: true)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.14)))
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
     }
 }

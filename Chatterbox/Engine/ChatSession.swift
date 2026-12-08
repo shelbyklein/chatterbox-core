@@ -304,12 +304,24 @@ final class ChatSession: Identifiable {
     var projectedQueuedItems: [DisplayItem]?
     var transcriptTotalCount: Int?
     var transcriptStart = 0
+    var transcriptTurns: [RuntimeTurnSummary] = []
     var transcriptLoaded = true
     var transcriptLoading = false
     var transcriptProblem: String?
     var historyPage = 0
     var hasMessages: Bool { !items.isEmpty || (transcriptTotalCount ?? 0) > 0 }
     var hasEarlierTranscript: Bool { transcriptStart > 0 }
+    /// All prompt/response turns in chronological order, combining earlier daemon-indexed turns
+    /// with live turns from the currently loaded transcript slice.
+    var allTurns: [RuntimeTurnSummary] {
+        let local = RuntimeTurnSummary.turns(in: items).map { turn in
+            RuntimeTurnSummary(id: turn.id, index: transcriptStart + turn.index, preview: turn.preview, timestamp: turn.timestamp)
+        }
+        guard transcriptStart > 0, !transcriptTurns.isEmpty else { return local }
+        let localIDs = Set(local.map(\.id))
+        let earlier = transcriptTurns.filter { $0.index < transcriptStart && !localIDs.contains($0.id) }
+        return earlier + local
+    }
     var items: [DisplayItem] { record.items }
     var title: String { record.title }
     /// The project's nickname, or else its folder's name.

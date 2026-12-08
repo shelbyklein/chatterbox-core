@@ -1300,7 +1300,7 @@ final class AppModel {
               let session = sessions.first(where: { $0.id == id }), session.sentEchoes.isEmpty,
               navigationStates[id] != nil else { return }
         session.record = session.record.navigationMetadata()
-        session.transcriptLoaded = false; session.transcriptStart = 0
+        session.transcriptLoaded = false; session.transcriptStart = 0; session.transcriptTurns = []
         session.transcriptLoading = false; session.transcriptProblem = nil
         // Drafts typed on this Mac stay in the session until confirmed; they are never cached.
     }
@@ -1323,28 +1323,63 @@ final class AppModel {
     }
 
     /// Earlier pages use stable message ids, even when the selected chat is streaming.
-    /// Find and Library request all pages explicitly, without a single oversized wire reply.
-    func loadEarlierTranscript(_ session: ChatSession, complete: Bool = false) {
+    /// - Default (`complete: false`, `oneTurn: false`, `untilTurnID: nil`): fetches one 40-item chunk.
+    /// - `oneTurn: true`: fetches until at least one earlier user prompt is loaded (or start of history).
+    /// - `untilTurnID` / `untilIndex`: fetches back to a specific earlier turn (up to 500 items per page).
+    /// - `complete: true`: Find and Library request all pages explicitly, without a single oversized wire reply.
+    func loadEarlierTranscript(
+        _ session: ChatSession,
+        complete: Bool = false,
+        untilTurnID: UUID? = nil,
+        untilIndex: Int? = nil,
+        oneTurn: Bool = false,
+        onFinished: (@MainActor () -> Void)? = nil
+    ) {
         guard RuntimeClient.usesDaemon, historyTasks[session.id] == nil,
-              session.hasEarlierTranscript, session.items.first != nil else { return }
+              session.hasEarlierTranscript, session.items.first != nil else {
+            onFinished?()
+            return
+        }
         let id = session.id
         session.transcriptLoading = true; session.transcriptProblem = nil
         historyTasks[id] = Task { [weak self, weak session] in
             guard let self, let session else { return }
             defer { historyTasks[id] = nil; session.transcriptLoading = false }
             do {
+                var foundTurnPrompt = false
                 repeat {
                     guard let first = session.items.first?.id, wantsTranscript(id) else { return }
-                    let body: JSON = ["chatID": .string(id.uuidString), "before": .string(first.uuidString), "limit": .number(complete ? 200 : 40)]
+                    let limit: Int
+                    if complete {
+                        limit = 200
+                    } else if let untilIndex {
+                        let needed = max(40, session.transcriptStart - untilIndex + 4)
+                        limit = min(500, needed)
+                    } else {
+                        limit = 40
+                    }
+                    let body: JSON = ["chatID": .string(id.uuidString), "before": .string(first.uuidString), "limit": .number(Double(limit))]
                     let state = try await RuntimeClient.shared.request("get", body: body, timeout: .seconds(60)).decode(RuntimeChatState.self)
                     guard wantsTranscript(id), session.items.first?.id == first else { return }
                     let existing = Set(session.items.map(\.id))
                     let earlier = state.record.items.filter { !existing.contains($0.id) }
                     guard !earlier.isEmpty || state.historyStart == 0 else { throw RuntimeFailure("Earlier history did not advance; try again.") }
+                    if earlier.contains(where: { $0.kind == .user && $0.queued != true }) {
+                        foundTurnPrompt = true
+                    }
                     session.record.items.insert(contentsOf: earlier, at: 0)
                     session.transcriptStart = state.historyStart ?? 0
-                } while complete && session.hasEarlierTranscript && !Task.isCancelled
+                    if let turns = state.turns { session.transcriptTurns = turns }
+                    let reachedTarget: Bool = {
+                        if let untilTurnID, session.items.contains(where: { $0.id == untilTurnID }) { return true }
+                        if let untilIndex, session.transcriptStart <= untilIndex { return true }
+                        return false
+                    }()
+                    if reachedTarget { break }
+                    if oneTurn && foundTurnPrompt { break }
+                } while (complete || oneTurn || untilTurnID != nil || untilIndex != nil) && session.hasEarlierTranscript && !Task.isCancelled
                 session.historyPage += 1
+                onFinished?()
             } catch { session.transcriptProblem = error.localizedDescription }
         }
     }
@@ -1383,15 +1418,16 @@ final class AppModel {
                 record.parentContext = session.record.parentContext
             } else {
                 record.items = []
-                session.transcriptLoaded = false; session.transcriptStart = 0
+                session.transcriptLoaded = false; session.transcriptStart = 0; session.transcriptTurns = []
             }
         } else if !RuntimeClient.shared.supportsNavigationSummaries || wantsTranscript(id) {
             if let first = record.items.first?.id, let index = session.items.firstIndex(where: { $0.id == first }) {
                 record.items = Array(session.items.prefix(index)) + record.items
                 session.transcriptStart = min(session.transcriptStart, state.historyStart ?? 0)
             } else { session.transcriptStart = state.historyStart ?? 0 }
+            if let turns = state.turns { session.transcriptTurns = turns }
             session.transcriptLoaded = true
-        } else { record.items = []; session.transcriptLoaded = false }
+        } else { record.items = []; session.transcriptLoaded = false; session.transcriptTurns = [] }
         // Changes made here that the service hasn't confirmed stay as they are.
         if !RuntimeOutbox.shared.isEmpty { RuntimeOutbox.shared.project(&record, revision: state.revision, summary: state.summaryOnly == true) }
         session.record = record; session.isRunning = state.running

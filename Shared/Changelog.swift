@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "“Load earlier messages” on Mac now loads one full earlier prompt and response at a time instead of slicing mid-turn, and a new turn-dots rail along the left edge of the session view lets you hover past prompts and click any dot to load all turns back to that selection.",
             "Fixed local HTML previews (both inline in chat and beside the session on Mac) not loading root-relative stylesheets, scripts, or icons like `/style.css` and `/app.js`.",
             "Queued messages now start minimized by default—even when there's just one queued message—with a click/tap toggle to expand or minimize, and expanded queued cards scroll cleanly without exceeding half the screen height on Mac, iPhone, and iPad.",
             "Fixed iPhone and iPad session lists and Activity cards staying stuck as “working” until you open a session: returning to the app now refreshes immediately using iOS foreground events (even when Duo scene state lags), syncs newly delivered push tokens right away, avoids suppressing banners from background tabs, and trims blank lines from push previews.",

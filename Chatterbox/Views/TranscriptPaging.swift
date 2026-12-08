@@ -69,6 +69,48 @@ struct TranscriptPaging {
         return (rows, start, hasEarlier)
     }
 
+    /// True for a non-queued user prompt that begins a prompt/response turn.
+    static func isTurnPrompt(_ item: DisplayItem) -> Bool {
+        item.kind == .user && item.queued != true
+    }
+
+    /// Finds the start index of the turn prompt immediately before `beforeIndex` in `items`.
+    static func previousTurnStart(in items: [DisplayItem], before beforeIndex: Int) -> Int? {
+        guard beforeIndex > 0 else { return nil }
+        var i = min(beforeIndex, items.count) - 1
+        while i >= 0 {
+            if isTurnPrompt(items[i]) { return i }
+            i -= 1
+        }
+        return nil
+    }
+
+    /// Every row from `startIndex` (inclusive) to the end of `items`.
+    func page(_ items: [DisplayItem], from startIndex: Int) -> (rows: [TranscriptRow], start: Int, hasEarlier: Bool) {
+        let clamped = max(0, min(startIndex, items.count))
+        let rows = rows(Array(items[clamped...]))
+        let hasEarlier = items[..<clamped].contains { !isHidden($0) }
+        return (rows, clamped, hasEarlier)
+    }
+
+    /// Initial tail page aligned to a clean turn boundary so opening a session doesn't cut
+    /// a prompt/response in half when its prompt is already loaded.
+    func turnAlignedInitialPage(_ items: [DisplayItem], limit: Int) -> (rows: [TranscriptRow], start: Int, hasEarlier: Bool) {
+        let raw = page(items, limit: limit)
+        guard raw.start > 0, raw.start < items.count, !Self.isTurnPrompt(items[raw.start]) else {
+            return raw
+        }
+        // If there is already a full turn inside `raw`, snap forward to its prompt so no partial turn sits at the top.
+        if let firstPromptInRaw = items[raw.start...].firstIndex(where: Self.isTurnPrompt) {
+            return page(items, from: firstPromptInRaw)
+        }
+        // Otherwise the latest turn itself spans more than `limit` rows; include its prompt if already loaded.
+        if let latestPrompt = Self.previousTurnStart(in: items, before: raw.start) {
+            return page(items, from: latestPrompt)
+        }
+        return raw
+    }
+
     private func group(_ items: [DisplayItem]) -> [TranscriptRow] {
         guard groupSteps else { return items.map(TranscriptRow.item) }
         var rows: [TranscriptRow] = []
