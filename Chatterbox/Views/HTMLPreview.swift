@@ -1,6 +1,152 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
+
+/// Serves a local HTML file and its site assets over a custom scheme (`chatterbox-preview://local/...`)
+/// so root-relative paths (`/style.css`, `/app.js`, `/icons/...`), relative paths (`../...`),
+/// ES modules, and same-origin `fetch()` work the way they do on a dev server instead of failing
+/// under `file://` (where `/style.css` points at the Mac's root directory `/`).
+@MainActor
+final class LocalPreviewSchemeHandler: NSObject, WKURLSchemeHandler {
+    static let scheme = "chatterbox-preview"
+    static let host = "local"
+
+    private static let webRootNames: Set<String> = [
+        "public", "dist", "build", "www", "site", "out", "docs", "web", "static",
+    ]
+
+    private(set) var rootDirectory: URL?
+
+    /// Configures the handler for `fileURL` and returns the custom-scheme URL to load in `WKWebView`.
+    func previewURL(for fileURL: URL) -> URL? {
+        let resolvedFile = fileURL.standardizedFileURL.resolvingSymlinksInPath()
+        let root = Self.rootDirectory(for: resolvedFile)
+        rootDirectory = root
+
+        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard resolvedFile.path.hasPrefix(rootPrefix) else { return nil }
+        let relativePath = String(resolvedFile.path.dropFirst(rootPrefix.count))
+
+        var components = URLComponents()
+        components.scheme = Self.scheme
+        components.host = Self.host
+        components.path = "/" + relativePath
+        return components.url
+    }
+
+    /// Maps a `chatterbox-preview://local/...` URL back to a canonical local file inside `rootDirectory`.
+    func fileURL(for requestURL: URL) -> URL? {
+        guard requestURL.scheme == Self.scheme, let root = rootDirectory else { return nil }
+        var relative = requestURL.path
+        while relative.hasPrefix("/") { relative.removeFirst() }
+        var candidate = relative.isEmpty ? root : root.appendingPathComponent(relative)
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
+            candidate = candidate.appendingPathComponent("index.html")
+        }
+        let resolved = candidate.standardizedFileURL.resolvingSymlinksInPath()
+        let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard resolved.path == root.path || resolved.path.hasPrefix(rootPrefix) else { return nil }
+        return resolved
+    }
+
+    /// Picks the folder `/` resolves to: the file's own folder, or a nearby enclosing web-root
+    /// directory (`public`, `dist`, etc.) within 3 levels inside the same project.
+    static func rootDirectory(for resolvedFile: URL) -> URL {
+        let parent = resolvedFile.deletingLastPathComponent()
+        if webRootNames.contains(parent.lastPathComponent.lowercased()) {
+            return parent
+        }
+        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.resolvingSymlinksInPath().path
+        var dir = parent
+        for _ in 0..<3 {
+            if dir.path == "/" || dir.path == home { break }
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent(".git").path) { break }
+            let up = dir.deletingLastPathComponent()
+            if up.path == dir.path || up.path == "/" || up.path == home { break }
+            if webRootNames.contains(up.lastPathComponent.lowercased()) {
+                return up
+            }
+            dir = up
+        }
+        return parent
+    }
+
+    static func mimeType(for url: URL) -> String {
+        switch url.pathExtension.lowercased() {
+        case "html", "htm": return "text/html; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "js", "mjs", "cjs": return "application/javascript; charset=utf-8"
+        case "json": return "application/json; charset=utf-8"
+        case "webmanifest": return "application/manifest+json; charset=utf-8"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "avif": return "image/avif"
+        case "ico": return "image/x-icon"
+        case "woff": return "font/woff"
+        case "woff2": return "font/woff2"
+        case "ttf": return "font/ttf"
+        case "otf": return "font/otf"
+        case "xml": return "application/xml; charset=utf-8"
+        case "txt", "md", "csv": return "text/plain; charset=utf-8"
+        case "wasm": return "application/wasm"
+        case "mp4", "m4v": return "video/mp4"
+        case "webm": return "video/webm"
+        case "mp3": return "audio/mpeg"
+        case "wav": return "audio/wav"
+        case "ogg": return "audio/ogg"
+        case "pdf": return "application/pdf"
+        default:
+            return UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        }
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+        guard let requestURL = urlSchemeTask.request.url else {
+            urlSchemeTask.didFailWithError(URLError(.badURL))
+            return
+        }
+        guard let target = fileURL(for: requestURL),
+              let data = try? Data(contentsOf: target) else {
+            let response = HTTPURLResponse(
+                url: requestURL,
+                statusCode: 404,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Content-Type": "text/plain; charset=utf-8",
+                    "Content-Length": "0",
+                    "Cache-Control": "no-store",
+                    "Access-Control-Allow-Origin": "*",
+                ]
+            )!
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didFinish()
+            return
+        }
+        let response = HTTPURLResponse(
+            url: requestURL,
+            statusCode: 200,
+            httpVersion: "HTTP/1.1",
+            headerFields: [
+                "Content-Type": Self.mimeType(for: target),
+                "Content-Length": "\(data.count)",
+                "Cache-Control": "no-store",
+                "Access-Control-Allow-Origin": "*",
+            ]
+        )!
+        urlSchemeTask.didReceive(response)
+        urlSchemeTask.didReceive(data)
+        urlSchemeTask.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        // Responses are served synchronously in start(_:), so nothing is left in flight.
+    }
+}
 
 /// What a preview shows: markup from a code block, or a file an agent wrote.
 enum PreviewSource: Hashable {
@@ -125,6 +271,7 @@ private struct WebPreview: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         // Nothing persists between previews, and nothing is shared with the user's browser.
         config.websiteDataStore = .nonPersistent()
+        config.setURLSchemeHandler(context.coordinator.schemeHandler, forURLScheme: LocalPreviewSchemeHandler.scheme)
         config.userContentController.add(context.coordinator, name: "size")
         config.userContentController.addUserScript(WKUserScript(source: Self.sizeReporter, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let webView = WKWebView(frame: .zero, configuration: config)
@@ -180,8 +327,13 @@ private struct WebPreview: NSViewRepresentable {
             </head><body>\(svg)</body></html>
             """, baseURL: nil)
         case .file(let url):
-            // Read access to the file's own folder, so its local images and styles load.
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            // Serve through a local custom scheme so root-relative assets (/style.css, /app.js),
+            // relative paths, ES modules, and same-origin fetches resolve against the page's site root.
+            if let previewURL = coordinator.schemeHandler.previewURL(for: url) {
+                webView.load(URLRequest(url: previewURL))
+            } else {
+                webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            }
         }
     }
 
@@ -201,6 +353,7 @@ private struct WebPreview: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var height: Binding<CGFloat>
         var loaded: PreviewSource?
+        let schemeHandler = LocalPreviewSchemeHandler()
 
         init(height: Binding<CGFloat>) { self.height = height }
 
@@ -216,11 +369,19 @@ private struct WebPreview: NSViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
             if action.navigationType == .linkActivated, let url = action.request.url {
-                NSWorkspace.shared.open(url)
+                if url.scheme == LocalPreviewSchemeHandler.scheme,
+                   let current = webView.url,
+                   url.host == current.host, url.path == current.path, url.fragment != nil {
+                    decisionHandler(.allow)
+                    return
+                }
+                let external = schemeHandler.fileURL(for: url) ?? url
+                NSWorkspace.shared.open(external)
                 decisionHandler(.cancel)
             } else if action.targetFrame == nil, let url = action.request.url {
                 // target="_blank" and window.open.
-                NSWorkspace.shared.open(url)
+                let external = schemeHandler.fileURL(for: url) ?? url
+                NSWorkspace.shared.open(external)
                 decisionHandler(.cancel)
             } else {
                 decisionHandler(.allow)

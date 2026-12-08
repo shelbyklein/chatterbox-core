@@ -15,18 +15,25 @@ final class WebPage {
     private(set) var canGoForward = false
     private(set) var isLoading = false
     @ObservationIgnored fileprivate weak var webView: WKWebView?
+    @ObservationIgnored fileprivate weak var schemeHandler: LocalPreviewSchemeHandler?
 
     init(url: URL) { self.url = url }
 
     func load(_ url: URL) {
         self.url = url
-        if let webView { Self.open(url, in: webView) }
+        if let webView { Self.open(url, in: webView, schemeHandler: schemeHandler) }
     }
 
-    /// A file on the Mac gets to read its own folder (its images, scripts, styles).
-    fileprivate static func open(_ url: URL, in webView: WKWebView) {
+    /// A local HTML/SVG file is served over the preview scheme so root-relative assets
+    /// (`/style.css`, `/app.js`) resolve against its site root instead of `/`.
+    fileprivate static func open(_ url: URL, in webView: WKWebView, schemeHandler: LocalPreviewSchemeHandler?) {
         if url.isFileURL {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            if ["html", "htm", "svg"].contains(url.pathExtension.lowercased()),
+               let schemeHandler, let previewURL = schemeHandler.previewURL(for: url) {
+                webView.load(URLRequest(url: previewURL))
+            } else {
+                webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+            }
         } else {
             webView.load(URLRequest(url: url))
         }
@@ -37,7 +44,10 @@ final class WebPage {
     func reload() { webView?.reload() }
 
     fileprivate func update(from webView: WKWebView) {
-        if let current = webView.url, current != url { url = current }
+        if let current = webView.url {
+            let displayURL = schemeHandler?.fileURL(for: current) ?? current
+            if displayURL != url { url = displayURL }
+        }
         title = webView.title ?? ""
         canGoBack = webView.canGoBack
         canGoForward = webView.canGoForward
@@ -164,6 +174,7 @@ private struct WebPageView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
+        configuration.setURLSchemeHandler(context.coordinator.schemeHandler, forURLScheme: LocalPreviewSchemeHandler.scheme)
         // Some sites turn away browsers they don't recognize.
         configuration.applicationNameForUserAgent = "Version/18.0 Safari/605.1.15"
         let webView = WKWebView(frame: .zero, configuration: configuration)
@@ -172,7 +183,8 @@ private struct WebPageView: NSViewRepresentable {
         webView.allowsBackForwardNavigationGestures = true
         context.coordinator.observe(webView)
         page.webView = webView
-        WebPage.open(page.url, in: webView)
+        page.schemeHandler = context.coordinator.schemeHandler
+        WebPage.open(page.url, in: webView, schemeHandler: context.coordinator.schemeHandler)
         return webView
     }
 
@@ -181,13 +193,15 @@ private struct WebPageView: NSViewRepresentable {
         if context.coordinator.page !== page {
             context.coordinator.page = page
             page.webView = webView
-            WebPage.open(page.url, in: webView)
+            page.schemeHandler = context.coordinator.schemeHandler
+            WebPage.open(page.url, in: webView, schemeHandler: context.coordinator.schemeHandler)
         }
     }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         var page: WebPage
+        let schemeHandler = LocalPreviewSchemeHandler()
         private var observations: [NSKeyValueObservation] = []
 
         init(page: WebPage) { self.page = page }
@@ -214,7 +228,7 @@ private struct WebPageView: NSViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                      decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
             if !response.canShowMIMEType, let url = response.response.url {
-                NSWorkspace.shared.open(url)
+                NSWorkspace.shared.open(schemeHandler.fileURL(for: url) ?? url)
                 decisionHandler(.cancel)
             } else {
                 decisionHandler(.allow)

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Fixed local HTML previews (both inline in chat and beside the session on Mac) not loading root-relative stylesheets, scripts, or icons like `/style.css` and `/app.js`.",
             "Queued messages now start minimized by default—even when there's just one queued message—with a click/tap toggle to expand or minimize, and expanded queued cards scroll cleanly without exceeding half the screen height on Mac, iPhone, and iPad.",
             "Fixed iPhone and iPad session lists and Activity cards staying stuck as “working” until you open a session: returning to the app now refreshes immediately using iOS foreground events (even when Duo scene state lags), syncs newly delivered push tokens right away, avoids suppressing banners from background tabs, and trims blank lines from push previews.",
             "Stopping a session no longer sends a “reply finished” notification (on Mac or iPhone/iPad) or marks the session as an unread new reply.",
