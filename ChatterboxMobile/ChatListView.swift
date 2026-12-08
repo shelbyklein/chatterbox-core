@@ -73,13 +73,12 @@ struct ChatListView: View {
     }
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.railTab) private var railTab
-    /// Wide (the open Duo): the search field at the top of what scrolls (ListSearch).
+    /// The list's own search field, at the top of what scrolls so it aligns cleanly with the cards.
     private var listSearchField: AnyView? {
-        guard sizeClass == .regular else { return nil }
         let cards = page == .studios ? Binding(get: { !studioListMode }, set: { studioListMode = !$0 }) : $showsCards
         return AnyView(HStack(spacing: 10) {
             ListSearchField(text: $search, prompt: fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
-            if page != .assistants {
+            if sizeClass == .regular, page != .assistants {
                 // List or cards, here on the open Duo instead of in the ⋯ menu (Shelby, 2026-11-20).
                 ListLayoutToggle(cards: cards)
             }
@@ -2183,17 +2182,13 @@ private struct ListSearch: ViewModifier {
     let prompt: String
 
     func body(content: Content) -> some View {
-        if wide {
-            // The field is the first thing in the list itself (\.listSearchField), so it
-            // scrolls with the sessions.
-            content.environment(\.listSearchField, AnyView(ListSearchField(text: $text, prompt: prompt)))
-        } else {
-            content.searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
-        }
+        // Always place the search field inside the list itself (\.listSearchField) so it aligns
+        // cleanly with the cards' left and right edges (including beside the Duo's side rail).
+        content.environment(\.listSearchField, AnyView(ListSearchField(text: $text, prompt: prompt)))
     }
 }
 
-/// The open Duo's search field: a capsule the width of the list.
+/// The list's search field: a capsule aligned to the exact width of the cards below it.
 struct ListSearchField: View {
     @Binding var text: String
     let prompt: String
@@ -2214,6 +2209,8 @@ struct ListSearchField: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
         .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("list-search-bar")
     }
 }
 

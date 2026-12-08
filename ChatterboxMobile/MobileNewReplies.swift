@@ -142,6 +142,7 @@ final class MobileActivityDismissals {
 struct MobileNewReplies: View {
     /// The open Duo's search field, at the top of what scrolls (ChatListView's ListSearch).
     @Environment(\.listSearchField) private var listSearchField
+    @Environment(\.horizontalSizeClass) private var sizeClass
     /// The same setting the list's own layout follows (ChatListView's showsCards).
     @AppStorage("mobileChatListCards") private var cardsSetting = false
     let activity: [Companion.TurnCompletion]
@@ -433,7 +434,7 @@ struct MobileNewReplies: View {
             Text("\(workingCount) active · \(replyCount) new").font(.subheadline).foregroundStyle(.secondary)
             Spacer(minLength: 0)
             // The open Duo: list or cards here, not in the ⋯ menu (Shelby, 2026-11-20).
-            if listSearchField != nil { ListLayoutToggle(cards: $cardsSetting) }
+            if sizeClass == .regular, listSearchField != nil { ListLayoutToggle(cards: $cardsSetting) }
         }
     }
 
