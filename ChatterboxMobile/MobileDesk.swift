@@ -44,6 +44,7 @@ enum MobileDeskColumn: String, CaseIterable, Identifiable {
 /// the background, with a note to open it. On a phone, one column at a time under tabs with
 /// counts; wide (an iPad, an open iPhone Duo), the columns side by side, scrolling sideways.
 struct MobileDeskView: View {
+    var onOpenAssistants: (() -> Void)? = nil
     @Environment(MobileStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     private var isAppActive: Bool {
@@ -274,24 +275,6 @@ struct MobileDeskView: View {
             .navigationTitle("Desk")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    let count = desk?.assistants?.count ?? 0
-                    let anyRunning = (desk?.assistants ?? []).contains { $0.isRunning == true || runningAssistants.contains($0.id) }
-                    Button { showingAssistants = true } label: {
-                        HStack(spacing: 3) {
-                            if anyRunning {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "person.2")
-                            }
-                            if count > 0 {
-                                Text("\(count)").font(.caption2.weight(.semibold).monospacedDigit())
-                            }
-                        }
-                    }
-                    .accessibilityLabel(count > 0 ? "Assistants (\(count))" : "Assistants")
-                    .accessibilityIdentifier("desk-assistants")
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { store.showingAgentBrowser = true } label: { Image(systemName: "globe") }
                         .accessibilityLabel("Agent Browser")
@@ -3071,7 +3054,7 @@ private struct MobileDeskAssistantsSheet: View {
     }
 }
 
-private struct MobileDeskAssistantEditorSheet: View {
+struct MobileDeskAssistantEditorSheet: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let existing: Companion.DeskAssistant?
@@ -3193,6 +3176,263 @@ private struct MobileDeskAssistantEditorSheet: View {
     }
 }
 
+
+/// Top-level mobile Assistants list: scoped Assistants kept separate from Projects, Studios, and Chats.
+/// Tapping any Assistant opens its live conversation in the surrounding ChatListView detail pane.
+struct MobileAssistantsList: View {
+    @Environment(MobileStore.self) private var store
+    let query: String
+    let selectedID: UUID?
+    let listSearchField: AnyView?
+    let assistantChats: [Companion.ChatSummary]
+    @Binding var adding: Bool
+    let open: (Companion.ChatSummary) -> Void
+    let openByID: (UUID) -> Void
+
+    @State private var cachedPlaces: [Companion.DeskPlace] = []
+    @State private var editing: Companion.DeskAssistant?
+    @State private var runningIDs: Set<UUID> = []
+    @State private var migrating = false
+    @State private var actionProblem: String?
+
+    private var assistants: [Companion.DeskAssistant] {
+        store.latestDesk?.assistants ?? []
+    }
+
+    private var needle: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredAssistants: [Companion.DeskAssistant] {
+        guard !needle.isEmpty else { return assistants }
+        return assistants.filter { assistant in
+            let summaryTitle = assistantChats.first(where: { $0.id == assistant.sessionID })?.title ?? ""
+            return assistant.name.localizedCaseInsensitiveContains(needle)
+                || assistant.scopeLabel.localizedCaseInsensitiveContains(needle)
+                || (assistant.lastSummary?.localizedCaseInsensitiveContains(needle) ?? false)
+                || summaryTitle.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    private var fallbackChats: [Companion.ChatSummary] {
+        let known = Set(assistants.map(\.sessionID))
+        return assistantChats.filter { chat in
+            guard !known.contains(chat.id) else { return false }
+            guard !needle.isEmpty else { return true }
+            return chat.title.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    private var scopeColors: [String: Color] {
+        DeskScopeColor.assign(assistants.map(\.scopeLabel))
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if let listSearchField {
+                    listSearchField
+                }
+                if let problem = store.problem {
+                    MobileProblemCard(problem, updated: store.chatsUpdatedAt) {
+                        await store.loadChats(force: true)
+                        _ = try? await store.desk()
+                    }
+                }
+                if filteredAssistants.isEmpty && fallbackChats.isEmpty {
+                    emptyView
+                } else {
+                    ForEach(filteredAssistants) { assistant in
+                        assistantCard(assistant)
+                    }
+                    ForEach(fallbackChats) { chat in
+                        fallbackChatCard(chat)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .environment(\.deskScopeColors, scopeColors)
+        .accessibilityIdentifier("assistants-page")
+        .task {
+            _ = try? await store.desk()
+            if cachedPlaces.isEmpty, let places = try? await store.deskPlaces() {
+                cachedPlaces = places
+            }
+        }
+        .refreshable {
+            await store.loadChats(force: true)
+            _ = try? await store.desk()
+            if let places = try? await store.deskPlaces() { cachedPlaces = places }
+        }
+        .sheet(isPresented: $adding) {
+            MobileDeskAssistantEditorSheet(existing: nil, initialPlace: nil, places: cachedPlaces) { actionProblem = $0 }
+                .environment(store)
+        }
+        .sheet(item: $editing) { assistant in
+            MobileDeskAssistantEditorSheet(existing: assistant, initialPlace: nil, places: cachedPlaces) { actionProblem = $0 }
+                .environment(store)
+        }
+        .alert("Couldn't Update Assistant", isPresented: Binding(get: { actionProblem != nil }, set: { if !$0 { actionProblem = nil } })) {
+            Button("OK", role: .cancel) { actionProblem = nil }
+        } message: { Text(actionProblem ?? "") }
+    }
+
+    @ViewBuilder
+    private var emptyView: some View {
+        if !needle.isEmpty {
+            ContentUnavailableView.search(text: query)
+                .padding(.top, 24)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                ContentUnavailableView {
+                    Label("No Assistants yet", systemImage: "person.2")
+                } description: {
+                    Text("Create a scoped Assistant for a Studio, a project, or General work. Each keeps its own chat, memory, and automations.")
+                } actions: {
+                    Button { adding = true } label: { Label("New Assistant", systemImage: "plus") }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button {
+                    migrating = true
+                    Task { @MainActor in
+                        defer { migrating = false }
+                        do { _ = try await store.migrateDeskUSAA() }
+                        catch { actionProblem = error.localizedDescription }
+                    }
+                } label: {
+                    Label(migrating ? "Migrating USAA Updates…" : "Migrate USAA Updates", systemImage: "sparkles")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(migrating)
+            }
+            .padding(.top, 16)
+        }
+    }
+
+    private func assistantCard(_ assistant: Companion.DeskAssistant) -> some View {
+        let summary = assistantChats.first(where: { $0.id == assistant.sessionID })
+        let isSelected = selectedID == assistant.sessionID
+        let running = assistant.isRunning == true || runningIDs.contains(assistant.id) || summary?.isRunning == true
+        let waiting = summary?.isWaitingOnYou == true
+        let iconName = assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray"
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                DeskScopeTag(name: assistant.scopeLabel)
+                if !assistant.enabled {
+                    Text("Paused")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.orange)
+                }
+                Spacer(minLength: 4)
+                if waiting {
+                    Label("Needs you", systemImage: "exclamationmark.circle.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                } else if running {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: iconName)
+                    .font(.subheadline)
+                    .foregroundStyle(assistant.enabled ? Color.accentColor : .secondary)
+                Text(assistant.name)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+            }
+
+            let status = [
+                assistant.lastCheckedAt.map { "Checked \(MobileDeskView.ago($0))" },
+                "\(assistant.automationCount ?? 0) automation\((assistant.automationCount ?? 0) == 1 ? "" : "s")"
+            ].compactMap { $0 }.joined(separator: " \u{00B7} ")
+            Text(status)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if let lastSummary = assistant.lastSummary, !lastSummary.isEmpty {
+                Text(lastSummary)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    runningIDs.insert(assistant.id)
+                    Task { @MainActor in
+                        defer { runningIDs.remove(assistant.id) }
+                        do { _ = try await store.runDeskAssistant(assistant.id) }
+                        catch { actionProblem = error.localizedDescription }
+                    }
+                } label: {
+                    if running { ProgressView().controlSize(.mini) }
+                    else { Label("Check now", systemImage: "arrow.clockwise") }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(running)
+
+                Spacer(minLength: 0)
+
+                Button { editing = assistant } label: { Image(systemName: "slider.horizontal.3") }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityLabel("Edit \(assistant.name)")
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color(uiColor: .secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(waiting ? Color.orange.opacity(0.6) : isSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: waiting || isSelected ? 1.5 : 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .onTapGesture {
+            if let summary { open(summary) } else { openByID(assistant.sessionID) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("assistant-card-\(assistant.id.uuidString)")
+    }
+
+    private func fallbackChatCard(_ chat: Companion.ChatSummary) -> some View {
+        let isSelected = selectedID == chat.id
+        return Button { open(chat) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "person.2")
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(chat.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
+                    if let sub = chat.subtitle, !sub.isEmpty {
+                        Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if chat.isRunning { ProgressView().controlSize(.mini) }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isSelected ? Color.accentColor.opacity(0.14) : Color(uiColor: .secondarySystemGroupedBackground))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("assistant-chat-\(chat.id.uuidString)")
+    }
+}
 
 extension MobileStore {
     /// A Desk card's session, as the session lists have it, for its card inside the Desk card.

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "Assistants now have their own top-level view on both Mac (⌘5, beside Chats in the toolbar) and phone (Assistants tab), and Assistant sessions stay out of Projects, Studios, and Chats.",
             "Desk Assistants now keep an updated projects.md memory file of current and past projects in their scope (with task IDs, linked threads, and sources) and delegate relevant incoming updates straight to the matching active thread via session messages.",
             "You can now dismiss individual cards from the Desk's Done column (click/tap × beside Reopen, or swipe left on iPhone) or clear the Done column at once (Clear / Clear Done) on both Mac and phone—removing them from the board while keeping their archived sessions intact.",
             "Simplified the Mac Agent Browser toolbar: the page now fits the window automatically (removed the fit-window toggle), and clicking the Headless / Chrome Window status pill toggles between headless and a visible Chrome window (removed the redundant pop-out icon).",

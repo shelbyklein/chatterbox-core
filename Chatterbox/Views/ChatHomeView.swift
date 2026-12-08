@@ -550,8 +550,9 @@ enum HomeThreads {
             result.append(group(studio.id.uuidString, studio.name, model.chats(in: studio).flatMap(family)))
         }
         result.append(group("chats", "Chats", model.sidebarChats.flatMap(family)))
+        result.append(group("assistants", "Assistants", model.sidebarAssistants.flatMap(family)))
         // Include orphaned worktrees or other active records without duplicating families.
-        result.append(group("other", "Other threads", model.activeSessions.sorted { $0.lastActivity > $1.lastActivity }))
+        result.append(group("other", "Other threads", model.activeSessions.filter { $0.record.assistantID == nil }.sorted { $0.lastActivity > $1.lastActivity }))
         return result.filter { !$0.threads.isEmpty }
     }
     /// Partition the overview without changing the combined chooser used by Command Center.
@@ -562,7 +563,9 @@ enum HomeThreads {
         }
         let studioIDs = Set(model.activeStudios.map { $0.id.uuidString })
         return groups(model, search: search, filter: filter).compactMap { group in
+            guard group.id != "assistants" else { return nil }
             let threads = group.threads.filter { session in
+                guard session.record.assistantID == nil else { return false }
                 let destination: HomeThreadPage
                 if group.id == "projects" { destination = .projects }
                 else if studioIDs.contains(group.id) { destination = .studios }

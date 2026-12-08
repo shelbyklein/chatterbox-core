@@ -1095,7 +1095,7 @@ struct DeskView: View {
         if !desk.places.isEmpty { return desk.places }
         let studios = model.activeStudios.map { Companion.DeskPlace(kind: "studio", id: $0.id, name: $0.name, detail: $0.trimmedInstructions) }
         let projects = model.activeSessions
-            .filter { $0.record.projectFolder != nil && $0.record.worktreeOf == nil && $0.record.sidechatOf == nil && $0.record.workOf == nil && $0.record.sidequestOf == nil && $0.record.automationID == nil }
+            .filter { $0.record.assistantID == nil && $0.record.projectFolder != nil && $0.record.worktreeOf == nil && $0.record.sidechatOf == nil && $0.record.workOf == nil && $0.record.sidequestOf == nil && $0.record.automationID == nil }
             .map { Companion.DeskPlace(kind: "project", id: $0.id, name: $0.projectName, detail: $0.record.brief) }
         return studios + projects
     }
@@ -1183,7 +1183,7 @@ struct DeskView: View {
                 Spacer()
                 let assistantCount = desk.assistants.count
                 let anyAssistantRunning = desk.assistants.contains { $0.isRunning == true || desk.runningAssistants.contains($0.id) }
-                Button { showingAssistants = true } label: {
+                Button { model.showView(.assistants) } label: {
                     HStack(spacing: 6) {
                         if anyAssistantRunning {
                             ProgressView().controlSize(.small)
@@ -1193,7 +1193,7 @@ struct DeskView: View {
                         Text(assistantCount > 0 ? "Assistants (\(assistantCount))" : "Assistants")
                     }
                 }
-                .help("Manage scoped Desk Assistants, their chats, and their automations")
+                .help("Open Assistants view (⌘5)")
                 .deskFrame("assistantsButton")
                 Button { Task { await desk.checkSources() } } label: {
                     HStack(spacing: 6) {
@@ -3438,6 +3438,298 @@ private struct DeskAssistantEditorSheet: View {
     }
 }
 
+
+/// Top-level Mac sidebar for scoped Assistants, kept separate from Projects, Studios, and Chats.
+/// Selecting an Assistant opens its live conversation in the main detail pane beside this list.
+struct AssistantsSidebar: View {
+    @Environment(AppModel.self) private var model
+    let search: String
+    let menu: (ChatSession) -> AnyView
+
+    @State private var adding = false
+    @State private var editing: Companion.DeskAssistant?
+    @State private var managingAutomationsFor: Companion.DeskAssistant?
+    @State private var migrating = false
+
+    private var desk: DeskModel { .shared }
+
+    private var knownPlaces: [Companion.DeskPlace] {
+        if !desk.places.isEmpty { return desk.places }
+        let studios = model.activeStudios.map { Companion.DeskPlace(kind: "studio", id: $0.id, name: $0.name, detail: $0.trimmedInstructions) }
+        let projects = model.sidebarProjects.map { Companion.DeskPlace(kind: "project", id: $0.id, name: $0.projectName, detail: $0.record.brief) }
+        return studios + projects
+    }
+
+    private var canMigrateLegacyUSAA: Bool {
+        desk.assistants.isEmpty && (try? ProjectAutomations.deskSourceRoutine(in: ProjectAutomations.load())) != nil
+    }
+
+    private var needle: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var visibleAssistants: [Companion.DeskAssistant] {
+        guard !needle.isEmpty else { return desk.assistants }
+        return desk.assistants.filter { assistant in
+            let sessionTitle = model.sessions.first(where: { $0.id == assistant.sessionID })?.title ?? ""
+            return assistant.name.localizedCaseInsensitiveContains(needle)
+                || assistant.scopeLabel.localizedCaseInsensitiveContains(needle)
+                || (assistant.lastSummary?.localizedCaseInsensitiveContains(needle) ?? false)
+                || sessionTitle.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    /// Fallback for Assistant sessions present in AppModel before the Desk snapshot has loaded (or in unit tests).
+    private var unlistedSessions: [ChatSession] {
+        let knownSessionIDs = Set(desk.assistants.map(\.sessionID))
+        return model.sidebarAssistants.filter { session in
+            guard !knownSessionIDs.contains(session.id) else { return false }
+            guard !needle.isEmpty else { return true }
+            return session.title.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    private var scopeColors: [String: Color] {
+        DeskScopeColor.assign(desk.assistants.map(\.scopeLabel))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Assistants")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                let total = desk.assistants.count + unlistedSessions.count
+                if total > 0 {
+                    Text("\(total)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+                Spacer()
+                Button { adding = true } label: { Image(systemName: "plus") }
+                    .buttonStyle(.borderless)
+                    .help("New Assistant")
+                    .accessibilityLabel("New Assistant")
+                    .accessibilityIdentifier("assistants-sidebar-add")
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 26)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    if canMigrateLegacyUSAA {
+                        migrationBanner
+                    }
+
+                    if visibleAssistants.isEmpty && unlistedSessions.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(needle.isEmpty ? "No Assistants yet" : "No matching Assistants")
+                                .font(.callout.weight(.medium))
+                                .foregroundStyle(.secondary)
+                            if needle.isEmpty {
+                                Text("Create a scoped Assistant for a Studio, a project, or General work. Each keeps its own chat, memory, and automations.")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                                Button { adding = true } label: { Label("New Assistant", systemImage: "plus") }
+                                    .controlSize(.small)
+                                    .padding(.top, 2)
+                            }
+                        }
+                        .padding(12)
+                    } else {
+                        ForEach(visibleAssistants) { assistant in
+                            assistantCard(assistant)
+                        }
+                        ForEach(unlistedSessions) { session in
+                            fallbackSessionRow(session)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
+            .accessibilityLabel("Assistants")
+            .accessibilityIdentifier("assistants-sidebar")
+        }
+        .environment(\.deskScopeColors, scopeColors)
+        .onAppear {
+            desk.appeared()
+            Task { await desk.loadPlaces() }
+        }
+        .onDisappear { desk.disappeared() }
+        .sheet(isPresented: $adding) {
+            DeskAssistantEditorSheet(existing: nil, initialPlace: nil, places: knownPlaces, desk: desk)
+                .environment(model)
+        }
+        .sheet(item: $editing) { assistant in
+            DeskAssistantEditorSheet(existing: assistant, initialPlace: nil, places: knownPlaces, desk: desk)
+                .environment(model)
+        }
+        .sheet(item: $managingAutomationsFor) { assistant in
+            AutomationsSheet(projectFolder: nil, projectName: assistant.name, assistant: assistant)
+                .environment(model)
+        }
+    }
+
+    private var migrationBanner: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
+                Text("Migrate USAA Updates").font(.callout.weight(.semibold))
+            }
+            Text("Move your existing Desk source routine and memory into a scoped USA Archery Assistant.")
+                .font(.caption).foregroundStyle(.secondary)
+            Button(migrating ? "Migrating…" : "Migrate") {
+                migrating = true
+                Task {
+                    _ = await desk.migrateUSAAUpdates()
+                    migrating = false
+                }
+            }
+            .disabled(migrating)
+            .controlSize(.small)
+            .buttonStyle(.borderedProminent)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.accentColor.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1))
+    }
+
+    private func assistantCard(_ assistant: Companion.DeskAssistant) -> some View {
+        let session = model.sessions.first(where: { $0.id == assistant.sessionID })
+        let selected = model.selectedID == assistant.sessionID
+        let running = assistant.isRunning == true || desk.runningAssistants.contains(assistant.id) || session?.isRunning == true
+        let waiting = session?.isWaitingOnYou == true
+        let unread = Attention.shared.unread.contains(assistant.sessionID) && !running
+        let iconName = assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray"
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                DeskScopeTag(name: assistant.scopeLabel)
+                if !assistant.enabled {
+                    Text("Paused")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.orange)
+                }
+                Spacer(minLength: 4)
+                if running {
+                    ProgressView().controlSize(.mini)
+                } else if unread {
+                    Circle().fill(Color.accentColor).frame(width: 7, height: 7)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: iconName)
+                    .font(.caption)
+                    .foregroundStyle(assistant.enabled ? Color.accentColor : Color.secondary)
+                Text(assistant.name)
+                    .font(.callout.weight(.semibold))
+                    .lineLimit(2)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+            }
+
+            let meta = [
+                assistant.lastCheckedAt.map { "Checked \(DeskText.ago($0))" },
+                "\(assistant.automationCount ?? 0) automation\((assistant.automationCount ?? 0) == 1 ? "" : "s")"
+            ].compactMap { $0 }.joined(separator: " \u{00B7} ")
+            Text(meta)
+                .font(.caption2)
+                .foregroundStyle(Color.metadata)
+                .lineLimit(1)
+
+            if let summary = assistant.lastSummary, !summary.isEmpty {
+                Text(summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 6) {
+                Button {
+                    Task { await desk.runAssistant(assistant.id) }
+                } label: {
+                    if running {
+                        Label("Checking…", systemImage: "arrow.clockwise")
+                    } else {
+                        Label("Check now", systemImage: "arrow.clockwise")
+                    }
+                }
+                .controlSize(.mini)
+                .buttonStyle(.bordered)
+                .disabled(running)
+                .help("Run this Assistant's check now")
+
+                Spacer(minLength: 0)
+
+                Button { managingAutomationsFor = assistant } label: {
+                    Image(systemName: "clock.arrow.circlepath")
+                }
+                .controlSize(.mini)
+                .buttonStyle(.borderless)
+                .help("Manage automations for \(assistant.name)")
+
+                Button { editing = assistant } label: {
+                    Image(systemName: "slider.horizontal.3")
+                }
+                .controlSize(.mini)
+                .buttonStyle(.borderless)
+                .help("Edit \(assistant.name) settings and instructions")
+            }
+            .padding(.top, 2)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(selected ? SessionMarks.selectedFill : Color.primary.opacity(0.045))
+                .needsYouBar(waiting)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.09), lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .onTapGesture {
+            if model.sessions.contains(where: { $0.id == assistant.sessionID }) {
+                model.selectedID = assistant.sessionID
+            } else {
+                Task { await desk.openWhenListed(assistant.sessionID, in: model) }
+            }
+        }
+        .contextMenu {
+            Button("Check Now") { Task { await desk.runAssistant(assistant.id) } }
+                .disabled(running)
+            Button("Automations\u{2026}") { managingAutomationsFor = assistant }
+            Button("Edit Assistant\u{2026}") { editing = assistant }
+            if let session {
+                Divider()
+                menu(session)
+            }
+        }
+        .accessibilityIdentifier("assistant-sidebar-\(assistant.id.uuidString)")
+    }
+
+    private func fallbackSessionRow(_ session: ChatSession) -> some View {
+        let selected = model.selectedID == session.id
+        return SidebarRow(session: session, shortcut: nil, compact: false, parentTags: [])
+            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(selected ? SessionMarks.selectedFill : Color.primary.opacity(0.045))
+                    .needsYouBar(session.isWaitingOnYou)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(selected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.09), lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+            .onTapGesture { model.selectedID = session.id }
+            .contextMenu { menu(session) }
+    }
+}
 
 /// The session a Desk card's task runs in, as its own card (Shelby, 2026-12-08): the sidebar's
 /// card (icon, agent, title, time, queue and spinner); a click runs `open`.

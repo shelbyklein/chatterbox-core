@@ -150,6 +150,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         var projects = 0
         var studios = 0
         var chats = 0
+        var assistants = 0
     }
 
     /// Waiting on you, or a reply you haven't seen: what the toolbar's view badges count.
@@ -163,7 +164,8 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         for session in model.sessions where session.record.archivedAt == nil {
             guard needsAttention(session) else { continue }
             counts.activity += 1
-            if session.record.studioID != nil { counts.studios += 1 }
+            if session.record.assistantID != nil { counts.assistants += 1 }
+            else if session.record.studioID != nil { counts.studios += 1 }
             else if session.record.projectFolder != nil { counts.projects += 1 }
             else { counts.chats += 1 }
         }
@@ -203,7 +205,8 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         model.showingAutomations = false
         model.showingArchive = false
         if !model.showingActivity {
-            model.showingChatsSidebar = session.record.projectFolder == nil && session.record.studioID == nil
+            model.showingAssistantsSidebar = session.record.assistantID != nil
+            model.showingChatsSidebar = session.record.assistantID == nil && session.record.projectFolder == nil && session.record.studioID == nil
         }
         model.selectedID = session.id
         markSeen(session.id)

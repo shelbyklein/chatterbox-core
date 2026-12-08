@@ -114,10 +114,12 @@ struct ContentView: View {
                 #if DEBUG
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.search = $0 }
                 #endif
-                DesktopOverviewControls().fixedSize()
-                    #if DEBUG
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.viewToggle = $0 }
-                    #endif
+                if !model.showingAssistantsSidebar {
+                    DesktopOverviewControls().fixedSize()
+                        #if DEBUG
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.viewToggle = $0 }
+                        #endif
+                }
             }
             .padding(12)
             if let status = model.sessionLoadStatus {
@@ -187,6 +189,12 @@ struct ContentView: View {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text(status).foregroundStyle(.secondary)
+                }
+            } else if model.showingAssistantsSidebar {
+                ContentUnavailableView {
+                    Label("No Assistant Selected", systemImage: "person.2")
+                } description: {
+                    Text("Pick an Assistant from the sidebar, or create one with +.")
                 }
             } else {
                 Text("No session selected").foregroundStyle(.secondary)
@@ -1372,6 +1380,8 @@ extension ContentView {
         VStack(spacing: 0) {
             if model.showingActivity {
                 ActivitySidebar(search: searchText, cards: activityCards) { AnyView(threadMenu($0)) }
+            } else if model.showingAssistantsSidebar {
+                AssistantsSidebar(search: searchText) { AnyView(threadMenu($0)) }
             } else {
                 // Activity first: what's working and what's new, above the sessions.
                 SidebarActivityStrip(showsEmptyState: model.showingChatsSidebar).padding(.horizontal, 12).padding(.bottom, 6)

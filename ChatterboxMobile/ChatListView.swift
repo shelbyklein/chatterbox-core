@@ -5,8 +5,8 @@ import SwiftUI
 struct ChatListView: View {
     enum Page: String, CaseIterable, Identifiable {
         /// In this order in the tab bar. Activity: live sessions and unread replies. All:
-        /// every session at once, newest first.
-        case activity, projects, studios, chats, all
+        /// every non-Assistant session at once, newest first.
+        case activity, projects, studios, chats, assistants, all
         var id: String { rawValue }
         var title: String { rawValue.capitalized }
         var icon: String {
@@ -16,13 +16,32 @@ struct ChatListView: View {
             case .projects: "star.square.fill"
             case .studios: "paintpalette"
             case .chats: "bubble.left.and.bubble.right"
+            case .assistants: "person.2"
             }
         }
-        /// The one kind of group the page lists (All and Activity list every kind).
-        var kind: Companion.ChatGroup.Kind { self == .projects ? .projects : self == .studios ? .studio : .chats }
-        func includes(_ kind: Companion.ChatGroup.Kind) -> Bool { self == .all || self == .activity || kind == self.kind }
-        /// The tab a session of this kind lives on (Pinned and All list every kind).
-        static func home(for kind: Companion.ChatGroup.Kind?) -> Page { kind == .projects ? .projects : kind == .studio ? .studios : .chats }
+        /// The one kind of group the page lists (All and Activity list every non-Assistant / all kind).
+        var kind: Companion.ChatGroup.Kind {
+            switch self {
+            case .projects: .projects
+            case .studios: .studio
+            case .assistants: .assistants
+            case .chats, .activity, .all: .chats
+            }
+        }
+        func includes(_ kind: Companion.ChatGroup.Kind) -> Bool {
+            if self == .activity { return true }
+            if self == .all { return kind != .assistants }
+            return kind == self.kind
+        }
+        /// The tab a session of this kind lives on.
+        static func home(for kind: Companion.ChatGroup.Kind?) -> Page {
+            switch kind {
+            case .projects: .projects
+            case .studio: .studios
+            case .assistants: .assistants
+            case .chats, nil: .chats
+            }
+        }
     }
     /// Set when the list is one of the home's bottom tabs: only that page, no page switcher.
     var fixedPage: Page? = nil
@@ -60,8 +79,10 @@ struct ChatListView: View {
         let cards = page == .studios ? Binding(get: { !studioListMode }, set: { studioListMode = !$0 }) : $showsCards
         return AnyView(HStack(spacing: 10) {
             ListSearchField(text: $search, prompt: fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
-            // List or cards, here on the open Duo instead of in the ⋯ menu (Shelby, 2026-11-20).
-            ListLayoutToggle(cards: cards)
+            if page != .assistants {
+                // List or cards, here on the open Duo instead of in the ⋯ menu (Shelby, 2026-11-20).
+                ListLayoutToggle(cards: cards)
+            }
         })
     }
     /// Settings: Notifications, Appearance and Unpair, in one sheet.
@@ -71,6 +92,7 @@ struct ChatListView: View {
     /// A run's session picked in Automations: opened once the sheet has closed.
     @State private var automationPick: UUID?
     @State private var startingNewChat = false
+    @State private var addingAssistant = false
     @State private var newChatStudio: UUID?
     @State private var selection: UUID?
     /// The chat that's open, kept if it drops out of the list (archived on the Mac).
@@ -185,6 +207,7 @@ struct ChatListView: View {
             showingAutomations = false
             showingArchived = false
             startingNewChat = false
+            addingAssistant = false
             editingStudio = nil
             promoting = nil
             menuSheet = nil
@@ -202,9 +225,13 @@ struct ChatListView: View {
             guard !Task.isCancelled, MobilePushNotifications.shared.pendingChat == id else { return }
             if let fixedPage {
                 // The tab on screen opens it when it's the chat's own tab (ChatterboxTabs goes
-                // there), or All, which lists every chat.
-                let kind = store.chatList?.groups.first { $0.chats.contains { $0.id == id } }?.kind
-                guard fixedPage == .all || fixedPage == .activity || fixedPage == Page.home(for: kind) else { return }
+                // there), or Activity/All.
+                let group = store.chatList?.groups.first { $0.chats.contains { $0.id == id } }
+                let isAssistant = group?.kind == .assistants
+                    || group?.chats.first(where: { $0.id == id })?.assistantID != nil
+                    || store.latestDesk?.assistants?.contains(where: { $0.sessionID == id }) == true
+                let home: Page = isAssistant ? .assistants : Page.home(for: group?.kind)
+                guard fixedPage == .activity || (fixedPage == .all && !isAssistant) || fixedPage == home else { return }
             }
             if let chat = allChats.first(where: { $0.id == id }) {
                 open(chat); MobilePushNotifications.shared.pendingChat = nil
@@ -488,6 +515,8 @@ struct ChatListView: View {
     private var sidebar: some View {
         if page == .activity {
             activityPage
+        } else if page == .assistants {
+            assistantsPage
         } else if page == .studios {
             studioWorkspace
         } else if showsCards {
@@ -521,10 +550,37 @@ struct ChatListView: View {
         .accessibilityIdentifier("activity-page")
     }
 
+    /// Top-level Assistants list: dedicated category separate from Projects, Studios, and Chats.
+    private var assistantsPage: some View {
+        let chats = (store.chatList?.groups ?? [])
+            .filter { $0.kind == .assistants }
+            .flatMap(\.chats)
+        return MobileAssistantsList(
+            query: search,
+            selectedID: sizeClass == .regular ? selection : nil,
+            listSearchField: listSearchField,
+            assistantChats: chats,
+            adding: $addingAssistant,
+            open: open,
+            openByID: { sessionID in
+                if let chat = allChats.first(where: { $0.id == sessionID }) {
+                    open(chat)
+                } else {
+                    Task {
+                        if let result = try? await store.detail(sessionID, since: nil), case .detail(let detail) = result {
+                            open(detail.summary)
+                        }
+                    }
+                }
+            }
+        )
+        .environment(store)
+    }
+
     /// The page's groups; a search looks through every page.
-    /// Desk Assistant sessions stay tucked inside the Desk so they don't clutter the main lists.
+    /// Assistant sessions live in their own top-level Assistants category, never Projects, Studios, or Chats.
     private var groups: [Companion.ChatGroup] {
-        let all = (store.chatList?.groups ?? []).map { group -> Companion.ChatGroup in
+        let all = (store.chatList?.groups ?? []).filter { $0.kind != .assistants }.map { group -> Companion.ChatGroup in
             var copy = group
             copy.chats = group.chats.filter { $0.assistantID == nil }
             return copy
@@ -834,7 +890,11 @@ struct ChatListView: View {
 
     /// Studios keep their own workspace selected; search can still find any Studio chat.
     private var studioGroups: [Companion.ChatGroup] {
-        let all = (store.chatList?.groups ?? []).filter { $0.kind == .studio }
+        let all = (store.chatList?.groups ?? []).filter { $0.kind == .studio }.map { group -> Companion.ChatGroup in
+            var copy = group
+            copy.chats = group.chats.filter { $0.assistantID == nil }
+            return copy
+        }
         // Tag sorting belongs to Projects; keep Studio identity and instructions intact.
         return sort == .tag ? filtered(all) : sorted(filtered(all))
     }
@@ -1146,17 +1206,26 @@ struct ChatListView: View {
     /// New chats: on their own, or in a Studio.
     /// Opens New Chat, where the agent, model, effort and permissions are picked first.
     /// On the Studios page it starts in the first Studio.
+    @ViewBuilder
     private var newChatMenu: some View {
-        Button {
-            // From inside a Studio, the new session starts there; from the Studios index, in
-            // the first one (it can be changed in the sheet).
-            let open = newChatStudios.first { "studio-" + $0.id.uuidString == selectedStudioID }
-            newChatStudio = page == .studios ? (open ?? newChatStudios.first)?.id : nil
-            startingNewChat = true
-        } label: {
-            Image(systemName: "square.and.pencil")
+        if page == .assistants {
+            Button { addingAssistant = true } label: {
+                Image(systemName: "plus")
+            }
+            .accessibilityLabel("New Assistant")
+            .accessibilityIdentifier("assistants-add")
+        } else {
+            Button {
+                // From inside a Studio, the new session starts there; from the Studios index, in
+                // the first one (it can be changed in the sheet).
+                let open = newChatStudios.first { "studio-" + $0.id.uuidString == selectedStudioID }
+                newChatStudio = page == .studios ? (open ?? newChatStudios.first)?.id : nil
+                startingNewChat = true
+            } label: {
+                Image(systemName: "square.and.pencil")
+            }
+            .accessibilityLabel("New Chat")
         }
-        .accessibilityLabel("New Chat")
     }
 
     private var newChatStudios: [MobileNewChatSheet.Studio] {

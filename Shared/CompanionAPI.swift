@@ -201,7 +201,7 @@ enum Companion {
     }
 
     struct ChatGroup: Codable, Identifiable {
-        enum Kind: String, Codable { case projects, studio, chats }
+        enum Kind: String, Codable { case projects, studio, chats, assistants }
         var id: String
         var kind: Kind
         var title: String

@@ -1387,6 +1387,8 @@ enum CompanionMapper {
         let chats = model.sidebarChats.filter { $0.hasMessages || $0.record.sidechatOf != nil || !model.sidechats(of: $0).isEmpty }
             .flatMap { [$0] + model.sidechats(of: $0) }
         if !chats.isEmpty { groups.append(.init(id: "chats", kind: .chats, title: "Chats", chats: chats.map(summary))) }
+        let assistants = model.sidebarAssistants.flatMap { [$0] + model.sidechats(of: $0) }
+        if !assistants.isEmpty { groups.append(.init(id: "assistants", kind: .assistants, title: "Assistants", chats: assistants.map(summary))) }
         var activity: [Companion.TurnCompletion] = []
         for session in model.sessions {
             activity.append(contentsOf: session.record.turnCompletions ?? [])
