@@ -335,7 +335,7 @@ struct ChatListView: View {
                     .transition(.move(edge: .trailing))
             }
         }
-        .clipped()
+        .clipShape(HorizontalClipShape())
         .animation(.snappy(duration: 0.25), value: aboutColumn.isOpen)
         .animation(.snappy(duration: 0.25), value: aboutColumn.peek?.id)
         .onChange(of: selection) { aboutColumn.peek = nil }
@@ -1837,6 +1837,14 @@ private struct SessionDivisionProbe: UIViewRepresentable {
             // Defer the binding write until UIKit has finished its layout callback.
             DispatchQueue.main.async { [weak self] in self?.report(value) }
         }
+    }
+}
+
+/// Clips horizontally to a pane's width while leaving top and bottom open so navigation bars,
+/// scroll views, and the composer's `.bar` background bleed cleanly into the top and bottom safe areas.
+private struct HorizontalClipShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: -1000, width: rect.width, height: rect.height + 2000))
     }
 }
 

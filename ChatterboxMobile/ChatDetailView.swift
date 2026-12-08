@@ -1600,9 +1600,9 @@ struct ChatDetailView: View {
         .padding(.vertical, 8)
         .frame(maxWidth: 784)
         .frame(maxWidth: .infinity)
-        .background(.bar)
         // Line wrapping, attachments and clearing a draft all change the transcript's viewport.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in layoutRequests += 1 }
+        .background(.bar, ignoresSafeAreaEdges: .bottom)
     }
 
     /// From the + menu. iOS may ask "Allow Paste?" first.

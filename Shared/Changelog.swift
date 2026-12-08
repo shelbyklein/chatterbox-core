@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Removed the black gap under the message composer on iPhone Duo and iPad split layouts so the composer bar extends cleanly to the bottom edge of the screen.",
             "Swiping between images and PDF pages on iPhone and iPad now tracks your finger smoothly with the next and previous images sliding in from the side, edge rubber-banding, and full gallery swiping when opening images from a session's About / Images panel too.",
             "Added a Send Next button (return icon) beside the Queue/Send button in the composer while a session is turning on Mac, iPhone, and iPad.",
             "“Load earlier messages” on Mac now loads one full earlier prompt and response at a time instead of slicing mid-turn, and a new turn-dots rail along the left edge of the session view lets you hover past prompts and click any dot to load all turns back to that selection.",
