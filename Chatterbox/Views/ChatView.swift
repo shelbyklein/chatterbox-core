@@ -154,6 +154,36 @@ struct ChatView: View {
             if session.record.backend == .codex, let status = CodexAppServer.shared.statusMessage { claudeBanner(status) }
             if find.isOpen { ChatFindBar(find: find) }
             transcript
+                .overlay(alignment: .topTrailing) {
+                    if showingBrowserPiP && !compact && tileContext == nil {
+                        let available = chatAreaWidth - (threadSidebarDocked ? ThreadSidebar.width + 64 : 48)
+                        let pipWidth = min(384, max(260, available))
+                        AgentBrowserPiPView(
+                            sessionID: session.id,
+                            sessionTitleLookup: { id in
+                                (model.sessions.first(where: { $0.id == id })
+                                    ?? model.archivedSessions.first(where: { $0.id == id }))?.title
+                            },
+                            width: pipWidth,
+                            onExpand: {
+                                model.selectedID = session.id
+                                AgentBrowserClient.shared.selectSessionTab(session.id)
+                                model.showingAgentBrowser = true
+                                showingBrowserPiP = false
+                                if !mainWindow { model.revealMainChatWindow?() }
+                            },
+                            onClose: {
+                                withAnimation(.snappy(duration: 0.2)) { showingBrowserPiP = false }
+                            }
+                        )
+                        .padding(.top, 12)
+                        .padding(.trailing, 16)
+                        .transition(.asymmetric(
+                            insertion: .scale(scale: 0.94, anchor: .topTrailing).combined(with: .opacity),
+                            removal: .scale(scale: 0.94, anchor: .topTrailing).combined(with: .opacity)
+                        ))
+                    }
+                }
                 .overlay(alignment: .bottomTrailing) {
                     if !compact && tileContext == nil && !session.isSidequest {
                         GeometryReader { geometry in
@@ -219,6 +249,7 @@ struct ChatView: View {
     @State private var ownToolbar = ChatToolbarBridge()
     @State private var toolbarOwner = UUID()
     @State private var showingTerminal = false
+    @State private var showingBrowserPiP = false
     @State private var terminalCommand: String?
     @AppStorage("terminalPanelHeight") private var terminalHeight = 260.0
     @State private var viewingDocument: LocalDocument?
@@ -291,12 +322,16 @@ struct ChatView: View {
         .onChange(of: session.id) { _, id in
             if let retainedTranscript { model.releaseTranscript(retainedTranscript) }
             model.retainTranscript(session); retainedTranscript = id
+            showingBrowserPiP = false
             shownStartID = nil
             shownRowCount = ChatView.firstRows
             pendingTurnReveal = false
             pendingTurnJumpID = nil
             olderPageAnchor = nil
             findWindow = nil
+        }
+        .onChange(of: model.showingAgentBrowser) { _, open in
+            if open { showingBrowserPiP = false }
         }
         .onDisappear {
             if let retainedTranscript { model.releaseTranscript(retainedTranscript) }
@@ -1579,35 +1614,43 @@ struct ChatView: View {
     private var sessionBrowserButton: some View {
         let client = AgentBrowserClient.shared
         let count = client.tabCount(forSession: session.id)
-        let groupTint = client.group(forSession: session.id).map { AgentBrowserView.groupColor($0.color) }
+        let hasActiveTabs = count > 0
         return Button {
-            model.selectedID = session.id
-            client.selectSessionTab(session.id)
-            model.showingAgentBrowser = true
-            if !mainWindow { model.revealMainChatWindow?() }
+            if hasActiveTabs {
+                client.selectSessionTab(session.id)
+            }
+            withAnimation(.snappy(duration: 0.2)) {
+                showingBrowserPiP.toggle()
+            }
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "globe")
-                    .font(.system(size: 13.5, weight: count > 0 ? .semibold : .regular))
-                if count > 0 {
+                    .font(.system(size: 13.5, weight: hasActiveTabs ? .semibold : .regular))
+                if hasActiveTabs {
                     Text("\(count)")
                         .font(.caption2.weight(.bold).monospacedDigit())
                 }
             }
-            .foregroundStyle(count > 0 ? (groupTint ?? Color.accentColor) : Color.secondary)
-            .padding(.horizontal, count > 0 ? 7 : 5)
+            .foregroundStyle(hasActiveTabs ? Color.primary : Color.secondary.opacity(showingBrowserPiP ? 0.85 : 0.45))
+            .padding(.horizontal, hasActiveTabs ? 7 : 5)
             .padding(.vertical, 3.5)
             .background(
-                Capsule().fill(count > 0 ? (groupTint ?? Color.accentColor).opacity(0.14) : Color.clear)
+                Capsule().fill(
+                    showingBrowserPiP
+                        ? Color.primary.opacity(0.18)
+                        : hasActiveTabs ? Color.primary.opacity(0.10) : Color.clear
+                )
             )
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
-        .help(count > 0
-              ? "Open \(count) browser tab\(count == 1 ? "" : "s") for \(session.title)"
-              : "Open Agent Browser for \(session.title)")
-        .accessibilityLabel(count > 0 ? "Browser tabs (\(count))" : "Open Agent Browser")
+        .help(showingBrowserPiP
+              ? "Hide Agent Browser preview"
+              : hasActiveTabs
+                ? "Preview \(count) browser tab\(count == 1 ? "" : "s") for \(session.title)"
+                : "Preview Agent Browser (no active tabs for this session)")
+        .accessibilityLabel(hasActiveTabs ? "Browser tabs (\(count))" : "Agent Browser preview")
         .accessibilityIdentifier("open-session-browser-tabs")
     }
 

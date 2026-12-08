@@ -1114,3 +1114,197 @@ private final class AgentBrowserNSView: NSView {
         }
     }
 }
+
+// MARK: - Picture-in-Picture Preview
+
+/// Floating Picture-in-Picture preview of the session's persistent Agent Browser tab.
+///
+/// Streams live CDP frames over the top-right corner of the chat without disturbing the browser's
+/// 1440×960 layout viewport. Hovering reveals a centered "Open to Full Screen" button and a close
+/// control; dragging lets the user reposition it out of the way of transcript content.
+struct AgentBrowserPiPView: View {
+    let sessionID: UUID
+    var sessionTitleLookup: ((UUID) -> String?)? = nil
+    var width: CGFloat = 384
+    let onExpand: () -> Void
+    let onClose: () -> Void
+
+    @State private var client = AgentBrowserClient.shared
+    @State private var isHovered = false
+    @State private var dragOffset: CGSize = .zero
+    @GestureState private var activeDrag: CGSize = .zero
+
+    private var height: CGFloat { (width * 2 / 3).rounded() }
+
+    private var displayCaption: String {
+        let title = client.currentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty { return title }
+        if let host = URL(string: client.currentURL)?.host, !host.isEmpty { return host }
+        return client.currentURL
+    }
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.08)
+
+            switch client.state {
+            case .stopped:
+                VStack(spacing: 8) {
+                    Image(systemName: "globe")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.secondary)
+                    Text("Agent Browser is stopped")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Button("Start Browser") { client.startBrowser() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                }
+                .padding(12)
+
+            case .starting:
+                VStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(client.busyAction ?? "Starting Chrome…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+            case .error(let message):
+                VStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 18))
+                        .foregroundStyle(.secondary)
+                    Text(message)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    Button("Retry") { Task { await client.refreshTabs(autoConnect: true) } }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
+                .padding(12)
+
+            case .connecting, .connected:
+                if let frame = client.currentFrame {
+                    Image(nsImage: frame)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if client.tabs.isEmpty && client.state == .connected {
+                    VStack(spacing: 6) {
+                        Image(systemName: "rectangle.stack")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.secondary)
+                        Text("No open tabs")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    VStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Connecting to Chrome…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+
+            if isHovered {
+                Color.black.opacity(0.38)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+
+                Button(action: onExpand) {
+                    Label("Open to Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.black.opacity(0.68)))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.4), radius: 10, y: 2)
+                }
+                .buttonStyle(.plain)
+                .help("Open Agent Browser in full screen")
+                .accessibilityLabel("Open to Full Screen")
+                .accessibilityIdentifier("browser-pip-expand")
+                .transition(.scale(scale: 0.96).combined(with: .opacity))
+
+                VStack {
+                    HStack {
+                        Spacer()
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .frame(width: 24, height: 24)
+                                .background(Circle().fill(Color.black.opacity(0.62)))
+                                .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Close preview")
+                        .accessibilityLabel("Close Agent Browser preview")
+                        .accessibilityIdentifier("browser-pip-close")
+                    }
+                    Spacer()
+                    if !displayCaption.isEmpty {
+                        HStack {
+                            Text(displayCaption)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Capsule().fill(Color.black.opacity(0.60)))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+                .padding(8)
+                .transition(.opacity)
+            }
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.white.opacity(isHovered ? 0.24 : 0.14), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.45), radius: 20, y: 8)
+        .offset(x: dragOffset.width + activeDrag.width, y: dragOffset.height + activeDrag.height)
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.15)) { isHovered = hovering }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 8)
+                .updating($activeDrag) { value, state, _ in
+                    state = value.translation
+                }
+                .onEnded { value in
+                    dragOffset.width += value.translation.width
+                    dragOffset.height += value.translation.height
+                }
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("agent-browser-pip")
+        .onAppear {
+            if let sessionTitleLookup { client.sessionTitleLookup = sessionTitleLookup }
+            client.selectSessionTab(sessionID)
+            client.attach()
+        }
+        .onChange(of: sessionID) { _, next in
+            if let sessionTitleLookup { client.sessionTitleLookup = sessionTitleLookup }
+            client.selectSessionTab(next)
+        }
+        .onDisappear {
+            client.detach()
+        }
+    }
+}

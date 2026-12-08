@@ -86,7 +86,8 @@ final class AgentBrowserClient {
 
     // MARK: - Internal CDP Transport
 
-    @ObservationIgnored private var isAttached = false
+    @ObservationIgnored private var attachCount = 0
+    private var isAttached: Bool { attachCount > 0 }
     @ObservationIgnored private var wsTask: URLSessionWebSocketTask?
     @ObservationIgnored private var connectedTabID: String?
     @ObservationIgnored private var receiveTask: Task<Void, Never>?
@@ -267,16 +268,20 @@ final class AgentBrowserClient {
     // MARK: - On-Demand Lifecycle
 
     func attach() {
-        guard !isAttached else { return }
-        isAttached = true
+        attachCount += 1
         loadSavedSites()
         refreshLocalStatus()
+        guard attachCount == 1 else {
+            Task { await refreshTabs(autoConnect: connectedTabID == nil) }
+            return
+        }
         Task { await connectAndPoll() }
     }
 
     func detach() {
-        guard isAttached else { return }
-        isAttached = false
+        guard attachCount > 0 else { return }
+        attachCount -= 1
+        guard attachCount == 0 else { return }
         tabPollTask?.cancel()
         tabPollTask = nil
         fitDebounceTask?.cancel()
