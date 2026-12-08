@@ -315,7 +315,7 @@ struct ThreadSidebar: View {
     private var task: Companion.DeskTask? { desk.task(of: session.id) }
     private var front: ChatSession? { session.record.workOf.flatMap { id in model.sessions.first { $0.id == id } } }
     private var workThreads: [ChatSession] { session.isWorkThread ? [] : model.workThreads(of: session) }
-    /// Starting things from here: work threads, sidequests, sidechats, errands, presets.
+    /// Starting things from here: work threads, sidequests, sidechats, presets.
     private var canStart: Bool { !session.isSidequest && session.record.archivedAt == nil }
     private var hasWork: Bool { canStart || task != nil || front != nil || !workThreads.isEmpty }
 
@@ -701,10 +701,6 @@ private struct StartActions: View {
     @State private var startingWork = false
     @State private var sidequest = false
     @State private var sidequestTask = ""
-    @State private var errand = false
-    @State private var errandTask = ""
-    @State private var errandFiles: [URL] = []
-    @State private var errandAgent: Backend = .claude
     @State private var presets = false
     private var other: Backend { session.record.backend.other }
 
@@ -724,15 +720,6 @@ private struct StartActions: View {
                     }
                 action("Sidechat", "bubble.left.and.bubble.right", "New Sidechat: a separate thread with a context handoff from this session, in the same folder") {
                     model.newSidechat(of: session)
-                }
-                action("On \(RemoteMachine.pc.name)", "desktopcomputer", "Do on \(RemoteMachine.pc.name): send a task to the PC, and its answer and files come back here") {
-                    errandAgent = session.record.backend; errand = true
-                }
-                .popover(isPresented: $errand, arrowEdge: .leading) {
-                    PCErrandForm(task: $errandTask, files: $errandFiles, agent: $errandAgent) {
-                        model.newPCErrand(of: session, task: errandTask, files: errandFiles.map(\.path), backend: errandAgent)
-                        errandTask = ""; errandFiles = []; errand = false
-                    }
                 }
                 action("Presets", "bolt", session.isRunning ? "Prompt presets are available once the reply finishes" : "Prompt presets: send a saved prompt to this thread") { presets = true }
                     .disabled(session.isRunning)
