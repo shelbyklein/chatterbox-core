@@ -2050,7 +2050,7 @@ private struct MobileQueuedMessagesTray: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("queued-messages-tray")
         .onChange(of: expanded) { _, isExpanded in
-            if !isExpanded && !isSingle { actionOverlayItemID = nil }
+            if !isExpanded { actionOverlayItemID = nil }
         }
         .onChange(of: items.map(\.id)) { _, ids in
             if let active = actionOverlayItemID, !ids.contains(active) {
@@ -2330,7 +2330,7 @@ private struct MobileQueuedMessagesTray: View {
                     HStack(spacing: 3) {
                         autoResumeToggleButton
                         if let singleItem {
-                            moreButton(for: singleItem)
+                            // Its ⋯ sits beside the prompt, as every queued row's does (Shelby, 2026-12-08).
                             clearIconButton(singleItem: singleItem)
                         } else {
                             if let target, !expanded {
@@ -2398,13 +2398,6 @@ private struct MobileQueuedMessagesTray: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
-                .overlay {
-                    if let singleItem, !expanded, actionOverlayItemID == singleItem.id {
-                        rowActionOverlay(for: singleItem, index: nil)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 4)
-                    }
-                }
 
                 if !expanded, let reason = autoResumePausedReason, autoResume {
                     Text(reason)
@@ -2471,16 +2464,22 @@ private struct MobileQueuedMessagesTray: View {
                 if autoResume {
                     autoResumeSubbar(singleItem: singleItem)
                 }
-                if !singleItem.text.isEmpty {
-                    Text(singleItem.text)
-                        .font(.subheadline)
-                        .foregroundStyle(autoResume && singleItem.sendNext != true ? .secondary : .primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if !singleItem.attachments.isEmpty {
-                    Label("\(singleItem.attachments.count) attachment\(singleItem.attachments.count == 1 ? "" : "s")", systemImage: "paperclip")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if !singleItem.text.isEmpty {
+                            Text(singleItem.text)
+                                .font(.subheadline)
+                                .foregroundStyle(autoResume && singleItem.sendNext != true ? .secondary : .primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        if !singleItem.attachments.isEmpty {
+                            Label("\(singleItem.attachments.count) attachment\(singleItem.attachments.count == 1 ? "" : "s")", systemImage: "paperclip")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    moreButton(for: singleItem)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
