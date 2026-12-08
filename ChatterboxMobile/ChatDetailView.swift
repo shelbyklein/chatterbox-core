@@ -757,7 +757,7 @@ struct ChatDetailView: View {
             }
             // Its counterpart on the left: jump to the start of the current reply, then step back
             // through earlier turns one reply at a time (Shelby, 2026-11-20 & 2026-12-05).
-            // Slides/fades in when the session is scrolled and slides/fades out after 2s idle.
+            // Scales/fades in when the session is scrolled and out after 2s idle.
             .overlay(alignment: .bottomLeading) {
                 let starts = replyStarts
                 Group {
@@ -781,8 +781,8 @@ struct ChatDetailView: View {
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
-                        // Slides in from the left edge and fades; slides back out the same way.
-                        .transition(.move(edge: .leading).combined(with: .opacity))
+                        // Scales and fades in and out, as ↓ on the right does.
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
                         .accessibilityLabel("Start of reply")
                         .accessibilityHint("Jumps to the top of this reply, or the previous reply")
                         .accessibilityIdentifier("scroll-reply-start")
@@ -790,7 +790,7 @@ struct ChatDetailView: View {
                 }
                 .padding(.leading, 8)
                 .padding(.bottom, 6)
-                .animation(.easeInOut(duration: 0.28), value: showReplyScrollButton)
+                .animation(.easeOut(duration: 0.18), value: showReplyScrollButton)
             }
             .onChange(of: pinRequests) { pin(proxy, for: 1.5) }
             // About's Outputs: the message a file or draft is in.
@@ -854,7 +854,7 @@ struct ChatDetailView: View {
         replyScrollHideTask = Task {
             try? await Task.sleep(for: .seconds(Self.replyButtonIdle))
             guard !Task.isCancelled else { return }
-            withAnimation(.easeInOut(duration: 0.28)) { showReplyScrollButton = false }
+            withAnimation(.easeOut(duration: 0.18)) { showReplyScrollButton = false }
         }
     }
 
