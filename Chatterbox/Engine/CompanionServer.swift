@@ -570,12 +570,18 @@ final class CompanionServer {
             }
             if parts[2] == "silence" { DeskStore.shared.silence(body) } else { DeskStore.shared.unsilence(body) }
             return .json(DeskStore.shared.snapshot())
-        case ("POST", 3) where parts[1] == "desk" && (parts[2] == "complete" || parts[2] == "reopen"):
-            // The board's Mark complete (archives, into Done) and Reopen (unarchives).
+        case ("POST", 3) where parts[1] == "desk" && (parts[2] == "complete" || parts[2] == "reopen" || parts[2] == "dismiss-done"):
+            // The board's Mark complete (archives, into Done), Reopen (unarchives), and Dismiss from Done.
             guard let body = try? Companion.decoder.decode(Companion.DeskSessionRequest.self, from: request.body) else { return .error(400, "Say which session.") }
             do {
-                if parts[2] == "complete" { try DeskStore.shared.complete(body.chatID) } else { try DeskStore.shared.reopen(body.chatID) }
+                if parts[2] == "complete" { try DeskStore.shared.complete(body.chatID) }
+                else if parts[2] == "reopen" { try DeskStore.shared.reopen(body.chatID) }
+                else { try DeskStore.shared.dismissDone(body.chatID) }
             } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
+        case ("POST", 3) where parts[1] == "desk" && parts[2] == "clear-done":
+            let body = try? Companion.decoder.decode(Companion.DeskClearDoneRequest.self, from: request.body)
+            _ = DeskStore.shared.clearDone(body?.ids)
             return .json(DeskStore.shared.snapshot())
         case ("POST", 3) where parts[1] == "desk" && (parts[2] == "follow" || parts[2] == "unfollow"):
             // Show on the Desk: a session without a task, its questions in Needs you.

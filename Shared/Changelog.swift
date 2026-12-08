@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "You can now dismiss individual cards from the Desk's Done column (click/tap × beside Reopen, or swipe left on iPhone) or clear the Done column at once (Clear / Clear Done) on both Mac and phone—removing them from the board while keeping their archived sessions intact.",
             "Simplified the Mac Agent Browser toolbar: the page now fits the window automatically (removed the fit-window toggle), and clicking the Headless / Chrome Window status pill toggles between headless and a visible Chrome window (removed the redundant pop-out icon).",
             "Switching Agent Browser from a visible Chrome window back to headless mode now keeps the same desktop Chrome User-Agent, preserves per-tab sessionStorage alongside session cookies, and stays on your current page so signed-in services don't kick you out.",
             "The Agent Browser's tab list, on the Mac and the phone, puts the chat you're in on top with its tabs open. Other chats' tabs stay closed, and tabs no chat uses and saved groups fold into one row at the bottom. The tab you're viewing is solid blue, and the group colors are gone.",

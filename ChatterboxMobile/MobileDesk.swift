@@ -74,9 +74,10 @@ struct MobileDeskView: View {
     @State private var unsilencing = Set<String>()
     /// The last thing silenced here: a few seconds to Undo it.
     @State private var silencedNote: Companion.DeskWaiting?
-    /// Sessions being marked complete or reopened here, hidden until the Mac answers.
+    /// Sessions being marked complete, reopened, or dismissed from Done here, hidden until the Mac answers.
     @State private var completing = Set<UUID>()
     @State private var reopening = Set<UUID>()
+    @State private var dismissingDone = Set<UUID>()
     /// The Desk's width: the columns side by side when there's room.
     @State private var width: CGFloat = 0
     /// The phone's column; nil until the Desk first answers (then Needs you if anything does).
@@ -140,7 +141,9 @@ struct MobileDeskView: View {
     private var allHeld: [Companion.DeskHeld] { desk?.onHold ?? [] }
     private var supportsHold: Bool { desk?.onHold != nil }
     private var columns: [MobileDeskColumn] { MobileDeskColumn.allCases.filter { $0 != .onHold || supportsHold } }
-    private var allDone: [Companion.DeskDone] { (desk?.done ?? []).filter { !reopening.contains($0.id) } }
+    private var allDone: [Companion.DeskDone] {
+        (desk?.done ?? []).filter { !reopening.contains($0.id) && !dismissingDone.contains($0.id) }
+    }
     /// Silenced, still waiting in their sessions: the quiet row at the foot of Needs you.
     private var allSilenced: [Companion.DeskWaiting] { (desk?.silenced ?? []).filter { !unsilencing.contains(Self.silenceKey($0)) } }
 
@@ -714,6 +717,13 @@ struct MobileDeskView: View {
                     .padding(.horizontal, 7).padding(.vertical, 2)
                     .background(Capsule().fill(column == .working && !needsYou.isEmpty ? Color.attention : Color.primary.opacity(0.08)))
                 Spacer(minLength: 0)
+                if column == .done, !done.isEmpty {
+                    Button("Clear", action: clearDone)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.metadata)
+                        .accessibilityLabel("Clear Done")
+                        .accessibilityIdentifier("desk-clear-done")
+                }
             }
             .padding(.horizontal, 14).padding(.top, 12).padding(.bottom, 10)
             .accessibilityElement(children: .combine)
@@ -802,8 +812,19 @@ struct MobileDeskView: View {
                     markDone: item.chatID == nil ? { markDoneTask(item.id) } : nil)
             }
         case .done:
+            if !wide, !done.isEmpty {
+                HStack {
+                    Spacer(minLength: 0)
+                    Button("Clear Done", action: clearDone)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Color.metadata)
+                        .accessibilityIdentifier("desk-clear-done")
+                }
+                .padding(.horizontal, 4)
+            }
             ForEach(done) { item in
-                DeskDoneCard(item: item, busy: reopening.contains(item.id), reopen: { reopen(item) },
+                DeskDoneCard(item: item, busy: reopening.contains(item.id) || dismissingDone.contains(item.id),
+                             swipes: !wide, reopen: { reopen(item) }, dismiss: { dismissDone(item) },
                              writeBack: item.task.map { task in { writeBack(task) } })
             }
         }
@@ -1162,6 +1183,32 @@ struct MobileDeskView: View {
         Task {
             defer { reopening.remove(item.id) }
             do { _ = try await store.reopenDesk(item.id) } catch { actionProblem = Self.describe(error) }
+        }
+    }
+
+    /// Dismiss from Done: hides the completed card from the Desk while keeping its archived session.
+    private func dismissDone(_ item: Companion.DeskDone) {
+        guard dismissingDone.insert(item.id).inserted else { return }
+        Task {
+            defer { dismissingDone.remove(item.id) }
+            do { _ = try await store.dismissDeskDone(item.id) }
+            catch let error as MobileError where error.status == 404 {
+                actionProblem = "Dismissing Done cards needs the newest Chatterbox on the Mac. Update it there to use it."
+            } catch { actionProblem = Self.describe(error) }
+        }
+    }
+
+    /// Clear Done: dismisses the visible Done cards while keeping their archived sessions.
+    private func clearDone() {
+        let ids = done.map(\.id).filter { !dismissingDone.contains($0) }
+        guard !ids.isEmpty else { return }
+        dismissingDone.formUnion(ids)
+        Task {
+            defer { dismissingDone.subtract(ids) }
+            do { _ = try await store.clearDeskDone(ids) }
+            catch let error as MobileError where error.status == 404 {
+                actionProblem = "Clearing Done needs the newest Chatterbox on the Mac. Update it there to use it."
+            } catch { actionProblem = Self.describe(error) }
         }
     }
 
@@ -1716,41 +1763,61 @@ private struct DeskReadyCard: View {
     }
 }
 
-/// A session marked complete this week (archived): Reopen brings it back.
+/// A session marked complete this week (archived): Reopen brings it back; Dismiss clears it from Done.
 private struct DeskDoneCard: View {
     let item: Companion.DeskDone
     let busy: Bool
+    var swipes = false
     let reopen: () -> Void
+    let dismiss: () -> Void
     var writeBack: (() -> Void)? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                if let place = item.place { DeskPlaceTag(name: place) }
-                Label("Completed \(MobileDeskView.ago(item.completedAt))", systemImage: "checkmark.circle.fill")
-                    .font(.caption.weight(.medium)).foregroundStyle(Color.metadata).lineLimit(1)
-                Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(2)
-                if let subtitle = item.subtitle {
-                    Text(subtitle).font(.footnote).foregroundStyle(Color.metadata).lineLimit(1)
+        DeskSwipe(action: .dismiss, id: item.id.uuidString, enabled: swipes, fullSwipe: true, perform: dismiss) { taps in
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let place = item.place { DeskPlaceTag(name: place) }
+                        Label("Completed \(MobileDeskView.ago(item.completedAt))", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.medium)).foregroundStyle(Color.metadata).lineLimit(1)
+                        Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(2)
+                        if let subtitle = item.subtitle {
+                            Text(subtitle).font(.footnote).foregroundStyle(Color.metadata).lineLimit(1)
+                        }
+                        if let task = item.taskText, ![item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
+                        if let goal = item.goal, !goal.isEmpty {
+                            MobileDeskGoalLine(goal: goal, quiet: true)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("desk-done-\(item.id.uuidString)")
+                    HStack(spacing: 6) {
+                        Button("Reopen", action: taps(reopen))
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(busy)
+                            .accessibilityIdentifier("desk-reopen-\(item.id.uuidString)")
+                        Button(action: taps(dismiss)) {
+                            Image(systemName: "xmark")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(busy)
+                        .accessibilityLabel("Dismiss")
+                        .accessibilityHint("Removes this card from Done while keeping its archived session")
+                        .accessibilityIdentifier("desk-dismiss-\(item.id.uuidString)")
+                    }
                 }
-                if let task = item.taskText, ![item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
-                if let goal = item.goal, !goal.isEmpty {
-                    MobileDeskGoalLine(goal: goal, quiet: true)
-                }
+                MobileDeskSourceLine(id: (item.task ?? item.id).uuidString, origin: item.origin, check: item.check, writeBack: writeBack.map { taps($0) })
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("desk-done-\(item.id.uuidString)")
-            Button("Reopen", action: reopen)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(busy)
-                .accessibilityIdentifier("desk-reopen-\(item.id.uuidString)")
+            .deskCard()
+            .contextMenu {
+                Button("Reopen", systemImage: "arrow.uturn.backward", action: reopen)
+                Button("Dismiss from Done", systemImage: "xmark", action: dismiss)
+            }
         }
-        MobileDeskSourceLine(id: (item.task ?? item.id).uuidString, origin: item.origin, check: item.check, writeBack: writeBack)
-        }
-        .deskCard()
     }
 }
 
@@ -1775,19 +1842,19 @@ final class DeskSwipeTaps {
 /// scroll the board.
 private struct DeskSwipe<Content: View>: View {
     enum Action {
-        case silence, complete, remove
+        case silence, complete, remove, dismiss
         var title: String {
-            switch self { case .silence: "Silence"; case .complete: "Complete"; case .remove: "Remove" }
+            switch self { case .silence: "Silence"; case .complete: "Complete"; case .remove: "Remove"; case .dismiss: "Dismiss" }
         }
         var icon: String {
-            switch self { case .silence: "bell.slash.fill"; case .complete: "checkmark.circle.fill"; case .remove: "trash.fill" }
+            switch self { case .silence: "bell.slash.fill"; case .complete: "checkmark.circle.fill"; case .remove: "trash.fill"; case .dismiss: "xmark" }
         }
         var tint: Color {
-            switch self { case .silence: .indigo; case .complete: .green; case .remove: .red }
+            switch self { case .silence: .indigo; case .complete: .green; case .remove: .red; case .dismiss: .gray }
         }
         /// The revealed button's identifier, before the card's id.
         var identifier: String {
-            switch self { case .silence: "desk-silence-"; case .complete: "desk-swipe-complete-"; case .remove: "desk-swipe-remove-" }
+            switch self { case .silence: "desk-silence-"; case .complete: "desk-swipe-complete-"; case .remove: "desk-swipe-remove-"; case .dismiss: "desk-swipe-dismiss-" }
         }
     }
     let action: Action

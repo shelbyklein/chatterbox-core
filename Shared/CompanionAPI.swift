@@ -1063,9 +1063,17 @@ enum Companion {
 
     /// POST /v1/desk/complete (socket: action "complete"): archives the session, completing the
     /// task it carries (into Done). POST /v1/desk/reopen (socket: action "reopen"): unarchives
-    /// it and reopens its task. Both answer the Desk.
+    /// it and reopens its task. POST /v1/desk/dismiss-done (socket: action "dismissDone"):
+    /// hides a completed card from Done without touching its archived session. All answer the Desk.
     struct DeskSessionRequest: Codable {
         var chatID: UUID
+    }
+
+    /// POST /v1/desk/clear-done (socket: action "clearDone"): dismisses all completed cards
+    /// listed in `ids` (or every card in Done when `ids` is nil or empty) without touching their
+    /// archived sessions. Answers the Desk.
+    struct DeskClearDoneRequest: Codable {
+        var ids: [UUID]? = nil
     }
 
     /// POST /v1/desk/<task id>/link (socket: action "link", with `id`): the task is done in that

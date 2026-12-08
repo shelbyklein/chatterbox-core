@@ -1124,6 +1124,20 @@ final class MobileStore {
         return try await changeDesk { try await self.call("/v1/desk/reopen", method: "POST", body: body) }
     }
 
+    /// Dismiss a single card from Done without touching its archived session.
+    @discardableResult
+    func dismissDeskDone(_ id: UUID) async throws -> Companion.Desk {
+        let body = try JSONEncoder().encode(Companion.DeskSessionRequest(chatID: id))
+        return try await changeDesk { try await self.call("/v1/desk/dismiss-done", method: "POST", body: body) }
+    }
+
+    /// Dismiss all cards in Done (or only the listed IDs) without touching their archived sessions.
+    @discardableResult
+    func clearDeskDone(_ ids: [UUID]? = nil) async throws -> Companion.Desk {
+        let body = try JSONEncoder().encode(Companion.DeskClearDoneRequest(ids: ids))
+        return try await changeDesk { try await self.call("/v1/desk/clear-done", method: "POST", body: body) }
+    }
+
     /// Sessions already in `place` (else where it was proposed) that look like the same work,
     /// best first. An older Mac has none to offer.
     func deskThreads(_ request: UUID, place: Companion.DeskPlace? = nil) async throws -> [Companion.DeskThread] {

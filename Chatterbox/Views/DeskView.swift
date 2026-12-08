@@ -224,9 +224,10 @@ final class DeskModel {
     private(set) var busy: Set<UUID> = []
     /// Waiting things being silenced here (DeskNeed.silenceKey, readyKey), hidden until the service answers.
     private(set) var silencing: Set<String> = []
-    /// Sessions being marked complete or reopened here, hidden until the service answers.
+    /// Sessions being marked complete, reopened, or dismissed from Done here, hidden until the service answers.
     private(set) var completing: Set<UUID> = []
     private(set) var reopening: Set<UUID> = []
+    private(set) var dismissingDone: Set<UUID> = []
     /// Silenced things being put back (DeskNeed.silenceKey), off the silenced list until the service answers.
     private(set) var unsilencing: Set<String> = []
     /// Show on the Desk switches sent and not yet confirmed: shown as switched meanwhile.
@@ -467,7 +468,7 @@ final class DeskModel {
             return session.record.archivedAt == nil && !session.isRunning && !waiting.contains(session.id)
         }
         let done = (snapshot?.done ?? []).filter { item in
-            !reopening.contains(item.id) && all[item.id].map { $0.record.archivedAt != nil } ?? true
+            !reopening.contains(item.id) && !dismissingDone.contains(item.id) && all[item.id].map { $0.record.archivedAt != nil } ?? true
         }
         let silencedNow = (snapshot?.silenced ?? []).filter { !unsilencing.contains(DeskNeed.silenceKey(chatID: $0.chatID, id: $0.id, reply: $0.kind == "reply" ? $0.text : nil)) }
         return DeskSections(needsYou: needs.map(\.need), incoming: snapshot?.incoming ?? [], working: working, ready: ready, onHold: snapshot?.onHold ?? [], done: done, silenced: silencedNow)
@@ -620,6 +621,24 @@ final class DeskModel {
         defer { reopening.remove(item.id) }
         await change(["action": "reopen", "chatID": .string(item.id.uuidString)],
                      doing: "reopen it", older: "Reopen works once the background service restarts with this version of Chatterbox.")
+    }
+
+    /// Dismiss from Done: hides the completed card from the Desk while keeping its archived session.
+    func dismissDone(_ item: Companion.DeskDone) async {
+        guard canSilence, dismissingDone.insert(item.id).inserted else { return }
+        defer { dismissingDone.remove(item.id) }
+        await change(["action": "dismissDone", "id": .string(item.id.uuidString)],
+                     doing: "dismiss it", older: "Dismissing Done cards works once the background service restarts with this version of Chatterbox.")
+    }
+
+    /// Clear Done: dismisses the visible Done cards from the Desk while keeping their archived sessions.
+    func clearDone(_ items: [Companion.DeskDone]) async {
+        let ids = items.map(\.id).filter { !dismissingDone.contains($0) }
+        guard canSilence, !ids.isEmpty else { return }
+        dismissingDone.formUnion(ids)
+        defer { dismissingDone.subtract(ids) }
+        await change(["action": "clearDone", "ids": .array(ids.map { .string($0.uuidString) })],
+                     doing: "clear Done", older: "Clearing Done works once the background service restarts with this version of Chatterbox.")
     }
 
     /// Make this a task: a new task, already linked to the thread, named for it (or `text`).
@@ -1541,6 +1560,15 @@ struct DeskView: View {
                 Text(section.rawValue).font(.headline).lineLimit(1)
                 countPill(section, count: count, urgent: section == .working && !sections.needsYou.isEmpty)
                 Spacer(minLength: 0)
+                if section == .done, count > 0, desk.canSilence {
+                    Button("Clear") { Task { await desk.clearDone(sections.done) } }
+                        .buttonStyle(.borderless)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.metadata)
+                        .help(tagFilter == .all ? "Dismiss all cards from Done — keeps archived sessions" : "Dismiss visible \(tagFilter.title) cards from Done — keeps archived sessions")
+                        .accessibilityLabel("Clear Done")
+                        .deskFrame("clearDone")
+                }
                 Button {
                     withAnimation(.easeOut(duration: 0.18)) { columnFolds = DeskColumnFolds.toggled(section.key, count: count, in: columnFolds) }
                 } label: { Image(systemName: "chevron.left.to.line").font(.caption.weight(.semibold)) }
@@ -2693,15 +2721,36 @@ private struct DeskDoneRow: View {
                                writeBack: item.task.map { task in { Task { await desk.writeBack(task, in: model) } } })
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Reopen") { Task { await desk.reopen(item) } }
-                .controlSize(.small)
-                .disabled(!desk.canSilence || desk.reopening.contains(item.id))
-                .help("Unarchive the session and reopen its task")
-                .deskFrame("reopen:\(item.id)")
+            HStack(spacing: 4) {
+                Button("Reopen") { Task { await desk.reopen(item) } }
+                    .controlSize(.small)
+                    .disabled(!desk.canSilence || desk.reopening.contains(item.id) || desk.dismissingDone.contains(item.id))
+                    .help("Unarchive the session and reopen its task")
+                    .deskFrame("reopen:\(item.id)")
+                Button { Task { await desk.dismissDone(item) } } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption.weight(.semibold))
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(Color.metadata)
+                .disabled(!desk.canSilence || desk.reopening.contains(item.id) || desk.dismissingDone.contains(item.id))
+                .help("Dismiss from Done — keeps the archived session")
+                .accessibilityLabel("Dismiss")
+                .deskFrame("dismissDone:\(item.id)")
+            }
         }
         .deskCard(fill: Color.primary.opacity(0.03), stroke: Color.primary.opacity(0.07))
+        .contextMenu {
+            Button("Reopen", systemImage: "arrow.uturn.backward") { Task { await desk.reopen(item) } }
+                .disabled(!desk.canSilence)
+            Button("Dismiss from Done", systemImage: "xmark") { Task { await desk.dismissDone(item) } }
+                .disabled(!desk.canSilence)
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(item.title), completed")
+        .accessibilityAction(named: "Dismiss") { Task { await desk.dismissDone(item) } }
         .deskFrame("done:\(item.id)")
     }
 }

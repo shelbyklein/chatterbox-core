@@ -89,6 +89,9 @@ final class DeskStore {
         var linkedAt: Date? = nil
         /// When it was marked complete (its thread archived).
         var completedAt: Date? = nil
+        /// Dismissed from Done by Shelby before the 7-day window expires (kept in `tasks` until
+        /// `doneWindow` so source checks don't re-import it, and the archived session stays intact).
+        var dismissedAt: Date? = nil
         /// Named after its thread (put on the Desk as the thread was made): the first message,
         /// then the thread's own name, renamed with it.
         var followsThread: Bool? = nil
@@ -633,7 +636,11 @@ final class DeskStore {
             if let shown, shown != session.id, model.sessions.contains(where: { $0.id == shown }) { model.selectedID = shown }
         }
         let now = Self.wholeSeconds()
-        for index in tasks.indices where tasks[index].chatID == chatID && tasks[index].completedAt == nil { tasks[index].completedAt = now; tasks[index].heldAt = nil }
+        for index in tasks.indices where tasks[index].chatID == chatID && tasks[index].completedAt == nil {
+            tasks[index].completedAt = now
+            tasks[index].dismissedAt = nil
+            tasks[index].heldAt = nil
+        }
         changed()
     }
 
@@ -643,14 +650,51 @@ final class DeskStore {
         if model?.sessions.contains(where: { $0.id == chatID }) != true,
            let index = tasks.firstIndex(where: { $0.id == chatID && $0.chatID == nil && $0.completedAt != nil }) {
             tasks[index].completedAt = nil
+            tasks[index].dismissedAt = nil
             changed()
             return
         }
         guard let session = model?.sessions.first(where: { $0.id == chatID }) else { throw Failure(status: 404, message: "That session is gone.") }
         if session.record.archivedAt != nil { session.setArchived(false) }
         // Its newest task: one thread carries one task.
-        if let index = tasks.firstIndex(where: { $0.chatID == chatID }) { tasks[index].completedAt = nil }
+        if let index = tasks.firstIndex(where: { $0.chatID == chatID }) {
+            tasks[index].completedAt = nil
+            tasks[index].dismissedAt = nil
+        }
         changed()
+    }
+
+    /// Dismiss a single card from Done without touching its archived session. Keeps the record
+    /// until `doneWindow` expires so source deduplication won't re-import it.
+    func dismissDone(_ id: UUID) throws {
+        let now = Self.wholeSeconds()
+        var matched = false
+        for index in tasks.indices where tasks[index].completedAt != nil && tasks[index].dismissedAt == nil && (tasks[index].id == id || tasks[index].chatID == id) {
+            tasks[index].dismissedAt = now
+            matched = true
+        }
+        guard matched else { throw Failure(status: 404, message: "That completed card is already gone.") }
+        changed()
+    }
+
+    /// Dismiss all cards in Done (or only those matching `ids`, e.g. under a scope filter) without
+    /// touching their archived sessions. Returns the number of dismissed cards.
+    @discardableResult
+    func clearDone(_ ids: [UUID]? = nil) -> Int {
+        let filter = ids.flatMap { $0.isEmpty ? nil : Set($0) }
+        let now = Self.wholeSeconds()
+        var count = 0
+        for index in tasks.indices where tasks[index].completedAt != nil && tasks[index].dismissedAt == nil {
+            if let filter {
+                let matchesTask = filter.contains(tasks[index].id)
+                let matchesChat = tasks[index].chatID.map { filter.contains($0) } ?? false
+                guard matchesTask || matchesChat else { continue }
+            }
+            tasks[index].dismissedAt = now
+            count += 1
+        }
+        if count > 0 { changed() }
+        return count
     }
 
     /// What a task's source says now (`desk source`): every task with that source (or the one
@@ -830,6 +874,7 @@ final class DeskStore {
         guard let index = tasks.firstIndex(where: { $0.id == id && isToDo($0) }) else { throw Failure(status: 404, message: "That request is gone.") }
         tasks[index].chatID = nil
         tasks[index].completedAt = Self.wholeSeconds()
+        tasks[index].dismissedAt = nil
         changed()
     }
 
@@ -1315,6 +1360,14 @@ final class DeskStore {
             guard let request = try? body.decode(Companion.DeskSessionRequest.self) else { throw Failure(status: 400, message: "Say which session.") }
             if body["action"]?.string == "complete" { try complete(request.chatID) } else { try reopen(request.chatID) }
             return try .value(snapshot())
+        case "dismissDone":
+            let id = try body["chatID"]?.string.flatMap(UUID.init(uuidString:)) ?? Self.requestID(body)
+            try dismissDone(id)
+            return try .value(snapshot())
+        case "clearDone":
+            let request = try? body.decode(Companion.DeskClearDoneRequest.self)
+            _ = clearDone(request?.ids)
+            return try .value(snapshot())
         case "link":
             let id = try Self.requestID(body)
             guard let request = try? body.decode(Companion.DeskLinkRequest.self) else { throw Failure(status: 400, message: "Say which thread.") }
@@ -1483,9 +1536,9 @@ final class DeskStore {
         }
         live.formUnion(silences.filter { carried[$0.chatID]?.heldAt != nil })
         if live.count < silences.count { silences.removeAll { !live.contains($0) } }
-        // Done: tasks completed this week whose threads are still archived.
+        // Done: tasks completed this week whose threads are still archived (and not dismissed).
         var done: [Companion.DeskDone] = []
-        for task in tasks {
+        for task in tasks where task.dismissedAt == nil {
             // Done outside Chatterbox: no thread; Reopen sends it back to To do (its id as the session's).
             if let completed = task.completedAt, task.chatID == nil {
                 done.append(.init(id: task.id, title: task.text, place: task.proposed?.name, subtitle: "Done outside Chatterbox", completedAt: completed,
@@ -1587,6 +1640,7 @@ final class DeskStore {
                 changed = true
             } else if session.record.archivedAt == nil, tasks[index].completedAt != nil {
                 tasks[index].completedAt = nil
+                tasks[index].dismissedAt = nil
                 changed = true
             }
             if tasks[index].followsThread == true, let name = Self.threadName(session), name != tasks[index].text {
