@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "In Automations on the Mac, each automation has a trash icon to delete it straight from the list (it asks first), not only from inside Edit.",
             "Queued card (Mac and phone): the header has only the count, Auto-resume and Send All; Send Next, Send, Edit and Remove belong to each prompt (clear them all with a right-click or long-press on the count). Send Next's arrow now points forward and is white when off, and a prompt's images show as small thumbnails in their own column (Mac).",
             "On the phone, a question waiting on you takes as much of the screen as its questions need (it was capped at about half and could be cut off); past the full screen it scrolls.",
             "On the Desk (Mac and phone), a card linked to a session holds that session's own card (agent, title, time, spinner) in place of its Open button; click it to open the session (on an On hold card, it also takes the task off hold).",

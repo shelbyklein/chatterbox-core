@@ -11,6 +11,8 @@ struct AutomationsSheet: View {
     @State private var automations: [ProjectAutomation] = []
     @State private var state: [String: AutomationRunState] = [:]
     @State private var editing: UUID?
+    /// The automation whose row's trash was clicked, waiting on Delete's confirmation.
+    @State private var confirmingDelete: UUID?
     @State private var problem: String?
     @State private var running: UUID?
 
@@ -111,6 +113,21 @@ struct AutomationsSheet: View {
                     .help("Open the last run's sidequest (archived once it reported back)")
             }
             Button(isEditing ? "Done" : "Edit") { editing = isEditing ? nil : automation.id }
+            // Delete from the list (Shelby, 2026-12-08), not only inside Edit; it asks first.
+            Button { confirmingDelete = automation.id } label: { Image(systemName: "trash") }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Delete this automation")
+                .accessibilityLabel("Delete \(automation.title)")
+                .accessibilityIdentifier("automation-delete-\(automation.id.uuidString)")
+        }
+        .confirmationDialog("Delete \u{201C}\(automation.title)\u{201D}?",
+                            isPresented: Binding(get: { confirmingDelete == automation.id }, set: { if !$0 { confirmingDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("Delete Automation", role: .destructive) { delete(automation) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("\(ProjectAutomations.scheduleText(automation)) runs stop. Its past runs stay in their sessions.")
         }
         if isEditing {
             if assistant == nil {
