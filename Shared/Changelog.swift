@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Added Auto-Resume and drag/button reordering to queued prompts on Mac, iPhone, and iPad: toggle Auto to pick which queued messages automatically run one after another when each turn finishes, automatically pausing whenever a reply asks a question, shows action buttons, or needs your input.",
             "The session header's Agent Browser button on Mac is now white when tabs are active for that session (greyed out when none are active), and clicking it opens a live Picture-in-Picture preview in the top-right corner with an “Open to Full Screen” button centered on hover.",
             "Agent Browser now preserves session-only login cookies (like Dropbox and SSO sessions) when switching between visible Chrome and headless mode or restarting the browser.",
             "Simplified the Mac “Open preview” sheet by removing Sidebar, Full Screen, and New Chatterbox Window so it offers Agent Browser and your installed browsers directly.",

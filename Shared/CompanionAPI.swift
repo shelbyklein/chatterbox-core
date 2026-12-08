@@ -310,6 +310,10 @@ enum Companion {
         /// In a work thread held while the Mac is under pressure: "Waiting: Mac busy" (POST
         /// …/work/start-now starts it anyway).
         var pressureWaiting: String? = nil
+        /// Auto-Resume mode for queued prompts in this session.
+        var autoResumeQueued: Bool? = nil
+        /// Non-nil when Auto-Resume paused because the last reply needed user input.
+        var autoResumePausedReason: String? = nil
         var rateLimitRetry: RateLimitRetry? = nil
     }
 
@@ -1352,6 +1356,18 @@ enum Companion {
 
     struct EditItemRequest: Codable {
         var text: String
+    }
+
+    struct AutoResumeRequest: Codable {
+        var enabled: Bool
+    }
+
+    struct QueuedSelectAllRequest: Codable {
+        var selected: Bool
+    }
+
+    struct QueuedReorderRequest: Codable {
+        var itemIDs: [UUID]
     }
 
     struct Item: Codable, Identifiable, Hashable {

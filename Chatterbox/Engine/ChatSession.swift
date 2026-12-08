@@ -432,12 +432,13 @@ final class ChatSession: Identifiable {
             return
         }
         // While a turn is running, queue the message at the bottom of the chat and wait for
-        // the user to decide what to do once the turn finishes (never auto-send).
+        // the user to decide what to do once the turn finishes (unless Auto-Resume is enabled).
         if isRunning {
-            _ = appendUserItem(message, steered: true)
+            _ = appendUserItem(message, steered: true, sendNext: autoResumeQueued)
             onChange?(self)
             return
         }
+        record.autoResumePausedReason = nil
         switch record.backend {
         case .codex: codexSend(message)
         case .claude: claudeSend(message)
@@ -445,18 +446,24 @@ final class ChatSession: Identifiable {
         }
     }
 
+    /// Whether Auto-Resume is enabled for queued prompts in this session.
+    var autoResumeQueued: Bool { record.autoResumeQueued == true }
+    /// Non-nil when Auto-Resume paused instead of sending the next queued prompt.
+    var autoResumePausedReason: String? { record.autoResumePausedReason }
+
     /// Adds a message directly to the waiting queue without starting a turn (even when idle).
-    /// When `sendNext` is true while running, arms it to auto-send once the active turn finishes.
+    /// When `sendNext` is true while running (or Auto-Resume is enabled), arms it to auto-send.
     func enqueue(_ raw: String, attachments: [Attachment] = [], sendNext: Bool = false) {
         guard !isRestartingThread else { return }
         let message = UserMessage(text: raw.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
         guard !message.text.isEmpty || !attachments.isEmpty else { return }
+        let effectiveSendNext = sendNext || autoResumeQueued
         if let remoteCommand {
-            if sendNext, var projected = projectedQueuedItems {
+            if !autoResumeQueued, sendNext, var projected = projectedQueuedItems {
                 for i in projected.indices { projected[i].sendNext = nil }
                 projectedQueuedItems = projected
             }
-            echoSent(raw, attachments: attachments, forceQueued: true, sendNext: sendNext)
+            echoSent(raw, attachments: attachments, forceQueued: true, sendNext: effectiveSendNext)
             var body: [String: JSON] = ["text": .string(raw), "attachments": (try? .value(attachments)) ?? []]
             if sendNext { body["sendNext"] = .bool(true) }
             remoteCommand("enqueue", .object(body))
@@ -466,7 +473,8 @@ final class ChatSession: Identifiable {
         RuntimeHooks.clearSuggestions(self)
         record.updatedAt = Date()
         if record.archivedAt != nil { setArchived(false) }
-        if sendNext && !isRunning {
+        if sendNext && !isRunning && !autoResumeQueued {
+            record.autoResumePausedReason = nil
             switch record.backend {
             case .codex: codexSend(message)
             case .claude: claudeSend(message)
@@ -474,12 +482,12 @@ final class ChatSession: Identifiable {
             }
             return
         }
-        if sendNext {
+        if !autoResumeQueued && sendNext {
             for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
                 record.items[i].sendNext = nil
             }
         }
-        _ = appendUserItem(message, steered: true, sendNext: sendNext)
+        _ = appendUserItem(message, steered: true, sendNext: effectiveSendNext)
         onChange?(self)
     }
 
@@ -592,6 +600,7 @@ final class ChatSession: Identifiable {
 
     /// Discards all waiting queued messages without sending them.
     func clearAllQueued() {
+        record.autoResumePausedReason = nil
         if let remoteCommand {
             projectedQueuedItems = []
             sentEchoes.removeAll { $0.item.queued == true }
@@ -608,38 +617,158 @@ final class ChatSession: Identifiable {
         onChange?(self)
     }
 
-    /// Toggles "Send Next" on a queued message: when armed while a turn is running, it automatically
-    /// dispatches as soon as that turn completes (without interrupting it). If idle, sends right away.
+    /// Enables or disables Auto-Resume for queued prompts in this session.
+    /// Turning it on arms all currently queued items if none are selected yet; turning it off clears selections.
+    func setAutoResumeQueued(_ enabled: Bool) {
+        guard !isRestartingThread else { return }
+        record.autoResumeQueued = enabled ? true : nil
+        record.autoResumePausedReason = nil
+        if let remoteCommand {
+            if var projected = projectedQueuedItems {
+                if enabled {
+                    if !projected.contains(where: { $0.sendNext == true }) {
+                        for i in projected.indices { projected[i].sendNext = true }
+                    }
+                } else {
+                    for i in projected.indices { projected[i].sendNext = nil }
+                }
+                projectedQueuedItems = projected
+            }
+            if enabled {
+                let anySelected = record.items.contains { $0.kind == .user && $0.queued == true && $0.sendNext == true }
+                if !anySelected {
+                    for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+                        record.items[i].sendNext = true
+                    }
+                }
+            } else {
+                for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+                    record.items[i].sendNext = nil
+                }
+            }
+            remoteCommand("setAutoResumeQueued", ["enabled": .bool(enabled)])
+            return
+        }
+        ensureHistory()
+        if enabled {
+            let anySelected = record.items.contains { $0.kind == .user && $0.queued == true && $0.sendNext == true }
+            if !anySelected {
+                for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+                    record.items[i].sendNext = true
+                }
+            }
+        } else {
+            for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+                record.items[i].sendNext = nil
+            }
+        }
+        onChange?(self)
+    }
+
+    /// Selects or deselects every waiting queued item for Auto-Resume.
+    func setAllQueuedAutoSend(_ selected: Bool) {
+        guard !isRestartingThread else { return }
+        if selected { record.autoResumePausedReason = nil }
+        if let remoteCommand {
+            if var projected = projectedQueuedItems {
+                for i in projected.indices { projected[i].sendNext = selected ? true : nil }
+                projectedQueuedItems = projected
+            }
+            for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+                record.items[i].sendNext = selected ? true : nil
+            }
+            remoteCommand("setAllQueuedAutoSend", ["selected": .bool(selected)])
+            return
+        }
+        ensureHistory()
+        for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+            record.items[i].sendNext = selected ? true : nil
+        }
+        onChange?(self)
+    }
+
+    /// Reorders waiting queued messages in place while preserving non-queued transcript rows
+    /// and any concurrently added queued messages not present in `orderedIDs`.
+    func reorderQueued(_ orderedIDs: [UUID]) {
+        guard orderedIDs.count > 1 else { return }
+        func applyOrder(to list: [DisplayItem]) -> [DisplayItem] {
+            var byID: [UUID: DisplayItem] = [:]
+            for item in list { byID[item.id] = item }
+            var seen = Set<UUID>()
+            var result: [DisplayItem] = []
+            result.reserveCapacity(list.count)
+            for id in orderedIDs where seen.insert(id).inserted {
+                if let item = byID[id] { result.append(item) }
+            }
+            for item in list where !seen.contains(item.id) {
+                result.append(item)
+            }
+            return result
+        }
+        func reorderInRecord() {
+            let indices = record.items.indices.filter { record.items[$0].kind == .user && record.items[$0].queued == true }
+            guard indices.count > 1 else { return }
+            let existing = indices.map { record.items[$0] }
+            let reordered = applyOrder(to: existing)
+            for (slot, item) in zip(indices, reordered) {
+                record.items[slot] = item
+            }
+        }
+        if let remoteCommand {
+            if let projected = projectedQueuedItems {
+                projectedQueuedItems = applyOrder(to: projected)
+            }
+            reorderInRecord()
+            remoteCommand("reorderQueued", ["itemIDs": .array(orderedIDs.map { .string($0.uuidString) })])
+            return
+        }
+        ensureHistory()
+        reorderInRecord()
+        onChange?(self)
+    }
+
+    /// Toggles auto-send on a queued message.
+    /// When Auto-Resume is enabled, toggles only this item (allowing multi-select, even while idle).
+    /// When Auto-Resume is off, arms at most one item for single-shot "Send Next" (or sends right away if idle).
     func toggleSendNext(_ itemID: UUID) {
         guard !isRestartingThread else { return }
         if let remoteCommand {
             if var projected = projectedQueuedItems, let idx = projected.firstIndex(where: { $0.id == itemID }) {
                 let nextValue: Bool? = projected[idx].sendNext == true ? nil : true
-                for i in projected.indices { projected[i].sendNext = nil }
+                if !autoResumeQueued {
+                    for i in projected.indices { projected[i].sendNext = nil }
+                }
                 projected[idx].sendNext = nextValue
                 projectedQueuedItems = projected
+                if nextValue == true { record.autoResumePausedReason = nil }
             }
             if let idx = record.items.firstIndex(where: { $0.id == itemID && $0.kind == .user && $0.queued == true }) {
                 let nextValue: Bool? = record.items[idx].sendNext == true ? nil : true
-                for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
-                    record.items[i].sendNext = nil
+                if !autoResumeQueued {
+                    for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+                        record.items[i].sendNext = nil
+                    }
                 }
                 record.items[idx].sendNext = nextValue
+                if nextValue == true { record.autoResumePausedReason = nil }
             }
             remoteCommand("toggleSendNext", ["itemID": .string(itemID.uuidString)])
             return
         }
         ensureHistory()
         guard let idx = record.items.firstIndex(where: { $0.id == itemID && $0.kind == .user && $0.queued == true }) else { return }
-        if !isRunning {
+        if !autoResumeQueued && !isRunning {
             dispatchQueuedItems([itemID])
             return
         }
         let arming = record.items[idx].sendNext != true
-        for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
-            record.items[i].sendNext = nil
+        if !autoResumeQueued {
+            for i in record.items.indices where record.items[i].kind == .user && record.items[i].queued == true {
+                record.items[i].sendNext = nil
+            }
         }
         record.items[idx].sendNext = arming ? true : nil
+        if arming { record.autoResumePausedReason = nil }
         onChange?(self)
     }
 
@@ -669,25 +798,142 @@ final class ChatSession: Identifiable {
         return first
     }
 
+    /// Inspects an assistant reply to decide whether it appears to need user input before Auto-Resume continues.
+    nonisolated static func replyNeedsUserInput(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        // Interactive action buttons or A2UI surfaces explicitly ask the user to click or act.
+        if trimmed.range(of: #"(?im)^[ \t]*`{3,}[ \t]*(actions|action|a2ui)\b"#, options: .regularExpression) != nil {
+            return "Reply has actions for you"
+        }
+        // Strip fenced code blocks, inline code, markdown link URLs, and bare URLs so code/query strings don't look like questions.
+        var prose = trimmed.replacingOccurrences(of: #"```[\s\S]*?(```|$)"#, with: "\n", options: .regularExpression)
+        prose = prose.replacingOccurrences(of: #"`[^`\n]+`"#, with: "", options: .regularExpression)
+        prose = prose.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+        prose = prose.replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
+
+        // Examine the closing paragraph (ignoring empty lines and markdown dividers).
+        let paragraphs = prose
+            .components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != "---" && $0 != "***" }
+        guard let closing = paragraphs.last else { return nil }
+
+        let closingLines = closing
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let trailingTrim = CharacterSet(charactersIn: " \t\"'”’)]*_~")
+        if closingLines.contains(where: { line in
+            let cleaned = line.trimmingCharacters(in: trailingTrim)
+            return cleaned.hasSuffix("?")
+        }) {
+            return "Reply asked a question"
+        }
+        // Also catch questions followed by a brief parenthetical or trailing clarification in the last paragraph.
+        if closing.range(of: #"\?([”’"'*_\]\s]|$)"#, options: .regularExpression) != nil {
+            return "Reply asked a question"
+        }
+
+        let lower = closing.lowercased()
+        let waitingCues = [
+            "please confirm",
+            "before i proceed",
+            "before proceeding",
+            "waiting for your",
+            "need your input",
+            "need your approval",
+            "need your confirmation",
+            "once you're signed in",
+            "once you’re signed in",
+            "once you've signed in",
+            "once you’ve signed in",
+            "once you're logged in",
+            "once you’re logged in",
+            "once you've logged in",
+            "once you’ve logged in",
+            "let me know when you're ready",
+            "let me know when you’re ready",
+            "let me know which",
+            "let me know how you'd like",
+            "let me know how you’d like",
+            "let me know whether",
+            "let me know if you want me to",
+            "can you clarify",
+            "could you clarify",
+            "which would you prefer",
+            "which do you prefer",
+            "would you like me to",
+            "reply to continue",
+            "tell me which",
+            "approve to continue",
+        ]
+        if waitingCues.contains(where: { lower.contains($0) }) {
+            return "Reply needs your input"
+        }
+        return nil
+    }
+
+    /// Returns a human-readable pause reason if the turn that just ended needs the user's input.
+    func lastTurnNeedsUserReason() -> String? {
+        if isWaitingOnYou { return "Waiting for your approval or answer" }
+        let lastUserIdx = record.items.lastIndex { $0.kind == .user && $0.queued != true }
+        let tail = lastUserIdx.map { record.items.suffix(from: record.items.index(after: $0)) } ?? record.items[...]
+        let assistantReplies = tail.filter { $0.kind == .assistant }
+        for reply in assistantReplies.reversed() {
+            if let reason = Self.replyNeedsUserInput(reply.text) {
+                return reason
+            }
+        }
+        return nil
+    }
+
     /// Runs any waiting sidequest / automatic report first (overriding queued messages and
-    /// disarming queued auto-send so the user can decide how to respond), then any item(s)
+    /// pausing queued auto-send so the user can decide how to respond), then any item(s)
     /// explicitly requested via Send Now / ⌘↩ once a stopped turn ends, or (after a normal
-    /// turn completion) a queued item armed with "Send Next".
-    /// Manual Stop or errors leave queued items waiting for the user.
+    /// turn completion) the next queued item armed with "Send Next" / Auto-Resume.
+    /// Manual Stop, errors, or turns that need the user leave queued items waiting.
     func dispatchPendingSendNowIfNeeded(allowSendNext: Bool = true) {
         let ids = pendingSendNowIDs
         pendingSendNowIDs.removeAll()
         guard !isRunning, !isRestartingThread else { return }
         if allowSendNext, let nextAuto = popPendingAutomaticMessage() {
-            disarmQueuedSendNext()
+            if autoResumeQueued {
+                record.autoResumePausedReason = "Paused for incoming report"
+            } else {
+                disarmQueuedSendNext()
+            }
             sendAutomatic(nextAuto)
             return
         }
         if !ids.isEmpty {
+            record.autoResumePausedReason = nil
             dispatchQueuedItems(ids)
             return
         }
-        guard allowSendNext else { return }
+        if autoResumeQueued {
+            guard let next = record.items.first(where: { $0.kind == .user && $0.queued == true && $0.sendNext == true }) else {
+                if record.autoResumePausedReason != nil {
+                    record.autoResumePausedReason = nil
+                    onChange?(self)
+                }
+                return
+            }
+            guard allowSendNext else {
+                record.autoResumePausedReason = "Paused after stop or error"
+                onChange?(self)
+                return
+            }
+            if let reason = lastTurnNeedsUserReason() {
+                record.autoResumePausedReason = reason
+                onChange?(self)
+                return
+            }
+            record.autoResumePausedReason = nil
+            dispatchQueuedItems([next.id])
+            return
+        }
+        guard allowSendNext, !isWaitingOnYou else { return }
         if let next = record.items.first(where: { $0.kind == .user && $0.queued == true && $0.sendNext == true }) {
             dispatchQueuedItems([next.id])
         }
@@ -697,6 +943,7 @@ final class ChatSession: Identifiable {
         let idSet = Set(ids)
         let chosen = record.items.filter { $0.kind == .user && $0.queued == true && idSet.contains($0.id) }
         guard !chosen.isEmpty else { return }
+        record.autoResumePausedReason = nil
         let text = chosen.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
         let attachments = chosen.flatMap { $0.attachments ?? [] }
         let single = chosen.count == 1 ? chosen[0] : nil

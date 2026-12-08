@@ -768,6 +768,27 @@ final class MobileStore {
         return detail
     }
 
+    func setAutoResumeQueued(_ enabled: Bool, in chat: UUID) async throws -> Companion.ChatDetail {
+        let body = try JSONEncoder().encode(Companion.AutoResumeRequest(enabled: enabled))
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/auto-resume", method: "POST", body: body)
+        applySummary(detail.summary)
+        return detail
+    }
+
+    func setAllQueuedAutoSend(_ selected: Bool, in chat: UUID) async throws -> Companion.ChatDetail {
+        let body = try JSONEncoder().encode(Companion.QueuedSelectAllRequest(selected: selected))
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/select-all", method: "POST", body: body)
+        applySummary(detail.summary)
+        return detail
+    }
+
+    func reorderQueued(_ itemIDs: [UUID], in chat: UUID) async throws -> Companion.ChatDetail {
+        let body = try JSONEncoder().encode(Companion.QueuedReorderRequest(itemIDs: itemIDs))
+        let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/reorder", method: "POST", body: body)
+        applySummary(detail.summary)
+        return detail
+    }
+
     func removeQueued(_ item: UUID, in chat: UUID) async throws -> Companion.ChatDetail {
         let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)", method: "DELETE")
         applySummary(detail.summary)

@@ -245,6 +245,11 @@ struct ConversationRecord: Codable {
     /// for the current turn to finish before being sent through. Delivered ahead of any queued
     /// user messages, disarming queued auto-send so the user can decide how to respond.
     var pendingAutomaticMessages: [PressureHold.Message]?
+    /// When true, selected queued prompts (`sendNext == true`) automatically dispatch one by one
+    /// as each turn finishes, pausing if a turn ends needing the user's input.
+    var autoResumeQueued: Bool? = nil
+    /// Set when Auto-Resume paused instead of dispatching the next queued prompt (cleared on the next turn).
+    var autoResumePausedReason: String? = nil
     var sidechatFolder: String?
     /// Parent project scope for existing project-only secrets; no new access is granted.
     var sidechatProjectFolder: String?

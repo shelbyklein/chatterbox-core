@@ -909,6 +909,24 @@ final class CompanionServer {
             guard let session = session(parts[2]), let itemID = UUID(uuidString: parts[4]) else { return .error(404, "That session is gone.") }
             session.removeQueued(itemID)
             return .json(CompanionMapper.detail(session, model: model))
+        case ("POST", 5) where parts[1] == "chats" && parts[3] == "queued" && parts[4] == "auto-resume":
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            guard !session.isRestartingThread else { return .error(409, "This thread is reconnecting. Try again when it's ready.") }
+            guard let body = try? Companion.decoder.decode(Companion.AutoResumeRequest.self, from: request.body) else { return .error(400, "Bad auto-resume setting.") }
+            session.setAutoResumeQueued(body.enabled)
+            return .json(CompanionMapper.detail(session, model: model))
+        case ("POST", 5) where parts[1] == "chats" && parts[3] == "queued" && parts[4] == "select-all":
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            guard !session.isRestartingThread else { return .error(409, "This thread is reconnecting. Try again when it's ready.") }
+            guard let body = try? Companion.decoder.decode(Companion.QueuedSelectAllRequest.self, from: request.body) else { return .error(400, "Bad queued selection.") }
+            session.setAllQueuedAutoSend(body.selected)
+            return .json(CompanionMapper.detail(session, model: model))
+        case ("POST", 5) where parts[1] == "chats" && parts[3] == "queued" && parts[4] == "reorder":
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            guard !session.isRestartingThread else { return .error(409, "This thread is reconnecting. Try again when it's ready.") }
+            guard let body = try? Companion.decoder.decode(Companion.QueuedReorderRequest.self, from: request.body) else { return .error(400, "Bad queued order.") }
+            session.reorderQueued(body.itemIDs)
+            return .json(CompanionMapper.detail(session, model: model))
         case ("POST", 5) where parts[1] == "chats" && parts[3] == "queued" && parts[4] == "send-all":
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
             guard !session.isRestartingThread else { return .error(409, "This thread is reconnecting. Try again when it's ready.") }
@@ -1615,10 +1633,12 @@ enum CompanionMapper {
             if shown.count < Companion.itemLimit { shown.append(items[index]) }
         }
         shown.reverse()
-        // Never slice off queued user messages even if a long turn generated more than itemLimit rows.
-        let shownIDs = Set(shown.map(\.id))
-        let missingQueued = items.filter { $0.kind == .user && $0.queued == true && !shownIDs.contains($0.id) }
-        if !missingQueued.isEmpty { shown.append(contentsOf: missingQueued) }
+        // Preserve canonical order of queued messages even across long turns or after reordering.
+        let allQueued = items.filter { $0.kind == .user && $0.queued == true }
+        if !allQueued.isEmpty {
+            shown.removeAll { $0.kind == .user && $0.queued == true }
+            shown.append(contentsOf: allQueued)
+        }
         let folder = session.workingFolder
         let revision = model.companionRevision(of: session.id)
         return .init(revision: revision, summary: summary(session, revision: revision),
@@ -1641,6 +1661,8 @@ enum CompanionMapper {
                      studio: session.record.studioID.flatMap { model.studio($0) }?.name,
                      tools: ThreadTools.shared.chips(for: session),
                      pressureWaiting: session.pressureWaitingText,
+                     autoResumeQueued: session.autoResumeQueued ? true : nil,
+                     autoResumePausedReason: session.autoResumePausedReason,
                      rateLimitRetry: session.rateLimitedRequest.map {
                          .init(requestID: $0.id, backend: session.record.backend == .claude ? "codex" : "claude")
                      })
