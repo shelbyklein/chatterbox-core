@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "Simplified queued prompt rows on iPhone and iPad to a single … button that overlays reorder, send, edit, and delete controls directly over that prompt.",
             "Tapping × to clear multiple queued messages now asks for confirmation first on Mac, iPhone, and iPad so an accidental tap won't wipe your queue.",
             "Matched expanded queued-row icon sizes (28 pt) to the header bar and aligned each row cleanly inline with a compact leading up/down reorder stepper and right-aligned action icons on Mac, iPhone, and iPad.",
             "Tightened the minimized queued card on Mac, iPhone, and iPad: shortened the header to “N queued”, moved the Auto, Send Next, and Send All icon buttons beside it, replaced Clear with an × icon, and gave the prompt preview up to two full lines below.",

@@ -1937,8 +1937,8 @@ private struct MobileQueuedMessagesTray: View {
     @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
     @State private var expanded = false
     @State private var confirmingClearAll = false
+    @State private var actionOverlayItemID: UUID?
     @State private var headerHeight: CGFloat = 88
-    @State private var cardWidth: CGFloat = 360
     @State private var contentHeight: CGFloat = 0
     @State private var draggingID: UUID?
 
@@ -1960,6 +1960,14 @@ private struct MobileQueuedMessagesTray: View {
         .padding(.top, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("queued-messages-tray")
+        .onChange(of: expanded) { _, isExpanded in
+            if !isExpanded && !isSingle { actionOverlayItemID = nil }
+        }
+        .onChange(of: items.map(\.id)) { _, ids in
+            if let active = actionOverlayItemID, !ids.contains(active) {
+                actionOverlayItemID = nil
+            }
+        }
         .confirmationDialog(
             "Clear all \(items.count) queued messages?",
             isPresented: $confirmingClearAll,
@@ -2032,93 +2040,161 @@ private struct MobileQueuedMessagesTray: View {
     }
 
     @ViewBuilder
-    private func rowActionButtons(for item: Companion.Item, includeRemove: Bool = true) -> some View {
-        let isNext = isRunning && item.sendNext == true
-        HStack(spacing: 4) {
-            if isRunning && !autoResume {
-                MobileQueuedActionIconButton(
-                    systemImage: "return",
-                    glyphSize: 13,
-                    buttonSize: 28,
-                    hitSize: 30,
-                    label: isNext ? "Sending Next" : "Send Next",
-                    hint: isNext
-                        ? "Auto-sends after this turn finishes; tap to cancel"
-                        : "Auto-sends right after the current turn finishes",
-                    style: isNext ? .filled(accent) : .tinted(accent),
-                    identifier: "queued-send-next"
-                ) {
-                    onSendNext(item.id)
-                }
-            }
-            MobileQueuedActionIconButton(
-                systemImage: "arrow.up",
-                glyphSize: 13,
-                buttonSize: 28,
-                hitSize: 30,
-                label: sendLabel,
-                hint: isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message",
-                style: isRunning ? .neutral(emphasized: true) : .filled(accent),
-                identifier: "queued-send-now"
-            ) {
-                onSend(item.id)
-            }
-            MobileQueuedActionIconButton(
-                systemImage: "pencil",
-                glyphSize: 13,
-                buttonSize: 28,
-                hitSize: 30,
-                label: "Edit",
-                hint: "Moves the message back into the message box",
-                style: .neutral(emphasized: false),
-                identifier: "queued-edit"
-            ) {
-                onEdit(item)
-            }
-            if includeRemove {
-                MobileQueuedActionIconButton(
-                    systemImage: "xmark",
-                    glyphSize: 12,
-                    buttonSize: 28,
-                    hitSize: 30,
-                    label: "Remove queued message",
-                    hint: "Removes this message from the queue",
-                    style: .neutral(emphasized: false),
-                    identifier: "queued-remove"
-                ) {
-                    onRemove(item.id)
-                }
+    private func moreButton(for item: Companion.Item) -> some View {
+        let isOpen = actionOverlayItemID == item.id
+        MobileQueuedActionIconButton(
+            systemImage: "ellipsis",
+            glyphSize: 13,
+            buttonSize: 28,
+            hitSize: 32,
+            label: isOpen ? "Hide prompt actions" : "Prompt actions",
+            hint: "Shows reorder, send, edit, and delete options",
+            style: isOpen ? .filled(accent) : .neutral(emphasized: true),
+            identifier: "queued-item-more"
+        ) {
+            withAnimation(.snappy(duration: 0.18)) {
+                actionOverlayItemID = isOpen ? nil : item.id
             }
         }
     }
 
     @ViewBuilder
-    private func reorderStepper(at index: Int) -> some View {
-        VStack(spacing: 0) {
-            Button { moveItem(at: index, by: -1) } label: {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 22, height: 15)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(index == 0 ? .quaternary : .secondary)
-            .disabled(index == 0)
-            .accessibilityLabel("Move up")
-            .accessibilityIdentifier("queued-move-up")
+    private func rowActionOverlay(for item: Companion.Item, index: Int?) -> some View {
+        let isNext = isRunning && item.sendNext == true
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground).opacity(0.95))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(accent.opacity(0.08))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(accent.opacity(0.35), lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .onTapGesture {
+                    withAnimation(.snappy(duration: 0.16)) { actionOverlayItemID = nil }
+                }
 
-            Button { moveItem(at: index, by: 1) } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .frame(width: 22, height: 15)
-                    .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                if let index, items.count > 1 {
+                    MobileQueuedActionIconButton(
+                        systemImage: "chevron.up",
+                        glyphSize: 12,
+                        buttonSize: 28,
+                        hitSize: 30,
+                        label: "Move up",
+                        hint: "Moves this prompt earlier in the queue",
+                        style: .neutral(emphasized: index > 0),
+                        identifier: "queued-move-up"
+                    ) {
+                        moveItem(at: index, by: -1)
+                    }
+                    .opacity(index == 0 ? 0.35 : 1)
+                    .disabled(index == 0)
+
+                    MobileQueuedActionIconButton(
+                        systemImage: "chevron.down",
+                        glyphSize: 12,
+                        buttonSize: 28,
+                        hitSize: 30,
+                        label: "Move down",
+                        hint: "Moves this prompt later in the queue",
+                        style: .neutral(emphasized: index + 1 < items.count),
+                        identifier: "queued-move-down"
+                    ) {
+                        moveItem(at: index, by: 1)
+                    }
+                    .opacity(index + 1 >= items.count ? 0.35 : 1)
+                    .disabled(index + 1 >= items.count)
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.14))
+                        .frame(width: 1, height: 18)
+                        .padding(.horizontal, 2)
+                }
+
+                if isRunning && !autoResume {
+                    MobileQueuedActionIconButton(
+                        systemImage: "return",
+                        glyphSize: 13,
+                        buttonSize: 28,
+                        hitSize: 30,
+                        label: isNext ? "Sending Next" : "Send Next",
+                        hint: isNext
+                            ? "Auto-sends after this turn finishes; tap to cancel"
+                            : "Auto-sends right after the current turn finishes",
+                        style: isNext ? .filled(accent) : .tinted(accent),
+                        identifier: "queued-send-next"
+                    ) {
+                        actionOverlayItemID = nil
+                        onSendNext(item.id)
+                    }
+                }
+
+                MobileQueuedActionIconButton(
+                    systemImage: "arrow.up",
+                    glyphSize: 13,
+                    buttonSize: 28,
+                    hitSize: 30,
+                    label: sendLabel,
+                    hint: isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message",
+                    style: isRunning ? .neutral(emphasized: true) : .filled(accent),
+                    identifier: "queued-send-now"
+                ) {
+                    actionOverlayItemID = nil
+                    onSend(item.id)
+                }
+
+                MobileQueuedActionIconButton(
+                    systemImage: "pencil",
+                    glyphSize: 13,
+                    buttonSize: 28,
+                    hitSize: 30,
+                    label: "Edit",
+                    hint: "Moves the message back into the message box",
+                    style: .neutral(emphasized: false),
+                    identifier: "queued-edit"
+                ) {
+                    actionOverlayItemID = nil
+                    onEdit(item)
+                }
+
+                MobileQueuedActionIconButton(
+                    systemImage: "trash",
+                    glyphSize: 12,
+                    buttonSize: 28,
+                    hitSize: 30,
+                    label: "Remove queued message",
+                    hint: "Removes this message from the queue",
+                    style: .destructive,
+                    identifier: "queued-remove"
+                ) {
+                    actionOverlayItemID = nil
+                    onRemove(item.id)
+                }
+
+                Spacer(minLength: 2)
+
+                MobileQueuedActionIconButton(
+                    systemImage: "xmark",
+                    glyphSize: 12,
+                    buttonSize: 28,
+                    hitSize: 30,
+                    label: "Close options",
+                    hint: "Hides prompt actions",
+                    style: .neutral(emphasized: false),
+                    identifier: "queued-overlay-close"
+                ) {
+                    withAnimation(.snappy(duration: 0.16)) { actionOverlayItemID = nil }
+                }
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(index + 1 >= items.count ? .quaternary : .secondary)
-            .disabled(index + 1 >= items.count)
-            .accessibilityLabel("Move down")
-            .accessibilityIdentifier("queued-move-down")
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
         }
+        .shadow(color: .black.opacity(0.28), radius: 8, y: 2)
+        .transition(.opacity.combined(with: .scale(scale: 0.97)))
     }
 
     private var collapsibleCard: some View {
@@ -2165,7 +2241,7 @@ private struct MobileQueuedMessagesTray: View {
                     HStack(spacing: 4) {
                         autoResumeToggleButton
                         if let singleItem {
-                            rowActionButtons(for: singleItem, includeRemove: expanded)
+                            moreButton(for: singleItem)
                         } else {
                             if let target, !expanded {
                                 if autoResume {
@@ -2265,19 +2341,20 @@ private struct MobileQueuedMessagesTray: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.bottom, 9)
+                    .overlay {
+                        if let singleItem, actionOverlayItemID == singleItem.id {
+                            rowActionOverlay(for: singleItem, index: nil)
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 4)
+                        }
+                    }
                 }
             }
             .background {
                 GeometryReader { geo in
                     Color.clear
-                        .onAppear {
-                            headerHeight = geo.size.height
-                            cardWidth = geo.size.width
-                        }
-                        .onChange(of: geo.size) { _, size in
-                            headerHeight = size.height
-                            cardWidth = size.width
-                        }
+                        .onAppear { headerHeight = geo.size.height }
+                        .onChange(of: geo.size.height) { _, h in headerHeight = h }
                 }
             }
 
@@ -2343,8 +2420,14 @@ private struct MobileQueuedMessagesTray: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
+            .overlay {
+                if actionOverlayItemID == singleItem.id {
+                    rowActionOverlay(for: singleItem, index: nil)
+                        .padding(8)
+                }
+            }
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 if autoResume {
                     autoResumeSubbar(singleItem: nil)
                     Divider().opacity(0.35)
@@ -2352,35 +2435,22 @@ private struct MobileQueuedMessagesTray: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                     let isSelected = item.sendNext == true
                     let isNext = isRunning && isSelected
-                    let inlineActions = cardWidth >= 330
-                    Group {
-                        if inlineActions {
-                            HStack(alignment: .center, spacing: 6) {
-                                reorderStepper(at: idx)
-                                rowLeadingBadge(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
-                                rowTextBody(item: item, isSelected: isSelected)
-                                rowActionButtons(for: item)
-                            }
-                        } else {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(alignment: .top, spacing: 6) {
-                                    reorderStepper(at: idx)
-                                    rowLeadingBadge(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
-                                        .padding(.top, 2)
-                                    rowTextBody(item: item, isSelected: isSelected)
-                                }
-                                HStack {
-                                    Spacer(minLength: 0)
-                                    rowActionButtons(for: item)
-                                }
-                            }
-                        }
+                    HStack(alignment: .center, spacing: 8) {
+                        rowLeadingBadge(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
+                        rowTextBody(item: item, isSelected: isSelected)
+                        moreButton(for: item)
                     }
+                    .frame(minHeight: 38)
                     .padding(.vertical, 2)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(draggingID == item.id ? accent.opacity(0.10) : Color.clear)
                     )
+                    .overlay {
+                        if actionOverlayItemID == item.id {
+                            rowActionOverlay(for: item, index: idx)
+                        }
+                    }
                     .onDrag {
                         draggingID = item.id
                         return NSItemProvider(object: item.id.uuidString as NSString)
@@ -2540,6 +2610,7 @@ private struct MobileQueuedDoubleArrowIconButton: View {
         case .filled: return .white
         case .tinted(let accent): return accent
         case .neutral(let emphasized): return emphasized ? .primary : .secondary
+        case .destructive: return .red
         }
     }
 
@@ -2548,6 +2619,7 @@ private struct MobileQueuedDoubleArrowIconButton: View {
         case .filled(let accent): return accent
         case .tinted(let accent): return accent.opacity(0.18)
         case .neutral(let emphasized): return Color.primary.opacity(emphasized ? 0.14 : 0.09)
+        case .destructive: return Color.red.opacity(0.16)
         }
     }
 
@@ -2556,6 +2628,7 @@ private struct MobileQueuedDoubleArrowIconButton: View {
         case .filled(let accent): return accent.opacity(0.25)
         case .tinted(let accent): return accent.opacity(0.38)
         case .neutral: return Color.primary.opacity(0.15)
+        case .destructive: return Color.red.opacity(0.32)
         }
     }
 
@@ -2585,6 +2658,7 @@ private struct MobileQueuedActionIconButton: View {
         case filled(Color)
         case tinted(Color)
         case neutral(emphasized: Bool)
+        case destructive
     }
 
     let systemImage: String
@@ -2605,6 +2679,8 @@ private struct MobileQueuedActionIconButton: View {
             return accent
         case .neutral(let emphasized):
             return emphasized ? .primary : .secondary
+        case .destructive:
+            return .red
         }
     }
 
@@ -2616,6 +2692,8 @@ private struct MobileQueuedActionIconButton: View {
             return accent.opacity(0.18)
         case .neutral(let emphasized):
             return Color.primary.opacity(emphasized ? 0.14 : 0.09)
+        case .destructive:
+            return Color.red.opacity(0.16)
         }
     }
 
@@ -2627,6 +2705,8 @@ private struct MobileQueuedActionIconButton: View {
             return accent.opacity(0.38)
         case .neutral:
             return Color.primary.opacity(0.15)
+        case .destructive:
+            return Color.red.opacity(0.32)
         }
     }
 
