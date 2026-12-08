@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "On the mobile Desk toolbar, removed Agent Browser and replaced Automations with an Assistants view button.",
             "Aligned the mobile search bar with the left and right edges of the cards across Activity, Projects, Studios, Chats, and Assistants.",
             "Every Assistant card (Mac and phone) now has a Memory button to read and edit the Assistant's memory files (projects.md, instructions.md, index.md, reported.md, and notes).",
             "Removed the Usage button from the phone and Duo side rail / toolbar (Usage stays available in the ⋯ menu).",

@@ -276,15 +276,18 @@ struct MobileDeskView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { store.showingAgentBrowser = true } label: { Image(systemName: "globe") }
-                        .accessibilityLabel("Agent Browser")
-                        .accessibilityIdentifier("desk-browser")
-                }
-                // Every project's routines, to change or run (MobileAutomations.swift).
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showingAutomations = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                        .accessibilityLabel("Automations")
-                        .accessibilityIdentifier("desk-automations")
+                    let anyRunning = (desk?.assistants ?? []).contains { $0.isRunning == true || runningAssistants.contains($0.id) }
+                    Button {
+                        if let onOpenAssistants { onOpenAssistants() } else { showingAssistants = true }
+                    } label: {
+                        if anyRunning {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "person.2")
+                        }
+                    }
+                    .accessibilityLabel("Assistants")
+                    .accessibilityIdentifier("desk-assistants")
                 }
             }
         }
