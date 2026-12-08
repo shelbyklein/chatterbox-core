@@ -995,17 +995,28 @@ final class AgentBrowserClient {
         }
     }
 
-    /// Switches a popped-out visible window back to background headless Chrome while keeping cookies.
+    /// Switches a popped-out visible window back to background headless Chrome while keeping cookies, session storage, and the current page.
     func switchBackToHeadless() {
         guard busyAction == nil else { return }
         busyAction = "Switching to headless…"
+        let target = currentURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let previousGroupID = selectedTabID.flatMap { group(containing: $0)?.id }
+        let args = (!target.isEmpty && !BrowserTabGroupStore.isBlankURL(target))
+            ? ["headless", target]
+            : ["headless"]
         tearDownSocket(clearFrame: false)
         Task {
             defer { busyAction = nil }
             do {
-                try await runAgentBrowser(arguments: ["headless"])
+                try await runAgentBrowser(arguments: args)
                 refreshLocalStatus()
                 await refreshTabs(autoConnect: true)
+                if let previousGroupID,
+                   let activeTab = tabs.first(where: { $0.id == selectedTabID }) ?? tabs.first,
+                   !BrowserTabGroupStore.isBlankURL(activeTab.url),
+                   group(containing: activeTab.id) == nil {
+                    assignTab(activeTab, toGroup: previousGroupID)
+                }
             } catch {
                 state = .error(error.localizedDescription)
             }
