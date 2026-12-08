@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-08", changes: [
+            "Tightened the minimized queued card on Mac, iPhone, and iPad: shortened the header to “N queued”, moved the Auto, Send Next, and Send All icon buttons beside it, replaced Clear with an × icon, and gave the prompt preview up to two full lines below.",
+        ]),
         Day(id: "2026-12-07", changes: [
             "Replaced the queued-tray header's Auto, Send Next, and Send All text buttons with compact circular icon buttons (repeat, return arrow, and double up-arrow) on Mac, iPhone, and iPad.",
             "Added Auto-Resume and drag/button reordering to queued prompts on Mac, iPhone, and iPad: toggle Auto to pick which queued messages automatically run one after another when each turn finishes, automatically pausing whenever a reply asks a question, shows action buttons, or needs your input.",

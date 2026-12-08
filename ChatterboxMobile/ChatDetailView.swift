@@ -1974,7 +1974,9 @@ private struct MobileQueuedMessagesTray: View {
     private var autoResumeToggleButton: some View {
         MobileQueuedActionIconButton(
             systemImage: isPaused ? "pause.fill" : "repeat",
-            glyphSize: 14,
+            glyphSize: 13,
+            buttonSize: 28,
+            hitSize: 32,
             label: autoResume ? (isPaused ? "Auto-resume paused" : "Auto-resume on") : "Auto-resume off",
             hint: autoResume
                 ? "Auto-sends selected queued prompts after each turn; tap to turn off"
@@ -1992,6 +1994,8 @@ private struct MobileQueuedMessagesTray: View {
 
     private var sendAllIconButton: some View {
         MobileQueuedDoubleArrowIconButton(
+            buttonSize: 28,
+            hitSize: 32,
             label: isRunning ? "Send All Now" : "Send All",
             hint: isRunning ? "Stops the current turn and sends all queued messages together" : "Sends all queued messages together",
             style: expanded && !autoResume ? .filled(accent) : .neutral(emphasized: true),
@@ -2000,13 +2004,33 @@ private struct MobileQueuedMessagesTray: View {
         )
     }
 
+    private func clearIconButton(singleItem: Companion.Item?) -> some View {
+        MobileQueuedActionIconButton(
+            systemImage: "xmark",
+            glyphSize: 12,
+            buttonSize: 28,
+            hitSize: 32,
+            label: singleItem != nil ? "Remove queued message" : "Clear all queued",
+            hint: singleItem != nil ? "Removes this message from the queue" : "Removes all queued messages",
+            style: .neutral(emphasized: false),
+            identifier: singleItem != nil ? "queued-remove" : "queued-clear-all"
+        ) {
+            if let singleItem { onRemove(singleItem.id) } else { onClearAll() }
+        }
+    }
+
     @ViewBuilder
-    private func rowActionButtons(for item: Companion.Item) -> some View {
+    private func rowActionButtons(for item: Companion.Item, includeRemove: Bool = true, compact: Bool = false) -> some View {
         let isNext = isRunning && item.sendNext == true
+        let btnSize: CGFloat = compact ? 28 : 32
+        let hitSize: CGFloat = compact ? 32 : 36
         HStack(spacing: 4) {
             if isRunning && !autoResume {
                 MobileQueuedActionIconButton(
                     systemImage: "return",
+                    glyphSize: compact ? 13 : 14,
+                    buttonSize: btnSize,
+                    hitSize: hitSize,
                     label: isNext ? "Sending Next" : "Send Next",
                     hint: isNext
                         ? "Auto-sends after this turn finishes; tap to cancel"
@@ -2019,6 +2043,9 @@ private struct MobileQueuedMessagesTray: View {
             }
             MobileQueuedActionIconButton(
                 systemImage: "arrow.up",
+                glyphSize: compact ? 13 : 14,
+                buttonSize: btnSize,
+                hitSize: hitSize,
                 label: sendLabel,
                 hint: isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message",
                 style: isRunning ? .neutral(emphasized: true) : .filled(accent),
@@ -2028,6 +2055,9 @@ private struct MobileQueuedMessagesTray: View {
             }
             MobileQueuedActionIconButton(
                 systemImage: "pencil",
+                glyphSize: compact ? 13 : 14,
+                buttonSize: btnSize,
+                hitSize: hitSize,
                 label: "Edit",
                 hint: "Moves the message back into the message box",
                 style: .neutral(emphasized: false),
@@ -2035,15 +2065,19 @@ private struct MobileQueuedMessagesTray: View {
             ) {
                 onEdit(item)
             }
-            MobileQueuedActionIconButton(
-                systemImage: "xmark",
-                glyphSize: 13,
-                label: "Remove queued message",
-                hint: "Removes this message from the queue",
-                style: .neutral(emphasized: false),
-                identifier: "queued-remove"
-            ) {
-                onRemove(item.id)
+            if includeRemove {
+                MobileQueuedActionIconButton(
+                    systemImage: "xmark",
+                    glyphSize: compact ? 12 : 13,
+                    buttonSize: btnSize,
+                    hitSize: hitSize,
+                    label: "Remove queued message",
+                    hint: "Removes this message from the queue",
+                    style: .neutral(emphasized: false),
+                    identifier: "queued-remove"
+                ) {
+                    onRemove(item.id)
+                }
             }
         }
     }
@@ -2058,114 +2092,140 @@ private struct MobileQueuedMessagesTray: View {
             return isSingle ? (isNextArmed ? "arrow.turn.down.right" : "clock") : "tray.full"
         }()
         let headerTitle: String = {
-            if isPaused { return "Auto-resume paused" }
+            if isPaused { return "Paused" }
             if autoResume {
-                if isSingle {
-                    return selectedCount > 0 ? "Auto-resume · 1 selected" : "Auto-resume · 1 queued"
-                }
-                return "Auto-resume · \(selectedCount)/\(items.count) selected"
+                return isSingle ? "1 queued" : "\(selectedCount)/\(items.count) queued"
             }
             return isSingle
-                ? (isNextArmed ? "Sending next" : (isRunning ? "1 queued message" : "Queued · ready to send"))
-                : "\(items.count) queued messages"
+                ? (isNextArmed ? "Sending next" : "1 queued")
+                : "\(items.count) queued"
         }()
         return VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 0) {
-                Button {
-                    withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: headerIcon)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(isPaused ? Color.orange : accent)
-                        VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: headerIcon)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(isPaused ? Color.orange : accent)
                             Text(headerTitle)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(isPaused ? Color.orange : ((isSingle && isNextArmed) || autoResume ? accent : .primary))
-                            if !expanded {
+                                .lineLimit(1)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(expanded ? "Minimize queued messages" : "Expand queued messages")
+                    .accessibilityIdentifier("queued-toggle")
+
+                    Spacer(minLength: 4)
+
+                    HStack(spacing: 4) {
+                        autoResumeToggleButton
+                        if let singleItem {
+                            rowActionButtons(for: singleItem, includeRemove: expanded, compact: true)
+                        } else {
+                            if let target, !expanded {
+                                if autoResume {
+                                    if !isRunning, let firstSelected = armedItem {
+                                        MobileQueuedActionIconButton(
+                                            systemImage: "return",
+                                            glyphSize: 13,
+                                            buttonSize: 28,
+                                            hitSize: 32,
+                                            label: "Start Auto-resume",
+                                            hint: "Sends the first selected prompt and continues automatically",
+                                            style: .filled(accent),
+                                            identifier: "queued-send-next"
+                                        ) {
+                                            onSend(firstSelected.id)
+                                        }
+                                    }
+                                } else if isRunning {
+                                    MobileQueuedActionIconButton(
+                                        systemImage: "return",
+                                        glyphSize: 13,
+                                        buttonSize: 28,
+                                        hitSize: 32,
+                                        label: isNextArmed ? "Sending Next" : "Send Next",
+                                        hint: isNextArmed
+                                            ? "Auto-sends after this turn finishes; tap to cancel"
+                                            : "Auto-sends the first queued message once this turn finishes",
+                                        style: isNextArmed ? .filled(accent) : .tinted(accent),
+                                        identifier: "queued-send-next"
+                                    ) {
+                                        onSendNext(target.id)
+                                    }
+                                } else {
+                                    MobileQueuedActionIconButton(
+                                        systemImage: "return",
+                                        glyphSize: 13,
+                                        buttonSize: 28,
+                                        hitSize: 32,
+                                        label: "Send Next",
+                                        hint: "Sends the next queued message",
+                                        style: .filled(accent),
+                                        identifier: "queued-send-next"
+                                    ) {
+                                        onSend(target.id)
+                                    }
+                                }
+                            }
+                            sendAllIconButton
+                            if expanded {
+                                clearIconButton(singleItem: nil)
+                            }
+                        }
+                    }
+
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+                    } label: {
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 28)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(expanded ? "Minimize queued messages" : "Expand queued messages")
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 9)
+                .padding(.bottom, expanded ? 9 : 4)
+
+                if !expanded {
+                    HStack(alignment: .center, spacing: 8) {
+                        Button {
+                            withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+                        } label: {
+                            Group {
                                 if let reason = autoResumePausedReason, autoResume {
                                     Text(reason)
                                         .font(.caption)
                                         .foregroundStyle(Color.orange)
-                                        .lineLimit(1)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
                                 } else if let preview = target {
                                     Text(((!isSingle && isNextArmed) ? "Up next: " : "") + previewText(for: preview))
                                         .font(.caption)
                                         .foregroundStyle(isNextArmed ? accent : .secondary)
-                                        .lineLimit(1)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
                                 }
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        Spacer(minLength: 4)
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(expanded ? "Minimize queued messages" : "Expand queued messages")
-                .accessibilityIdentifier("queued-toggle")
+                        .buttonStyle(.plain)
 
-                if let singleItem {
-                    HStack(spacing: 8) {
-                        autoResumeToggleButton
-                        Spacer(minLength: 0)
-                        rowActionButtons(for: singleItem)
+                        clearIconButton(singleItem: singleItem)
                     }
                     .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
-                } else {
-                    HStack(spacing: 8) {
-                        autoResumeToggleButton
-                        if let target, !expanded {
-                            if autoResume {
-                                if !isRunning, let firstSelected = armedItem {
-                                    MobileQueuedActionIconButton(
-                                        systemImage: "return",
-                                        label: "Start Auto-resume",
-                                        hint: "Sends the first selected prompt and continues automatically",
-                                        style: .filled(accent),
-                                        identifier: "queued-send-next"
-                                    ) {
-                                        onSend(firstSelected.id)
-                                    }
-                                }
-                            } else if isRunning {
-                                MobileQueuedActionIconButton(
-                                    systemImage: "return",
-                                    label: isNextArmed ? "Sending Next" : "Send Next",
-                                    hint: isNextArmed
-                                        ? "Auto-sends after this turn finishes; tap to cancel"
-                                        : "Auto-sends the first queued message once this turn finishes",
-                                    style: isNextArmed ? .filled(accent) : .tinted(accent),
-                                    identifier: "queued-send-next"
-                                ) {
-                                    onSendNext(target.id)
-                                }
-                            } else {
-                                MobileQueuedActionIconButton(
-                                    systemImage: "return",
-                                    label: "Send Next",
-                                    hint: "Sends the next queued message",
-                                    style: .filled(accent),
-                                    identifier: "queued-send-next"
-                                ) {
-                                    onSend(target.id)
-                                }
-                            }
-                        }
-                        sendAllIconButton
-                        Spacer(minLength: 4)
-                        Button("Clear") { onClearAll() }
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .buttonStyle(.plain)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 10)
+                    .padding(.bottom, 9)
                 }
             }
             .background {
@@ -2426,6 +2486,8 @@ private struct MobileQueuedReorderDropDelegate: DropDelegate {
 }
 
 private struct MobileQueuedDoubleArrowIconButton: View {
+    var buttonSize: CGFloat = 32
+    var hitSize: CGFloat = 36
     let label: String
     let hint: String
     let style: MobileQueuedActionIconButton.Style
@@ -2444,7 +2506,15 @@ private struct MobileQueuedDoubleArrowIconButton: View {
         switch style {
         case .filled(let accent): return accent
         case .tinted(let accent): return accent.opacity(0.18)
-        case .neutral(let emphasized): return Color(uiColor: emphasized ? .tertiarySystemFill : .quaternarySystemFill)
+        case .neutral(let emphasized): return Color.primary.opacity(emphasized ? 0.14 : 0.09)
+        }
+    }
+
+    private var borderColor: Color {
+        switch style {
+        case .filled(let accent): return accent.opacity(0.25)
+        case .tinted(let accent): return accent.opacity(0.38)
+        case .neutral: return Color.primary.opacity(0.15)
         }
     }
 
@@ -2454,15 +2524,15 @@ private struct MobileQueuedDoubleArrowIconButton: View {
                 Image(systemName: "arrow.up")
                 Image(systemName: "arrow.up")
             }
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: buttonSize <= 28 ? 11.5 : 13, weight: .semibold))
             .foregroundStyle(iconColor)
-            .frame(width: 32, height: 32)
+            .frame(width: buttonSize, height: buttonSize)
             .background(Circle().fill(fillColor))
+            .overlay(Circle().strokeBorder(borderColor, lineWidth: 1))
+            .frame(width: hitSize, height: hitSize)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .frame(minWidth: 36, minHeight: 36)
-        .contentShape(Rectangle())
         .accessibilityLabel(label)
         .accessibilityHint(hint)
         .accessibilityIdentifier(identifier)
@@ -2478,6 +2548,8 @@ private struct MobileQueuedActionIconButton: View {
 
     let systemImage: String
     var glyphSize: CGFloat = 14
+    var buttonSize: CGFloat = 32
+    var hitSize: CGFloat = 36
     let label: String
     let hint: String
     let style: Style
@@ -2522,10 +2594,10 @@ private struct MobileQueuedActionIconButton: View {
             Image(systemName: systemImage)
                 .font(.system(size: glyphSize, weight: .semibold))
                 .foregroundStyle(iconColor)
-                .frame(width: 32, height: 32)
+                .frame(width: buttonSize, height: buttonSize)
                 .background(Circle().fill(fillColor))
                 .overlay(Circle().strokeBorder(borderColor, lineWidth: 1))
-                .frame(width: 36, height: 36)
+                .frame(width: hitSize, height: hitSize)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
