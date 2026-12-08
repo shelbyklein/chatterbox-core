@@ -2087,7 +2087,7 @@ struct QueuedMessagesTray: View {
     private var allSelected: Bool { !items.isEmpty && selectedCount == items.count }
     private var isPaused: Bool { autoResume && autoResumePausedReason != nil }
     private var isSingle: Bool { items.count == 1 }
-    private var maxBodyHeight: CGFloat { max(60, maxHeight - headerHeight - 2) }
+    private var maxBodyHeight: CGFloat { max(60, maxHeight - (isSingle ? 0 : headerHeight) - 2) }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
@@ -2141,9 +2141,8 @@ struct QueuedMessagesTray: View {
 
     private var sendAllIconButton: some View {
         QueuedDoubleArrowIconButton(
-            label: isSingle ? sendLabel : (isRunning ? "Send All Now" : "Send All"),
-            help: isSingle ? (isRunning ? "Stop the current turn and send it now" : "Send it now")
-                : (isRunning ? "Stop the current turn and send all queued messages together" : "Send all queued messages together"),
+            label: isRunning ? "Send All Now" : "Send All",
+            help: isRunning ? "Stop the current turn and send all queued messages together" : "Send all queued messages together",
             style: expanded && !autoResume ? .filled(accent) : .neutral(emphasized: true),
             identifier: "queued-send-all",
             action: onSendAll
@@ -2233,93 +2232,16 @@ struct QueuedMessagesTray: View {
     }
 
     private var collapsibleCard: some View {
-        let target = armedItem ?? items.first
         let isNextArmed = (isRunning || autoResume) && armedItem != nil
         let singleItem = isSingle ? items.first : nil
-        let headerIcon: String = {
-            if isPaused { return "pause.circle.fill" }
-            if autoResume { return "repeat" }
-            return isSingle ? (isNextArmed ? "arrow.turn.down.right" : "clock") : "tray.full"
-        }()
         let headerTitle: String = {
             if isPaused { return "Paused" }
-            if autoResume {
-                return isSingle ? "1 queued" : "\(selectedCount)/\(items.count) queued"
-            }
-            return isSingle
-                ? (isNextArmed ? "Sending next" : "1 queued")
-                : "\(items.count) queued"
+            if autoResume { return "\(selectedCount)/\(items.count) queued" }
+            return "\(items.count) queued"
         }()
         return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: headerIcon)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(isPaused ? Color.attention : accent)
-                            Text(headerTitle)
-                                .font(.callout.weight(.semibold))
-                                .foregroundStyle(isPaused ? Color.attention : ((isSingle && isNextArmed) || autoResume ? accent : .primary))
-                                .lineLimit(1)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(expanded ? "Minimize queued messages" : "Expand queued messages")
-                    .accessibilityIdentifier("queued-toggle")
-                    // Clearing them all: here, out of the header's buttons (Shelby, 2026-12-08).
-                    .contextMenu {
-                        Button(items.count > 1 ? "Clear All \(items.count) Queued…" : "Remove from Queue", role: .destructive) {
-                            if items.count > 1 { confirmingClearAll = true } else { onClearAll() }
-                        }
-                    }
-
-                    Spacer(minLength: 4)
-
-                    // The queue's own controls only (Shelby, 2026-12-08): Auto-resume and Send All.
-                    // Send next, send now, edit and remove belong to each prompt, below.
-                    HStack(spacing: 6) {
-                        autoResumeToggleButton
-                        sendAllIconButton
-                    }
-
-                    Button {
-                        withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
-                    } label: {
-                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 24)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(expanded ? "Minimize queued messages" : "Expand queued messages")
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-
-                if !expanded, let reason = autoResumePausedReason, autoResume {
-                    Text(reason)
-                        .font(.caption)
-                        .foregroundStyle(Color.attention)
-                        .lineLimit(1)
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 8)
-                }
-            }
-            .background {
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear { headerHeight = geo.size.height }
-                        .onChange(of: geo.size.height) { _, h in headerHeight = h }
-                }
-            }
-
-            if expanded {
-                Divider().opacity(0.5)
+            if let singleItem {
+                // One queued prompt: show it directly with no "1 queued" header (Shelby, 2026-12-08).
                 ScrollView {
                     expandedBody(singleItem: singleItem)
                         .background {
@@ -2331,6 +2253,81 @@ struct QueuedMessagesTray: View {
                         }
                 }
                 .frame(height: contentHeight > 0 ? min(contentHeight, maxBodyHeight) : min(60, maxBodyHeight))
+            } else {
+                // Header bar for 2+ queued prompts: Auto-resume far left, count, Send All + chevron on right;
+                // clicking anywhere on the header bar toggles expand/collapse (Shelby, 2026-12-08).
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        autoResumeToggleButton
+
+                        Text(headerTitle)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(isPaused ? Color.attention : (autoResume ? accent : .primary))
+                            .lineLimit(1)
+                            .allowsHitTesting(false)
+
+                        Spacer(minLength: 4)
+
+                        sendAllIconButton
+
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 24)
+                            .allowsHitTesting(false)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+
+                    if !expanded, let reason = autoResumePausedReason, autoResume {
+                        Text(reason)
+                            .font(.caption)
+                            .foregroundStyle(Color.attention)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 8)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .background {
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+                    } label: {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(expanded ? "Minimize queued messages" : "Expand queued messages")
+                    .accessibilityLabel(expanded ? "Minimize queued messages" : "Expand queued messages")
+                    .accessibilityIdentifier("queued-toggle")
+                    // Clearing them all: right-click the header, out of the header's buttons (Shelby, 2026-12-08).
+                    .contextMenu {
+                        Button("Clear All \(items.count) Queued…", role: .destructive) {
+                            confirmingClearAll = true
+                        }
+                    }
+                }
+                .background {
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { headerHeight = geo.size.height }
+                            .onChange(of: geo.size.height) { _, h in headerHeight = h }
+                    }
+                }
+
+                if expanded {
+                    Divider().opacity(0.5)
+                    ScrollView {
+                        expandedBody(singleItem: nil)
+                            .background {
+                                GeometryReader { geo in
+                                    Color.clear
+                                        .onAppear { contentHeight = geo.size.height }
+                                        .onChange(of: geo.size.height) { _, h in contentHeight = h }
+                                }
+                            }
+                    }
+                    .frame(height: contentHeight > 0 ? min(contentHeight, maxBodyHeight) : min(60, maxBodyHeight))
+                }
             }
         }
         .background(
@@ -2476,7 +2473,12 @@ struct QueuedMessagesTray: View {
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
-            if singleItem == nil {
+            if singleItem != nil {
+                Button("Turn off") { onToggleAutoResume(false) }
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(accent)
+            } else {
                 if !isRunning, let firstSelected = armedItem {
                     Button("Start") { onSend(firstSelected.id) }
                         .buttonStyle(.borderedProminent)
