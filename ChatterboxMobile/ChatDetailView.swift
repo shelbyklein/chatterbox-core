@@ -2110,11 +2110,9 @@ private struct MobileQueuedMessagesTray: View {
                             }
                         }
                 }
-                .frame(height: contentHeight > 0 ? min(contentHeight, maxBodyHeight) : nil)
-                .frame(maxHeight: maxBodyHeight)
+                .frame(height: contentHeight > 0 ? min(contentHeight, maxBodyHeight) : min(60, maxBodyHeight))
             }
         }
-        .frame(maxHeight: maxHeight)
         .background(
             ZStack {
                 if !expanded && !isSingle {
