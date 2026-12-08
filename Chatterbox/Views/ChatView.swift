@@ -1698,11 +1698,6 @@ struct ChatView: View {
         case .agentBrowser:
             AgentBrowserClient.shared.openURL(url.absoluteString, forSession: session.id)
             model.showingAgentBrowser = true
-        case .sidebar:
-            if let preview, preview.url == url { preview.reload() }
-            else { withAnimation(.easeOut(duration: 0.2)) { preview = WebPage(url: url) } }
-        case .fullScreen, .window:
-            BrowserPreviewWindows.shared.open(url, fullScreen: destination == .fullScreen)
         case .chrome, .chromium, .safari:
             guard let application = destination.application else {
                 previewOpenError = "That browser isn't installed on this Mac."

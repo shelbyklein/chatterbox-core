@@ -7,28 +7,17 @@ struct PreviewLink: Identifiable {
 }
 
 enum PreviewDestination: String, CaseIterable, Identifiable {
-    case agentBrowser, sidebar, fullScreen, window, chrome, chromium, safari
+    case agentBrowser, chrome, chromium, safari
     var id: Self { self }
     var title: String {
         switch self {
         case .agentBrowser: "Agent Browser"
-        case .sidebar: "Sidebar"
-        case .fullScreen: "Full Screen"
-        case .window: "New Chatterbox Window"
         case .chrome: "Open in Chrome"
         case .chromium: "Open in Chromium"
         case .safari: "Open in Safari"
         }
     }
-    var icon: String {
-        switch self {
-        case .agentBrowser: "globe"
-        case .sidebar: "sidebar.right"
-        case .fullScreen: "arrow.up.left.and.arrow.down.right"
-        case .window: "macwindow"
-        default: "globe"
-        }
-    }
+    var icon: String { "globe" }
     var bundleID: String? {
         switch self {
         case .chrome: "com.google.Chrome"
@@ -42,9 +31,6 @@ enum PreviewDestination: String, CaseIterable, Identifiable {
     var detail: String {
         switch self {
         case .agentBrowser: "In this session's persistent browser tab"
-        case .sidebar: "Beside this session"
-        case .fullScreen: "A full-screen preview window"
-        case .window: "A separate resizable preview"
         default: available ? "Outside Chatterbox" : "Not installed on this Mac"
         }
     }

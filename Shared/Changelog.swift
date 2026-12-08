@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Simplified the Mac “Open preview” sheet by removing Sidebar, Full Screen, and New Chatterbox Window so it offers Agent Browser and your installed browsers directly.",
             "Removed the black gap under the message composer on iPhone Duo and iPad split layouts so the composer bar extends cleanly to the bottom edge of the screen.",
             "Swiping between images and PDF pages on iPhone and iPad now tracks your finger smoothly with the next and previous images sliding in from the side, edge rubber-banding, and full gallery swiping when opening images from a session's About / Images panel too.",
             "Added a Send Next button (return icon) beside the Queue/Send button in the composer while a session is turning on Mac, iPhone, and iPad.",
