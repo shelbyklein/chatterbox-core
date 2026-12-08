@@ -1885,7 +1885,6 @@ struct MobileSettingsSheet: View {
     @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
     @AppStorage(SendDelayPreference.styleKey) private var sendDelayStyleRaw = SendDelayPreference.defaultStyle.rawValue
     @AppStorage(MobileMenuPreferences.itemsKey, store: AppPreferences.defaults) private var menuItemsRaw = MobileMenuPreferences.defaultRaw
-    @AppStorage(MobileMenuPreferences.shakeToScreenshotKey, store: AppPreferences.defaults) private var shakeToScreenshot = true
 
     var body: some View {
         NavigationStack {
@@ -1909,14 +1908,11 @@ struct MobileSettingsSheet: View {
                         }
                     }
                     .accessibilityIdentifier("settings-menu-items")
-                    Toggle(isOn: $shakeToScreenshot) {
-                        Label("Shake to Screenshot", systemImage: "iphone.radiowaves.left.and.right")
-                    }
-                    .accessibilityIdentifier("settings-shake-screenshot")
                 } header: {
-                    Text("Menu & Gestures")
+                    Text("Menu")
                 } footer: {
-                    Text("Choose which items appear in the ⋯ menu. Shake your \(UIDevice.current.model) anywhere in Chatterbox to screenshot the page, mark it up, and place it into the Chatterbox session.")
+                    // Shake to Screenshot is gone (Shelby, 2026-12-08: it didn't work for her); Feedback in the menu does it.
+                    Text("Choose which items appear in the ⋯ menu.")
                 }
                 Section {
                     Toggle("Delay sending prompts", isOn: $sendDelayEnabled)

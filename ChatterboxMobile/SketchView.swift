@@ -400,7 +400,6 @@ enum MobileMenuOption: String, CaseIterable, Identifiable {
 
 enum MobileMenuPreferences {
     static let itemsKey = "mobileMenuItems"
-    static let shakeToScreenshotKey = "mobileShakeToScreenshot"
     static let defaultRaw = MobileMenuOption.defaults.map(\.rawValue).joined(separator: ",")
 
     static func enabledSet(from raw: String) -> Set<MobileMenuOption> {
@@ -414,16 +413,4 @@ enum MobileMenuPreferences {
     }
 }
 
-extension Notification.Name {
-    static let chatterboxDeviceDidShake = Notification.Name("chatterboxDeviceDidShake")
-}
-
-extension UIWindow {
-    open override func motionEnded(_ motion: UIEvent.EventSubtype, with event: UIEvent?) {
-        super.motionEnded(motion, with: event)
-        if motion == .motionShake {
-            NotificationCenter.default.post(name: .chatterboxDeviceDidShake, object: self)
-        }
-    }
-}
 

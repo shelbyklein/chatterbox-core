@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "Shake to Screenshot is gone from the phone (and its switch in Settings); Feedback in the ⋯ menu still takes a screenshot to mark up.",
             "Every Desk card starts with its scope (the Studio or project it belongs to) as a tag above the title, each scope in its own color; the filter chips at the top match (Mac and phone).",
             "On the phone, Stop in a session's header is a plain white icon right beside the agent.",
             "The Agent Browser on the Mac shows pages sharp: it draws them at your screen's full resolution instead of stretching half-size frames.",

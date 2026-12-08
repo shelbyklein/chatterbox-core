@@ -79,10 +79,10 @@ final class MobileStore {
     }
     /// One widget-created chat may request the keyboard after its composer mounts.
     var pendingComposerFocus: UUID?
-    /// Feedback (shake or menu): the app's screenshot open in Mark Up.
+    /// Feedback (from the menu): the app's screenshot open in Mark Up.
     var feedbackSketch: SketchRequest?
     var feedbackProblem: String?
-    /// Incremented when shake-to-screenshot needs open sheets to dismiss before presenting Mark Up.
+    /// Incremented when Feedback needs open sheets to dismiss before presenting Mark Up.
     var dismissSheetsToken = 0
 
     /// The Chatterbox project's session (one per project): where feedback goes.
