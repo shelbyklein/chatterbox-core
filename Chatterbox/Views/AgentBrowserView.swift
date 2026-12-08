@@ -10,6 +10,7 @@ import SwiftUI
 struct AgentBrowserView: View {
     @State private var client = AgentBrowserClient.shared
     @State private var urlDraft = ""
+    @State private var statusPillHovered = false
     @FocusState private var urlFocused: Bool
     @AppStorage("agentBrowserSidebarOpen") private var sidebarOpen = true
     var activeSessionID: UUID? = nil
@@ -56,17 +57,36 @@ struct AgentBrowserView: View {
     private var statusPill: some View {
         let running = client.isRunning
         let visible = client.browserMode == "visible"
-        return HStack(spacing: 5) {
-            Circle()
-                .fill(running ? (visible ? Color.orange : Color.green) : Color.secondary.opacity(0.45))
-                .frame(width: 6, height: 6)
-            Text(client.busyAction ?? (running ? (visible ? "Chrome Window" : "Headless") : "Stopped"))
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
+        return Button {
+            if !running {
+                client.startBrowser()
+            } else if visible {
+                client.switchBackToHeadless()
+            } else {
+                client.popOutVisible()
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(running ? (visible ? Color.orange : Color.green) : Color.secondary.opacity(0.45))
+                    .frame(width: 6, height: 6)
+                Text(client.busyAction ?? (running ? (visible ? "Chrome Window" : "Headless") : "Stopped"))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(statusPillHovered ? .primary : .secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color.primary.opacity(statusPillHovered ? 0.12 : 0.06), in: Capsule())
+            .contentShape(Capsule())
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(Color.primary.opacity(0.06), in: Capsule())
+        .buttonStyle(.plain)
+        .disabled(client.busyAction != nil)
+        .onHover { hovering in
+            statusPillHovered = hovering
+        }
+        .help(running
+              ? (visible ? "Click to switch back to headless mode" : "Click to open a visible Chrome window")
+              : "Click to start headless Chrome")
     }
 
     // MARK: - Navigation Bar
@@ -135,33 +155,10 @@ struct AgentBrowserView: View {
             .disabled(!client.isRunning)
             .help("Saved Sites (sites.json)")
 
-            Button { client.fitWindow.toggle() } label: {
-                Image(systemName: client.fitWindow ? "rectangle.arrowtriangle.2.inward" : "aspectratio")
-                    .foregroundStyle(client.fitWindow ? Color.accentColor : .primary)
-            }
-            .disabled(!client.isRunning)
-            .help(client.fitWindow
-                  ? "Fit-Window active — click to restore 1440×960 default viewport"
-                  : "Viewport locked to 1440×960 so agent layouts stay steady — click to fit window")
-
             Button { client.revealDownloads() } label: {
                 Image(systemName: "arrow.down.circle")
             }
             .help("Show Agent Browser Downloads in Finder")
-
-            if client.browserMode == "visible" {
-                Button { client.switchBackToHeadless() } label: {
-                    Image(systemName: "eye.slash")
-                }
-                .disabled(client.busyAction != nil)
-                .help("Switch persistent Chrome back to headless mode")
-            } else {
-                Button { client.popOutVisible() } label: {
-                    Image(systemName: "macwindow.badge.plus")
-                }
-                .disabled(client.busyAction != nil)
-                .help("Pop out visible Chrome window (escape hatch for Touch ID passkeys)")
-            }
 
             statusPill
 

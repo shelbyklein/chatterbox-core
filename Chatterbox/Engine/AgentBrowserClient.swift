@@ -77,7 +77,7 @@ final class AgentBrowserClient {
     private(set) var viewportHeight: CGFloat = 960
     private(set) var savedSites: [SavedSite] = []
     private(set) var busyAction: String?
-    var fitWindow = false {
+    var fitWindow = true {
         didSet {
             guard fitWindow != oldValue else { return }
             Task { try? await applyViewportMode() }
@@ -295,6 +295,7 @@ final class AgentBrowserClient {
         tabPollTask = nil
         fitDebounceTask?.cancel()
         fitDebounceTask = nil
+        lastFitSize = .zero
         let taskToClose = wsTask
         tearDownSocket(clearFrame: true)
         if let taskToClose {
