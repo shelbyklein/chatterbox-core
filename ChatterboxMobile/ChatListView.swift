@@ -50,8 +50,8 @@ struct ChatListView: View {
     /// Pages this tab switches between (Chats and All), and the one shown.
     var scopes: [Page] = []
     var scope: Binding<String>? = nil
-    /// Back button handler when a page (e.g. Assistants) is hosted inside another tab.
-    var onBack: (() -> Void)? = nil
+    /// Opens the Desk (optionally pre-filtered to a scope) from the Assistants tab.
+    var onOpenDesk: ((Companion.DeskTagFilter) -> Void)? = nil
     @Environment(MobileStore.self) private var store
     /// List rows, or cards two to a row.
     @AppStorage("mobileChatListCards") private var showsCards = false
@@ -447,19 +447,19 @@ struct ChatListView: View {
             // buttons never crowd into a centered iOS pill.
             .modifier(WideListHeader(on: useWideHeader) {
                 HStack(spacing: 6) {
-                    if let onBack {
-                        Button(action: onBack) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 17, weight: .semibold))
-                                .frame(width: 30, height: 34)
+                    pageTitle
+                    Spacer(minLength: 8)
+                    if let onOpenDesk {
+                        Button { onOpenDesk(.all) } label: {
+                            Image(systemName: "lamp.desk")
+                                .font(.system(size: 17, weight: .medium))
+                                .frame(width: 34, height: 34)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Back to Desk")
-                        .accessibilityIdentifier("assistants-back-to-desk")
+                        .accessibilityLabel("Open Desk")
+                        .accessibilityIdentifier("assistants-open-desk")
                     }
-                    pageTitle
-                    Spacer(minLength: 8)
                     newChatMenu
                         .font(.system(size: 18, weight: .medium))
                         .frame(width: 34, height: 34)
@@ -491,15 +491,15 @@ struct ChatListView: View {
                     // control in the item, iOS made the whole item New Chat, name included.
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 10) {
-                            if let onBack {
-                                Button(action: onBack) {
-                                    Image(systemName: "chevron.left")
-                                        .font(.system(size: 16, weight: .semibold))
-                                }
-                                .accessibilityLabel("Back to Desk")
-                                .accessibilityIdentifier("assistants-back-to-desk")
-                            }
                             pageTitle
+                            if let onOpenDesk {
+                                Button { onOpenDesk(.all) } label: {
+                                    Image(systemName: "lamp.desk")
+                                        .font(.system(size: 15, weight: .medium))
+                                }
+                                .accessibilityLabel("Open Desk")
+                                .accessibilityIdentifier("assistants-open-desk")
+                            }
                             newChatMenu
                         }
                     }
@@ -574,6 +574,7 @@ struct ChatListView: View {
             listSearchField: listSearchField,
             assistantChats: chats,
             adding: $addingAssistant,
+            onOpenDesk: onOpenDesk,
             open: open,
             openByID: { sessionID in
                 if let chat = allChats.first(where: { $0.id == sessionID }) {

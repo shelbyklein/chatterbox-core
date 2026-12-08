@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "On the phone and Duo, Assistants is now the first tab (Assistants, Activity, Projects, Studios, Chats) and serves as the gateway to the Desk: tap the Desk summary card or top-bar Desk button for the full board, or tap Desk on any Assistant card to open the Desk filtered to that scope.",
             "Queued card (Mac and phone): a single queued prompt now shows directly with no header; when two or more are queued, Auto-resume sits on the far left of the header and clicking or tapping anywhere on the header bar expands or collapses it.",
             "Removed the On Shelby-PC button from the thread sidebar's Task & work actions on the Mac.",
             "Simplified Desk To do cards (Mac and phone): moved age onto the scope row, dropped the redundant Suggested banner, duplicate Assistant note line, and Not checked yet pill, combined Goal/Note into one expandable caption, and turned secondary actions into crisp icon buttons so Start never truncates.",

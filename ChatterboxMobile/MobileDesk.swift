@@ -44,7 +44,8 @@ enum MobileDeskColumn: String, CaseIterable, Identifiable {
 /// the background, with a note to open it. On a phone, one column at a time under tabs with
 /// counts; wide (an iPad, an open iPhone Duo), the columns side by side, scrolling sideways.
 struct MobileDeskView: View {
-    var onOpenAssistants: (() -> Void)? = nil
+    var initialFilter: Companion.DeskTagFilter = .all
+    var onBack: (() -> Void)? = nil
     @Environment(MobileStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     private var isAppActive: Bool {
@@ -61,7 +62,13 @@ struct MobileDeskView: View {
     @State private var showingAskGoal = false
     @State private var askPlace: Companion.DeskPlace?
     @State private var pickingAskPlace = false
-    @State private var tagFilter: Companion.DeskTagFilter = .all
+    @State private var tagFilter: Companion.DeskTagFilter
+
+    init(initialFilter: Companion.DeskTagFilter = .all, onBack: (() -> Void)? = nil) {
+        self.initialFilter = initialFilter
+        self.onBack = onBack
+        _tagFilter = State(initialValue: initialFilter)
+    }
     @State private var cachedPlaces: [Companion.DeskPlace] = []
     @State private var retaggingHeld: Companion.DeskHeld?
     @State private var editingGoal: GoalDraft?
@@ -274,20 +281,23 @@ struct MobileDeskView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("Desk")
             .navigationBarTitleDisplayMode(.inline)
+            .onChange(of: initialFilter) { _, next in tagFilter = next }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    let anyRunning = (desk?.assistants ?? []).contains { $0.isRunning == true || runningAssistants.contains($0.id) }
-                    Button {
-                        if let onOpenAssistants { onOpenAssistants() } else { showingAssistants = true }
-                    } label: {
-                        if anyRunning {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "person.2")
+                if let onBack {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(action: onBack) {
+                            if wide {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                                    Text("Assistants")
+                                }
+                            } else {
+                                Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                            }
                         }
+                        .accessibilityLabel("Back to Assistants")
+                        .accessibilityIdentifier("desk-back-to-assistants")
                     }
-                    .accessibilityLabel("Assistants")
-                    .accessibilityIdentifier("desk-assistants")
                 }
             }
         }
@@ -3212,8 +3222,50 @@ struct MobileAssistantsList: View {
     let listSearchField: AnyView?
     let assistantChats: [Companion.ChatSummary]
     @Binding var adding: Bool
+    var onOpenDesk: ((Companion.DeskTagFilter) -> Void)? = nil
     let open: (Companion.ChatSummary) -> Void
     let openByID: (UUID) -> Void
+
+    private struct DeskCounts {
+        let needsYou: Int
+        let todo: Int
+        let working: Int
+        let onHold: Int
+        let ready: Int
+
+        var attention: Int { needsYou + todo }
+        var openTotal: Int { needsYou + todo + working + onHold + ready }
+
+        var summary: String {
+            var parts: [String] = []
+            if needsYou > 0 { parts.append("\(needsYou) needs you") }
+            if todo > 0 { parts.append("\(todo) to do") }
+            if working > 0 { parts.append("\(working) working") }
+            if onHold > 0 { parts.append("\(onHold) on hold") }
+            if ready > 0 { parts.append("\(ready) review") }
+            return parts.isEmpty ? "All clear" : parts.joined(separator: " \u{00B7} ")
+        }
+    }
+
+    private func deskFilter(for assistant: Companion.DeskAssistant) -> Companion.DeskTagFilter {
+        if assistant.scopeKind == "studio" || assistant.scopeKind == "project" {
+            return .place(assistant.scopeLabel)
+        }
+        return .all
+    }
+
+    private func deskCounts(for filter: Companion.DeskTagFilter) -> DeskCounts {
+        guard let desk = store.latestDesk else {
+            return DeskCounts(needsYou: 0, todo: 0, working: 0, onHold: 0, ready: 0)
+        }
+        return DeskCounts(
+            needsYou: desk.needsYou.filter { filter.matches($0.place) }.count,
+            todo: desk.incoming.filter { filter.matches($0.proposed) }.count,
+            working: desk.working.filter { filter.matches($0.place) }.count,
+            onHold: (desk.onHold ?? []).filter { filter.matches($0.place) }.count,
+            ready: (desk.ready ?? []).filter { filter.matches($0.place) }.count
+        )
+    }
 
     @State private var cachedPlaces: [Companion.DeskPlace] = []
     @State private var editing: Companion.DeskAssistant?
@@ -3259,6 +3311,9 @@ struct MobileAssistantsList: View {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if let listSearchField {
                     listSearchField
+                }
+                if let onOpenDesk, needle.isEmpty {
+                    deskBanner(openDesk: { onOpenDesk(.all) })
                 }
                 if let problem = store.problem {
                     MobileProblemCard(problem, updated: store.chatsUpdatedAt) {
@@ -3345,12 +3400,68 @@ struct MobileAssistantsList: View {
         }
     }
 
+    private func deskBanner(openDesk: @escaping () -> Void) -> some View {
+        let counts = deskCounts(for: .all)
+        return Button(action: openDesk) {
+            HStack(spacing: 12) {
+                Image(systemName: "lamp.desk")
+                    .font(.headline)
+                    .foregroundStyle(counts.needsYou > 0 ? Color.orange : Color.accentColor)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill((counts.needsYou > 0 ? Color.orange : Color.accentColor).opacity(0.14))
+                    )
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("Desk")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        if counts.attention > 0 {
+                            Text("\(counts.attention)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(counts.needsYou > 0 ? Color.orange : Color.accentColor))
+                        }
+                    }
+                    Text(store.latestDesk == nil ? "Open board" : counts.summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(counts.needsYou > 0 ? Color.orange.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(counts.openTotal > 0 ? "Desk, \(counts.summary)" : "Desk")
+        .accessibilityIdentifier("assistants-desk-banner")
+    }
+
     private func assistantCard(_ assistant: Companion.DeskAssistant) -> some View {
         let summary = assistantChats.first(where: { $0.id == assistant.sessionID })
         let isSelected = selectedID == assistant.sessionID
         let running = assistant.isRunning == true || runningIDs.contains(assistant.id) || summary?.isRunning == true
         let waiting = summary?.isWaitingOnYou == true
         let iconName = assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray"
+        let scopeFilter = deskFilter(for: assistant)
+        let scopeCounts = deskCounts(for: scopeFilter)
+        let scopeTint = scopeColors[assistant.scopeLabel.lowercased()] ?? Color.accentColor
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -3389,6 +3500,13 @@ struct MobileAssistantsList: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
+            if scopeCounts.openTotal > 0 {
+                Label(scopeCounts.summary, systemImage: "lamp.desk")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(scopeCounts.needsYou > 0 ? Color.orange : .secondary)
+                    .lineLimit(1)
+            }
+
             if let lastSummary = assistant.lastSummary, !lastSummary.isEmpty {
                 Text(lastSummary)
                     .font(.subheadline)
@@ -3397,6 +3515,28 @@ struct MobileAssistantsList: View {
             }
 
             HStack(spacing: 8) {
+                if let onOpenDesk {
+                    Button { onOpenDesk(scopeFilter) } label: {
+                        Label(scopeCounts.openTotal > 0 ? "Desk \u{00B7} \(scopeCounts.openTotal)" : "Desk", systemImage: "lamp.desk")
+                            .lineLimit(1)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(scopeTint)
+                    .accessibilityLabel("Open \(assistant.scopeLabel) Desk")
+                    .accessibilityIdentifier("assistant-desk-\(assistant.id.uuidString)")
+                }
+
+                Button { viewingMemoryFor = assistant } label: {
+                    Label("Memory", systemImage: "brain")
+                        .lineLimit(1)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityIdentifier("assistant-memory-\(assistant.id.uuidString)")
+
+                Spacer(minLength: 0)
+
                 Button {
                     runningIDs.insert(assistant.id)
                     Task { @MainActor in
@@ -3406,20 +3546,13 @@ struct MobileAssistantsList: View {
                     }
                 } label: {
                     if running { ProgressView().controlSize(.mini) }
-                    else { Label("Check now", systemImage: "arrow.clockwise") }
+                    else { Image(systemName: "arrow.clockwise") }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(running)
-
-                Button { viewingMemoryFor = assistant } label: {
-                    Label("Memory", systemImage: "brain")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .accessibilityIdentifier("assistant-memory-\(assistant.id.uuidString)")
-
-                Spacer(minLength: 0)
+                .accessibilityLabel("Check \(assistant.name) now")
+                .accessibilityIdentifier("assistant-run-\(assistant.id.uuidString)")
 
                 Button { editing = assistant } label: { Image(systemName: "slider.horizontal.3") }
                     .buttonStyle(.bordered)
