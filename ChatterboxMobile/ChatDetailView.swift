@@ -1984,7 +1984,6 @@ private struct MobileQueuedMessagesTray: View {
             collapsibleCard
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.leading, 24)
         .padding(.top, 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("queued-messages-tray")
