@@ -157,7 +157,7 @@ struct MobileAboutPanel: View {
         store.chatList?.groups.first { $0.kind == .studio && $0.studioID != nil && $0.chats.contains { $0.id == summary.id } }
     }
 
-    private struct ViewedImage: Identifiable { let id = UUID(); var image: UIImage; var name: String }
+    private struct ViewedImage: Identifiable { let id = UUID(); var fileID: UUID; var image: UIImage; var name: String }
     private var outputs: [MobileAboutOutputs.Output] { MobileAboutOutputs.collect(detail?.items ?? []) }
     private var images: [Companion.File] { outputs.compactMap { if case .image(let file) = $0.kind { file } else { nil } } }
 
@@ -178,14 +178,27 @@ struct MobileAboutPanel: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aboutPanel")
         .fullScreenCover(item: $viewing) { shown in
-            ImageViewer(image: shown.image, name: shown.name, onComment: { store.composer(for: summary.id).add($0) })
+            let allImages = images
+            let seriesItems: [MobileReviewSeriesItem]? = allImages.count > 1 ? allImages.map { entry in
+                let initial: UIImage? = entry.id == shown.fileID
+                    ? shown.image
+                    : (MobileImageCache.shared.memoryImage(MobileImageCache.key(chat: summary.id, file: entry, size: "1200"))
+                       ?? MobileImageCache.shared.memoryImage(MobileImageCache.key(chat: summary.id, file: entry, size: "480")))
+                return MobileReviewSeriesItem(id: entry.id, name: entry.name, initialImage: initial) {
+                    if let full = try? await store.image(entry, in: summary.id, maxPixels: nil) { return full }
+                    return try? await store.image(entry, in: summary.id, maxPixels: 1200)
+                }
+            } : nil
+            let startIndex = allImages.firstIndex { $0.id == shown.fileID } ?? 0
+            ImageViewer(image: shown.image, name: shown.name, series: seriesItems, seriesIndex: startIndex,
+                        onComment: { store.composer(for: summary.id).add($0) })
         }
         .fullScreenCover(item: $reviewingPDF) { file in MobilePDFViewer(file: file, chat: summary.id) }
         .sheet(item: $page) { SafariView(url: $0.url).ignoresSafeArea() }
         .sheet(isPresented: $showingIssues) { MobileIssueBoardView(chat: summary.id).environment(store) }
         .sheet(item: $editingInstructions) { StudioInstructionsEditor(title: $0.title, studio: $0.id, initial: $0.text).environment(store) }
         .sheet(isPresented: $showingImages) {
-            MobileAboutImages(chat: summary.id, files: images) { file, image in showingImages = false; viewing = .init(image: image, name: file.name) }
+            MobileAboutImages(chat: summary.id, files: images) { file, image in showingImages = false; viewing = .init(fileID: file.id, image: image, name: file.name) }
         }
     }
 
@@ -461,7 +474,7 @@ struct MobileAboutPanel: View {
                     ScrollView(.horizontal) {
                         HStack(spacing: 8) {
                             ForEach(images.prefix(12)) { file in
-                                MobileAboutThumbnail(chat: summary.id, file: file) { image in viewing = .init(image: image, name: file.name) }
+                                MobileAboutThumbnail(chat: summary.id, file: file) { image in viewing = .init(fileID: file.id, image: image, name: file.name) }
                             }
                         }
                     }

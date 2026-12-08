@@ -173,6 +173,7 @@ struct MobileReviewView: View {
     @State private var pageIndex: Int
     @State private var picture: UIImage?
     @State private var seriesCache: [Int: UIImage] = [:]
+    @State private var pdfCache: [Int: UIImage] = [:]
     @State private var overall = ""
     @State private var problem: String?
     @State private var adding = false
@@ -331,7 +332,11 @@ struct MobileReviewView: View {
                 Color(uiColor: .systemGray6)
                 ReviewCanvas(
                     image: picture,
+                    previousImage: previousImage,
+                    nextImage: nextImage,
                     pageKey: pageIndex,
+                    canTurnPrevious: pageIndex > 0,
+                    canTurnNext: pageIndex < pageCount - 1,
                     mode: tool,
                     marks: pageMarks.map(\.rect),
                     strokes: pageStrokes,
@@ -347,6 +352,7 @@ struct MobileReviewView: View {
                         guard current.indices.contains(index) else { return }
                         focusNote(current[index].id)
                     },
+                    onBeginSwipe: closeBubble,
                     onTurn: { offset in
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         turn(offset)
@@ -609,6 +615,22 @@ struct MobileReviewView: View {
         .accessibilityLabel(label)
     }
 
+    private func cachedImage(at index: Int) -> UIImage? {
+        guard index >= 0, index < pageCount else { return nil }
+        switch source {
+        case .image(let image, _):
+            return index == 0 ? image : nil
+        case .series(let items, _):
+            guard items.indices.contains(index) else { return nil }
+            return seriesCache[index] ?? items[index].initialImage
+        case .pdf:
+            return pdfCache[index]
+        }
+    }
+
+    private var previousImage: UIImage? { cachedImage(at: pageIndex - 1) }
+    private var nextImage: UIImage? { cachedImage(at: pageIndex + 1) }
+
     private func showPage() async {
         switch source {
         case .image(let image, _):
@@ -622,12 +644,34 @@ struct MobileReviewView: View {
                 seriesCache[targetIndex] = loaded
                 picture = loaded
             }
+            for neighbor in [targetIndex + 1, targetIndex - 1] where items.indices.contains(neighbor) {
+                guard !Task.isCancelled, pageIndex == targetIndex else { return }
+                if seriesCache[neighbor] == nil, let loaded = await items[neighbor].load(), !Task.isCancelled {
+                    seriesCache[neighbor] = loaded
+                }
+            }
         case .pdf(let document, _, _):
-            picture = nil
-            // Let the spinner show; a page renders in a moment.
-            await Task.yield()
-            guard !Task.isCancelled, let pdfPage = document.page(at: pageIndex) else { return }
-            picture = ReviewRendering.page(pdfPage, longSide: 2200)
+            let targetIndex = pageIndex
+            if let cached = pdfCache[targetIndex] {
+                picture = cached
+            } else {
+                picture = nil
+                // Let the spinner show; a page renders in a moment.
+                await Task.yield()
+                guard !Task.isCancelled, pageIndex == targetIndex, let pdfPage = document.page(at: targetIndex) else { return }
+                let rendered = ReviewRendering.page(pdfPage, longSide: 2200)
+                pdfCache[targetIndex] = rendered
+                picture = rendered
+            }
+            pdfCache = pdfCache.filter { abs($0.key - targetIndex) <= 1 }
+            for neighbor in [targetIndex + 1, targetIndex - 1] where neighbor >= 0 && neighbor < document.pageCount {
+                guard !Task.isCancelled, pageIndex == targetIndex else { return }
+                if pdfCache[neighbor] == nil {
+                    await Task.yield()
+                    guard !Task.isCancelled, pageIndex == targetIndex, let pdfPage = document.page(at: neighbor) else { return }
+                    pdfCache[neighbor] = ReviewRendering.page(pdfPage, longSide: 2200)
+                }
+            }
         }
     }
 
@@ -1156,7 +1200,11 @@ struct MobileReviewView: View {
 /// - `.pen`: one-finger drag draws freehand colored strokes; two fingers zoom, move, and turn pages.
 private struct ReviewCanvas: UIViewRepresentable {
     let image: UIImage?
+    let previousImage: UIImage?
+    let nextImage: UIImage?
     let pageKey: Int
+    let canTurnPrevious: Bool
+    let canTurnNext: Bool
     let mode: ReviewToolMode
     let marks: [CGRect]
     let strokes: [ReviewStroke]
@@ -1168,6 +1216,7 @@ private struct ReviewCanvas: UIViewRepresentable {
     let onMark: (CGRect) -> Void
     let onStroke: ([CGPoint]) -> Void
     let onSelect: (Int) -> Void
+    var onBeginSwipe: () -> Void = {}
     let onTurn: (Int) -> Void
     /// Where the picture sits in the canvas (zoomed and panned), for the note bubble.
     var onFrame: (CGRect) -> Void = { _ in }
@@ -1179,8 +1228,13 @@ private struct ReviewCanvas: UIViewRepresentable {
         view.onMark = onMark
         view.onStroke = onStroke
         view.onSelect = onSelect
+        view.onBeginSwipe = onBeginSwipe
         view.onTurn = onTurn
         view.turnsPages = turnsPages
+        view.canTurnPrevious = canTurnPrevious
+        view.canTurnNext = canTurnNext
+        view.previousImage = previousImage
+        view.nextImage = nextImage
         view.mode = mode
         view.penColor = penColor
         view.penWidthRatio = penWidthRatio
@@ -1192,10 +1246,80 @@ private struct ReviewCanvas: UIViewRepresentable {
     }
 }
 
+/// Fitted offscreen neighbor slide shown peeking in while interactively swiping between images.
+private final class SlidePreviewView: UIView {
+    private let imageView = UIImageView()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private var fittedSize: CGSize = .zero
+
+    var image: UIImage? {
+        didSet {
+            guard image !== oldValue else { return }
+            imageView.image = image
+            imageView.layer.magnificationFilter = (image?.prefersNearestNeighborScaling == true) ? .nearest : .linear
+            imageView.layer.minificationFilter = .trilinear
+            if image != nil {
+                spinner.stopAnimating()
+            } else if !isHidden {
+                spinner.startAnimating()
+            }
+            layoutImage()
+        }
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden {
+                spinner.stopAnimating()
+            } else if image == nil {
+                spinner.startAnimating()
+            }
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        backgroundColor = .clear
+        imageView.layer.shadowColor = UIColor.black.cgColor
+        imageView.layer.shadowOpacity = 0.18
+        imageView.layer.shadowRadius = 6
+        imageView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        addSubview(imageView)
+        spinner.hidesWhenStopped = true
+        addSubview(spinner)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
+        if bounds.size != fittedSize { layoutImage() }
+    }
+
+    private func layoutImage() {
+        fittedSize = bounds.size
+        guard let image, image.size.width > 0, image.size.height > 0, bounds.width > 24, bounds.height > 24 else {
+            imageView.frame = .zero
+            imageView.layer.shadowPath = nil
+            return
+        }
+        let room = bounds.insetBy(dx: 12, dy: 12).size
+        let scale = min(room.width / image.size.width, room.height / image.size.height)
+        let size = CGSize(width: floor(image.size.width * scale), height: floor(image.size.height * scale))
+        let origin = CGPoint(x: floor((bounds.width - size.width) / 2), y: floor((bounds.height - size.height) / 2))
+        imageView.frame = CGRect(origin: origin, size: size)
+        imageView.layer.shadowPath = UIBezierPath(rect: CGRect(origin: .zero, size: size)).cgPath
+    }
+}
+
 final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     var onMark: (CGRect) -> Void = { _ in }
     var onStroke: ([CGPoint]) -> Void = { _ in }
     var onSelect: (Int) -> Void = { _ in }
+    var onBeginSwipe: () -> Void = {}
     var onTurn: (Int) -> Void = { _ in }
     var onFrame: (CGRect) -> Void = { _ in }
     private var reportedFrame: CGRect?
@@ -1206,17 +1330,27 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     var highlighted: Int? { didSet { if highlighted != oldValue { overlay.setNeedsDisplay() } } }
     var mode: ReviewToolMode = .browse { didSet { if mode != oldValue { updateGestureMode() } } }
     var turnsPages = false { didSet { if turnsPages != oldValue { updateGestureMode() } } }
+    var canTurnPrevious = false
+    var canTurnNext = false
+    var previousImage: UIImage? { didSet { if !isAnimatingTurn { previousSlide.image = previousImage } } }
+    var nextImage: UIImage? { didSet { if !isAnimatingTurn { nextSlide.image = nextImage } } }
     var pictureLabel = "" { didSet { imageView.accessibilityLabel = pictureLabel } }
 
+    private let pageGap: CGFloat = 20
     private let scrollView = UIScrollView()
     private let imageView = UIImageView()
     private let overlay = ReviewMarksOverlay()
+    private let previousSlide = SlidePreviewView()
+    private let nextSlide = SlidePreviewView()
     private var image: UIImage?
     private var currentPageKey: Int?
+    private var pendingCommittedPageKey: Int?
+    private var isSwiping = false
+    private var isAnimatingTurn = false
     private var fittedFor: CGSize = .zero
     private var drag: UIPanGestureRecognizer!
     private var penDrag: UIPanGestureRecognizer!
-    private var singleFingerSwipes: [UISwipeGestureRecognizer] = []
+    private var browseSwipePan: UIPanGestureRecognizer!
     private var twoFingerSwipes: [UISwipeGestureRecognizer] = []
     private var dragStart: CGPoint?
     /// The area being dragged out, in 0–1 coordinates.
@@ -1226,6 +1360,7 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        clipsToBounds = true
         scrollView.delegate = self
         scrollView.minimumZoomScale = 1
         scrollView.maximumZoomScale = 5
@@ -1242,6 +1377,11 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         imageView.accessibilityIdentifier = "reviewPicture"
         imageView.accessibilityTraits = [.image, .allowsDirectInteraction]
         scrollView.addSubview(imageView)
+
+        previousSlide.isHidden = true
+        nextSlide.isHidden = true
+        addSubview(previousSlide)
+        addSubview(nextSlide)
         addSubview(scrollView)
         overlay.canvas = self
         overlay.isUserInteractionEnabled = false
@@ -1264,14 +1404,14 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         penDrag.delegate = self
         scrollView.addGestureRecognizer(penDrag)
 
-        for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
-            let oneFinger = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
-            oneFinger.direction = direction
-            oneFinger.numberOfTouchesRequired = 1
-            oneFinger.delegate = self
-            scrollView.addGestureRecognizer(oneFinger)
-            singleFingerSwipes.append(oneFinger)
+        browseSwipePan = UIPanGestureRecognizer(target: self, action: #selector(browseSwiped(_:)))
+        browseSwipePan.minimumNumberOfTouches = 1
+        browseSwipePan.maximumNumberOfTouches = 1
+        browseSwipePan.delegate = self
+        addGestureRecognizer(browseSwipePan)
+        scrollView.panGestureRecognizer.require(toFail: browseSwipePan)
 
+        for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
             let twoFingers = UISwipeGestureRecognizer(target: self, action: #selector(swiped(_:)))
             twoFingers.direction = direction
             twoFingers.numberOfTouchesRequired = 2
@@ -1291,7 +1431,7 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         scrollView.panGestureRecognizer.minimumNumberOfTouches = (mode == .browse) ? 1 : 2
         drag.isEnabled = (mode == .comment)
         penDrag.isEnabled = (mode == .pen)
-        singleFingerSwipes.forEach { $0.isEnabled = turnsPages && mode == .browse }
+        browseSwipePan.isEnabled = turnsPages && mode == .browse
         twoFingerSwipes.forEach { $0.isEnabled = turnsPages && mode != .browse }
         switch mode {
         case .browse:
@@ -1307,8 +1447,13 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
     }
 
     func show(_ newImage: UIImage?, pageKey: Int) {
+        if pageKey == pendingCommittedPageKey {
+            pendingCommittedPageKey = nil
+        }
         guard newImage !== image || pageKey != currentPageKey else { return }
-        let samePage = (currentPageKey == pageKey && image != nil && newImage != nil)
+        let oldKey = currentPageKey
+        let oldImage = image
+        let samePage = (oldKey == pageKey && image != nil && newImage != nil)
         currentPageKey = pageKey
         image = newImage
         imageView.image = newImage
@@ -1322,13 +1467,202 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
             activeStrokePoints.removeAll()
         }
         refit(keepingZoom: samePage)
+
+        // Programmatic page turn (Prev/Next buttons): slide the old image out and the new image in.
+        if !samePage, let oldKey, oldKey != pageKey, let oldImage, !isAnimatingTurn, !isSwiping, bounds.width > 0 {
+            let offset = pageKey > oldKey ? 1 : -1
+            animateProgrammaticTransition(from: oldImage, offset: offset)
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        guard !isSwiping && !isAnimatingTurn else { return }
         scrollView.frame = bounds
         overlay.frame = bounds
+        layoutNeighborSlides()
         if bounds.size != fittedFor { refit(keepingZoom: true) }
+    }
+
+    private func layoutNeighborSlides() {
+        let step = bounds.width + pageGap
+        previousSlide.transform = .identity
+        nextSlide.transform = .identity
+        previousSlide.frame = CGRect(x: -step, y: 0, width: bounds.width, height: bounds.height)
+        nextSlide.frame = CGRect(x: step, y: 0, width: bounds.width, height: bounds.height)
+    }
+
+    private func applySlideTranslation(_ dx: CGFloat) {
+        let transform = CGAffineTransform(translationX: dx, y: 0)
+        scrollView.transform = transform
+        overlay.transform = transform
+        previousSlide.transform = transform
+        nextSlide.transform = transform
+    }
+
+    private func resetSlideViews() {
+        scrollView.transform = .identity
+        overlay.transform = .identity
+        previousSlide.transform = .identity
+        nextSlide.transform = .identity
+        previousSlide.isHidden = true
+        nextSlide.isHidden = true
+        layoutNeighborSlides()
+    }
+
+    private func rubberBand(_ distance: CGFloat) -> CGFloat {
+        let limit = max(bounds.width * 0.35, 1)
+        return (distance * limit) / (distance + limit * 2.2)
+    }
+
+    private func clampedSlideOffset(for rawX: CGFloat) -> CGFloat {
+        if rawX > 0 && !canTurnPrevious { return rubberBand(rawX) }
+        if rawX < 0 && !canTurnNext { return -rubberBand(-rawX) }
+        return rawX
+    }
+
+    @objc private func browseSwiped(_ gesture: UIPanGestureRecognizer) {
+        guard mode == .browse, turnsPages, !isAnimatingTurn else { return }
+        switch gesture.state {
+        case .began:
+            isSwiping = true
+            pendingCommittedPageKey = nil
+            onBeginSwipe()
+            layoutNeighborSlides()
+            previousSlide.image = previousImage
+            nextSlide.image = nextImage
+            previousSlide.isHidden = !canTurnPrevious
+            nextSlide.isHidden = !canTurnNext
+        case .changed:
+            if gesture.numberOfTouches > 1 || (scrollView.pinchGestureRecognizer?.state == .began || scrollView.pinchGestureRecognizer?.state == .changed) {
+                cancelBrowseSwipe()
+                return
+            }
+            let dx = clampedSlideOffset(for: gesture.translation(in: self).x)
+            applySlideTranslation(dx)
+        case .ended:
+            let rawX = gesture.translation(in: self).x
+            let vx = gesture.velocity(in: self).x
+            let threshold = bounds.width * 0.25
+            let commitNext = canTurnNext && (rawX < -threshold || (vx < -450 && rawX < -16))
+            let commitPrev = canTurnPrevious && (rawX > threshold || (vx > 450 && rawX > 16))
+            if commitNext {
+                finishTurn(offset: 1, velocityX: vx)
+            } else if commitPrev {
+                finishTurn(offset: -1, velocityX: vx)
+            } else {
+                cancelBrowseSwipe()
+            }
+        default:
+            cancelBrowseSwipe()
+        }
+    }
+
+    private func cancelBrowseSwipe() {
+        isSwiping = false
+        isAnimatingTurn = true
+        UIView.animate(
+            withDuration: 0.26,
+            delay: 0,
+            usingSpringWithDamping: 0.88,
+            initialSpringVelocity: 0.4,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.applySlideTranslation(0)
+        } completion: { _ in
+            self.isAnimatingTurn = false
+            self.resetSlideViews()
+        }
+    }
+
+    private func finishTurn(offset: Int, velocityX: CGFloat) {
+        guard (offset > 0 && canTurnNext) || (offset < 0 && canTurnPrevious) else {
+            cancelBrowseSwipe()
+            return
+        }
+        isSwiping = false
+        isAnimatingTurn = true
+        let step = bounds.width + pageGap
+        let targetX: CGFloat = offset > 0 ? -step : step
+        let remaining = max(1, abs(targetX - scrollView.transform.tx))
+        let springVelocity = min(max(abs(velocityX) / remaining, 0), 3.0)
+        let landedImage = offset > 0 ? nextImage : previousImage
+
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            usingSpringWithDamping: 0.94,
+            initialSpringVelocity: springVelocity,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.applySlideTranslation(targetX)
+        } completion: { _ in
+            let nextKey = (self.currentPageKey ?? 0) + offset
+            self.pendingCommittedPageKey = nextKey
+            self.currentPageKey = nextKey
+            self.image = landedImage
+            self.imageView.image = landedImage
+            self.imageView.layer.magnificationFilter = (landedImage?.prefersNearestNeighborScaling == true) ? .nearest : .linear
+            self.imageView.layer.minificationFilter = .trilinear
+            self.marks = []
+            self.strokes = []
+            self.dragStart = nil
+            self.dragRect = nil
+            self.activeStrokePoints.removeAll()
+            self.isAnimatingTurn = false
+            self.resetSlideViews()
+            self.refit(keepingZoom: false)
+            self.onTurn(offset)
+        }
+    }
+
+    private func animateTurn(by offset: Int) {
+        guard !isAnimatingTurn, !isSwiping,
+              (offset > 0 && canTurnNext) || (offset < 0 && canTurnPrevious),
+              bounds.width > 0 else {
+            onTurn(offset)
+            return
+        }
+        onBeginSwipe()
+        layoutNeighborSlides()
+        previousSlide.image = previousImage
+        nextSlide.image = nextImage
+        previousSlide.isHidden = offset > 0
+        nextSlide.isHidden = offset < 0
+        finishTurn(offset: offset, velocityX: offset > 0 ? -600 : 600)
+    }
+
+    private func animateProgrammaticTransition(from oldImage: UIImage, offset: Int) {
+        isAnimatingTurn = true
+        let step = bounds.width + pageGap
+        let outgoing = offset > 0 ? previousSlide : nextSlide
+        let other = offset > 0 ? nextSlide : previousSlide
+        other.isHidden = true
+        outgoing.image = oldImage
+        outgoing.transform = .identity
+        outgoing.frame = bounds
+        outgoing.isHidden = false
+
+        let incomingStart: CGFloat = offset > 0 ? step : -step
+        scrollView.transform = CGAffineTransform(translationX: incomingStart, y: 0)
+        overlay.transform = CGAffineTransform(translationX: incomingStart, y: 0)
+
+        UIView.animate(
+            withDuration: 0.26,
+            delay: 0,
+            usingSpringWithDamping: 0.94,
+            initialSpringVelocity: 0.6,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.scrollView.transform = .identity
+            self.overlay.transform = .identity
+            outgoing.transform = CGAffineTransform(translationX: -incomingStart, y: 0)
+        } completion: { _ in
+            self.isAnimatingTurn = false
+            self.resetSlideViews()
+            self.previousSlide.image = self.previousImage
+            self.nextSlide.image = self.nextImage
+        }
     }
 
     /// Fits the picture to the space, keeping any zoom and where it was looking (the keyboard
@@ -1500,12 +1834,15 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
 
     @objc private func swiped(_ gesture: UISwipeGestureRecognizer) {
         guard scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01 else { return }
-        onTurn(gesture.direction == .left ? 1 : -1)
+        animateTurn(by: gesture.direction == .left ? 1 : -1)
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if singleFingerSwipes.contains(where: { $0 === gestureRecognizer }) {
-            return mode == .browse && turnsPages && scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
+        if gestureRecognizer === browseSwipePan {
+            guard mode == .browse, turnsPages, !isAnimatingTurn,
+                  scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01 else { return false }
+            let velocity = browseSwipePan.velocity(in: self)
+            return abs(velocity.x) > abs(velocity.y)
         }
         if twoFingerSwipes.contains(where: { $0 === gestureRecognizer }) {
             return mode != .browse && turnsPages && scrollView.zoomScale <= scrollView.minimumZoomScale + 0.01
@@ -1518,8 +1855,8 @@ final class ReviewCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerD
         if gestureRecognizer === drag || gestureRecognizer === penDrag {
             return other === scrollView.pinchGestureRecognizer
         }
-        if singleFingerSwipes.contains(where: { $0 === gestureRecognizer }) {
-            return other === scrollView.panGestureRecognizer
+        if gestureRecognizer === browseSwipePan {
+            return other === scrollView.pinchGestureRecognizer
         }
         return twoFingerSwipes.contains { $0 === gestureRecognizer }
     }
