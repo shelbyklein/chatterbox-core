@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-07", changes: [
+            "Queued messages now start minimized by default—even when there's just one queued message—with a click/tap toggle to expand or minimize, and expanded queued cards scroll cleanly without exceeding half the screen height on Mac, iPhone, and iPad.",
             "Fixed iPhone and iPad session lists and Activity cards staying stuck as “working” until you open a session: returning to the app now refreshes immediately using iOS foreground events (even when Duo scene state lags), syncs newly delivered push tokens right away, avoids suppressing banners from background tabs, and trims blank lines from push previews.",
             "Stopping a session no longer sends a “reply finished” notification (on Mac or iPhone/iPad) or marks the session as an unread new reply.",
             "Sidequests (and work-thread reports) now gracefully wait for a main session's active turn to finish before sending their report through—overriding any queued messages and pausing queued auto-send so you can read the result and decide how to respond.",

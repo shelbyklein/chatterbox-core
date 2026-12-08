@@ -168,6 +168,7 @@ struct ChatView: View {
                     items: session.queuedItems,
                     isRunning: session.isRunning,
                     accent: appearance.style.queuedColor,
+                    maxHeight: chatHeight > 0 ? max(120, chatHeight * 0.5) : 320,
                     onSend: { session.sendQueuedNow($0) },
                     onSendNext: { session.toggleSendNext($0) },
                     onSendAll: { session.sendAllQueued() },
@@ -1846,6 +1847,7 @@ private struct QueuedMessagesTray: View {
     let items: [DisplayItem]
     let isRunning: Bool
     let accent: Color
+    let maxHeight: CGFloat
     let onSend: (UUID) -> Void
     let onSendNext: (UUID) -> Void
     let onSendAll: () -> Void
@@ -1854,63 +1856,22 @@ private struct QueuedMessagesTray: View {
     let onClearAll: () -> Void
 
     @State private var expanded = false
+    @State private var headerHeight: CGFloat = 48
+    @State private var contentHeight: CGFloat = 0
 
     private var sendLabel: String { isRunning ? "Send Now" : "Send" }
     private var armedItem: DisplayItem? { items.first { $0.sendNext == true } }
+    private var isSingle: Bool { items.count == 1 }
+    private var maxBodyHeight: CGFloat { max(60, maxHeight - headerHeight - 2) }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 8) {
-            if items.count == 1, let item = items.first {
-                singleCard(item)
-            } else {
-                foldedStack
-            }
+            collapsibleCard
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.top, 6)
-        .onChange(of: items.count) { _, count in
-            if count <= 1 { expanded = false }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("queued-messages-tray")
-    }
-
-    private func singleCard(_ item: DisplayItem) -> some View {
-        let isNext = isRunning && item.sendNext == true
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                HStack(spacing: 5) {
-                    Image(systemName: isNext ? "arrow.turn.down.right" : "clock")
-                        .foregroundStyle(accent)
-                    Text(isNext ? "Sending next" : (isRunning ? "Queued" : "Queued · ready to send"))
-                        .foregroundStyle(isNext ? accent : .secondary)
-                }
-                .font(.caption.weight(isNext ? .semibold : .medium))
-                Spacer(minLength: 8)
-                rowActionButtons(for: item)
-            }
-
-            if let files = item.attachments, !files.isEmpty {
-                SentAttachments(attachments: files)
-            }
-            if !item.text.isEmpty {
-                Text(item.text)
-                    .font(.callout)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(accent.opacity(isNext ? 0.12 : 0.08))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(accent.opacity(isNext ? 0.55 : 0.32),
-                              style: isNext ? StrokeStyle(lineWidth: 1.25) : StrokeStyle(lineWidth: 1, dash: [4, 3]))
-        )
     }
 
     @ViewBuilder
@@ -1961,24 +1922,27 @@ private struct QueuedMessagesTray: View {
         }
     }
 
-    private var foldedStack: some View {
+    private var collapsibleCard: some View {
         let target = armedItem ?? items.first
         let isNextArmed = isRunning && armedItem != nil
+        let singleItem = isSingle ? items.first : nil
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Button {
                     withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "tray.full")
+                        Image(systemName: isSingle ? (isNextArmed ? "arrow.turn.down.right" : "clock") : "tray.full")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(accent)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("\(items.count) queued messages")
+                            Text(isSingle
+                                 ? (isNextArmed ? "Sending next" : (isRunning ? "1 queued message" : "Queued · ready to send"))
+                                 : "\(items.count) queued messages")
                                 .font(.callout.weight(.semibold))
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(isSingle && isNextArmed ? accent : .primary)
                             if !expanded, let preview = target {
-                                Text((isNextArmed ? "Up next: " : "") + previewText(for: preview))
+                                Text((!isSingle && isNextArmed ? "Up next: " : "") + previewText(for: preview))
                                     .font(.caption)
                                     .foregroundStyle(isNextArmed ? accent : .secondary)
                                     .lineLimit(1)
@@ -1992,83 +1956,75 @@ private struct QueuedMessagesTray: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .help(expanded ? "Minimize queued messages" : "Expand queued messages")
+                .accessibilityIdentifier("queued-toggle")
 
-                if let target, !expanded {
-                    if isRunning {
-                        if isNextArmed {
-                            Button { onSendNext(target.id) } label: {
-                                Label("Sending Next", systemImage: "checkmark")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .tint(accent)
-                            .help("Will auto-send right after this turn finishes (click to cancel)")
-                        } else {
-                            Button("Send Next") { onSendNext(target.id) }
-                                .buttonStyle(.bordered)
+                if let singleItem {
+                    rowActionButtons(for: singleItem)
+                } else {
+                    if let target, !expanded {
+                        if isRunning {
+                            if isNextArmed {
+                                Button { onSendNext(target.id) } label: {
+                                    Label("Sending Next", systemImage: "checkmark")
+                                }
+                                .buttonStyle(.borderedProminent)
                                 .controlSize(.small)
                                 .tint(accent)
-                                .help("Auto-send the first queued message once this turn finishes")
+                                .help("Will auto-send right after this turn finishes (click to cancel)")
+                            } else {
+                                Button("Send Next") { onSendNext(target.id) }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .tint(accent)
+                                    .help("Auto-send the first queued message once this turn finishes")
+                            }
+                        } else {
+                            Button("Send Next") { onSend(target.id) }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .tint(accent)
                         }
-                    } else {
-                        Button("Send Next") { onSend(target.id) }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                            .tint(accent)
                     }
+                    Button(isRunning ? "Send All Now" : "Send All") { onSendAll() }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    Button("Clear") { onClearAll() }
+                        .buttonStyle(.plain)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Button(isRunning ? "Send All Now" : "Send All") { onSendAll() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                Button("Clear") { onClearAll() }
-                    .buttonStyle(.plain)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            .background {
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { headerHeight = geo.size.height }
+                        .onChange(of: geo.size.height) { _, h in headerHeight = h }
+                }
+            }
 
             if expanded {
                 Divider().opacity(0.5)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                            let isNext = isRunning && item.sendNext == true
-                            HStack(alignment: .top, spacing: 8) {
-                                Text("\(idx + 1)")
-                                    .font(.caption2.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(isNext ? .white : .secondary)
-                                    .frame(width: 18, height: 18)
-                                    .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.08)))
-                                    .padding(.top, 4)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if !item.text.isEmpty {
-                                        Text(item.text)
-                                            .font(.callout)
-                                            .textSelection(.enabled)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                    }
-                                    if let files = item.attachments, !files.isEmpty {
-                                        Label("\(files.count) attachment\(files.count == 1 ? "" : "s")", systemImage: "paperclip")
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .padding(.top, 3)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                rowActionButtons(for: item)
+                    expandedBody(singleItem: singleItem)
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { contentHeight = geo.size.height }
+                                    .onChange(of: geo.size.height) { _, h in contentHeight = h }
                             }
-                            if idx + 1 < items.count { Divider().opacity(0.35) }
                         }
-                    }
-                    .padding(12)
                 }
-                .frame(maxHeight: 220)
+                .frame(height: contentHeight > 0 ? min(contentHeight, maxBodyHeight) : nil)
+                .frame(maxHeight: maxBodyHeight)
             }
         }
+        .frame(maxHeight: maxHeight)
         .background(
             ZStack {
-                if !expanded {
+                if !expanded && !isSingle {
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(accent.opacity(0.05))
                         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(accent.opacity(0.22), lineWidth: 1))
@@ -2077,11 +2033,70 @@ private struct QueuedMessagesTray: View {
                 }
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .fill(Color(nsColor: .controlBackgroundColor))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(accent.opacity(0.07)))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(accent.opacity(0.32), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(accent.opacity(isSingle && isNextArmed ? 0.12 : 0.07)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(
+                                accent.opacity(isSingle && isNextArmed ? 0.55 : 0.32),
+                                style: (isSingle && !isNextArmed)
+                                    ? StrokeStyle(lineWidth: 1, dash: [4, 3])
+                                    : StrokeStyle(lineWidth: isSingle && isNextArmed ? 1.25 : 1)
+                            )
+                    )
             }
         )
-        .padding(.bottom, expanded ? 0 : 4)
+        .padding(.bottom, (expanded || isSingle) ? 0 : 4)
+    }
+
+    @ViewBuilder
+    private func expandedBody(singleItem: DisplayItem?) -> some View {
+        if let singleItem {
+            VStack(alignment: .leading, spacing: 8) {
+                if let files = singleItem.attachments, !files.isEmpty {
+                    SentAttachments(attachments: files)
+                }
+                if !singleItem.text.isEmpty {
+                    Text(singleItem.text)
+                        .font(.callout)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    let isNext = isRunning && item.sendNext == true
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("\(idx + 1)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(isNext ? .white : .secondary)
+                            .frame(width: 18, height: 18)
+                            .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.08)))
+                            .padding(.top, 4)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !item.text.isEmpty {
+                                Text(item.text)
+                                    .font(.callout)
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if let files = item.attachments, !files.isEmpty {
+                                Label("\(files.count) attachment\(files.count == 1 ? "" : "s")", systemImage: "paperclip")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.top, 3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        rowActionButtons(for: item)
+                    }
+                    if idx + 1 < items.count { Divider().opacity(0.35) }
+                }
+            }
+            .padding(12)
+        }
     }
 
     private func previewText(for item: DisplayItem) -> String {
