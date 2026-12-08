@@ -171,7 +171,7 @@ extension ChatSession {
             opened = result
             // A new session knows nothing of this chat yet: its instructions, and what came before.
             var intro = Prompts.fullInstructions(record.personality, backend: .gemini, projectFolder: record.boundFolder,
-                                                 studio: studio, brief: record.brief, workThreads: record.isInProject)
+                                                 studio: studio, brief: record.brief, workThreads: record.isInProject, assistantID: record.assistantID)
             if record.pendingHandoff == nil, earlierItems > 0 {
                 let transcript = Self.transcript(record.items[0..<earlierItems])
                 if !transcript.isEmpty {

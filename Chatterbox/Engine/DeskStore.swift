@@ -28,6 +28,8 @@ final class DeskStore {
     private(set) var assistants: [Companion.DeskAssistant] = []
     /// Tracks how many Desk card changes occurred during an Assistant's active run(s), for quiet no-op reporting.
     private var assistantRunChanges: [UUID: Int] = [:]
+    /// Tracks how many messages an Assistant delegated to project threads via `tell` during its active run.
+    private var assistantRunDelegations: [UUID: Int] = [:]
     /// To do: tasks waiting to be placed and started (or linked), newest first.
     var requests: [Companion.DeskRequest] { tasks.filter(isToDo).map { request(for: $0) } }
     /// Waiting things Shelby silenced: off the Desk, still waiting in their sessions. Each goes
@@ -204,6 +206,9 @@ final class DeskStore {
             followed = Set(saved.followed ?? [])
             sourceChecks = saved.sourceChecks ?? [:]
             assistants = saved.assistants ?? []
+            for assistant in assistants {
+                DeskMemory.forAssistant(assistant.id).ensure(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
+            }
             // Sessions may have changed while the service was down.
             revision = saved.revision + 1
         } else {
@@ -1287,6 +1292,7 @@ final class DeskStore {
                let aid = body["assistantID"]?.string.flatMap(UUID.init(uuidString:)),
                let assistant = assistants.first(where: { $0.id == aid }) {
                 listed = listed.filter { taskMatchesAssistant($0, assistant: assistant) }
+                result["threads"] = try .value(scopeThreads(for: assistant))
             } else if let scope = Self.clean(body["scope"]?.string) {
                 listed = listed.filter { taskMatchesScopeName($0, name: scope) }
             }
@@ -2063,6 +2069,91 @@ final class DeskStore {
         return task.proposed?.name
     }
 
+    /// Compact summary of a Chatterbox session in an Assistant's scope (active or recently archived)
+    /// so the Assistant can keep `projects.md` current and delegate new data to the right thread.
+    struct ScopeThread: Codable, Equatable {
+        var id: UUID
+        var title: String
+        var place: String?
+        var archived: Bool
+        var running: Bool
+        var waitingOnYou: Bool
+        var taskID: UUID?
+        var updatedAt: Date
+    }
+
+    /// Whether `session` belongs to `assistant`'s scope (excluding the Assistant's own chat and
+    /// ephemeral automation sidequests).
+    func sessionMatchesAssistant(_ session: ChatSession, assistant: Companion.DeskAssistant) -> Bool {
+        guard session.id != assistant.sessionID,
+              session.record.automationID == nil,
+              session.record.assistantID == nil else { return false }
+        if assistant.scopeKind == "general" { return true }
+        // A thread carrying any Desk task in this Assistant's scope always counts as in-scope.
+        if tasks.contains(where: { $0.chatID == session.id && taskMatchesAssistant($0, assistant: assistant) }) {
+            return true
+        }
+        switch assistant.scopeKind {
+        case "studio":
+            if let studioID = assistant.scopeID.flatMap(UUID.init(uuidString:)),
+               session.record.studioID == studioID { return true }
+            return placeName(session)?.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame
+        case "project":
+            if let folder = assistant.scopeID {
+                if session.record.projectFolder == folder { return true }
+                if let frontID = session.record.workOf,
+                   let front = model?.sessions.first(where: { $0.id == frontID }),
+                   front.record.projectFolder == folder { return true }
+            }
+            return placeName(session)?.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame
+        default:
+            return true
+        }
+    }
+
+    /// Active threads plus up to 40 recently archived threads in `assistant`'s scope, newest first.
+    func scopeThreads(for assistant: Companion.DeskAssistant, archivedLimit: Int = 40) -> [ScopeThread] {
+        guard let model else { return [] }
+        var taskByChat: [UUID: UUID] = [:]
+        for task in tasks {
+            if let chat = task.chatID, taskByChat[chat] == nil { taskByChat[chat] = task.id }
+        }
+        let matching = model.sessions.filter { sessionMatchesAssistant($0, assistant: assistant) }
+            .sorted { $0.record.updatedAt > $1.record.updatedAt }
+        let active = matching.filter { $0.record.archivedAt == nil }
+        let archived = matching.filter { $0.record.archivedAt != nil }.prefix(archivedLimit)
+        return (active + archived).map { session in
+            ScopeThread(
+                id: session.id,
+                title: session.title,
+                place: placeName(session),
+                archived: session.record.archivedAt != nil,
+                running: session.isRunning,
+                waitingOnYou: session.isWaitingOnYou,
+                taskID: taskByChat[session.id],
+                updatedAt: session.record.updatedAt
+            )
+        }
+    }
+
+    /// Validates an Assistant's `tell` delegation against its scope and returns the Assistant's
+    /// persistent name + chat ID so delegated messages show the Assistant's name and replies
+    /// reach its live chat instead of an ephemeral archived automation run.
+    func prepareAssistantDelegation(assistantID: UUID, to target: ChatSession) throws -> (name: String, sessionID: UUID)? {
+        guard let assistant = assistants.first(where: { $0.id == assistantID }) else { return nil }
+        guard target.id != assistant.sessionID else {
+            throw Failure(status: 400, message: "Can't delegate to \(assistant.name)'s own chat.")
+        }
+        guard target.record.automationID == nil else {
+            throw Failure(status: 400, message: "Can't delegate to an automation run.")
+        }
+        guard sessionMatchesAssistant(target, assistant: assistant) else {
+            throw Failure(status: 403, message: "\(assistant.name) can only delegate messages to threads in \(assistant.scopeLabel).")
+        }
+        assistantRunDelegations[assistant.id, default: 0] += 1
+        return (name: assistant.name, sessionID: assistant.sessionID)
+    }
+
     /// Whether `task` falls within `assistant`'s scope. General assistants see everything.
     func taskMatchesAssistant(_ task: TaskRecord, assistant: Companion.DeskAssistant) -> Bool {
         if assistant.scopeKind == "general" { return true }
@@ -2327,6 +2418,7 @@ final class DeskStore {
             )
         }
         assistantRunChanges[id] = 0
+        assistantRunDelegations[id] = 0
         #if CHATTERBOX_HEADLESS
         guard let runner = AutomationRunner.shared else { throw Failure(status: 503, message: "Automations aren't running yet.") }
         _ = try runner.run(target, manual: true)
@@ -2338,14 +2430,19 @@ final class DeskStore {
         #endif
     }
 
-    /// Called when an Assistant's automation sidequest finishes. Returns true if Desk cards changed.
+    /// Called when an Assistant's automation sidequest finishes. Returns true if Desk cards changed
+    /// or messages were delegated to project threads during the run.
     @discardableResult
     func recordAssistantRunEnded(assistantID: UUID, runSessionID: UUID, summary: String?) -> Bool {
         let count = assistantRunChanges.removeValue(forKey: assistantID) ?? 0
+        let delegated = assistantRunDelegations.removeValue(forKey: assistantID) ?? 0
         if let index = assistants.firstIndex(where: { $0.id == assistantID }) {
             assistants[index].lastCheckedAt = Self.wholeSeconds()
-            if count > 0 {
-                assistants[index].lastSummary = "\(count) update\(count == 1 ? "" : "s")"
+            var parts: [String] = []
+            if count > 0 { parts.append("\(count) update\(count == 1 ? "" : "s")") }
+            if delegated > 0 { parts.append("\(delegated) delegated") }
+            if !parts.isEmpty {
+                assistants[index].lastSummary = parts.joined(separator: " · ")
             } else if let cleaned = Self.clean(summary), !cleaned.lowercased().hasPrefix("no changes") {
                 assistants[index].lastSummary = Self.short(cleaned, limit: 80)
             } else {
@@ -2353,7 +2450,7 @@ final class DeskStore {
             }
             changed()
         }
-        return count > 0
+        return count > 0 || delegated > 0
     }
 
     /// Surgical update to an existing Desk card (used by Assistants and `desk update`).

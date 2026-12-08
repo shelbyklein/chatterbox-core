@@ -192,10 +192,12 @@ extension ChatSession {
             effort: claudeEffort,
             permissionMode: claudePermissionMode,
             appendSystemPrompt: Prompts.fullInstructions(record.personality, backend: .claude, projectFolder: machine == nil ? record.boundFolder : nil,
-                                                         studio: studio, brief: record.brief, workThreads: record.isInProject)
+                                                         studio: studio, brief: record.brief, workThreads: record.isInProject, assistantID: record.assistantID)
                 + pcInstructions(workspace: cwd),
             resumeSessionID: record.claudeSessionID,
-            extraDirectories: machine == nil ? [Attachments.directory.path] : [],
+            extraDirectories: machine == nil
+                ? [Attachments.directory.path] + (record.assistantID.map { [DeskMemory.forAssistant($0).directory.path] } ?? [])
+                : [],
             forkSession: record.claudeForkPending == true,
             toolsMCPConfig: local ? claudeToolsMCPConfigFile(tools) : nil,
             disallowedTools: Self.claudeDisallowedTools(tools),

@@ -132,12 +132,14 @@ final class DeskInbox {
 }
 
 /// The always-on Desk agent's memory (`Desk/memory`), after the guide's layout: what every run
-/// reads (`instructions.md`, `index.md`, `reported.md`), and folders it opens when needed
-/// (`notes/`, `progress/`). The dispatcher appends to `reported.md`; the agent keeps the rest.
+/// reads (`instructions.md`, `projects.md`, `index.md`, `reported.md`), and folders it opens when
+/// needed (`notes/`, `progress/`). The dispatcher appends to `reported.md`; the agent keeps the rest.
 struct DeskMemory {
     var directory: URL = RuntimePaths.data.appendingPathComponent("Desk/memory")
     /// The newest lines of `reported.md` a run sees.
     static let reportedLines = 60
+    /// Max characters of `projects.md` injected into a run prompt so memory stays bounded.
+    static let projectsPromptLimit = 12_000
 
     /// An Assistant's own isolated memory directory (`Desk/Assistants/<id>/`).
     static func forAssistant(_ id: UUID, root: URL = RuntimePaths.data) -> DeskMemory {
@@ -147,16 +149,18 @@ struct DeskMemory {
     func ensure(assistantName: String? = nil, scopeLabel: String? = nil, initialInstructions: String? = nil) {
         let fm = FileManager.default
         for folder in ["notes", "progress"] { try? fm.createDirectory(at: directory.appendingPathComponent(folder), withIntermediateDirectories: true) }
+        let scope = scopeLabel ?? "General"
         let defaultInstructions: String
         if let custom = initialInstructions?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             defaultInstructions = custom + "\n"
         } else if let name = assistantName {
-            let scope = scopeLabel ?? "General"
             defaultInstructions = """
                 # \(name) (\(scope))
 
                 - Maintain Desk cards within the **\(scope)** scope only.
+                - Keep `projects.md` up to date on every run with current and past projects (status, Desk task ID, linked Chatterbox thread ID/title, source references, stakeholders, and durable context).
                 - Always check `desk list --mine --json` before adding anything so existing cards are updated instead of duplicated.
+                - When pulling new data (email replies, ClickUp comments/status changes, assets, feedback, or resolved blockers) that belongs to a project with an active Chatterbox thread, delegate a concise update directly to that thread with `tell "<CHAT_ID>" "..."` (never `tell` archived threads, and never repeat an update you already delegated).
                 - New cards always land in **To do** waiting for Shelby (never auto-start work).
                 - When an upstream source marks a tracked card complete, run `desk suggest-done <TASK_ID> --reason "..."` so Shelby gets a one-tap Mark Done button (never close or delete cards silently).
                 - Read-only on external tools: never send emails, post ClickUp/GitHub comments, or perform outbound actions without Shelby's explicit approval.
@@ -165,8 +169,18 @@ struct DeskMemory {
         } else {
             defaultInstructions = "# How the Desk works for Shelby\n\nRead-only on ClickUp and Outlook; prepare work, never act outbound. Quiet by default: urgent means it needs Shelby now or is due within 48 hours.\n"
         }
+        let defaultProjects = """
+            # Projects (\(scope))
+
+            Keep this file updated on every run with every current and past project in this scope: project name, status, Desk task ID, linked Chatterbox thread ID & title, external source references (ClickUp, email, GitHub), stakeholders, and durable context.
+
+            ## Current Projects
+
+            ## Past Projects
+            """
         let seeds = [
             "instructions.md": defaultInstructions,
+            "projects.md": defaultProjects + "\n",
             "index.md": "# Index\n\nOne line per note or progress file: path — what it holds.\n",
             "reported.md": "# Already told Shelby\n\n",
         ]
@@ -191,13 +205,20 @@ struct DeskMemory {
         try? text.write(to: file, atomically: true, encoding: .utf8)
     }
 
-    /// What a run starts with: the three files it always reads (reported.md's newest lines).
+    /// What a run starts with: the files it always reads (`instructions.md`, `projects.md`,
+    /// `index.md`, and `reported.md`'s newest lines).
     func promptText() -> String {
         ensure()
+        let projectsRaw = read("projects.md").trimmingCharacters(in: .whitespacesAndNewlines)
+        let projects = projectsRaw.count > Self.projectsPromptLimit
+            ? String(projectsRaw.prefix(Self.projectsPromptLimit)) + "\n… (truncated; read \(directory.appendingPathComponent("projects.md").path) for full history)"
+            : projectsRaw
         let reported = read("reported.md").split(separator: "\n", omittingEmptySubsequences: false).suffix(Self.reportedLines).joined(separator: "\n")
         return """
             --- instructions.md ---
             \(read("instructions.md").trimmingCharacters(in: .whitespacesAndNewlines))
+            --- projects.md ---
+            \(projects)
             --- index.md ---
             \(read("index.md").trimmingCharacters(in: .whitespacesAndNewlines))
             --- reported.md (newest) ---

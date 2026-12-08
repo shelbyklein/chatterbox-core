@@ -17,8 +17,11 @@ enum RuntimePaths {
     static var sourceCheckComplete: (UUID) -> Bool = { _ in false }
     /// A run thread starting its next Desk check drops the last one's receipt (DeskStore).
     static var clearSourceCheck: (UUID) -> Void = { _ in }
-    /// Called when an Assistant's automation run finishes; returns true if Desk cards changed during the run.
+    /// Called when an Assistant's automation run finishes; returns true if Desk cards changed or messages were delegated.
     static var assistantRunEnded: (UUID, UUID, String?) -> Bool = { _, _, _ in true }
+    /// Validates an Assistant's `tell` delegation against its scope and returns its persistent
+    /// Assistant name & chat ID (so replies reach the live Assistant rather than an archived run).
+    static var assistantTell: (UUID, ChatSession) throws -> (name: String, sessionID: UUID)? = { _, _ in nil }
     static var note: (String) -> Void = { _ in }
     static var clearSuggestions: (ChatSession) -> Void = { _ in }
     static var turnEnded: (ChatSession) -> Void = { $0.automaticTurn = false }

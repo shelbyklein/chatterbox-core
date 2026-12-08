@@ -229,6 +229,9 @@ extension ConversationRecord {
 /// another information. The receiving agent hears it as a <session_message> and picks it up.
 extension ChatSession {
     static let tellLimitPerTurn = 3
+    /// Desk Assistants pull updates across multiple projects in one sweep, so they may delegate
+    /// to more threads per turn while still bounding runaway loops.
+    static let assistantTellLimitPerTurn = 12
     /// How far a message may travel: 1 a message, 2 its reply. A reply can't be answered.
     static let tellMaxHops = 2
 
@@ -246,7 +249,7 @@ extension ChatSession {
     }
 
     /// Hands `text` to `target`. Throws a readable reason when it can't: the same session,
-    /// archived, empty, too long, a reply to a reply, or too many this turn.
+    /// archived, empty, too long, a reply to a reply, out of scope for a Desk Assistant, or too many this turn.
     func tell(_ target: ChatSession, _ text: String) throws {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard target.id != id else { throw RuntimeFailure("That's this session.") }
@@ -257,14 +260,18 @@ extension ChatSession {
         guard hops <= Self.tellMaxHops else {
             throw RuntimeFailure("This turn started from a reply another session sent; it can't be answered with another message. Tell the user instead.")
         }
+        let limit = record.assistantID != nil ? Self.assistantTellLimitPerTurn : Self.tellLimitPerTurn
         let turn = turnStart?.id
         if tellsThisTurn.turn != turn { tellsThisTurn = (turn, 0) }
-        guard tellsThisTurn.count < Self.tellLimitPerTurn else {
-            throw RuntimeFailure("That's \(Self.tellLimitPerTurn) messages to other sessions this turn, the most one turn may send.")
+        guard tellsThisTurn.count < limit else {
+            throw RuntimeFailure("That's \(limit) messages to other sessions this turn, the most one turn may send.")
         }
+        let assistantSender = try record.assistantID.flatMap { try RuntimeHooks.assistantTell($0, target) }
+        let senderTitle = assistantSender?.name ?? title
+        let senderID = assistantSender?.sessionID ?? id
         tellsThisTurn.count += 1
-        target.sendAutomatic(.init(text: Prompts.sessionMessage(from: title, id: id, hops: hops, text: text),
-                                   automatic: true, detail: "From \u{201C}\(title)\u{201D}"))
+        target.sendAutomatic(.init(text: Prompts.sessionMessage(from: senderTitle, id: senderID, hops: hops, text: text),
+                                   automatic: true, detail: "From \u{201C}\(senderTitle)\u{201D}"))
         target.onChange?(target)
     }
 }

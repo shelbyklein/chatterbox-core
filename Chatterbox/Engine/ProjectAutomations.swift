@@ -378,15 +378,17 @@ enum ProjectAutomations {
         \(memory.promptText())
 
         Rules for this Assistant run:
-        - Start by inspecting `desk list --mine --json` (and `desk list --json` if checking for cross-scope duplicates). Update existing cards instead of creating duplicates.
+        - Start by inspecting `desk list --mine --json` (and `desk list --json` if checking for cross-scope duplicates). The JSON includes both `tasks` in your scope and `threads` (active and recently archived Chatterbox threads in \(assistant.scopeLabel)). Update existing cards instead of creating duplicates.
+        - Maintain your project memory file (`\(memory.directory.appendingPathComponent("projects.md").path)`) on every run: keep `## Current Projects` and `## Past Projects` accurate with each project's name, status, Desk task ID, linked Chatterbox thread ID & title, external source references (ClickUp/email/GitHub), key stakeholders, and concise durable context. Move completed or archived projects into `## Past Projects` with their completion date and outcome so you always remember past work.
+        - Delegate new updates to the right thread when possible: whenever you pull new data (an email reply, ClickUp comment/status change, proof feedback, new asset/link, deadline change, or resolved blocker) that belongs to a project with an **active (non-archived) Chatterbox thread** (from `projects.md` or `desk list --mine --json`'s `tasks`/`threads`), send a concise, factual summary straight to that thread with `tell "<CHAT_ID>" "<what arrived, who sent it, when, and any verified links>"`. Keep delegated messages informational (never tell another thread to act outbound without Shelby's approval), never `tell` archived threads, and record what you delegated in `projects.md` or `reported.md` so you never send the same update twice.
         - To update an existing card in your scope, use `desk update <TASK_ID> [--note ...] [--append-note ...] [--goal ...] [--hold [reason] | --resume]`.
-        - To add a genuinely new task, use `desk add "Short action" --note "One concise line" [--source ...] [--source-title ...] [--source-url ...]`. Cards you add automatically tag \(assistant.scopeLabel) and land in To do waiting for Shelby (never auto-started).
+        - To add a genuinely new task (when no matching card or active thread already covers it), use `desk add "Short action" --note "One concise line" [--source ...] [--source-title ...] [--source-url ...]`. Cards you add automatically tag \(assistant.scopeLabel) and land in To do waiting for Shelby (never auto-started).
         - If an upstream source (ClickUp, email, GitHub, etc.) marks a tracked card complete, run `desk suggest-done <TASK_ID> --reason "Short explanation"` so Shelby gets a one-tap Mark Done button — never close or delete cards silently.
-        - Check On hold cards in your scope: if a reply, comment, or sent email resolved a blocker, pass `--resume` to `desk update` or `desk source`.
+        - Check On hold cards in your scope: if a reply, comment, or sent email resolved a blocker, pass `--resume` to `desk update` or `desk source` (and `tell` its active thread if it has one).
         - Never act outbound: do not send emails, post comments, mutate ClickUp/GitHub, or publish anything without Shelby's explicit approval.
-        - Update your memory folder (`notes/`, `progress/`, `index.md`) when you learn durable context or checkpoints. Keep `instructions.md` unchanged unless Shelby asked.
+        - Update your memory folder (`projects.md`, `notes/`, `progress/`, `index.md`) when you learn durable context or checkpoints. Keep `instructions.md` unchanged unless Shelby asked.
         - Only call `desk notify --urgent "..."` if something genuinely needs Shelby now or is due within 48 hours.
-        - End with a tight 1–4 bullet summary of what changed, or `No changes.` if nothing changed.
+        - End with a tight 1–4 bullet summary of what changed (including any updates delegated to project threads), or `No changes.` if nothing changed.
         """
     }
 
