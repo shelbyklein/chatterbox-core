@@ -1655,7 +1655,12 @@ struct ChatDetailView: View {
 
 
     private var composer: some View {
-        let maxQuestionHeight = max(180, (chatHeight > 0 ? chatHeight : UIScreen.main.bounds.height) * 0.52)
+        // As tall as its questions need (Shelby, 2026-12-08), up to the window less the header and
+        // status line; it scrolls only past that. Measured from the window, not the transcript,
+        // which shrinks as this grows (a cap from it kept shrinking and cut the card off).
+        let windowHeight = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow)?.bounds.height) ?? UIScreen.main.bounds.height
+        let maxQuestionHeight = max(180, windowHeight - 170)
         return VStack(alignment: .leading, spacing: 8) {
             if let detail, detail.turnStartedAt != nil || !(detail.backgroundTasks ?? []).isEmpty || detail.contextFraction != nil {
                 ChatStatusBar(detail: detail).padding(.horizontal, 4)

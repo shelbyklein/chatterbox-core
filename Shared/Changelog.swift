@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "On the phone, a question waiting on you takes as much of the screen as its questions need (it was capped at about half and could be cut off); past the full screen it scrolls.",
             "On the Desk (Mac and phone), a card linked to a session holds that session's own card (agent, title, time, spinner) in place of its Open button; click it to open the session (on an On hold card, it also takes the task off hold).",
             "On the phone, a queued card with one prompt no longer has ⋯ in its header; expand it and the ⋯ is beside the prompt, as with several.",
             "Shake to Screenshot is gone from the phone (and its switch in Settings); Feedback in the ⋯ menu still takes a screenshot to mark up.",
