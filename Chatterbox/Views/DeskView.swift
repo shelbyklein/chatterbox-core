@@ -69,14 +69,14 @@ enum DeskColumnFolds {
 struct DeskSections: Equatable {
     /// The columns, left to right.
     enum Section: String, CaseIterable, Identifiable {
-        case todo = "To do", working = "Working", needsYou = "Needs you", ready = "Review", onHold = "On hold", done = "Done"
+        // No Needs you column (Shelby, 2026-12-08): what waits on you leads Working; On hold before Review.
+        case todo = "To do", working = "Working", onHold = "On hold", ready = "Review", done = "Done"
         var id: String { key }
-        /// For DeskDebug's frames ("section:needsYou").
+        /// For DeskDebug's frames ("section:working").
         var key: String {
             switch self {
             case .todo: "todo"
             case .working: "working"
-            case .needsYou: "needsYou"
             case .ready: "ready"
             case .onHold: "onHold"
             case .done: "done"
@@ -86,7 +86,6 @@ struct DeskSections: Equatable {
             switch self {
             case .todo: "Nothing waiting to start."
             case .working: "Nothing running."
-            case .needsYou: "Nothing needs you."
             case .ready: "Nothing finished to mark complete."
             case .onHold: "Put a task on hold from its menu."
             case .done: "Nothing completed this week."
@@ -107,8 +106,7 @@ struct DeskSections: Equatable {
     func count(_ section: Section) -> Int {
         switch section {
         case .todo: incoming.count
-        case .working: working.count
-        case .needsYou: needsYou.count
+        case .working: needsYou.count + working.count
         case .ready: ready.count
         case .onHold: onHold.count
         case .done: done.count
@@ -1113,7 +1111,7 @@ struct DeskView: View {
                 .onChange(of: sections.needsYou.isEmpty, initial: true) { _, empty in
                     guard !empty, !showedNeedsYou else { return }
                     showedNeedsYou = true
-                    proxy.scrollTo(DeskSections.Section.needsYou, anchor: .center)
+                    proxy.scrollTo(DeskSections.Section.working, anchor: .center)
                 }
             }
         }
@@ -1485,14 +1483,14 @@ struct DeskView: View {
     @ViewBuilder private func column(_ section: DeskSections.Section, _ sections: DeskSections) -> some View {
         let count = sections.count(section)
         if DeskColumnFolds.isCollapsed(section.key, count: count, in: columnFolds) {
-            collapsedColumn(section, count: count)
+            collapsedColumn(section, count: count, urgent: section == .working && !sections.needsYou.isEmpty)
         } else {
             openColumn(section, sections)
         }
     }
 
-    private func countPill(_ section: DeskSections.Section, count: Int) -> some View {
-        let urgent = section == .needsYou && count > 0
+    /// Working's count is marked while something in it waits on you.
+    private func countPill(_ section: DeskSections.Section, count: Int, urgent: Bool = false) -> some View {
         return Text("\(count)").font(.caption.weight(.semibold).monospacedDigit())
             .foregroundStyle(urgent ? Color(nsColor: .windowBackgroundColor) : Color.metadata)
             .padding(.horizontal, 7).padding(.vertical, 2)
@@ -1501,12 +1499,12 @@ struct DeskView: View {
     }
 
     /// A collapsed column: its count, and its name down the side. A click opens it.
-    private func collapsedColumn(_ section: DeskSections.Section, count: Int) -> some View {
+    private func collapsedColumn(_ section: DeskSections.Section, count: Int, urgent: Bool = false) -> some View {
         Button {
             withAnimation(.easeOut(duration: 0.18)) { columnFolds = DeskColumnFolds.toggled(section.key, count: count, in: columnFolds) }
         } label: {
             VStack(spacing: 10) {
-                countPill(section, count: count)
+                countPill(section, count: count, urgent: urgent)
                 Text(section.rawValue).font(.subheadline.weight(.semibold)).foregroundStyle(count == 0 ? Color.metadata : Color.primary)
                     .lineLimit(1).fixedSize()
                     .rotationEffect(.degrees(90))
@@ -1534,7 +1532,7 @@ struct DeskView: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(section.rawValue).font(.headline).lineLimit(1)
-                countPill(section, count: count)
+                countPill(section, count: count, urgent: section == .working && !sections.needsYou.isEmpty)
                 Spacer(minLength: 0)
                 Button {
                     withAnimation(.easeOut(duration: 0.18)) { columnFolds = DeskColumnFolds.toggled(section.key, count: count, in: columnFolds) }
@@ -1572,9 +1570,10 @@ struct DeskView: View {
     @ViewBuilder private func cards(_ section: DeskSections.Section, _ sections: DeskSections) -> some View {
         switch section {
         case .todo: ForEach(sections.incoming) { DeskRequestRow(request: $0, desk: desk) }
-        case .working: ForEach(sections.working) { DeskWorkingCard(item: $0, desk: desk) }
-        case .needsYou:
+        case .working:
+            // What waits on you first, then what's running.
             ForEach(sections.needsYou) { DeskNeedRow(need: $0, desk: desk) }
+            ForEach(sections.working) { DeskWorkingCard(item: $0, desk: desk) }
             if !sections.silenced.isEmpty { DeskSilencedRows(items: sections.silenced, desk: desk) }
         case .ready: ForEach(sections.ready) { DeskReadyRow(item: $0, desk: desk) }
         case .onHold: ForEach(sections.onHold) { DeskHeldRow(item: $0, desk: desk) }
@@ -1585,8 +1584,7 @@ struct DeskView: View {
     private func ids(_ section: DeskSections.Section, _ sections: DeskSections) -> [UUID] {
         switch section {
         case .todo: sections.incoming.map(\.id)
-        case .working: sections.working.map(\.id)
-        case .needsYou: sections.needsYou.map(\.id)
+        case .working: sections.needsYou.map(\.id) + sections.working.map(\.id)
         case .ready: sections.ready.map(\.id)
         case .onHold: sections.onHold.map(\.id)
         case .done: sections.done.map(\.id)

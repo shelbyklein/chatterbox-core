@@ -369,11 +369,7 @@ struct ActivitySidebar: View {
             .padding(.horizontal, 4)
 
             if cards {
-                LazyVGrid(columns: [GridItem(.flexible(minimum: 0)), GridItem(.flexible(minimum: 0))], spacing: 8) {
-                    ForEach(entries) { entry in
-                        cardItem(entry)
-                    }
-                }
+                CardRows(items: entries) { cardItem($0) }
             } else {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     ForEach(entries) { entry in

@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "The Desk has no Needs you column (Mac and phone): approvals and questions waiting on you sit at the top of Working, whose count turns yellow while something does. On hold now comes before Review.",
+            "On the Mac, session cards side by side are the same height: the shorter one stretches to match.",
             "On the Mac, session card titles wrap onto a second line instead of being cut off after one.",
             "The bottom-left “jump to start of reply” (↑) button on iPhone and iPad appears when you scroll a session and shrinks and fades away 2 seconds after you stop, like ↓ on the right.",
             "Expanded the queued messages card on iPhone and iPad to full width by removing its 24 pt leading inset.",

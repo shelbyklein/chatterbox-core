@@ -318,7 +318,7 @@ struct MobileAboutPanel: View {
         store.latestDesk?.linked?.first { $0.chatID == summary.id && $0.completedAt == nil }
     }
     private var taskColumn: MobileDeskColumn {
-        if summary.isWaitingOnYou { return .needsYou }
+        if summary.isWaitingOnYou { return .working }
         if summary.isRunning { return .working }
         return store.latestDesk?.ready?.contains { $0.id == summary.id } == true ? .ready : .working
     }

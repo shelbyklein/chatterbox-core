@@ -5,7 +5,13 @@ import SwiftUI
 /// existing session; it never creates, copies or submits a conversation.
 private struct ThreadCardScaleKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
 private struct InStudioListKey: EnvironmentKey { static let defaultValue = false }
+private struct ThreadCardFillsKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
+    /// In CardRows: a card fills its row's height, so the two side by side match.
+    var threadCardFills: Bool {
+        get { self[ThreadCardFillsKey.self] }
+        set { self[ThreadCardFillsKey.self] = newValue }
+    }
     /// Home's card size (its slider): every size in a thread's card or tile is multiplied by it.
     var threadCardScale: CGFloat {
         get { self[ThreadCardScaleKey.self] }
@@ -92,6 +98,7 @@ struct ThreadCard: View {
     let open: () -> Void
     @State private var hovered = false
     @Environment(\.threadCardScale) private var scale
+    @Environment(\.threadCardFills) private var fills
     @AppStorage(ProjectSort.key) private var projectSort = ProjectSort.recent.rawValue
     @AppStorage("sidebarTagPills") private var showsTagPills = true
     @Environment(\.colorScheme) private var colorScheme
@@ -420,6 +427,7 @@ struct ThreadCard: View {
             .frame(
                 maxWidth: .infinity,
                 minHeight: expanded ? 140 * scale : showsStudioStage ? nil : compactCardHeight,
+                maxHeight: fills ? .infinity : nil,
                 alignment: .topLeading
             )
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
@@ -729,5 +737,33 @@ struct SessionActivityIndicator: View {
         if session.isWaitingOnYou { return "Needs you" }
         if Attention.shared.unread.contains(session.id) { return "New reply" }
         return "Ready"
+    }
+}
+
+
+/// Session cards a few to a row, each row as tall as its tallest card, the others stretched
+/// to match (Shelby, 2026-12-08: "cards should be the same height, stretch if needed").
+/// Lazy by row, as the grids it replaces were.
+struct CardRows<Item: Identifiable, Card: View>: View {
+    let items: [Item]
+    var columns = 2
+    var spacing: CGFloat = 8
+    @ViewBuilder let card: (Item) -> Card
+
+    var body: some View {
+        let rows = stride(from: 0, to: items.count, by: max(1, columns)).map { Array(items[$0..<min($0 + max(1, columns), items.count)]) }
+        LazyVStack(alignment: .leading, spacing: spacing) {
+            ForEach(rows, id: \.first?.id) { row in
+                HStack(alignment: .top, spacing: spacing) {
+                    ForEach(row) { item in
+                        card(item).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    }
+                    // A short last row keeps its cards the width of the others.
+                    ForEach(0..<(max(1, columns) - row.count), id: \.self) { _ in Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .environment(\.threadCardFills, true)
+            }
+        }
     }
 }
