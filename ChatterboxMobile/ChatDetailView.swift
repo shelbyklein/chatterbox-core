@@ -106,6 +106,7 @@ private struct NearBottom: ViewModifier {
     var report: (Bool) -> Void
     var settled: (Bool) -> Void
     var onViewportTop: (CGFloat) -> Void = { _ in }
+    var onScrollActivity: (Bool) -> Void = { _ in }
     @available(iOS 18, *)
     private func nearBottom(_ geometry: ScrollGeometry) -> Bool {
         geometry.contentSize.height - geometry.visibleRect.maxY < 40
@@ -123,9 +124,15 @@ private struct NearBottom: ViewModifier {
                 onViewportTop(topY)
             }
             .onScrollPhaseChange { _, phase, context in
-                if phase == .idle {
+                switch phase {
+                case .tracking, .interacting, .decelerating:
+                    onScrollActivity(true)
+                case .idle:
                     onViewportTop(viewportTop(context.geometry))
                     settled(nearBottom(context.geometry))
+                    onScrollActivity(false)
+                case .animating:
+                    break
                 }
             }
         } else {
@@ -209,6 +216,8 @@ struct ChatDetailView: View {
     /// Counts the reader's drags: scroll work queued before one is dropped.
     @State private var scrollWork = ScrollWork()
     @State private var replyScroll = ReplyScrollTracker()
+    @State private var showReplyScrollButton = false
+    @State private var replyScrollHideTask: Task<Void, Never>?
     private static let transcriptSpace = "chatTranscriptContent"
     @State private var pinRequests = 0
     @State private var layoutRequests = 0
@@ -636,6 +645,8 @@ struct ChatDetailView: View {
             }, onViewportTop: { topY in
                 replyScroll.viewportTopY = topY
                 replyScroll.hasViewport = true
+            }, onScrollActivity: { active in
+                handleScrollActivity(active: active)
             }))
             // Reading takes over until the reader returns to the end or explicitly jumps there.
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
@@ -644,12 +655,14 @@ struct ChatDetailView: View {
                 scrollWork.towardNewest = drag.translation.height < 0
                 followingNewest = false
                 replyScroll.clearPendingJump()
+                handleScrollActivity(active: true)
             }.onEnded { _ in
                 // On modern iOS use the actual settled geometry, after deceleration. The
                 // last Boolean delivered during a drag can still describe the old viewport.
                 if !Self.measuresScroll {
                     scrollWork.dragging = false
                     followingNewest = atBottom && scrollWork.towardNewest
+                    handleScrollActivity(active: false)
                 }
             })
             .modifier(TranscriptAnchors(following: followingNewest))
@@ -679,7 +692,14 @@ struct ChatDetailView: View {
                 pinnedLoaded = detail != nil
                 pin(proxy, for: 1.5)
             }
-            .onDisappear { scrollWork.generation += 1; scrollWork.dragging = false; keyboardVisible = false }
+            .onDisappear {
+                scrollWork.generation += 1
+                scrollWork.dragging = false
+                keyboardVisible = false
+                replyScrollHideTask?.cancel()
+                replyScrollHideTask = nil
+                showReplyScrollButton = false
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 keyboardVisible = true
             }
@@ -737,33 +757,39 @@ struct ChatDetailView: View {
             }
             // Its counterpart on the left: jump to the start of the current reply, then step back
             // through earlier turns one reply at a time (Shelby, 2026-11-20 & 2026-12-05).
+            // Appears when the session is scrolled and fades out after 5s of no scrolling.
             .overlay(alignment: .bottomLeading) {
                 let starts = replyStarts
-                if !starts.isEmpty {
-                    Button {
-                        let target = replyScroll.nextTarget(in: starts, firstItem: detail?.items.first?.id)
-                        if target != nil { followingNewest = false }
-                        dismissKeyboard()
-                        guard let target else { return }
-                        scrollWork.generation += 1
-                        withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .top) }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(width: 32, height: 32)
-                            .background(.regularMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.12)))
-                            .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Circle())
+                Group {
+                    if !starts.isEmpty && showReplyScrollButton {
+                        Button {
+                            let target = replyScroll.nextTarget(in: starts, firstItem: detail?.items.first?.id)
+                            if target != nil { followingNewest = false }
+                            dismissKeyboard()
+                            revealReplyScrollButtonBriefly()
+                            guard let target else { return }
+                            scrollWork.generation += 1
+                            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .top) }
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 32, height: 32)
+                                .background(.regularMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12)))
+                                .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                        .accessibilityLabel("Start of reply")
+                        .accessibilityHint("Jumps to the top of this reply, or the previous reply")
+                        .accessibilityIdentifier("scroll-reply-start")
                     }
-                    .buttonStyle(.plain)
-                    .padding(.leading, 8)
-                    .padding(.bottom, 6)
-                    .accessibilityLabel("Start of reply")
-                    .accessibilityHint("Jumps to the top of this reply, or the previous reply")
-                    .accessibilityIdentifier("scroll-reply-start")
                 }
+                .padding(.leading, 8)
+                .padding(.bottom, 6)
+                .animation(.easeOut(duration: 0.18), value: showReplyScrollButton)
             }
             .onChange(of: pinRequests) { pin(proxy, for: 1.5) }
             // About's Outputs: the message a file or draft is in.
@@ -798,6 +824,34 @@ struct ChatDetailView: View {
     }
 
     private static let measuresScroll: Bool = { if #available(iOS 18, *) { true } else { false } }()
+
+    private func handleScrollActivity(active: Bool) {
+        if active {
+            replyScrollHideTask?.cancel()
+            replyScrollHideTask = nil
+            if !showReplyScrollButton {
+                withAnimation(.easeOut(duration: 0.18)) { showReplyScrollButton = true }
+            }
+        } else if showReplyScrollButton {
+            scheduleReplyScrollButtonHide()
+        }
+    }
+
+    private func revealReplyScrollButtonBriefly() {
+        if !showReplyScrollButton {
+            withAnimation(.easeOut(duration: 0.18)) { showReplyScrollButton = true }
+        }
+        scheduleReplyScrollButtonHide()
+    }
+
+    private func scheduleReplyScrollButtonHide() {
+        replyScrollHideTask?.cancel()
+        replyScrollHideTask = Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.25)) { showReplyScrollButton = false }
+        }
+    }
 
     /// Scrolls to the newest message, again a few times while lazy rows get measured. Only the
     /// newest request can run; a reader drag cancels the whole batch.

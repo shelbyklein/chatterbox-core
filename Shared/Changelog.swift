@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "The bottom-left “jump to start of reply” (↑) button on iPhone and iPad now appears only when you scroll the session and automatically hides after 5 seconds of no scrolling.",
             "Expanded the queued messages card on iPhone and iPad to full width by removing its 24 pt leading inset.",
             "When an agent asks a question on Mac, iPhone, or iPad, the Question card now replaces the message input box until answered or skipped so you don't accidentally send a separate message without answering.",
             "Removed the minimized prompt preview row from the queued card on Mac, iPhone, and iPad so the collapsed tray is a single compact bar.",
