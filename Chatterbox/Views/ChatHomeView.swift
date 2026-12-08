@@ -317,18 +317,22 @@ struct ThreadCard: View {
                 if showsStudioStage {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
+                        // Up to two lines (Shelby, 2026-12-08).
                         Text(title).font(.system(size: 12 * scale, weight: .semibold))
-                            .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.trailing, hasBrowserTabsShortcut ? 22 * scale : 0)
-                    .frame(height: 16 * scale)
+                    .frame(minHeight: 16 * scale)
                     .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
                 } else {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
+                            // Up to two lines in every size (Shelby, 2026-12-08).
                             Text(title).font(.system(size: (expanded ? 15 : 12) * scale, weight: .semibold))
-                                .lineLimit(expanded ? 2 : 1).frame(maxWidth: .infinity, alignment: .leading)
+                                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .padding(.trailing, trailingShortcutWidth)
                         .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
