@@ -2002,57 +2002,84 @@ private struct DeskRequestCard: View {
     }
 
     /// The card; its buttons go through `taps`, so letting go of a swipe doesn't press them.
+    private var ageText: String {
+        let age = MobileDeskView.ago(request.createdAt)
+        let prefix = request.assistantName != nil || request.suggested == true ? "Assistant" : nil
+        return [prefix, age].compactMap { $0 }.joined(separator: " \u{00B7} ")
+    }
+
     private func card(_ taps: DeskSwipeTaps) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Its scope (where it starts), above the title like every card's, in the scope's color; a tap changes it.
-            Button(action: taps(change)) {
-                let tint = place.map { DeskScopeColor.color($0.name, in: scopeColors) }
-                HStack(spacing: 6) {
-                    Image(systemName: MobileDeskPlaces.icon(place))
-                    Text(place?.name ?? "Choose a place").lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+        let note = request.note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let goal = request.goal?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasNote = note.map { !$0.isEmpty } ?? false
+        let hasGoal = goal.map { !$0.isEmpty } ?? false
+        return VStack(alignment: .leading, spacing: 10) {
+            // Top row: scope/place picker on the left, quiet age on the right.
+            HStack(spacing: 8) {
+                Button(action: taps(change)) {
+                    let tint = place.map { DeskScopeColor.color($0.name, in: scopeColors) }
+                    HStack(spacing: 6) {
+                        Image(systemName: MobileDeskPlaces.icon(place))
+                        Text(place?.name ?? "Choose a place").lineLimit(1)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold))
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(tint ?? Color.metadata)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(Capsule().fill(tint?.opacity(0.18) ?? Color.primary.opacity(0.06)))
                 }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(tint ?? Color.metadata)
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Capsule().fill(tint?.opacity(0.18) ?? Color.primary.opacity(0.06)))
+                .buttonStyle(.plain)
+                .accessibilityLabel(place.map { "Place: \($0.name)\(changed ? ", changed" : "")" } ?? "Choose a place")
+                .accessibilityHint("Shows the Studios and projects it could go to")
+                .accessibilityIdentifier("desk-place-\(request.id.uuidString)")
+                Spacer(minLength: 4)
+                Text(ageText)
+                    .font(.caption)
+                    .foregroundStyle(Color.metadata)
+                    .lineLimit(1)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(place.map { "Place: \($0.name)\(changed ? ", changed" : "")" } ?? "Choose a place")
-            .accessibilityHint("Shows the Studios and projects it could go to")
-            .accessibilityIdentifier("desk-place-\(request.id.uuidString)")
             Text(request.text)
-                .font(.body).lineLimit(6)
+                .font(.body).lineLimit(5)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Text("\(source) · \(request.createdAt.formatted(.relative(presentation: .named)))")
-                .font(.caption).foregroundStyle(Color.metadata)
-            if request.suggested == true {
-                Label("Suggested by the Desk \u{00B7} Start to approve", systemImage: "tray.and.arrow.down")
-                    .font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
-                    .accessibilityIdentifier("desk-suggested-\(request.id.uuidString)")
-            }
             if let confidence = request.confidence {
                 MobileDeskConfidenceLine(confidence: confidence)
                     .accessibilityIdentifier("desk-confidence-\(request.id.uuidString)")
             }
-            if let goal = request.goal, !goal.isEmpty {
-                MobileDeskGoalLine(goal: goal, edit: editGoal.map { action in taps(action) })
-                    .accessibilityIdentifier("desk-goal-\(request.id.uuidString)")
-            }
-            if let note = request.note, !note.isEmpty {
-                // Two lines; tap for the rest (Shelby, November 24: the notes were too wordy).
-                Text(note).font(.footnote).foregroundStyle(Color.metadata)
-                    .lineLimit(noteOpen ? nil : 2)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { noteOpen.toggle() } }
-                    .accessibilityHint(noteOpen ? "Shows less" : "Shows the whole note")
+            if hasNote, let note {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(note).font(.footnote).foregroundStyle(Color.metadata)
+                        .lineLimit(noteOpen ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if noteOpen, hasGoal, let goal {
+                        Button(action: editGoal.map { taps($0) } ?? {}) {
+                            Label(goal, systemImage: "target")
+                                .font(.caption)
+                                .foregroundStyle(Color.accentColor)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(editGoal == nil)
+                        .accessibilityIdentifier("desk-goal-\(request.id.uuidString)")
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { noteOpen.toggle() } }
+                .accessibilityHint(noteOpen ? "Shows less" : "Shows the whole note")
+            } else if hasGoal, let goal {
+                Button(action: editGoal.map { taps($0) } ?? {}) {
+                    Label(goal, systemImage: "target")
+                        .font(.footnote)
+                        .foregroundStyle(Color.metadata)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .disabled(editGoal == nil)
+                .accessibilityIdentifier("desk-goal-\(request.id.uuidString)")
             }
             if let reason = request.suggestedDoneReason, !reason.isEmpty, let markDone {
                 MobileDeskSuggestDoneBanner(reason: reason, markDone: taps(markDone))
-            }
-            if let assistantName = request.assistantName {
-                MobileDeskAssistantMetaLine(name: assistantName, note: request.lastAssistantNote, at: request.lastUpdatedByAssistantAt)
             }
             MobileDeskSourceLine(id: request.id.uuidString, origin: request.origin, check: request.check,
                                  writeBack: writeBack, taps: { taps($0) })
@@ -2062,12 +2089,7 @@ private struct DeskRequestCard: View {
                     Text("Working on it…").font(.footnote).foregroundStyle(Color.metadata)
                 }
             } else {
-                // Labels when they fit; in a narrow column (the open Duo's three), Start and icons,
-                // never a word broken across lines (Shelby, 2026-11-20).
-                ViewThatFits(in: .horizontal) {
-                    actionRow(taps, compact: false)
-                    actionRow(taps, compact: true)
-                }
+                actionRow(taps, compact: true)
             }
         }
         .deskCard()
@@ -2579,15 +2601,17 @@ private struct MobileDeskSourceLine: View {
     var body: some View {
         if let origin {
             VStack(alignment: .leading, spacing: 8) {
-                // Its status in the source as a pill, then a link that opens it there.
+                // Only show the source status pill once an actual status is known (never "Not checked yet").
                 HStack(spacing: 8) {
-                    Text(origin.statusText)
-                        .font(.caption2.weight(.semibold)).lineLimit(1)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .foregroundStyle(Self.color(origin.statusTone))
-                        .background(Self.color(origin.statusTone).opacity(0.16), in: Capsule())
-                        .accessibilityLabel("\(origin.sourceName) status: \(origin.statusText)")
-                        .accessibilityIdentifier("desk-source-status-\(id)")
+                    if let status = origin.status, !status.isEmpty {
+                        Text(origin.statusText)
+                            .font(.caption2.weight(.semibold)).lineLimit(1)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .foregroundStyle(Self.color(origin.statusTone))
+                            .background(Self.color(origin.statusTone).opacity(0.16), in: Capsule())
+                            .accessibilityLabel("\(origin.sourceName) status: \(origin.statusText)")
+                            .accessibilityIdentifier("desk-source-status-\(id)")
+                    }
                     Button(action: taps { origin.url.flatMap(URL.init(string:)).map { UIApplication.shared.open($0) } }) {
                         HStack(spacing: 4) {
                             Image(systemName: origin.kind == "email" ? "envelope" : "checklist")

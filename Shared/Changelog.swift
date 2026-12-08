@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "Simplified Desk To do cards (Mac and phone): moved age onto the scope row, dropped the redundant Suggested banner, duplicate Assistant note line, and Not checked yet pill, combined Goal/Note into one expandable caption, and turned secondary actions into crisp icon buttons so Start never truncates.",
             "Kept the phone and Duo tab bar at five tabs (Desk, Activity, Projects, Studios, Chats—bringing Chats back out of More), with Assistants opening directly from the Desk's top-right button.",
             "On the mobile Desk toolbar, removed Agent Browser and replaced Automations with an Assistants view button.",
             "Aligned the mobile search bar with the left and right edges of the cards across Activity, Projects, Studios, Chats, and Assistants.",

@@ -1842,55 +1842,93 @@ private struct DeskRequestRow: View {
     @State private var choosing = false
     @State private var starting = false
     @State private var linking = false
+    @State private var expanded = false
+
+    private var ageText: String {
+        let age = ShortAge.string(since: request.createdAt)
+        let prefix = request.assistantName != nil || request.suggested == true ? "Assistant" : nil
+        return [prefix, age.isEmpty ? "now" : age].compactMap { $0 }.joined(separator: " \u{00B7} ")
+    }
 
     var body: some View {
         let place = desk.place(for: request)
         let busy = desk.busy.contains(request.id)
+        let note = request.note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let goal = request.goal?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasNote = note.map { !$0.isEmpty } ?? false
+        let hasGoal = goal.map { !$0.isEmpty } ?? false
         VStack(alignment: .leading, spacing: 8) {
-            // Its scope (where it starts), above the title like every card's; a click changes it.
-            Button { choosing = true } label: { DeskPlaceChip(place: place) }
-                .buttonStyle(.plain)
-                .help(place == nil ? "Nothing clearly fits: choose where this goes" : "Where it starts. Click to choose another place.")
-                .popover(isPresented: $choosing, arrowEdge: .bottom) {
-                    DeskPlacePicker(request: request, desk: desk) { choosing = false }
-                }
-                .deskFrame("chip:\(request.id)")
-            Text(request.text).font(.body.weight(.medium)).lineLimit(5)
+            // Top row: scope/place picker on the left, quiet age on the right.
+            HStack(spacing: 8) {
+                Button { choosing = true } label: { DeskPlaceChip(place: place) }
+                    .buttonStyle(.plain)
+                    .help(place == nil ? "Nothing clearly fits: choose where this goes" : "Where it starts. Click to choose another place.")
+                    .popover(isPresented: $choosing, arrowEdge: .bottom) {
+                        DeskPlacePicker(request: request, desk: desk) { choosing = false }
+                    }
+                    .deskFrame("chip:\(request.id)")
+                Spacer(minLength: 4)
+                Text(ageText)
+                    .font(.caption)
+                    .foregroundStyle(Color.metadata)
+                    .lineLimit(1)
+                    .help(DeskText.origin(request))
+            }
+            Text(request.text).font(.body.weight(.medium)).lineLimit(4)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
-            Text(DeskText.origin(request)).font(.caption).foregroundStyle(Color.metadata)
-            if request.suggested == true {
-                Label("Suggested by the Desk \u{00B7} Start to approve", systemImage: "tray.and.arrow.down")
-                    .font(.caption.weight(.semibold)).foregroundStyle(Color.accentColor)
-                    .help("A Desk check found this. It waits for you: Start approves it; delete it if it isn't needed.")
-                    .accessibilityIdentifier("desk-suggested-\(request.id.uuidString)")
-            }
             if let confidence = request.confidence { DeskConfidenceLine(confidence: confidence).deskFrame("confidence:\(request.id)") }
-            if let goal = request.goal, !goal.isEmpty {
-                DeskGoalLine(goal: goal) {
-                    desk.editingGoal = .init(id: request.id, title: request.text, goal: goal)
+            // One compact secondary context block: Note (or Goal if no note), click to expand/edit.
+            if hasNote, let note {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(note)
+                        .font(.subheadline)
+                        .foregroundStyle(Color.metadata)
+                        .lineLimit(expanded ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if expanded, hasGoal, let goal {
+                        Button {
+                            desk.editingGoal = .init(id: request.id, title: request.text, goal: goal)
+                        } label: {
+                            Label(goal, systemImage: "target")
+                                .font(.caption)
+                                .foregroundStyle(Color.accentColor)
+                                .multilineTextAlignment(.leading)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Click to edit goal")
+                    }
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() } }
+                .help(expanded ? "Click to collapse" : (hasGoal ? "Click to expand note and goal" : note))
+                .modifier(OptionalDeskFrame(key: hasGoal ? "goal:\(request.id)" : nil))
+            } else if hasGoal, let goal {
+                Button {
+                    desk.editingGoal = .init(id: request.id, title: request.text, goal: goal)
+                } label: {
+                    Label(goal, systemImage: "target")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.metadata)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .help("Goal: \(goal) (click to edit)")
                 .deskFrame("goal:\(request.id)")
-            }
-            if let note = request.note, !note.isEmpty {
-                Label { Text(note) } icon: { Image(systemName: "text.quote") }
-                    .font(.subheadline).foregroundStyle(Color.metadata).lineLimit(2)
-                    .help(note)
             }
             if let reason = request.suggestedDoneReason, !reason.isEmpty {
                 DeskSuggestDoneBanner(reason: reason) { Task { await desk.markDone(request) } }
             }
-            if let assistantName = request.assistantName {
-                DeskAssistantMetaLine(name: assistantName, note: request.lastAssistantNote, at: request.lastUpdatedByAssistantAt)
-            }
-            // Mark done is already on the card: the warning is enough.
             DeskSourceLine(id: request.id, origin: request.origin, check: request.check,
                            writeBack: { Task { await desk.writeBack(request.id, in: model) } })
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if busy { ProgressView().controlSize(.small) }
                 // The place chip at the top changes the place; with none yet, Start asks for one first.
                 Button(busy ? "Starting\u{2026}" : "Start") { if place == nil { choosing = true } else { starting = true } }
                     .buttonStyle(.accent)
+                    .fixedSize()
                     .disabled(busy)
                     .help(place.map { "Start in \($0.name): choose the model, or continue a session already there" } ?? "Choose a place, then start")
                     .popover(isPresented: $starting, arrowEdge: .bottom) {
@@ -1898,29 +1936,43 @@ private struct DeskRequestRow: View {
                     }
                     .deskFrame("start:\(request.id)")
                 if desk.hasTasks, let place {
-                    Button("Link\u{2026}") { linking = true }
+                    Button { linking = true } label: { Image(systemName: "link") }
                         .disabled(busy)
                         .help("Link a thread already in \(place.name): this task is done there")
+                        .accessibilityLabel("Link a thread")
                         .popover(isPresented: $linking, arrowEdge: .bottom) {
                             DeskLinkPopover(request: request, place: place, desk: desk) { linking = false }
                         }
                         .deskFrame("link:\(request.id)")
                 }
-                Button { Task { await desk.syncTask(request.id, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
+                Button { Task { await desk.syncTask(request.id, in: model) } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
                     .disabled(busy)
                     .help("Check email and ClickUp for updates just for this task")
+                    .accessibilityLabel("Sync updates")
                     .deskFrame("requestSync:\(request.id)")
                 Spacer(minLength: 0)
-                Button("Mark done") { Task { await desk.markDone(request) } }
-                    .buttonStyle(.borderless)
-                    .disabled(busy)
-                    .help("Done outside Chatterbox: move it to Done without starting a thread")
-                    .deskFrame("markDone:\(request.id)")
-                Button("Remove") { Task { await desk.ignore(request) } }
-                    .buttonStyle(.borderless)
-                    .disabled(busy)
-                    .help("Take it off the Desk")
-                    .deskFrame("ignore:\(request.id)")
+                Button { Task { await desk.markDone(request) } } label: {
+                    Image(systemName: "checkmark")
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .disabled(busy)
+                .help("Mark done (finished outside Chatterbox)")
+                .accessibilityLabel("Mark done")
+                .deskFrame("markDone:\(request.id)")
+                Button { Task { await desk.ignore(request) } } label: {
+                    Image(systemName: "trash")
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .disabled(busy)
+                .help("Remove from Desk")
+                .accessibilityLabel("Remove")
+                .deskFrame("ignore:\(request.id)")
             }
             .padding(.top, 2)
         }
@@ -1937,6 +1989,13 @@ private struct DeskRequestRow: View {
         }
         .accessibilityLabel("Request: \(request.text)")
         .deskFrame("request:\(request.id)")
+    }
+}
+
+private struct OptionalDeskFrame: ViewModifier {
+    let key: String?
+    func body(content: Content) -> some View {
+        if let key { content.deskFrame(key) } else { content }
     }
 }
 
@@ -2844,16 +2903,18 @@ private struct DeskSourceLine: View {
     var body: some View {
         if let origin {
             VStack(alignment: .leading, spacing: 6) {
-                // Its status in the source as a pill, then a link that opens it there.
+                // Only show the source status pill once an actual status is known (never "Not checked yet").
                 HStack(spacing: 8) {
-                    Text(origin.statusText)
-                        .font(.caption2.weight(.semibold)).lineLimit(1)
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .foregroundStyle(DeskSourceText.color(origin.statusTone))
-                        .background(DeskSourceText.color(origin.statusTone).opacity(0.16), in: Capsule())
-                        .help(origin.checkedAt.map { "\(origin.sourceName) status, checked \(DeskText.ago($0))" } ?? "Check for updates on the Desk reads its status from \(origin.sourceName)")
-                        .accessibilityLabel("\(origin.sourceName) status: \(origin.statusText)")
-                        .deskFrame("sourceStatus:\(id)")
+                    if let status = origin.status, !status.isEmpty {
+                        Text(origin.statusText)
+                            .font(.caption2.weight(.semibold)).lineLimit(1)
+                            .padding(.horizontal, 7).padding(.vertical, 2)
+                            .foregroundStyle(DeskSourceText.color(origin.statusTone))
+                            .background(DeskSourceText.color(origin.statusTone).opacity(0.16), in: Capsule())
+                            .help(origin.checkedAt.map { "\(origin.sourceName) status, checked \(DeskText.ago($0))" } ?? "Check for updates on the Desk reads its status from \(origin.sourceName)")
+                            .accessibilityLabel("\(origin.sourceName) status: \(origin.statusText)")
+                            .deskFrame("sourceStatus:\(id)")
+                    }
                     Button { origin.url.flatMap(URL.init(string:)).map { _ = NSWorkspace.shared.open($0) } } label: {
                         HStack(spacing: 4) {
                             Image(systemName: origin.kind == "email" ? "envelope" : "checklist")
