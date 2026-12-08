@@ -1343,7 +1343,7 @@ struct ChatView: View {
                 } label: {
                     ZStack {
                         Circle().fill(canQueue ? Color.primary : Color.secondary)
-                        Image(systemName: "return")
+                        Image(systemName: "return.right")
                             .font(.system(size: 12, weight: .bold))
                             .blendMode(.destinationOut)
                     }
@@ -2058,7 +2058,7 @@ private struct TypingDots: NSViewRepresentable {
 
 /// A prompt waiting out the user's send-delay countdown, rendered with the selected countdown
 /// animation style and Recall & Edit / Send Now actions underneath.
-private struct QueuedMessagesTray: View {
+struct QueuedMessagesTray: View {
     let items: [DisplayItem]
     let isRunning: Bool
     let autoResume: Bool
@@ -2075,7 +2075,7 @@ private struct QueuedMessagesTray: View {
     let onRemove: (UUID) -> Void
     let onClearAll: () -> Void
 
-    @State private var expanded = false
+    @State var expanded = false
     @State private var confirmingClearAll = false
     @State private var headerHeight: CGFloat = 48
     @State private var contentHeight: CGFloat = 0
@@ -2141,27 +2141,13 @@ private struct QueuedMessagesTray: View {
 
     private var sendAllIconButton: some View {
         QueuedDoubleArrowIconButton(
-            label: isRunning ? "Send All Now" : "Send All",
-            help: isRunning ? "Stop the current turn and send all queued messages together" : "Send all queued messages together",
+            label: isSingle ? sendLabel : (isRunning ? "Send All Now" : "Send All"),
+            help: isSingle ? (isRunning ? "Stop the current turn and send it now" : "Send it now")
+                : (isRunning ? "Stop the current turn and send all queued messages together" : "Send all queued messages together"),
             style: expanded && !autoResume ? .filled(accent) : .neutral(emphasized: true),
             identifier: "queued-send-all",
             action: onSendAll
         )
-    }
-
-    private func clearIconButton(singleItem: DisplayItem?) -> some View {
-        QueuedActionIconButton(
-            systemImage: "xmark",
-            glyphSize: 11,
-            label: singleItem != nil ? "Remove from queue" : "Clear all queued",
-            help: singleItem != nil ? "Remove from queue" : "Clear all queued messages",
-            style: .neutral(emphasized: false),
-            identifier: singleItem != nil ? "queued-remove" : "queued-clear-all"
-        ) {
-            if let singleItem { onRemove(singleItem.id) }
-            else if items.count > 1 { confirmingClearAll = true }
-            else { onClearAll() }
-        }
     }
 
     @ViewBuilder
@@ -2170,12 +2156,13 @@ private struct QueuedMessagesTray: View {
         HStack(spacing: 6) {
             if isRunning && !autoResume {
                 QueuedActionIconButton(
-                    systemImage: "return",
+                    systemImage: "return.right",
                     label: isNext ? "Sending Next" : "Send Next",
                     help: isNext
                         ? "Will auto-send as soon as this turn finishes (click to cancel)"
                         : "Auto-send right after the current turn finishes",
-                    style: isNext ? .filled(accent) : .tinted(accent),
+                    // Off: white like the other buttons (Shelby, 2026-12-08); on: the queued color.
+                    style: isNext ? .filled(accent) : .neutral(emphasized: true),
                     identifier: "queued-send-next"
                 ) {
                     onSendNext(item.id)
@@ -2283,54 +2270,20 @@ private struct QueuedMessagesTray: View {
                     .buttonStyle(.plain)
                     .help(expanded ? "Minimize queued messages" : "Expand queued messages")
                     .accessibilityIdentifier("queued-toggle")
+                    // Clearing them all: here, out of the header's buttons (Shelby, 2026-12-08).
+                    .contextMenu {
+                        Button(items.count > 1 ? "Clear All \(items.count) Queued…" : "Remove from Queue", role: .destructive) {
+                            if items.count > 1 { confirmingClearAll = true } else { onClearAll() }
+                        }
+                    }
 
                     Spacer(minLength: 4)
 
+                    // The queue's own controls only (Shelby, 2026-12-08): Auto-resume and Send All.
+                    // Send next, send now, edit and remove belong to each prompt, below.
                     HStack(spacing: 6) {
                         autoResumeToggleButton
-                        if let singleItem {
-                            rowActionButtons(for: singleItem, includeRemove: true)
-                        } else {
-                            if let target, !expanded {
-                                if autoResume {
-                                    if !isRunning, let firstSelected = armedItem {
-                                        QueuedActionIconButton(
-                                            systemImage: "return",
-                                            label: "Start Auto-resume",
-                                            help: "Send the first selected prompt and continue through the rest automatically",
-                                            style: .filled(accent),
-                                            identifier: "queued-send-next"
-                                        ) {
-                                            onSend(firstSelected.id)
-                                        }
-                                    }
-                                } else if isRunning {
-                                    QueuedActionIconButton(
-                                        systemImage: "return",
-                                        label: isNextArmed ? "Sending Next" : "Send Next",
-                                        help: isNextArmed
-                                            ? "Will auto-send right after this turn finishes (click to cancel)"
-                                            : "Auto-send the first queued message once this turn finishes",
-                                        style: isNextArmed ? .filled(accent) : .tinted(accent),
-                                        identifier: "queued-send-next"
-                                    ) {
-                                        onSendNext(target.id)
-                                    }
-                                } else {
-                                    QueuedActionIconButton(
-                                        systemImage: "return",
-                                        label: "Send Next",
-                                        help: "Send the next queued message",
-                                        style: .filled(accent),
-                                        identifier: "queued-send-next"
-                                    ) {
-                                        onSend(target.id)
-                                    }
-                                }
-                            }
-                            sendAllIconButton
-                            clearIconButton(singleItem: nil)
-                        }
+                        sendAllIconButton
                     }
 
                     Button {
@@ -2413,15 +2366,19 @@ private struct QueuedMessagesTray: View {
                 if autoResume {
                     autoResumeSubbar(singleItem: singleItem)
                 }
-                if let files = singleItem.attachments, !files.isEmpty {
-                    SentAttachments(attachments: files)
-                }
-                if !singleItem.text.isEmpty {
-                    Text(singleItem.text)
-                        .font(.callout)
-                        .foregroundStyle(autoResume && singleItem.sendNext != true ? .secondary : .primary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                HStack(alignment: .center, spacing: 10) {
+                    if let files = singleItem.attachments, !files.isEmpty { QueuedThumbnails(attachments: files) }
+                    if !singleItem.text.isEmpty {
+                        Text(singleItem.text)
+                            .font(.callout)
+                            .foregroundStyle(autoResume && singleItem.sendNext != true ? .secondary : .primary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                    rowActionButtons(for: singleItem)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -2456,6 +2413,8 @@ private struct QueuedMessagesTray: View {
                                 .frame(width: 18, height: 18)
                                 .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.08)))
                         }
+                        // Its images in their own column, small (Shelby, 2026-12-08).
+                        if let files = item.attachments, !files.isEmpty { QueuedThumbnails(attachments: files) }
                         VStack(alignment: .leading, spacing: 4) {
                             if !item.text.isEmpty {
                                 Text(item.text)
@@ -2463,11 +2422,6 @@ private struct QueuedMessagesTray: View {
                                     .foregroundStyle(autoResume && !isSelected ? .secondary : .primary)
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
-                            }
-                            if let files = item.attachments, !files.isEmpty {
-                                Label("\(files.count) attachment\(files.count == 1 ? "" : "s")", systemImage: "paperclip")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2545,6 +2499,33 @@ private struct QueuedMessagesTray: View {
         if !trimmed.isEmpty { return trimmed }
         if let n = item.attachments?.count, n > 0 { return "\(n) attachment\(n == 1 ? "" : "s")" }
         return "Queued message"
+    }
+}
+
+/// A queued prompt's attachments as a small column beside its text: images as thumbnails a
+/// quarter the size they were (Shelby, 2026-12-08), other files as a count.
+private struct QueuedThumbnails: View {
+    let attachments: [Attachment]
+    @Environment(\.reviewImage) private var review
+
+    var body: some View {
+        let images = attachments.filter { $0.kind == .image }
+        let others = attachments.count - images.count
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(images.prefix(3)) { image in
+                Button { review.open(image) } label: {
+                    AttachmentThumbnail(attachment: image, size: 120)
+                }
+                .buttonStyle(.plain)
+                .help("View \(image.name)")
+            }
+            if images.count > 3 || others > 0 {
+                Label("\(images.count > 3 ? "+\(images.count - 3)" : "")\(images.count > 3 && others > 0 ? " · " : "")\(others > 0 ? "\(others) file\(others == 1 ? "" : "s")" : "")", systemImage: "paperclip")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: 120, alignment: .leading)
+        .accessibilityIdentifier("queued-thumbnails")
     }
 }
 

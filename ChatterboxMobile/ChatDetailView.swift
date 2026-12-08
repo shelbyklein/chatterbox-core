@@ -1849,7 +1849,7 @@ struct ChatDetailView: View {
                 Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
                     ZStack {
                         Circle().fill(canQueue ? agentAccent : Color.secondary)
-                        Image(systemName: "return")
+                        Image(systemName: "return.right")
                             .font(.system(size: 14, weight: .bold))
                             .blendMode(.destinationOut)
                     }
@@ -1881,7 +1881,7 @@ struct ChatDetailView: View {
                     .disabled(!canSend)
                     if summary.isRunning {
                         Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
-                            Label("Send Next (after this reply)", systemImage: "return")
+                            Label("Send Next (after this reply)", systemImage: "return.right")
                         }
                         .disabled(!canQueue)
                         Button { Task { await send(now: true, bypassQueuePrompt: true) } } label: {
@@ -2108,29 +2108,13 @@ private struct MobileQueuedMessagesTray: View {
         MobileQueuedDoubleArrowIconButton(
             buttonSize: 28,
             hitSize: 32,
-            label: isRunning ? "Send All Now" : "Send All",
-            hint: isRunning ? "Stops the current turn and sends all queued messages together" : "Sends all queued messages together",
+            label: isSingle ? sendLabel : (isRunning ? "Send All Now" : "Send All"),
+            hint: isSingle ? (isRunning ? "Stops the current turn and sends it now" : "Sends it now")
+                : (isRunning ? "Stops the current turn and sends all queued messages together" : "Sends all queued messages together"),
             style: expanded && !autoResume ? .filled(accent) : .neutral(emphasized: true),
             identifier: "queued-send-all",
             action: onSendAll
         )
-    }
-
-    private func clearIconButton(singleItem: Companion.Item?) -> some View {
-        MobileQueuedActionIconButton(
-            systemImage: "xmark",
-            glyphSize: 12,
-            buttonSize: 28,
-            hitSize: 32,
-            label: singleItem != nil ? "Remove queued message" : "Clear all queued",
-            hint: singleItem != nil ? "Removes this message from the queue" : "Removes all queued messages",
-            style: .neutral(emphasized: false),
-            identifier: singleItem != nil ? "queued-remove" : "queued-clear-all"
-        ) {
-            if let singleItem { onRemove(singleItem.id) }
-            else if items.count > 1 { confirmingClearAll = true }
-            else { onClearAll() }
-        }
     }
 
     @ViewBuilder
@@ -2211,7 +2195,7 @@ private struct MobileQueuedMessagesTray: View {
 
                 if isRunning && !autoResume {
                     MobileQueuedActionIconButton(
-                        systemImage: "return",
+                        systemImage: "return.right",
                         glyphSize: 13,
                         buttonSize: 28,
                         hitSize: 30,
@@ -2219,7 +2203,8 @@ private struct MobileQueuedMessagesTray: View {
                         hint: isNext
                             ? "Auto-sends after this turn finishes; tap to cancel"
                             : "Auto-sends right after the current turn finishes",
-                        style: isNext ? .filled(accent) : .tinted(accent),
+                        // Off: white like the other buttons (Shelby, 2026-12-08); on: the queued color.
+                        style: isNext ? .filled(accent) : .neutral(emphasized: true),
                         identifier: "queued-send-next"
                     ) {
                         actionOverlayItemID = nil
@@ -2329,64 +2314,20 @@ private struct MobileQueuedMessagesTray: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(expanded ? "Minimize queued messages" : "Expand queued messages")
                     .accessibilityIdentifier("queued-toggle")
+                    // Clearing them all: a long-press on the count, out of the header's buttons.
+                    .contextMenu {
+                        Button(items.count > 1 ? "Clear All \(items.count) Queued" : "Remove from Queue", systemImage: "trash", role: .destructive) {
+                            if items.count > 1 { confirmingClearAll = true } else { onClearAll() }
+                        }
+                    }
 
                     Spacer(minLength: 4)
 
+                    // The queue's own controls only (Shelby, 2026-12-08): Auto-resume and Send All.
+                    // Send next, send now, edit and delete are each prompt's, in its ⋯.
                     HStack(spacing: 3) {
                         autoResumeToggleButton
-                        if let singleItem {
-                            // Its ⋯ sits beside the prompt, as every queued row's does (Shelby, 2026-12-08).
-                            clearIconButton(singleItem: singleItem)
-                        } else {
-                            if let target, !expanded {
-                                if autoResume {
-                                    if !isRunning, let firstSelected = armedItem {
-                                        MobileQueuedActionIconButton(
-                                            systemImage: "return",
-                                            glyphSize: 13,
-                                            buttonSize: 28,
-                                            hitSize: 30,
-                                            label: "Start Auto-resume",
-                                            hint: "Sends the first selected prompt and continues automatically",
-                                            style: .filled(accent),
-                                            identifier: "queued-send-next"
-                                        ) {
-                                            onSend(firstSelected.id)
-                                        }
-                                    }
-                                } else if isRunning {
-                                    MobileQueuedActionIconButton(
-                                        systemImage: "return",
-                                        glyphSize: 13,
-                                        buttonSize: 28,
-                                        hitSize: 30,
-                                        label: isNextArmed ? "Sending Next" : "Send Next",
-                                        hint: isNextArmed
-                                            ? "Auto-sends after this turn finishes; tap to cancel"
-                                            : "Auto-sends the first queued message once this turn finishes",
-                                        style: isNextArmed ? .filled(accent) : .tinted(accent),
-                                        identifier: "queued-send-next"
-                                    ) {
-                                        onSendNext(target.id)
-                                    }
-                                } else {
-                                    MobileQueuedActionIconButton(
-                                        systemImage: "return",
-                                        glyphSize: 13,
-                                        buttonSize: 28,
-                                        hitSize: 30,
-                                        label: "Send Next",
-                                        hint: "Sends the next queued message",
-                                        style: .filled(accent),
-                                        identifier: "queued-send-next"
-                                    ) {
-                                        onSend(target.id)
-                                    }
-                                }
-                            }
-                            sendAllIconButton
-                            clearIconButton(singleItem: nil)
-                        }
+                        sendAllIconButton
                     }
 
                     Button {
