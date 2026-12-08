@@ -1937,6 +1937,7 @@ private struct MobileQueuedMessagesTray: View {
     @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
     @State private var expanded = false
     @State private var headerHeight: CGFloat = 88
+    @State private var cardWidth: CGFloat = 360
     @State private var contentHeight: CGFloat = 0
     @State private var draggingID: UUID?
 
@@ -2020,17 +2021,15 @@ private struct MobileQueuedMessagesTray: View {
     }
 
     @ViewBuilder
-    private func rowActionButtons(for item: Companion.Item, includeRemove: Bool = true, compact: Bool = false) -> some View {
+    private func rowActionButtons(for item: Companion.Item, includeRemove: Bool = true) -> some View {
         let isNext = isRunning && item.sendNext == true
-        let btnSize: CGFloat = compact ? 28 : 32
-        let hitSize: CGFloat = compact ? 32 : 36
         HStack(spacing: 4) {
             if isRunning && !autoResume {
                 MobileQueuedActionIconButton(
                     systemImage: "return",
-                    glyphSize: compact ? 13 : 14,
-                    buttonSize: btnSize,
-                    hitSize: hitSize,
+                    glyphSize: 13,
+                    buttonSize: 28,
+                    hitSize: 30,
                     label: isNext ? "Sending Next" : "Send Next",
                     hint: isNext
                         ? "Auto-sends after this turn finishes; tap to cancel"
@@ -2043,9 +2042,9 @@ private struct MobileQueuedMessagesTray: View {
             }
             MobileQueuedActionIconButton(
                 systemImage: "arrow.up",
-                glyphSize: compact ? 13 : 14,
-                buttonSize: btnSize,
-                hitSize: hitSize,
+                glyphSize: 13,
+                buttonSize: 28,
+                hitSize: 30,
                 label: sendLabel,
                 hint: isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message",
                 style: isRunning ? .neutral(emphasized: true) : .filled(accent),
@@ -2055,9 +2054,9 @@ private struct MobileQueuedMessagesTray: View {
             }
             MobileQueuedActionIconButton(
                 systemImage: "pencil",
-                glyphSize: compact ? 13 : 14,
-                buttonSize: btnSize,
-                hitSize: hitSize,
+                glyphSize: 13,
+                buttonSize: 28,
+                hitSize: 30,
                 label: "Edit",
                 hint: "Moves the message back into the message box",
                 style: .neutral(emphasized: false),
@@ -2068,9 +2067,9 @@ private struct MobileQueuedMessagesTray: View {
             if includeRemove {
                 MobileQueuedActionIconButton(
                     systemImage: "xmark",
-                    glyphSize: compact ? 12 : 13,
-                    buttonSize: btnSize,
-                    hitSize: hitSize,
+                    glyphSize: 12,
+                    buttonSize: 28,
+                    hitSize: 30,
                     label: "Remove queued message",
                     hint: "Removes this message from the queue",
                     style: .neutral(emphasized: false),
@@ -2079,6 +2078,35 @@ private struct MobileQueuedMessagesTray: View {
                     onRemove(item.id)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func reorderStepper(at index: Int) -> some View {
+        VStack(spacing: 0) {
+            Button { moveItem(at: index, by: -1) } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 22, height: 15)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(index == 0 ? .quaternary : .secondary)
+            .disabled(index == 0)
+            .accessibilityLabel("Move up")
+            .accessibilityIdentifier("queued-move-up")
+
+            Button { moveItem(at: index, by: 1) } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .frame(width: 22, height: 15)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(index + 1 >= items.count ? .quaternary : .secondary)
+            .disabled(index + 1 >= items.count)
+            .accessibilityLabel("Move down")
+            .accessibilityIdentifier("queued-move-down")
         }
     }
 
@@ -2126,7 +2154,7 @@ private struct MobileQueuedMessagesTray: View {
                     HStack(spacing: 4) {
                         autoResumeToggleButton
                         if let singleItem {
-                            rowActionButtons(for: singleItem, includeRemove: expanded, compact: true)
+                            rowActionButtons(for: singleItem, includeRemove: expanded)
                         } else {
                             if let target, !expanded {
                                 if autoResume {
@@ -2231,8 +2259,14 @@ private struct MobileQueuedMessagesTray: View {
             .background {
                 GeometryReader { geo in
                     Color.clear
-                        .onAppear { headerHeight = geo.size.height }
-                        .onChange(of: geo.size.height) { _, h in headerHeight = h }
+                        .onAppear {
+                            headerHeight = geo.size.height
+                            cardWidth = geo.size.width
+                        }
+                        .onChange(of: geo.size) { _, size in
+                            headerHeight = size.height
+                            cardWidth = size.width
+                        }
                 }
             }
 
@@ -2307,72 +2341,29 @@ private struct MobileQueuedMessagesTray: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                     let isSelected = item.sendNext == true
                     let isNext = isRunning && isSelected
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(alignment: .top, spacing: 8) {
-                            if autoResume {
-                                Button { onSendNext(item.id) } label: {
-                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 20, weight: .semibold))
-                                        .foregroundStyle(isSelected ? accent : .secondary)
-                                        .frame(width: 24, height: 24)
-                                        .contentShape(Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(isSelected ? "Selected for Auto-resume" : "Not selected for Auto-resume")
-                                .accessibilityIdentifier("queued-auto-checkbox")
-                            } else {
-                                Text("\(idx + 1)")
-                                    .font(.caption2.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(isNext ? .white : .secondary)
-                                    .frame(width: 18, height: 18)
-                                    .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.10)))
-                                    .padding(.top, 1)
+                    let inlineActions = cardWidth >= 330
+                    Group {
+                        if inlineActions {
+                            HStack(alignment: .center, spacing: 6) {
+                                reorderStepper(at: idx)
+                                rowLeadingBadge(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
+                                rowTextBody(item: item, isSelected: isSelected)
+                                rowActionButtons(for: item)
                             }
-                            VStack(alignment: .leading, spacing: 3) {
-                                if !item.text.isEmpty {
-                                    Text(item.text)
-                                        .font(.subheadline)
-                                        .foregroundStyle(autoResume && !isSelected ? .secondary : .primary)
-                                        .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(alignment: .top, spacing: 6) {
+                                    reorderStepper(at: idx)
+                                    rowLeadingBadge(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
+                                        .padding(.top, 2)
+                                    rowTextBody(item: item, isSelected: isSelected)
                                 }
-                                if !item.attachments.isEmpty {
-                                    Label("\(item.attachments.count) attachment\(item.attachments.count == 1 ? "" : "s")", systemImage: "paperclip")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                HStack {
+                                    Spacer(minLength: 0)
+                                    rowActionButtons(for: item)
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        HStack(spacing: 4) {
-                            HStack(spacing: 2) {
-                                Button { moveItem(at: idx, by: -1) } label: {
-                                    Image(systemName: "chevron.up")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(width: 28, height: 28)
-                                        .background(Color(uiColor: .tertiarySystemFill).opacity(idx == 0 ? 0.35 : 0.8), in: Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(idx == 0 ? .quaternary : .secondary)
-                                .disabled(idx == 0)
-                                .accessibilityLabel("Move up")
-                                .accessibilityIdentifier("queued-move-up")
-
-                                Button { moveItem(at: idx, by: 1) } label: {
-                                    Image(systemName: "chevron.down")
-                                        .font(.caption.weight(.semibold))
-                                        .frame(width: 28, height: 28)
-                                        .background(Color(uiColor: .tertiarySystemFill).opacity(idx + 1 >= items.count ? 0.35 : 0.8), in: Circle())
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundStyle(idx + 1 >= items.count ? .quaternary : .secondary)
-                                .disabled(idx + 1 >= items.count)
-                                .accessibilityLabel("Move down")
-                                .accessibilityIdentifier("queued-move-down")
-                            }
-                            Spacer(minLength: 0)
-                            rowActionButtons(for: item)
-                        }
-                        .padding(.leading, 26)
                     }
                     .padding(.vertical, 2)
                     .background(
@@ -2394,6 +2385,45 @@ private struct MobileQueuedMessagesTray: View {
             }
             .padding(12)
         }
+    }
+
+    @ViewBuilder
+    private func rowLeadingBadge(idx: Int, item: Companion.Item, isSelected: Bool, isNext: Bool) -> some View {
+        if autoResume {
+            Button { onSendNext(item.id) } label: {
+                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(isSelected ? accent : .secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isSelected ? "Selected for Auto-resume" : "Not selected for Auto-resume")
+            .accessibilityIdentifier("queued-auto-checkbox")
+        } else {
+            Text("\(idx + 1)")
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle(isNext ? .white : .secondary)
+                .frame(width: 18, height: 18)
+                .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.10)))
+        }
+    }
+
+    private func rowTextBody(item: Companion.Item, isSelected: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if !item.text.isEmpty {
+                Text(item.text)
+                    .font(.subheadline)
+                    .foregroundStyle(autoResume && !isSelected ? .secondary : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if !item.attachments.isEmpty {
+                Label("\(item.attachments.count) attachment\(item.attachments.count == 1 ? "" : "s")", systemImage: "paperclip")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder

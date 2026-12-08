@@ -2142,38 +2142,9 @@ private struct QueuedMessagesTray: View {
     }
 
     @ViewBuilder
-    private func rowActionButtons(for item: DisplayItem, index: Int?, includeRemove: Bool = true) -> some View {
+    private func rowActionButtons(for item: DisplayItem, includeRemove: Bool = true) -> some View {
         let isNext = isRunning && item.sendNext == true
         HStack(spacing: 6) {
-            if let index, items.count > 1 {
-                HStack(spacing: 2) {
-                    Button { moveItem(at: index, by: -1) } label: {
-                        Image(systemName: "chevron.up")
-                            .font(.system(size: 10, weight: .semibold))
-                            .frame(width: 20, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(index == 0 ? .quaternary : .secondary)
-                    .disabled(index == 0)
-                    .help("Move up in queue")
-                    .accessibilityLabel("Move up")
-                    .accessibilityIdentifier("queued-move-up")
-
-                    Button { moveItem(at: index, by: 1) } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .frame(width: 20, height: 22)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(index + 1 >= items.count ? .quaternary : .secondary)
-                    .disabled(index + 1 >= items.count)
-                    .help("Move down in queue")
-                    .accessibilityLabel("Move down")
-                    .accessibilityIdentifier("queued-move-down")
-                }
-            }
             if isRunning && !autoResume {
                 QueuedActionIconButton(
                     systemImage: "return",
@@ -2217,6 +2188,37 @@ private struct QueuedMessagesTray: View {
                     onRemove(item.id)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func reorderStepper(at index: Int) -> some View {
+        VStack(spacing: 0) {
+            Button { moveItem(at: index, by: -1) } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .frame(width: 18, height: 13)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(index == 0 ? .quaternary : .secondary)
+            .disabled(index == 0)
+            .help("Move up in queue")
+            .accessibilityLabel("Move up")
+            .accessibilityIdentifier("queued-move-up")
+
+            Button { moveItem(at: index, by: 1) } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .frame(width: 18, height: 13)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(index + 1 >= items.count ? .quaternary : .secondary)
+            .disabled(index + 1 >= items.count)
+            .help("Move down in queue")
+            .accessibilityLabel("Move down")
+            .accessibilityIdentifier("queued-move-down")
         }
     }
 
@@ -2264,7 +2266,7 @@ private struct QueuedMessagesTray: View {
                     HStack(spacing: 6) {
                         autoResumeToggleButton
                         if let singleItem {
-                            rowActionButtons(for: singleItem, index: nil, includeRemove: expanded)
+                            rowActionButtons(for: singleItem, includeRemove: expanded)
                         } else {
                             if let target, !expanded {
                                 if autoResume {
@@ -2435,12 +2437,8 @@ private struct QueuedMessagesTray: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                     let isSelected = item.sendNext == true
                     let isNext = isRunning && isSelected
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 7)
-                            .help("Drag to reorder")
+                    HStack(alignment: .center, spacing: 8) {
+                        reorderStepper(at: idx)
                         if autoResume {
                             Button { onSendNext(item.id) } label: {
                                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
@@ -2450,7 +2448,6 @@ private struct QueuedMessagesTray: View {
                                     .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
-                            .padding(.top, 3)
                             .help(isSelected ? "Included in Auto-resume (click to skip)" : "Click to include in Auto-resume")
                             .accessibilityLabel(isSelected ? "Selected for Auto-resume" : "Not selected for Auto-resume")
                             .accessibilityIdentifier("queued-auto-checkbox")
@@ -2460,7 +2457,6 @@ private struct QueuedMessagesTray: View {
                                 .foregroundStyle(isNext ? .white : .secondary)
                                 .frame(width: 18, height: 18)
                                 .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.08)))
-                                .padding(.top, 4)
                         }
                         VStack(alignment: .leading, spacing: 4) {
                             if !item.text.isEmpty {
@@ -2476,9 +2472,8 @@ private struct QueuedMessagesTray: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .padding(.top, 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        rowActionButtons(for: item, index: idx)
+                        rowActionButtons(for: item)
                     }
                     .padding(.vertical, 2)
                     .background(

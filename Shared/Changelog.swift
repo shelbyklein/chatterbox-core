@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "Matched expanded queued-row icon sizes (28 pt) to the header bar and aligned each row cleanly inline with a compact leading up/down reorder stepper and right-aligned action icons on Mac, iPhone, and iPad.",
             "Tightened the minimized queued card on Mac, iPhone, and iPad: shortened the header to “N queued”, moved the Auto, Send Next, and Send All icon buttons beside it, replaced Clear with an × icon, and gave the prompt preview up to two full lines below.",
         ]),
         Day(id: "2026-12-07", changes: [
