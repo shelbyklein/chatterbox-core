@@ -2277,7 +2277,7 @@ private struct QueuedMessagesTray: View {
                     HStack(spacing: 6) {
                         autoResumeToggleButton
                         if let singleItem {
-                            rowActionButtons(for: singleItem, includeRemove: expanded)
+                            rowActionButtons(for: singleItem, includeRemove: true)
                         } else {
                             if let target, !expanded {
                                 if autoResume {
@@ -2317,9 +2317,7 @@ private struct QueuedMessagesTray: View {
                                 }
                             }
                             sendAllIconButton
-                            if expanded {
-                                clearIconButton(singleItem: nil)
-                            }
+                            clearIconButton(singleItem: nil)
                         }
                     }
 
@@ -2336,38 +2334,15 @@ private struct QueuedMessagesTray: View {
                     .help(expanded ? "Minimize queued messages" : "Expand queued messages")
                 }
                 .padding(.horizontal, 12)
-                .padding(.top, 9)
-                .padding(.bottom, expanded ? 9 : 4)
+                .padding(.vertical, 9)
 
-                if !expanded {
-                    HStack(alignment: .center, spacing: 8) {
-                        Button {
-                            withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
-                        } label: {
-                            Group {
-                                if let reason = autoResumePausedReason, autoResume {
-                                    Text(reason)
-                                        .font(.caption)
-                                        .foregroundStyle(Color.attention)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                } else if let preview = target {
-                                    Text(((!isSingle && isNextArmed) ? "Up next: " : "") + previewText(for: preview))
-                                        .font(.caption)
-                                        .foregroundStyle(isNextArmed ? accent : .secondary)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        clearIconButton(singleItem: singleItem)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 9)
+                if !expanded, let reason = autoResumePausedReason, autoResume {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(Color.attention)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
                 }
             }
             .background {

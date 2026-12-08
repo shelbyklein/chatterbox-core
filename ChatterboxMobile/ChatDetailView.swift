@@ -2238,10 +2238,11 @@ private struct MobileQueuedMessagesTray: View {
 
                     Spacer(minLength: 4)
 
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         autoResumeToggleButton
                         if let singleItem {
                             moreButton(for: singleItem)
+                            clearIconButton(singleItem: singleItem)
                         } else {
                             if let target, !expanded {
                                 if autoResume {
@@ -2250,7 +2251,7 @@ private struct MobileQueuedMessagesTray: View {
                                             systemImage: "return",
                                             glyphSize: 13,
                                             buttonSize: 28,
-                                            hitSize: 32,
+                                            hitSize: 30,
                                             label: "Start Auto-resume",
                                             hint: "Sends the first selected prompt and continues automatically",
                                             style: .filled(accent),
@@ -2264,7 +2265,7 @@ private struct MobileQueuedMessagesTray: View {
                                         systemImage: "return",
                                         glyphSize: 13,
                                         buttonSize: 28,
-                                        hitSize: 32,
+                                        hitSize: 30,
                                         label: isNextArmed ? "Sending Next" : "Send Next",
                                         hint: isNextArmed
                                             ? "Auto-sends after this turn finishes; tap to cancel"
@@ -2279,7 +2280,7 @@ private struct MobileQueuedMessagesTray: View {
                                         systemImage: "return",
                                         glyphSize: 13,
                                         buttonSize: 28,
-                                        hitSize: 32,
+                                        hitSize: 30,
                                         label: "Send Next",
                                         hint: "Sends the next queued message",
                                         style: .filled(accent),
@@ -2290,9 +2291,7 @@ private struct MobileQueuedMessagesTray: View {
                                 }
                             }
                             sendAllIconButton
-                            if expanded {
-                                clearIconButton(singleItem: nil)
-                            }
+                            clearIconButton(singleItem: nil)
                         }
                     }
 
@@ -2302,52 +2301,29 @@ private struct MobileQueuedMessagesTray: View {
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
-                            .frame(width: 24, height: 28)
+                            .frame(width: 22, height: 28)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(expanded ? "Minimize queued messages" : "Expand queued messages")
                 }
                 .padding(.horizontal, 12)
-                .padding(.top, 9)
-                .padding(.bottom, expanded ? 9 : 4)
-
-                if !expanded {
-                    HStack(alignment: .center, spacing: 8) {
-                        Button {
-                            withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
-                        } label: {
-                            Group {
-                                if let reason = autoResumePausedReason, autoResume {
-                                    Text(reason)
-                                        .font(.caption)
-                                        .foregroundStyle(Color.orange)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                } else if let preview = target {
-                                    Text(((!isSingle && isNextArmed) ? "Up next: " : "") + previewText(for: preview))
-                                        .font(.caption)
-                                        .foregroundStyle(isNextArmed ? accent : .secondary)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        clearIconButton(singleItem: singleItem)
+                .padding(.vertical, 9)
+                .overlay {
+                    if let singleItem, !expanded, actionOverlayItemID == singleItem.id {
+                        rowActionOverlay(for: singleItem, index: nil)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 9)
-                    .overlay {
-                        if let singleItem, actionOverlayItemID == singleItem.id {
-                            rowActionOverlay(for: singleItem, index: nil)
-                                .padding(.horizontal, 8)
-                                .padding(.bottom, 4)
-                        }
-                    }
+                }
+
+                if !expanded, let reason = autoResumePausedReason, autoResume {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
+                        .lineLimit(1)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 8)
                 }
             }
             .background {
