@@ -50,6 +50,8 @@ struct ChatListView: View {
     /// Pages this tab switches between (Chats and All), and the one shown.
     var scopes: [Page] = []
     var scope: Binding<String>? = nil
+    /// Back button handler when a page (e.g. Assistants) is hosted inside another tab.
+    var onBack: (() -> Void)? = nil
     @Environment(MobileStore.self) private var store
     /// List rows, or cards two to a row.
     @AppStorage("mobileChatListCards") private var showsCards = false
@@ -445,6 +447,17 @@ struct ChatListView: View {
             // buttons never crowd into a centered iOS pill.
             .modifier(WideListHeader(on: useWideHeader) {
                 HStack(spacing: 6) {
+                    if let onBack {
+                        Button(action: onBack) {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 17, weight: .semibold))
+                                .frame(width: 30, height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Back to Desk")
+                        .accessibilityIdentifier("assistants-back-to-desk")
+                    }
                     pageTitle
                     Spacer(minLength: 8)
                     newChatMenu
@@ -478,6 +491,14 @@ struct ChatListView: View {
                     // control in the item, iOS made the whole item New Chat, name included.
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 10) {
+                            if let onBack {
+                                Button(action: onBack) {
+                                    Image(systemName: "chevron.left")
+                                        .font(.system(size: 16, weight: .semibold))
+                                }
+                                .accessibilityLabel("Back to Desk")
+                                .accessibilityIdentifier("assistants-back-to-desk")
+                            }
                             pageTitle
                             newChatMenu
                         }
