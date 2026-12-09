@@ -1611,22 +1611,21 @@ private final class AgentBrowserNSView: NSView {
 
 // MARK: - Picture-in-Picture Preview
 
-/// Floating Picture-in-Picture preview of the session's persistent Agent Browser tab.
+/// Floating Picture-in-Picture hover preview of the session's persistent Agent Browser tab.
 ///
 /// Streams live CDP frames over the top-right corner of the chat without disturbing the browser's
-/// 1440×960 layout viewport. Hovering reveals a centered "Open to Full Screen" button and a close
-/// control; dragging lets the user reposition it out of the way of transcript content.
+/// 1440×960 layout viewport. Shown on hovering the header browser icon; clicking anywhere on the
+/// preview expands into full screen, and mousing out hides it again.
 struct AgentBrowserPiPView: View {
     let sessionID: UUID
     var sessionTitleLookup: ((UUID) -> String?)? = nil
     var width: CGFloat = 384
     let onExpand: () -> Void
-    let onClose: () -> Void
+    var onHoverChange: ((Bool) -> Void)? = nil
 
     @State private var client = AgentBrowserClient.shared
     @State private var isHovered = false
-    @State private var dragOffset: CGSize = .zero
-    @GestureState private var activeDrag: CGSize = .zero
+    @State private var cursorPushed = false
 
     private var height: CGFloat { (width * 2 / 3).rounded() }
 
@@ -1707,45 +1706,25 @@ struct AgentBrowserPiPView: View {
             }
 
             if isHovered {
-                Color.black.opacity(0.38)
+                Color.black.opacity(0.32)
                     .allowsHitTesting(false)
                     .transition(.opacity)
 
-                Button(action: onExpand) {
-                    Label("Open to Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.black.opacity(0.68)))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.4), radius: 10, y: 2)
-                }
-                .buttonStyle(.plain)
-                .help("Open Agent Browser in full screen")
-                .accessibilityLabel("Open to Full Screen")
-                .accessibilityIdentifier("browser-pip-expand")
-                .transition(.scale(scale: 0.96).combined(with: .opacity))
+                Label("Open to Full Screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(Capsule().fill(Color.black.opacity(0.68)))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.26), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.4), radius: 10, y: 2)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("browser-pip-expand")
+                    .transition(.scale(scale: 0.96).combined(with: .opacity))
 
-                VStack {
-                    HStack {
+                if !displayCaption.isEmpty {
+                    VStack {
                         Spacer()
-                        Button(action: onClose) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .frame(width: 24, height: 24)
-                                .background(Circle().fill(Color.black.opacity(0.62)))
-                                .overlay(Circle().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.75))
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Close preview")
-                        .accessibilityLabel("Close Agent Browser preview")
-                        .accessibilityIdentifier("browser-pip-close")
-                    }
-                    Spacer()
-                    if !displayCaption.isEmpty {
                         HStack {
                             Text(displayCaption)
                                 .font(.caption2.weight(.medium))
@@ -1759,9 +1738,10 @@ struct AgentBrowserPiPView: View {
                             Spacer(minLength: 0)
                         }
                     }
+                    .padding(8)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                 }
-                .padding(8)
-                .transition(.opacity)
             }
         }
         .frame(width: width, height: height)
@@ -1771,22 +1751,23 @@ struct AgentBrowserPiPView: View {
                 .strokeBorder(Color.white.opacity(isHovered ? 0.24 : 0.14), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.45), radius: 20, y: 8)
-        .offset(x: dragOffset.width + activeDrag.width, y: dragOffset.height + activeDrag.height)
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .onTapGesture(perform: onExpand)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) { isHovered = hovering }
+            if hovering && !cursorPushed {
+                NSCursor.pointingHand.push()
+                cursorPushed = true
+            } else if !hovering && cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
+            onHoverChange?(hovering)
         }
-        .gesture(
-            DragGesture(minimumDistance: 8)
-                .updating($activeDrag) { value, state, _ in
-                    state = value.translation
-                }
-                .onEnded { value in
-                    dragOffset.width += value.translation.width
-                    dragOffset.height += value.translation.height
-                }
-        )
+        .help("Click anywhere to open Agent Browser in full screen")
         .accessibilityElement(children: .contain)
+        .accessibilityLabel("Agent Browser preview — click to open full screen")
+        .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("agent-browser-pip")
         .onAppear {
             if let sessionTitleLookup { client.sessionTitleLookup = sessionTitleLookup }
@@ -1798,6 +1779,10 @@ struct AgentBrowserPiPView: View {
             client.selectSessionTab(next)
         }
         .onDisappear {
+            if cursorPushed {
+                NSCursor.pop()
+                cursorPushed = false
+            }
             client.detach()
         }
     }

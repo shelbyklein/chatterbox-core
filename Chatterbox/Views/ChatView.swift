@@ -166,17 +166,18 @@ struct ChatView: View {
                             },
                             width: pipWidth,
                             onExpand: {
-                                model.selectedID = session.id
-                                AgentBrowserClient.shared.selectSessionTab(session.id)
-                                model.showingAgentBrowser = true
-                                showingBrowserPiP = false
-                                if !mainWindow { model.revealMainChatWindow?() }
+                                openSessionBrowserFullScreen()
                             },
-                            onClose: {
-                                withAnimation(.snappy(duration: 0.2)) { showingBrowserPiP = false }
+                            onHoverChange: { hovering in
+                                browserPiPHovered = hovering
+                                if hovering {
+                                    browserPiPHideTask?.cancel()
+                                } else {
+                                    scheduleHideBrowserPiP(delayMs: 110)
+                                }
                             }
                         )
-                        .padding(.top, 12)
+                        .padding(.top, 6)
                         .padding(.trailing, 16)
                         .transition(.asymmetric(
                             insertion: .scale(scale: 0.94, anchor: .topTrailing).combined(with: .opacity),
@@ -231,6 +232,9 @@ struct ChatView: View {
     @State private var toolbarOwner = UUID()
     @State private var showingTerminal = false
     @State private var showingBrowserPiP = false
+    @State private var browserIconHovered = false
+    @State private var browserPiPHovered = false
+    @State private var browserPiPHideTask: Task<Void, Never>? = nil
     @State private var terminalCommand: String?
     @AppStorage("terminalPanelHeight") private var terminalHeight = 260.0
     @State private var viewingDocument: LocalDocument?
@@ -305,7 +309,7 @@ struct ChatView: View {
         .onChange(of: session.id) { _, id in
             if let retainedTranscript { model.releaseTranscript(retainedTranscript) }
             model.retainTranscript(session); retainedTranscript = id
-            showingBrowserPiP = false
+            dismissBrowserPiPImmediately()
             shownStartID = nil
             shownRowCount = ChatView.firstRows
             pendingTurnReveal = false
@@ -314,9 +318,10 @@ struct ChatView: View {
             findWindow = nil
         }
         .onChange(of: model.showingAgentBrowser) { _, open in
-            if open { showingBrowserPiP = false }
+            if open { dismissBrowserPiPImmediately() }
         }
         .onDisappear {
+            dismissBrowserPiPImmediately()
             if let retainedTranscript { model.releaseTranscript(retainedTranscript) }
             retainedTranscript = nil
             (windowToolbar ?? ownToolbar).detach(owner: toolbarOwner)
@@ -1681,17 +1686,37 @@ struct ChatView: View {
         }
     }
 
+    private func openSessionBrowserFullScreen() {
+        dismissBrowserPiPImmediately()
+        model.selectedID = session.id
+        AgentBrowserClient.shared.selectSessionTab(session.id)
+        model.showingAgentBrowser = true
+        if !mainWindow { model.revealMainChatWindow?() }
+    }
+
+    private func dismissBrowserPiPImmediately() {
+        browserPiPHideTask?.cancel()
+        browserPiPHideTask = nil
+        browserIconHovered = false
+        browserPiPHovered = false
+        showingBrowserPiP = false
+    }
+
+    private func scheduleHideBrowserPiP(delayMs: Int) {
+        browserPiPHideTask?.cancel()
+        browserPiPHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(delayMs))
+            guard !Task.isCancelled, !browserIconHovered, !browserPiPHovered else { return }
+            withAnimation(.snappy(duration: 0.18)) { showingBrowserPiP = false }
+        }
+    }
+
     private var sessionBrowserButton: some View {
         let client = AgentBrowserClient.shared
         let count = client.tabCount(forSession: session.id)
         let hasActiveTabs = count > 0
         return Button {
-            if hasActiveTabs {
-                client.selectSessionTab(session.id)
-            }
-            withAnimation(.snappy(duration: 0.2)) {
-                showingBrowserPiP.toggle()
-            }
+            openSessionBrowserFullScreen()
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "globe")
@@ -1714,12 +1739,23 @@ struct ChatView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .onHover { hovering in
+            browserIconHovered = hovering
+            if hovering {
+                browserPiPHideTask?.cancel()
+                guard !compact, tileContext == nil, !model.showingAgentBrowser else { return }
+                if hasActiveTabs { client.selectSessionTab(session.id) }
+                if !showingBrowserPiP {
+                    withAnimation(.snappy(duration: 0.18)) { showingBrowserPiP = true }
+                }
+            } else {
+                scheduleHideBrowserPiP(delayMs: 220)
+            }
+        }
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
-        .help(showingBrowserPiP
-              ? "Hide Agent Browser preview"
-              : hasActiveTabs
-                ? "Preview \(count) browser tab\(count == 1 ? "" : "s") for \(session.title)"
-                : "Preview Agent Browser (no active tabs for this session)")
+        .help(hasActiveTabs
+              ? "Hover to preview \(count) browser tab\(count == 1 ? "" : "s") for \(session.title) · click to open"
+              : "Hover to preview Agent Browser · click to open")
         .accessibilityLabel(hasActiveTabs ? "Browser tabs (\(count))" : "Agent Browser preview")
         .accessibilityIdentifier("open-session-browser-tabs")
     }

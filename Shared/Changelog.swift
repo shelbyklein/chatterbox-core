@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "Hovering the Mac session header's Agent Browser icon now opens the live Picture-in-Picture preview; clicking anywhere on the preview expands it to full screen, and moving your mouse off hides it again.",
             "The Mac Agent Browser tab sidebar can now be resized by dragging its divider, snapped down to a compact icons-only rail (with site favicons/monograms, count badges on collapsed groups, and tooltips), or hidden completely—via the divider or the toolbar sidebar button (click to cycle Full → Icons → Hidden, right-click to jump to any mode).",
             "Fixed Mac turn-rail clicks and “Load earlier messages” so clicking a turn dot loads and scrolls cleanly to that user prompt without snapping back to the bottom, and “Load earlier messages” always loads back to the previous real user prompt (skipping automatic system messages and mid-turn fragments).",
             "Inline edits to Email draft and Draft cards are now passed directly to the agent on your next action or reply (across Claude, Codex, and Gemini), and any unsaved draft edit auto-saves if you tap an action button or hit Send.",
