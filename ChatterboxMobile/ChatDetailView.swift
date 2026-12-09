@@ -35,104 +35,23 @@ final class ScrollWork {
     var towardNewest = false
 }
 
-/// Tracks scroll position and each reply start's vertical offset so tapping ↑ jumps to the top
-/// of the reply currently being read, then steps back turn by turn. Reference-typed so scrolling
-/// never triggers SwiftUI view redraws.
-final class ReplyScrollTracker {
-    var viewportTopY: CGFloat = 0
-    var hasViewport = false
-    var rowY: [UUID: CGFloat] = [:]
-    private var lastJumpTarget: UUID?
-    private var lastJumpAt: Date = .distantPast
-
-    func clearPendingJump() {
-        lastJumpTarget = nil
-    }
-
-    func prune(keeping ids: Set<UUID>) {
-        if rowY.count > ids.count {
-            rowY = rowY.filter { ids.contains($0.key) }
-        }
-    }
-
-    func nextTarget(in starts: [UUID], firstItem: UUID?, now: Date = .now) -> UUID? {
-        guard !starts.isEmpty else { return nil }
-        let tolerance: CGFloat = 24
-
-        let target: UUID?
-        if hasViewport, !rowY.isEmpty {
-            // Newest reply whose start sits above the top edge of the visible transcript.
-            let measured = starts.last { id in
-                guard let y = rowY[id] else { return false }
-                return y < viewportTopY - tolerance
-            }
-            // Rapid repeated taps while a 0.3s scroll animation is still in flight: step one turn
-            // earlier rather than re-targeting the same reply.
-            if let last = lastJumpTarget,
-               now.timeIntervalSince(lastJumpAt) < 0.6,
-               let lastIdx = starts.lastIndex(of: last) {
-                let measuredIdx = measured.flatMap { starts.lastIndex(of: $0) }
-                if measuredIdx == nil || measuredIdx! >= lastIdx {
-                    target = lastIdx > 0 ? starts[lastIdx - 1] : (firstItem ?? starts.first)
-                } else {
-                    target = measured
-                }
-            } else if let measured {
-                target = measured
-            } else {
-                // Already at or above the first reply start: jump to the very top of the transcript.
-                target = firstItem ?? starts.first
-            }
-        } else {
-            // Fallback before geometry settles or on iOS < 18: walk backwards from the newest reply.
-            if let last = lastJumpTarget, let idx = starts.lastIndex(of: last) {
-                target = idx > 0 ? starts[idx - 1] : (firstItem ?? starts.first)
-            } else {
-                target = starts.last
-            }
-        }
-
-        if let target {
-            lastJumpTarget = target
-            lastJumpAt = now
-        }
-        return target
-    }
-}
-
 /// Reports whether the visible part of a scroll view is within a couple of lines of its end,
 /// measured from the scroll geometry (iOS 18 and later).
 private struct NearBottom: ViewModifier {
     var report: (Bool) -> Void
     var settled: (Bool) -> Void
-    var onViewportTop: (CGFloat) -> Void = { _ in }
-    var onScrollActivity: (Bool) -> Void = { _ in }
     @available(iOS 18, *)
     private func nearBottom(_ geometry: ScrollGeometry) -> Bool {
         geometry.contentSize.height - geometry.visibleRect.maxY < 40
-    }
-    @available(iOS 18, *)
-    private func viewportTop(_ geometry: ScrollGeometry) -> CGFloat {
-        (geometry.contentOffset.y + geometry.contentInsets.top).rounded()
     }
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
             content.onScrollGeometryChange(for: Bool.self) { nearBottom($0) } action: { _, near in
                 report(near)
             }
-            .onScrollGeometryChange(for: CGFloat.self) { viewportTop($0) } action: { _, topY in
-                onViewportTop(topY)
-            }
             .onScrollPhaseChange { _, phase, context in
-                switch phase {
-                case .tracking, .interacting, .decelerating:
-                    onScrollActivity(true)
-                case .idle:
-                    onViewportTop(viewportTop(context.geometry))
+                if phase == .idle {
                     settled(nearBottom(context.geometry))
-                    onScrollActivity(false)
-                case .animating:
-                    break
                 }
             }
         } else {
@@ -215,10 +134,6 @@ struct ChatDetailView: View {
     @State private var followingNewest = true
     /// Counts the reader's drags: scroll work queued before one is dropped.
     @State private var scrollWork = ScrollWork()
-    @State private var replyScroll = ReplyScrollTracker()
-    @State private var showReplyScrollButton = false
-    @State private var replyScrollHideTask: Task<Void, Never>?
-    private static let transcriptSpace = "chatTranscriptContent"
     @State private var pinRequests = 0
     @State private var layoutRequests = 0
     /// Whether the transcript has been scrolled to the end since it opened with messages in it.
@@ -567,12 +482,8 @@ struct ChatDetailView: View {
                             items: visibleItems,
                             chat: chat.id,
                             backend: colorBackend,
-                            actions: actions,
-                            replyStartIDs: Set(replyStarts),
-                            transcriptSpace: Self.transcriptSpace
-                        ) { id, y in
-                            replyScroll.rowY[id] = y
-                        }
+                            actions: actions
+                        )
                         if let offer = detail.rateLimitRetry, !summary.isRunning {
                             rateLimitRetry(offer)
                         }
@@ -650,7 +561,6 @@ struct ChatDetailView: View {
                 // A readable width on iPad, centered.
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
-                .coordinateSpace(name: Self.transcriptSpace)
             }
             .accessibilityIdentifier("chatTranscript")
             .modifier(NearBottom(report: { near in
@@ -662,11 +572,6 @@ struct ChatDetailView: View {
                 // A drag toward older messages means "let me read", even if it ends inside
                 // the bottom tolerance. Resume only when the reader deliberately returns.
                 followingNewest = near && scrollWork.towardNewest
-            }, onViewportTop: { topY in
-                replyScroll.viewportTopY = topY
-                replyScroll.hasViewport = true
-            }, onScrollActivity: { active in
-                handleScrollActivity(active: active)
             }))
             // Reading takes over until the reader returns to the end or explicitly jumps there.
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
@@ -674,15 +579,12 @@ struct ChatDetailView: View {
                 scrollWork.dragging = true
                 scrollWork.towardNewest = drag.translation.height < 0
                 followingNewest = false
-                replyScroll.clearPendingJump()
-                handleScrollActivity(active: true)
             }.onEnded { _ in
                 // On modern iOS use the actual settled geometry, after deceleration. The
                 // last Boolean delivered during a drag can still describe the old viewport.
                 if !Self.measuresScroll {
                     scrollWork.dragging = false
                     followingNewest = atBottom && scrollWork.towardNewest
-                    handleScrollActivity(active: false)
                 }
             })
             .modifier(TranscriptAnchors(following: followingNewest))
@@ -692,7 +594,6 @@ struct ChatDetailView: View {
             // up to read isn't undone by the next update.
             .onChange(of: detail?.revision) {
                 prefetchNewestGridMedia()
-                replyScroll.prune(keeping: Set(replyStarts))
                 if !pinnedLoaded, detail != nil {
                     pinnedLoaded = true
                     pin(proxy, for: 1.5)
@@ -716,9 +617,6 @@ struct ChatDetailView: View {
                 scrollWork.generation += 1
                 scrollWork.dragging = false
                 keyboardVisible = false
-                replyScrollHideTask?.cancel()
-                replyScrollHideTask = nil
-                showReplyScrollButton = false
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 keyboardVisible = true
@@ -726,10 +624,9 @@ struct ChatDetailView: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 keyboardVisible = false
             }
-            // Above the message box: a hide-keyboard pill while the keyboard is open, beside the
-            // scroll-down button when scrolled away from the newest messages.
+            // Above the message box: a hide-keyboard pill while the keyboard is open.
             .overlay(alignment: .bottomTrailing) {
-                HStack(spacing: 0) {
+                Group {
                     if keyboardShown {
                         Button {
                             dismissKeyboard()
@@ -749,68 +646,10 @@ struct ChatDetailView: View {
                         .accessibilityHint("Closes the keyboard")
                         .accessibilityIdentifier("dismiss-keyboard")
                     }
-                    if !atBottom || !followingNewest, detail != nil {
-                        Button {
-                            dismissKeyboard()
-                            pin(proxy, for: 0.8)
-                        } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(width: 32, height: 32)
-                                .background(.regularMaterial, in: Circle())
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12)))
-                                .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .transition(.scale(scale: 0.6).combined(with: .opacity))
-                        .accessibilityLabel("Scroll to newest message")
-                        .accessibilityHint("Jumps to the end of the session")
-                    }
                 }
                 .padding(.trailing, 8)
                 .padding(.bottom, 6)
-                .animation(.easeOut(duration: 0.18), value: atBottom)
-                .animation(.easeOut(duration: 0.18), value: followingNewest)
                 .animation(.easeOut(duration: 0.18), value: keyboardShown)
-            }
-            // Its counterpart on the left: jump to the start of the current reply, then step back
-            // through earlier turns one reply at a time (Shelby, 2026-11-20 & 2026-12-05).
-            // Scales/fades in when the session is scrolled and out after 2s idle.
-            .overlay(alignment: .bottomLeading) {
-                let starts = replyStarts
-                Group {
-                    if !starts.isEmpty && showReplyScrollButton {
-                        Button {
-                            let target = replyScroll.nextTarget(in: starts, firstItem: detail?.items.first?.id)
-                            if target != nil { followingNewest = false }
-                            dismissKeyboard()
-                            revealReplyScrollButtonBriefly()
-                            guard let target else { return }
-                            scrollWork.generation += 1
-                            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(target, anchor: .top) }
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(width: 32, height: 32)
-                                .background(.regularMaterial, in: Circle())
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12)))
-                                .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        // Scales and fades in and out, as ↓ on the right does.
-                        .transition(.scale(scale: 0.6).combined(with: .opacity))
-                        .accessibilityLabel("Start of reply")
-                        .accessibilityHint("Jumps to the top of this reply, or the previous reply")
-                        .accessibilityIdentifier("scroll-reply-start")
-                    }
-                }
-                .padding(.leading, 8)
-                .padding(.bottom, 6)
-                .animation(.easeOut(duration: 0.18), value: showReplyScrollButton)
             }
             .onChange(of: pinRequests) { pin(proxy, for: 1.5) }
             // About's Outputs: the message a file or draft is in.
@@ -819,7 +658,6 @@ struct ChatDetailView: View {
                 revealRequest = nil
                 followingNewest = false
                 scrollWork.generation += 1
-                replyScroll.clearPendingJump()
                 withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
             }
             // The message box resizing the list: keep a reader at the end there, not one above it.
@@ -831,52 +669,10 @@ struct ChatDetailView: View {
                 // First-load handling remains with the revision observer above.
                 if followingNewest { pin(proxy, for: 1.5) }
             }
-            #if DEBUG
-            // Simulator tests: scroll to the top, then tap the button.
-            .task(id: detail != nil) {
-                guard detail != nil, ProcessInfo.processInfo.environment["CHATTERBOX_TEST_SCROLL_BUTTON"] != nil else { return }
-                try? await Task.sleep(for: .seconds(4))
-                proxy.scrollTo(detail?.items.first?.id, anchor: .top)
-                try? await Task.sleep(for: .seconds(6))
-                pin(proxy, for: 0.8)
-            }
-            #endif
         }
     }
 
     private static let measuresScroll: Bool = { if #available(iOS 18, *) { true } else { false } }()
-
-    private func handleScrollActivity(active: Bool) {
-        if active {
-            replyScrollHideTask?.cancel()
-            replyScrollHideTask = nil
-            if !showReplyScrollButton {
-                withAnimation(.easeOut(duration: 0.18)) { showReplyScrollButton = true }
-            }
-        } else if showReplyScrollButton {
-            scheduleReplyScrollButtonHide()
-        }
-    }
-
-    private func revealReplyScrollButtonBriefly() {
-        if !showReplyScrollButton {
-            withAnimation(.easeOut(duration: 0.18)) { showReplyScrollButton = true }
-        }
-        scheduleReplyScrollButtonHide()
-    }
-
-    /// How long ↑ stays after scrolling stops (Shelby, 2026-12-08: 2 s). Tests that tap it after
-    /// opening the keyboard give it longer, since each XCUITest step waits for the app to settle.
-    private static let replyButtonIdle: Double = ProcessInfo.processInfo.environment["CHATTERBOX_TEST_REPLY_BUTTON_IDLE"].flatMap(Double.init) ?? 2
-
-    private func scheduleReplyScrollButtonHide() {
-        replyScrollHideTask?.cancel()
-        replyScrollHideTask = Task {
-            try? await Task.sleep(for: .seconds(Self.replyButtonIdle))
-            guard !Task.isCancelled else { return }
-            withAnimation(.easeOut(duration: 0.18)) { showReplyScrollButton = false }
-        }
-    }
 
     /// Scrolls to the newest message, again a few times while lazy rows get measured. Only the
     /// newest request can run; a reader drag cancels the whole batch.
@@ -888,7 +684,6 @@ struct ChatDetailView: View {
 
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
         followingNewest = true
-        replyScroll.clearPendingJump()
         scrollWork.request += 1
         let work = scrollWork, generation = work.generation
         let request = work.request
@@ -1409,38 +1204,6 @@ struct ChatDetailView: View {
         guard aboutColumn != nil, !railTab.isEmpty else { MobileRail.shared.hide(chat.id, in: railTab); return }
         MobileRail.shared.show(.init(chat: chat.id, back: closeChat, settings: { showingSettings = true }, about: { toggleAbout() },
                                      backend: colorBackend, menu: AnyView(chatMenuItems.environment(store))), in: railTab)
-    }
-
-    /// Ordered start IDs (oldest → newest) for every assistant reply turn in the loaded transcript.
-    private var replyStarts: [UUID] {
-        guard let items = detail?.items else { return [] }
-        return Self.replyStarts(in: items.filter { !($0.kind == .user && $0.isQueued) })
-    }
-
-    static func replyStarts(in items: [Companion.Item]) -> [UUID] {
-        var starts: [UUID] = []
-        let userIndices = items.indices.filter { items[$0].kind == .user }
-        // If earlier messages were trimmed off the top, keep any leading assistant reply reachable.
-        if let firstUser = userIndices.first, firstUser > 0 {
-            if let leading = items[..<firstUser].first(where: { $0.kind == .assistant })?.id {
-                starts.append(leading)
-            }
-        } else if userIndices.isEmpty {
-            if let leading = items.first(where: { $0.kind == .assistant })?.id {
-                starts.append(leading)
-            }
-        }
-        for (offset, u) in userIndices.enumerated() {
-            let end = (offset + 1 < userIndices.count) ? userIndices[offset + 1] : items.count
-            let slice = items[(u + 1)..<end]
-            guard !slice.isEmpty else { continue }
-            if let assistant = slice.first(where: { $0.kind == .assistant })?.id {
-                starts.append(assistant)
-            } else if let first = slice.first(where: { $0.kind != .notice })?.id ?? slice.first?.id {
-                starts.append(first)
-            }
-        }
-        return starts
     }
 
     private func markChatSeen() {
@@ -2056,35 +1819,12 @@ private extension UIImage {
     }
 }
 
-/// Reports a reply-start row's top Y within the transcript content space (fires only on layout,
-/// not while scrolling).
-private struct ReplyStartMeasurement: ViewModifier {
-    let active: Bool
-    let space: String
-    let report: (CGFloat) -> Void
-
-    func body(content: Content) -> some View {
-        if active, !space.isEmpty {
-            content.onGeometryChange(for: CGFloat.self) {
-                $0.frame(in: .named(space)).minY.rounded()
-            } action: { y in
-                report(y)
-            }
-        } else {
-            content
-        }
-    }
-}
-
 /// Isolates transcript layout from the screen's navigation and attachment presentation.
 private struct MobileTranscriptRows: View {
     let items: [Companion.Item]
     let chat: UUID
     let backend: String
     let actions: ItemActions
-    var replyStartIDs: Set<UUID> = []
-    var transcriptSpace: String = ""
-    var onReplyStartY: (UUID, CGFloat) -> Void = { _, _ in }
 
     var body: some View {
         let recentCutoff = max(0, items.count - 4)
@@ -2092,12 +1832,6 @@ private struct MobileTranscriptRows: View {
             ItemRow(item: item, chat: chat, backend: backend, actions: actions,
                     replyActions: item.kind == .assistant && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
                     isRecent: index >= recentCutoff)
-                .modifier(ReplyStartMeasurement(
-                    active: replyStartIDs.contains(item.id),
-                    space: transcriptSpace
-                ) { y in
-                    onReplyStartY(item.id, y)
-                })
                 .id(item.id)
         }
     }

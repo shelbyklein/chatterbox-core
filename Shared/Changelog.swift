@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "Removed the floating up and down scroll arrows from mobile chats.",
             "Simplified mobile Assistant cards to two clean rows: avatar, name, subtle scope subtitle (hidden when it matches the name), and a More menu (Memory, Check now, Edit) on top, with a single tappable tinted Desk bar underneath so labels never truncate.",
             "Every Assistant can now have a custom profile picture (set or remove it in Edit Assistant on Mac or phone), shown on Assistant cards, the Desk Assistant strip, and Assistant chat headers—starting with Archie for USA Archery Assistant.",
             "On the phone and Duo, sending a prompt while your Mac is unreachable now holds it safely on-device in a Waiting to connect card (with Edit, Remove, and Retry) and automatically adds it to the chat's Queue as soon as Chatterbox reconnects.",
