@@ -3426,9 +3426,6 @@ struct MobileAssistantsList: View {
                 if let listSearchField {
                     listSearchField
                 }
-                if let onOpenDesk, needle.isEmpty {
-                    deskBanner(openDesk: { onOpenDesk(.all) })
-                }
                 if let problem = store.problem {
                     MobileProblemCard(problem, updated: store.chatsUpdatedAt) {
                         await store.loadChats(force: true)
@@ -3512,59 +3509,6 @@ struct MobileAssistantsList: View {
             }
             .padding(.top, 16)
         }
-    }
-
-    private func deskBanner(openDesk: @escaping () -> Void) -> some View {
-        let counts = deskCounts(for: .all)
-        return Button(action: openDesk) {
-            HStack(spacing: 12) {
-                Image(systemName: "lamp.desk")
-                    .font(.headline)
-                    .foregroundStyle(counts.needsYou > 0 ? Color.orange : Color.accentColor)
-                    .frame(width: 34, height: 34)
-                    .background(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill((counts.needsYou > 0 ? Color.orange : Color.accentColor).opacity(0.14))
-                    )
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("Desk")
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        if counts.attention > 0 {
-                            Text("\(counts.attention)")
-                                .font(.caption2.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(counts.needsYou > 0 ? Color.orange : Color.accentColor))
-                        }
-                    }
-                    Text(store.latestDesk == nil ? "Open board" : counts.summary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
-                }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(counts.needsYou > 0 ? Color.orange.opacity(0.45) : Color.primary.opacity(0.08), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(counts.openTotal > 0 ? "Desk, \(counts.summary)" : "Desk")
-        .accessibilityIdentifier("assistants-desk-banner")
     }
 
     private func assistantCard(_ assistant: Companion.DeskAssistant) -> some View {

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "Removed the redundant Desk summary card from the mobile Assistants list (the Desk button stays in the title bar) and matched the + icon to white.",
             "Docked the queued messages shelf (and mobile offline-waiting prompts) inside the same rounded container as the prompt box on both Mac and phone; expanding the queue grows as tall as its items need (dismissing the mobile keyboard) and scrolls only when it fills the screen.",
             "Removed the floating up and down scroll arrows from mobile chats.",
             "Simplified mobile Assistant cards to two clean rows: avatar, name, subtle scope subtitle (hidden when it matches the name), and a More menu (Memory, Check now, Edit) on top, with a single tappable tinted Desk bar underneath so labels never truncate.",

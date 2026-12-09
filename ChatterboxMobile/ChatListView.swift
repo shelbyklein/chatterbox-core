@@ -462,6 +462,7 @@ struct ChatListView: View {
                     }
                     newChatMenu
                         .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.primary)
                         .frame(width: 34, height: 34)
                         .contentShape(Rectangle())
                     if !MobileRail.shared.isDrawn {
@@ -496,7 +497,9 @@ struct ChatListView: View {
                                 Button { onOpenDesk(.all) } label: {
                                     Image(systemName: "lamp.desk")
                                         .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(.primary)
                                 }
+                                .buttonStyle(.plain)
                                 .accessibilityLabel("Open Desk")
                                 .accessibilityIdentifier("assistants-open-desk")
                             }
@@ -1225,7 +1228,9 @@ struct ChatListView: View {
         if page == .assistants {
             Button { addingAssistant = true } label: {
                 Image(systemName: "plus")
+                    .foregroundStyle(.primary)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("New Assistant")
             .accessibilityIdentifier("assistants-add")
         } else {
