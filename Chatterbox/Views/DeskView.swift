@@ -3948,6 +3948,7 @@ struct DeskAgentAvatar: View {
 /// Selecting an Agent opens its live conversation in the main detail pane beside this list.
 struct AgentsSidebar: View {
     @Environment(AppModel.self) private var model
+    @AppStorage("macActivitySidebarCards") private var activityCards = true
     let search: String
     let menu: (ChatSession) -> AnyView
 
@@ -4049,6 +4050,11 @@ struct AgentsSidebar: View {
                             fallbackSessionRow(session)
                         }
                     }
+
+                    // What's active and new, then pinned threads (Shelby, 2026-12-09), with the
+                    // same cards and menus as Activity.
+                    Divider().opacity(0.45).padding(.vertical, 6)
+                    ActivitySidebar(search: search, cards: activityCards, underAgents: true, menu: menu)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "The Mac Agents sidebar now shows what's going on below your agents: threads that need you, ones working, new replies, then your pinned threads, with the same cards as Activity.",
             "The Agents circles at the top of the Mac Activity sidebar now wrap with the sidebar's width: 3 per row when it's narrow, 4, then 5 when it's wide, each circle growing to fill its spot, starting from the top left.",
             "Settings → Gemini has a Switch Google Account button: it opens a Terminal window where you sign in to Google and paste the code Google gives you, and Gemini chats then use that account. Cancel, or don't finish, and Gemini keeps the account it had.",
             "The usage panel (Mac and phone) now lists your EasyCLIProxy Gemini accounts as a Gemini Rollover Pool, with how much Gemini and Claude model quota each has left and when it resets.",

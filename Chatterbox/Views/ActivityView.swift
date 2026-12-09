@@ -104,6 +104,9 @@ struct ActivitySidebar: View {
     @State private var agentsWidth: CGFloat = 0
     let search: String
     let cards: Bool
+    /// Under the Agents sidebar's cards (Shelby, 2026-12-09): no scroll view or Agents of its
+    /// own; what's active (Needs you, Working), New replies, then Pinned threads.
+    var underAgents = false
     let menu: (ChatSession) -> AnyView
 
     private let appearance = ReaderStyleSettings()
@@ -175,6 +178,7 @@ struct ActivitySidebar: View {
             case newReply
             case queued
             case recent
+            case pinned
         }
 
         let session: ChatSession
@@ -189,6 +193,7 @@ struct ActivitySidebar: View {
             case .newReply: "reply"
             case .queued: "queued"
             case .recent: "recent"
+            case .pinned: "pinned"
             }
         }
     }
@@ -283,13 +288,61 @@ struct ActivitySidebar: View {
         return entries
     }
 
+    /// Pinned threads not already listed above (Agents sidebar only).
+    private var pinnedEntries: [Entry] {
+        let shownIDs = Set((needsYouEntries + workingEntries + replyEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
+        return model.pinnedThreads
+            .filter { !isAgentSession($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
+            .map { Entry(session: $0, kind: .pinned, quests: []) }
+    }
+
+    /// The Agents sidebar's part: what's active and new, then pinned threads.
+    @ViewBuilder var underAgentsSections: some View {
+        let needs = needsYouEntries, working = workingEntries, replies = replyEntries, pinned = pinnedEntries
+        if !needs.isEmpty {
+            sectionView(title: "Needs you", count: needs.count, dotColor: .attention, entries: needs)
+        }
+        if !working.isEmpty {
+            sectionView(title: "Working", count: working.count, spinning: true, entries: working)
+        }
+        if !replies.isEmpty {
+            sectionView(title: "New replies", count: replies.count, dotColor: .blue,
+                        trailingAction: ("Mark read", { markAllRead() }), entries: replies)
+        }
+        if needs.isEmpty && working.isEmpty && replies.isEmpty {
+            HStack(spacing: 7) {
+                Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+                Text(trimmedSearch.isEmpty ? "All caught up" : "No active matches")
+                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 4)
+        }
+        if !pinned.isEmpty {
+            sectionView(title: "Pinned", count: pinned.count, icon: "pin.fill", iconColor: .orange, entries: pinned)
+        }
+    }
+
     private var activeCount: Int {
         needsYouEntries.count + workingEntries.count + replyEntries.count + queuedEntries.count
     }
 
     var body: some View {
+        if underAgents {
+            LazyVStack(alignment: .leading, spacing: 14) { underAgentsSections }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("agents-sidebar-activity")
+                .onChange(of: model.sessions.map { "\($0.id)-\($0.isRunning)-\($0.queuedItems.count)" }, initial: true) {
+                    dismissals.reconcile(model.sessions)
+                }
+        } else {
+            fullBody
+        }
+    }
+
+    private var fullBody: some View {
         let agents = agentItems
-        ScrollView {
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if !agents.isEmpty {
                     agentsSection(agents)
@@ -670,7 +723,7 @@ struct ActivitySidebar: View {
 
     private func canDismiss(_ entry: Entry) -> Bool {
         switch entry.kind {
-        case .recent, .workNeedsYou: return false
+        case .recent, .workNeedsYou, .pinned: return false
         case .needsYou, .working, .newReply, .queued: return true
         }
     }
@@ -698,7 +751,7 @@ struct ActivitySidebar: View {
             for quest in entry.quests { dismissals.dismissReply(quest) }
         case .queued:
             dismissals.dismissQueued(entry.session)
-        case .recent, .workNeedsYou:
+        case .recent, .workNeedsYou, .pinned:
             break
         }
     }
