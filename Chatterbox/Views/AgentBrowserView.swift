@@ -8,22 +8,104 @@ import SwiftUI
 /// so you can watch agents browse, solve CAPTCHAs/SSO/2FA, or inspect pages without ever popping a
 /// desktop Chrome window. Closing the view immediately stops screencasting and closes the WebSocket.
 struct AgentBrowserView: View {
+    enum SidebarMode: String, CaseIterable {
+        case full
+        case icons
+        case hidden
+
+        var next: SidebarMode {
+            switch self {
+            case .full: return .icons
+            case .icons: return .hidden
+            case .hidden: return .full
+            }
+        }
+
+        var iconName: String {
+            switch self {
+            case .full: return "sidebar.left"
+            case .icons: return "sidebar.squares.left"
+            case .hidden: return "sidebar.left"
+            }
+        }
+
+        var helpText: String {
+            switch self {
+            case .full: return "Switch tab sidebar to icons only (or drag divider; right-click for options)"
+            case .icons: return "Hide tab sidebar (or drag divider; right-click for options)"
+            case .hidden: return "Show tab sidebar (right-click for options)"
+            }
+        }
+    }
+
     @State private var client = AgentBrowserClient.shared
     @State private var urlDraft = ""
     @State private var statusPillHovered = false
     @FocusState private var urlFocused: Bool
-    @AppStorage("agentBrowserSidebarOpen") private var sidebarOpen = true
+    @AppStorage("agentBrowserSidebarOpen") private var legacySidebarOpen = true
+    @AppStorage("agentBrowserSidebarMode") private var sidebarModeRaw = ""
+    @AppStorage("agentBrowserSidebarWidth") private var storedSidebarWidth = 232.0
+    @State private var dragStartWidth: CGFloat? = nil
+    @State private var dragPreviewWidth: CGFloat? = nil
+    @State private var dividerHovered = false
     var activeSessionID: UUID? = nil
     var activeSessionTitle: String? = nil
     var sessionTitleLookup: ((UUID) -> String?)? = nil
+    var compact: Bool = false
+    var width: CGFloat = 232
     let onClose: () -> Void
 
+    private static let minFullWidth: CGFloat = 160
+    private static let maxFullWidth: CGFloat = 340
+    private static let iconsWidth: CGFloat = 52
+    private static let collapseToIconsThreshold: CGFloat = 120
+    private static let hideThreshold: CGFloat = 30
+
+    private var sidebarMode: SidebarMode {
+        if let mode = SidebarMode(rawValue: sidebarModeRaw) { return mode }
+        return legacySidebarOpen ? .full : .hidden
+    }
+
+    private func setSidebarMode(_ mode: SidebarMode) {
+        sidebarModeRaw = mode.rawValue
+        legacySidebarOpen = (mode != .hidden)
+    }
+
+    private var effectiveFullWidth: CGFloat {
+        min(Self.maxFullWidth, max(Self.minFullWidth, CGFloat(storedSidebarWidth)))
+    }
+
+    private var displayedSidebarMode: SidebarMode {
+        guard let preview = dragPreviewWidth else { return sidebarMode }
+        if preview <= Self.hideThreshold { return .hidden }
+        if preview < Self.collapseToIconsThreshold { return .icons }
+        return .full
+    }
+
+    private var displayedSidebarWidth: CGFloat {
+        switch displayedSidebarMode {
+        case .hidden: return 0
+        case .icons: return Self.iconsWidth
+        case .full:
+            if let preview = dragPreviewWidth {
+                return min(Self.maxFullWidth, max(Self.minFullWidth, preview))
+            }
+            return effectiveFullWidth
+        }
+    }
+
     var body: some View {
+        let mode = displayedSidebarMode
         HStack(spacing: 0) {
-            if sidebarOpen {
-                AgentBrowserTabSidebar(activeSessionID: activeSessionID, activeSessionTitle: activeSessionTitle,
-                                       sessionTitleLookup: sessionTitleLookup)
-                Divider()
+            if mode != .hidden {
+                AgentBrowserTabSidebar(
+                    activeSessionID: activeSessionID,
+                    activeSessionTitle: activeSessionTitle,
+                    sessionTitleLookup: sessionTitleLookup,
+                    compact: mode == .icons,
+                    width: displayedSidebarWidth
+                )
+                sidebarResizeDivider
             }
             VStack(spacing: 0) {
                 navigationBar
@@ -89,17 +171,91 @@ struct AgentBrowserView: View {
               : "Click to start headless Chrome")
     }
 
+    private var sidebarResizeDivider: some View {
+        ZStack {
+            Rectangle()
+                .fill(dragStartWidth != nil ? Color.accentColor.opacity(0.65) : (dividerHovered ? Color.primary.opacity(0.22) : Color(nsColor: .separatorColor)))
+                .frame(width: dragStartWidth != nil ? 2 : 1)
+        }
+        .frame(width: 6)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering && !dividerHovered {
+                NSCursor.resizeLeftRight.push()
+            } else if !hovering && dividerHovered {
+                NSCursor.pop()
+            }
+            dividerHovered = hovering
+        }
+        .onDisappear {
+            if dividerHovered {
+                NSCursor.pop()
+                dividerHovered = false
+            }
+        }
+        .onTapGesture(count: 2) {
+            withAnimation(.easeOut(duration: 0.16)) {
+                setSidebarMode(sidebarMode == .icons ? .full : .icons)
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartWidth == nil {
+                        dragStartWidth = (sidebarMode == .icons) ? Self.iconsWidth : effectiveFullWidth
+                    }
+                    let proposed = (dragStartWidth ?? effectiveFullWidth) + value.translation.width
+                    dragPreviewWidth = proposed
+                }
+                .onEnded { value in
+                    let start = dragStartWidth ?? ((sidebarMode == .icons) ? Self.iconsWidth : effectiveFullWidth)
+                    let finalWidth = start + value.translation.width
+                    dragStartWidth = nil
+                    dragPreviewWidth = nil
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        if finalWidth <= Self.hideThreshold {
+                            setSidebarMode(.hidden)
+                        } else if finalWidth < Self.collapseToIconsThreshold {
+                            setSidebarMode(.icons)
+                        } else {
+                            storedSidebarWidth = Double(min(Self.maxFullWidth, max(Self.minFullWidth, finalWidth)))
+                            setSidebarMode(.full)
+                        }
+                    }
+                }
+        )
+        .help("Drag to resize, collapse to icons, or hide · Double-click to toggle icons")
+    }
+
     // MARK: - Navigation Bar
 
     private var navigationBar: some View {
         HStack(spacing: 6) {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) { sidebarOpen.toggle() }
+                withAnimation(.easeOut(duration: 0.16)) { setSidebarMode(sidebarMode.next) }
             } label: {
-                Image(systemName: "sidebar.left")
-                    .foregroundStyle(sidebarOpen ? Color.accentColor : .secondary)
+                Image(systemName: sidebarMode.iconName)
+                    .foregroundStyle(sidebarMode != .hidden ? Color.accentColor : .secondary)
             }
-            .help(sidebarOpen ? "Hide tab sidebar" : "Show tab sidebar")
+            .help(sidebarMode.helpText)
+            .contextMenu {
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { setSidebarMode(.full) }
+                } label: {
+                    Label("Full Tab Sidebar", systemImage: sidebarMode == .full ? "checkmark" : "sidebar.left")
+                }
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { setSidebarMode(.icons) }
+                } label: {
+                    Label("Icons Only", systemImage: sidebarMode == .icons ? "checkmark" : "sidebar.squares.left")
+                }
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { setSidebarMode(.hidden) }
+                } label: {
+                    Label("Hide Tab Sidebar", systemImage: sidebarMode == .hidden ? "checkmark" : "eye.slash")
+                }
+            }
+            .accessibilityIdentifier("browser-sidebar-toggle")
 
             Button { client.goBack() } label: { Image(systemName: "chevron.left") }
                 .disabled(!client.canGoBack || client.state != .connected)
@@ -271,6 +427,8 @@ struct AgentBrowserTabSidebar: View {
     var activeSessionID: UUID? = nil
     var activeSessionTitle: String? = nil
     var sessionTitleLookup: ((UUID) -> String?)? = nil
+    var compact: Bool = false
+    var width: CGFloat = 232
 
     private var activeSessionGroup: Companion.BrowserTabGroup? {
         guard let sid = activeSessionID else { return nil }
@@ -287,63 +445,95 @@ struct AgentBrowserTabSidebar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if activeSessionID != nil {
-                    scopeFilterToggle
-                } else {
-                    Text("Tabs")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                }
+            if compact {
+                compactHeader
+            } else {
+                HStack(spacing: 6) {
+                    if activeSessionID != nil {
+                        scopeFilterToggle
+                    } else {
+                        Text("Tabs")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
 
-                if client.isRunning {
-                    groupMenuButton
+                    if client.isRunning {
+                        groupMenuButton
+                    }
                 }
+                .padding(.horizontal, 10)
+                .frame(height: 38)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 38)
 
             Divider()
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if sessionOnly, activeSessionID != nil {
-                        sessionScopedTabs
-                    } else {
-                        allGroupedTabs
+                if compact {
+                    VStack(spacing: 6) {
+                        if sessionOnly, activeSessionID != nil {
+                            compactSessionScopedTabs
+                        } else {
+                            compactAllGroupedTabs
+                        }
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if sessionOnly, activeSessionID != nil {
+                            sessionScopedTabs
+                        } else {
+                            allGroupedTabs
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 8)
             }
 
             if client.isRunning {
                 Divider()
-                HStack(spacing: 4) {
+                if compact {
                     Button {
                         openContextAwareNewTab()
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(sessionOnly ? "New Tab in Session" : "New Tab")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Spacer(minLength: 0)
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 34, height: 34)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .help(sessionOnly ? "New tab in this session's group (⌘T)" : "New tab (⌘T)")
+                    .padding(.vertical, 8)
+                } else {
+                    HStack(spacing: 4) {
+                        Button {
+                            openContextAwareNewTab()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(sessionOnly ? "New Tab in Session" : "New Tab")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                Spacer(minLength: 0)
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(sessionOnly ? "New tab in this session's group (⌘T)" : "New tab (⌘T)")
+                    }
+                    .padding(8)
                 }
-                .padding(8)
             }
         }
-        .frame(width: 232)
+        .frame(width: width)
         .background(.bar)
         .alert("Rename Tab Group", isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
             TextField("Group name", text: $groupNameDraft)
@@ -636,10 +826,189 @@ struct AgentBrowserTabSidebar: View {
         .contextMenu { groupContextMenu(group) }
     }
 
+    private var compactHeader: some View {
+        Group {
+            if activeSessionID != nil {
+                Button {
+                    sessionOnly.toggle()
+                } label: {
+                    Image(systemName: sessionOnly ? "bubble.left.fill" : "square.grid.2x2")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(sessionOnly ? Color.accentColor : .secondary)
+                        .frame(width: 30, height: 28)
+                        .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(sessionOnly ? "Showing this session's tabs — click to show all (\(client.tabs.count))" : "Showing all \(client.tabs.count) tabs — click to filter to this session")
+            } else {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 30, height: 28)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 38)
+    }
+
+    @ViewBuilder
+    private var compactSessionScopedTabs: some View {
+        if let group = activeSessionGroup {
+            if group.isRestorable {
+                compactRestorableGroupTile(group)
+            } else {
+                let groupTabs = group.tabIDs.compactMap { tabsByID[$0] }
+                ForEach(groupTabs) { tab in
+                    compactTabTile(tab, groupID: group.id, groupTitle: displayName(for: group))
+                }
+            }
+        } else {
+            Image(systemName: "globe")
+                .font(.system(size: 13))
+                .foregroundStyle(.tertiary)
+                .frame(width: 34, height: 34)
+                .help("No tabs linked to \(activeSessionTitle ?? "this session") yet")
+        }
+    }
+
+    @ViewBuilder
+    private var compactAllGroupedTabs: some View {
+        let groups = BrowserTabListLayout.ordered(client.groups, activeSessionID: activeSessionID)
+        let loose = BrowserTabListLayout.looseTabIDs(client.tabs.map(\.id), groups: client.groups).compactMap { tabsByID[$0] }
+        ForEach(Array(groups.enumerated()), id: \.element.id) { idx, group in
+            let groupTabs = group.tabIDs.compactMap { tabsByID[$0] }
+            let title = displayName(for: group)
+            let isThisChat = BrowserTabListLayout.isActiveChat(group, activeSessionID: activeSessionID)
+            let open = BrowserTabListLayout.isOpen(group, activeSessionID: activeSessionID,
+                                                   selectedTabID: client.selectedTabID, choice: openChoice[group.id])
+            if idx > 0 {
+                Capsule()
+                    .fill(Color.primary.opacity(0.10))
+                    .frame(width: 24, height: 1)
+                    .padding(.vertical, 2)
+            }
+            if open {
+                ForEach(groupTabs) { tab in
+                    compactTabTile(tab, groupID: group.id, groupTitle: title)
+                }
+            } else {
+                compactCollapsedGroupTile(group, title: title, count: groupTabs.count, isThisChat: isThisChat)
+            }
+        }
+        if groups.isEmpty {
+            ForEach(loose) { tab in
+                compactTabTile(tab, groupID: nil, groupTitle: nil)
+            }
+        } else if let foldTitle = BrowserTabListLayout.foldTitle(otherTabs: loose.count, savedGroups: restorableGroups.count) {
+            let open = BrowserTabListLayout.isFoldOpen(otherTabIDs: loose.map(\.id), selectedTabID: client.selectedTabID, choice: foldChoice)
+            Capsule()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 24, height: 1)
+                .padding(.vertical, 2)
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { foldChoice = !open }
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    Image(systemName: open ? "chevron.down" : "ellipsis")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 34, height: 34)
+                        .background(Color.primary.opacity(open ? 0.10 : 0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    compactCountBadge(loose.count + restorableGroups.count)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help(open ? "Hide \(foldTitle.lowercased())" : "\(foldTitle) (\(loose.count + restorableGroups.count))")
+            .accessibilityIdentifier("browser-fold")
+            if open {
+                ForEach(loose) { tab in
+                    compactTabTile(tab, groupID: nil, groupTitle: nil)
+                }
+                ForEach(restorableGroups) { group in
+                    compactRestorableGroupTile(group)
+                }
+            }
+        }
+    }
+
+    private func compactCollapsedGroupTile(_ group: Companion.BrowserTabGroup, title: String, count: Int, isThisChat: Bool) -> some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.15)) { openChoice[group.id] = true }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: group.sessionID != nil ? "bubble.left" : "square.stack")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isThisChat ? .primary : .secondary)
+                    .frame(width: 34, height: 34)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                compactCountBadge(count)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help("\(title) (\(count) tab\(count == 1 ? "" : "s")) — click to expand")
+        .accessibilityIdentifier("browser-group-\(group.id)")
+        .accessibilityValue("Closed")
+        .contextMenu { groupContextMenu(group) }
+    }
+
+    private func compactRestorableGroupTile(_ group: Companion.BrowserTabGroup) -> some View {
+        let title = displayName(for: group)
+        return Button {
+            client.restoreGroup(group.id)
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: "arrow.counterclockwise")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34, height: 34)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                compactCountBadge(group.savedTabs.count)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .help("Restore \(group.savedTabs.count) saved tab\(group.savedTabs.count == 1 ? "" : "s") from \(title)")
+        .contextMenu { groupContextMenu(group) }
+    }
+
+    private func compactCountBadge(_ count: Int) -> some View {
+        Text("\(count)")
+            .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 3.5)
+            .padding(.vertical, 0.5)
+            .background(.regularMaterial, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+            .offset(x: 2, y: 2)
+    }
+
+    private func compactTabTile(_ tab: AgentBrowserClient.Tab, groupID: String?, groupTitle: String?) -> some View {
+        let active = tab.id == client.selectedTabID
+        let host = URL(string: tab.url)?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
+        let tooltip: String = {
+            var parts = [tab.displayTitle]
+            if let host, !host.isEmpty, host != tab.displayTitle { parts.append(host) }
+            if let groupTitle, !groupTitle.isEmpty { parts.append(groupTitle) }
+            return parts.joined(separator: " · ")
+        }()
+        return AgentBrowserCompactTabTile(
+            tab: tab,
+            active: active,
+            tooltip: tooltip,
+            onSelect: { client.selectTab(tab) }
+        )
+        .accessibilityIdentifier("browser-tab-\(tab.id)")
+        .contextMenu { tabContextMenu(tab, groupID: groupID) }
+    }
+
     private func tabRow(_ tab: AgentBrowserClient.Tab, groupID: String?) -> some View {
         let active = tab.id == client.selectedTabID
         let host = URL(string: tab.url)?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression)
         return AgentBrowserSidebarTabRow(
+            tab: tab,
             title: tab.displayTitle,
             subtitle: host,
             active: active,
@@ -647,39 +1016,42 @@ struct AgentBrowserTabSidebar: View {
             onClose: { client.closeTab(tab) }
         )
         .accessibilityIdentifier("browser-tab-\(tab.id)")
-        .contextMenu {
-            if let sid = activeSessionID {
-                let alreadyInActiveSession = activeSessionGroup?.tabIDs.contains(tab.id) ?? false
-                if !alreadyInActiveSession {
-                    Button {
-                        client.assignTab(tab, toSession: sid, sessionTitle: activeSessionTitle ?? "Session")
-                    } label: {
-                        Label("Add to \"\(activeSessionTitle ?? "This Session")\"", systemImage: "link")
-                    }
+        .contextMenu { tabContextMenu(tab, groupID: groupID) }
+    }
+
+    @ViewBuilder
+    private func tabContextMenu(_ tab: AgentBrowserClient.Tab, groupID: String?) -> some View {
+        if let sid = activeSessionID {
+            let alreadyInActiveSession = activeSessionGroup?.tabIDs.contains(tab.id) ?? false
+            if !alreadyInActiveSession {
+                Button {
+                    client.assignTab(tab, toSession: sid, sessionTitle: activeSessionTitle ?? "Session")
+                } label: {
+                    Label("Add to \"\(activeSessionTitle ?? "This Session")\"", systemImage: "link")
                 }
             }
-            Menu("Move to Group") {
-                ForEach(client.groups) { g in
-                    if g.id != groupID {
-                        Button(displayName(for: g)) { client.assignTab(tab, toGroup: g.id) }
-                    }
-                }
-                if !client.groups.isEmpty { Divider() }
-                Button("New Group…") {
-                    creatingGroupForTab = tab
-                    newGroupName = ""
-                    showingNewGroupAlert = true
+        }
+        Menu("Move to Group") {
+            ForEach(client.groups) { g in
+                if g.id != groupID {
+                    Button(displayName(for: g)) { client.assignTab(tab, toGroup: g.id) }
                 }
             }
-            if groupID != nil {
-                Button("Remove from Group") {
-                    client.assignTab(tab, toGroup: nil)
-                }
+            if !client.groups.isEmpty { Divider() }
+            Button("New Group…") {
+                creatingGroupForTab = tab
+                newGroupName = ""
+                showingNewGroupAlert = true
             }
-            Divider()
-            Button("Close Tab", role: .destructive) {
-                client.closeTab(tab)
+        }
+        if groupID != nil {
+            Button("Remove from Group") {
+                client.assignTab(tab, toGroup: nil)
             }
+        }
+        Divider()
+        Button("Close Tab", role: .destructive) {
+            client.closeTab(tab)
         }
     }
 
@@ -752,8 +1124,147 @@ struct AgentBrowserTabSidebar: View {
     }
 }
 
+/// Lightweight cached favicon fetcher for Agent Browser tabs, falling back to a crisp
+/// domain monogram when a site has no reachable icon.
+@MainActor
+private final class BrowserFaviconCache {
+    static let shared = BrowserFaviconCache()
+    private var images: [String: NSImage] = [:]
+    private var failed: Set<String> = []
+    private var inflight: Set<String> = []
+
+    func cached(for key: String) -> NSImage? { images[key] }
+
+    func load(for key: String, candidates: [URL], completion: @escaping @MainActor (NSImage?) -> Void) {
+        if let hit = images[key] { completion(hit); return }
+        if failed.contains(key) || inflight.contains(key) || candidates.isEmpty { return }
+        inflight.insert(key)
+        Task {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 4
+            config.timeoutIntervalForResource = 6
+            let session = URLSession(configuration: config)
+            var found: NSImage?
+            for url in candidates {
+                if let (data, response) = try? await session.data(from: url),
+                   (response as? HTTPURLResponse)?.statusCode == 200,
+                   let img = NSImage(data: data),
+                   img.size.width > 0, img.size.height > 0 {
+                    found = img
+                    break
+                }
+            }
+            session.invalidateAndCancel()
+            inflight.remove(key)
+            if let found {
+                images[key] = found
+            } else {
+                failed.insert(key)
+            }
+            completion(found)
+        }
+    }
+}
+
+private struct BrowserTabFavicon: View {
+    let tab: AgentBrowserClient.Tab
+    let size: CGFloat
+    let active: Bool
+    @State private var image: NSImage? = nil
+
+    private var cacheKey: String {
+        if let fav = tab.faviconUrl, !fav.isEmpty { return fav }
+        if let host = URL(string: tab.url)?.host, !host.isEmpty { return host.lowercased() }
+        return tab.url
+    }
+
+    private var candidateURLs: [URL] {
+        var urls: [URL] = []
+        if let fav = tab.faviconUrl, let u = URL(string: fav), ["http", "https"].contains(u.scheme?.lowercased() ?? "") {
+            urls.append(u)
+        }
+        if let parsed = URL(string: tab.url),
+           let scheme = parsed.scheme?.lowercased(), ["http", "https"].contains(scheme),
+           let host = parsed.host, !host.isEmpty,
+           let ico = URL(string: "\(scheme)://\(host)/favicon.ico") {
+            if !urls.contains(ico) { urls.append(ico) }
+        }
+        return urls
+    }
+
+    private var monogram: String? {
+        if let host = URL(string: tab.url)?.host?.replacingOccurrences(of: "^www\\.", with: "", options: .regularExpression),
+           let first = host.first, first.isLetter || first.isNumber {
+            return String(first).uppercased()
+        }
+        if let first = tab.displayTitle.first(where: { $0.isLetter || $0.isNumber }) {
+            return String(first).uppercased()
+        }
+        return nil
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+            } else if let monogram {
+                Text(monogram)
+                    .font(.system(size: max(10, size * 0.68), weight: .semibold, design: .rounded))
+                    .foregroundStyle(active ? Color.white : .secondary)
+                    .frame(width: size, height: size)
+            } else {
+                Image(systemName: "globe")
+                    .font(.system(size: max(10, size * 0.72), weight: .medium))
+                    .foregroundStyle(active ? Color.white : .secondary)
+                    .frame(width: size, height: size)
+            }
+        }
+        .task(id: cacheKey) {
+            if let cached = BrowserFaviconCache.shared.cached(for: cacheKey) {
+                image = cached
+            } else {
+                image = nil
+                BrowserFaviconCache.shared.load(for: cacheKey, candidates: candidateURLs) { loaded in
+                    image = loaded
+                }
+            }
+        }
+    }
+}
+
+private struct AgentBrowserCompactTabTile: View {
+    let tab: AgentBrowserClient.Tab
+    let active: Bool
+    let tooltip: String
+    let onSelect: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            BrowserTabFavicon(tab: tab, size: 18, active: active)
+                .frame(width: 34, height: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(active ? Color.accentColor : hovered ? Color.primary.opacity(0.11) : Color.primary.opacity(0.05))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(tooltip)
+        .accessibilityLabel(tab.displayTitle)
+        .accessibilityValue(active ? "Selected" : "")
+    }
+}
+
 /// One tab: the one that's showing in solid accent blue with white text, so it can't be missed.
 private struct AgentBrowserSidebarTabRow: View {
+    let tab: AgentBrowserClient.Tab
     let title: String
     let subtitle: String?
     let active: Bool
@@ -763,6 +1274,7 @@ private struct AgentBrowserSidebarTabRow: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            BrowserTabFavicon(tab: tab, size: 15, active: active)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(.system(size: 11.5, weight: active ? .semibold : .regular))
