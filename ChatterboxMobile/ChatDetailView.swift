@@ -1080,6 +1080,10 @@ struct ChatDetailView: View {
                     return result
                 }
             },
+            copyToPrompt: { text in
+                draft = SendDelayPreference.combine(draft, with: text)
+                composing = true
+            },
             context: approvalContext
         )
     }
@@ -1865,7 +1869,12 @@ private struct MobileTranscriptRows: View {
             default: return .other
             }
         }
-        return ReplyActionContext(state: ReplyActions.state(following: turns), send: actions.send, tint: MobileConversationStyle.accent(for: backend))
+        return ReplyActionContext(
+            state: ReplyActions.state(following: turns),
+            send: actions.send,
+            tint: MobileConversationStyle.accent(for: backend),
+            copyToPrompt: actions.copyToPrompt
+        )
     }
 }
 

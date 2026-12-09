@@ -9,6 +9,8 @@ struct ItemActions {
     var markUp: (UIImage) -> Void = { _ in }
     /// A reply's action button: sends its message into the chat, as if typed.
     var send: (String) -> Void = { _ in }
+    /// Touch-and-hold a reply action button: copies its prompt into the main composer without sending.
+    var copyToPrompt: (String) -> Void = { _ in }
     /// Where the chat is, for its approval cards: "USA Archery › Deploy the site".
     var context: String? = nil
 }

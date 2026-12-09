@@ -945,6 +945,20 @@ struct ReplyActionResolver {
     var send: (String) -> Void
     /// The thread's agent color, for the buttons.
     var tint: Color? = nil
+    /// Copies a button's prompt text into the main composer without sending.
+    var copyToPrompt: ((String) -> Void)? = nil
+
+    init(items: [DisplayItem], send: @escaping (String) -> Void) {
+        self.items = items
+        self.send = send
+    }
+
+    init(items: [DisplayItem], send: @escaping (String) -> Void, tint: Color? = nil, copyToPrompt: ((String) -> Void)? = nil) {
+        self.items = items
+        self.send = send
+        self.tint = tint
+        self.copyToPrompt = copyToPrompt
+    }
 
     func context(for id: UUID) -> ReplyActionContext? {
         guard let index = items.lastIndex(where: { $0.id == id }) else { return nil }
@@ -956,7 +970,7 @@ struct ReplyActionResolver {
             default: return .other
             }
         }
-        return ReplyActionContext(state: ReplyActions.state(following: turns), send: send, tint: tint)
+        return ReplyActionContext(state: ReplyActions.state(following: turns), send: send, tint: tint, copyToPrompt: copyToPrompt)
     }
 }
 

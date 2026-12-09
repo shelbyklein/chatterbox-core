@@ -530,6 +530,8 @@ struct ReplyActionContext {
     var send: (String) -> Void
     /// The thread's agent color (Claude's or Codex's), so the buttons read as that provider's.
     var tint: Color? = nil
+    /// Copies a button's prompt text into the main composer without sending (touch-and-hold / context menu).
+    var copyToPrompt: ((String) -> Void)? = nil
 }
 
 private struct ReplyActionsKey: EnvironmentKey { static let defaultValue: ReplyActionContext? = nil }
@@ -557,6 +559,9 @@ struct ActionButtons: View {
     @Environment(\.openAgentBrowser) private var openAgentBrowser
     /// Tapped here, before the sent message shows in the thread.
     @State private var tapped: String?
+    /// Briefly highlighted after touch-and-hold copies a button's text into the main prompt box.
+    @State private var copiedIndex: Int?
+    @State private var copiedResetTask: Task<Void, Never>?
 
     private var state: ReplyActions.State {
         if let tapped { return .used(tapped) }
@@ -571,13 +576,32 @@ struct ActionButtons: View {
             ReplyActionsFlowLayout(spacing: 10) {
                 buttons(state: state)
             }
-            if case .used(let sent) = state, let sent, actions.contains(where: { Self.same($0.message, sent) }) {
+            if copiedIndex != nil {
+                Text("Copied to prompt").font(.caption).foregroundStyle(.secondary)
+                    .transition(.opacity)
+            } else if case .used(let sent) = state, let sent, actions.contains(where: { Self.same($0.message, sent) }) {
                 Text("Sent").font(.caption).foregroundStyle(.tertiary)
             }
         }
         .padding(.vertical, 10)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(live ? "reply-actions-live" : "reply-actions-used")
+        .onDisappear { copiedResetTask?.cancel() }
+    }
+
+    private func copyActionToPrompt(_ action: ReplyAction, index: Int) {
+        guard let copyToPrompt = context?.copyToPrompt else { return }
+        #if canImport(UIKit)
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        #endif
+        copyToPrompt(action.message)
+        withAnimation(.easeOut(duration: 0.16)) { copiedIndex = index }
+        copiedResetTask?.cancel()
+        copiedResetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { copiedIndex = nil }
+        }
     }
 
     @ViewBuilder
@@ -585,6 +609,8 @@ struct ActionButtons: View {
         ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
             let isBrowser = action.isOpenBrowserAction
             let active = isBrowser ? (closed && openAgentBrowser != nil) : (state == .live)
+            let canCopy = !isBrowser && closed && context?.copyToPrompt != nil
+            let isCopied = copiedIndex == index
             let chosen: Bool = {
                 guard !isBrowser else { return false }
                 if case .used(let sent) = state, let sent { return Self.same(action.message, sent) }
@@ -605,6 +631,8 @@ struct ActionButtons: View {
                 HStack(spacing: 6) {
                     if isBrowser {
                         Image(systemName: "globe")
+                    } else if isCopied {
+                        Image(systemName: "text.insert")
                     } else if chosen {
                         Image(systemName: "checkmark")
                     }
@@ -625,9 +653,26 @@ struct ActionButtons: View {
             .disabled(!active)
             .opacity(active || chosen ? 1 : 0.6)
             #if canImport(AppKit)
-            .help(isBrowser ? "Opens the Agent Browser" : (state == .live ? "Sends \u{201C}\(action.message)\u{201D} in this thread" : "Used, or no longer the newest reply"))
+            .help(isBrowser ? "Opens the Agent Browser" : (state == .live ? "Click to send \u{201C}\(action.message)\u{201D} · hold or right-click to copy into prompt" : "Used, or no longer the newest reply · hold or right-click to copy into prompt"))
             #endif
+            .accessibilityHint(isBrowser ? "Opens the Agent Browser" : (canCopy ? "Tap to send, or touch and hold to copy into the message box" : ""))
             .accessibilityIdentifier("reply-action-\(index)")
+            .highPriorityGesture(
+                LongPressGesture(minimumDuration: 0.45).onEnded { _ in
+                    guard canCopy else { return }
+                    copyActionToPrompt(action, index: index)
+                },
+                including: canCopy ? .all : .none
+            )
+            #if canImport(AppKit)
+            .contextMenu {
+                if canCopy {
+                    Button { copyActionToPrompt(action, index: index) } label: {
+                        Label("Copy to Prompt", systemImage: "text.insert")
+                    }
+                }
+            }
+            #endif
         }
     }
 

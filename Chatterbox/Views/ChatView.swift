@@ -731,7 +731,15 @@ struct ChatView: View {
                     .environment(\.readerStyle, appearance.style)
                     .environment(\.bubbleTint, session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : nil)
                     .environment(\.reviewImage, ImageReviewAction { reviewing = $0 })
-                    .environment(\.replyActionResolver, ReplyActionResolver(items: session.items, send: { [weak session] in session?.send($0) }, tint: appearance.style.agentColor(for: session)))
+                    .environment(\.replyActionResolver, ReplyActionResolver(
+                        items: session.items,
+                        send: { [weak session] in session?.send($0) },
+                        tint: appearance.style.agentColor(for: session),
+                        copyToPrompt: { text in
+                            draft = SendDelayPreference.combine(draft, with: text)
+                            composerFocused = true
+                        }
+                    ))
                     .environment(\.openAgentBrowser) {
                         AgentBrowserClient.shared.selectSessionTab(session.id)
                         model.showingAgentBrowser = true
