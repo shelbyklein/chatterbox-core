@@ -3572,104 +3572,111 @@ struct MobileAssistantsList: View {
         let isSelected = selectedID == assistant.sessionID
         let running = assistant.isRunning == true || runningIDs.contains(assistant.id) || summary?.isRunning == true
         let waiting = summary?.isWaitingOnYou == true
-        let iconName = assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray"
         let scopeFilter = deskFilter(for: assistant)
         let scopeCounts = deskCounts(for: scopeFilter)
         let scopeTint = scopeColors[assistant.scopeLabel.lowercased()] ?? Color.accentColor
+        let deskTint = scopeCounts.needsYou > 0 ? Color.orange : scopeTint
+        let showScopeSubtitle = !assistant.scopeLabel.isEmpty
+            && assistant.scopeLabel.caseInsensitiveCompare(assistant.name) != .orderedSame
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                DeskScopeTag(name: assistant.scopeLabel)
-                if !assistant.enabled {
-                    Text("Paused")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.orange)
-                }
-                Spacer(minLength: 4)
-                if waiting {
-                    Label("Needs you", systemImage: "exclamationmark.circle.fill")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.orange)
-                } else if running {
-                    ProgressView().controlSize(.mini)
-                }
-            }
-
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                MobileAssistantAvatar(assistant: assistant, size: 40)
-                Text(assistant.name)
-                    .font(.headline)
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
-                Spacer(minLength: 0)
-            }
-
-            let status = [
-                assistant.lastCheckedAt.map { "Checked \(MobileDeskView.ago($0))" },
-                "\(assistant.automationCount ?? 0) automation\((assistant.automationCount ?? 0) == 1 ? "" : "s")"
-            ].compactMap { $0 }.joined(separator: " \u{00B7} ")
-            Text(status)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            if scopeCounts.openTotal > 0 {
-                Label(scopeCounts.summary, systemImage: "lamp.desk")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(scopeCounts.needsYou > 0 ? Color.orange : .secondary)
-                    .lineLimit(1)
-            }
-
-            if let lastSummary = assistant.lastSummary, !lastSummary.isEmpty {
-                Text(lastSummary)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-
-            HStack(spacing: 8) {
-                if let onOpenDesk {
-                    Button { onOpenDesk(scopeFilter) } label: {
-                        Label(scopeCounts.openTotal > 0 ? "Desk \u{00B7} \(scopeCounts.openTotal)" : "Desk", systemImage: "lamp.desk")
-                            .lineLimit(1)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .tint(scopeTint)
-                    .accessibilityLabel("Open \(assistant.scopeLabel) Desk")
-                    .accessibilityIdentifier("assistant-desk-\(assistant.id.uuidString)")
-                }
-
-                Button { viewingMemoryFor = assistant } label: {
-                    Label("Memory", systemImage: "brain")
-                        .lineLimit(1)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .accessibilityIdentifier("assistant-memory-\(assistant.id.uuidString)")
-
-                Spacer(minLength: 0)
-
                 Button {
-                    runningIDs.insert(assistant.id)
-                    Task { @MainActor in
-                        defer { runningIDs.remove(assistant.id) }
-                        do { _ = try await store.runDeskAssistant(assistant.id) }
-                        catch { actionProblem = error.localizedDescription }
+                    if let summary { open(summary) } else { openByID(assistant.sessionID) }
+                } label: {
+                    HStack(spacing: 12) {
+                        MobileAssistantAvatar(assistant: assistant, size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(assistant.name)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            if showScopeSubtitle || !assistant.enabled || waiting || running {
+                                HStack(spacing: 6) {
+                                    if showScopeSubtitle {
+                                        Text(assistant.scopeLabel)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(scopeTint)
+                                            .lineLimit(1)
+                                    }
+                                    if !assistant.enabled {
+                                        Text("Paused")
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(.orange)
+                                    }
+                                    if waiting {
+                                        Label("Needs you", systemImage: "exclamationmark.circle.fill")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.orange)
+                                    } else if running {
+                                        ProgressView().controlSize(.mini)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    Button { viewingMemoryFor = assistant } label: {
+                        Label("Memory", systemImage: "brain")
+                    }
+                    Button {
+                        runningIDs.insert(assistant.id)
+                        Task { @MainActor in
+                            defer { runningIDs.remove(assistant.id) }
+                            do { _ = try await store.runDeskAssistant(assistant.id) }
+                            catch { actionProblem = error.localizedDescription }
+                        }
+                    } label: {
+                        Label("Check now", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(running)
+                    Button { editing = assistant } label: {
+                        Label("Edit", systemImage: "slider.horizontal.3")
                     }
                 } label: {
-                    if running { ProgressView().controlSize(.mini) }
-                    else { Image(systemName: "arrow.clockwise") }
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .background(Circle().fill(Color.primary.opacity(0.06)))
+                        .contentShape(Circle())
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(running)
-                .accessibilityLabel("Check \(assistant.name) now")
-                .accessibilityIdentifier("assistant-run-\(assistant.id.uuidString)")
+                .accessibilityLabel("More actions for \(assistant.name)")
+                .accessibilityIdentifier("assistant-menu-\(assistant.id.uuidString)")
+            }
 
-                Button { editing = assistant } label: { Image(systemName: "slider.horizontal.3") }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityLabel("Edit \(assistant.name)")
+            if let onOpenDesk {
+                Button { onOpenDesk(scopeFilter) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lamp.desk")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(deskTint)
+                        Text(scopeCounts.openTotal > 0 ? scopeCounts.summary : "Desk")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(scopeCounts.needsYou > 0 ? Color.orange : .primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(deskTint.opacity(0.12))
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(scopeCounts.openTotal > 0 ? "Open \(assistant.scopeLabel) Desk, \(scopeCounts.summary)" : "Open \(assistant.scopeLabel) Desk")
+                .accessibilityIdentifier("assistant-desk-\(assistant.id.uuidString)")
             }
         }
         .padding(14)
@@ -3682,10 +3689,6 @@ struct MobileAssistantsList: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(waiting ? Color.orange.opacity(0.6) : isSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: waiting || isSelected ? 1.5 : 1)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .onTapGesture {
-            if let summary { open(summary) } else { openByID(assistant.sessionID) }
-        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("assistant-card-\(assistant.id.uuidString)")
     }
