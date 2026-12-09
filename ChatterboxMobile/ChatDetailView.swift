@@ -2007,18 +2007,26 @@ private struct MobileQueuedMessagesTray: View {
     @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
     @State private var expanded = false
     @State private var confirmingClearAll = false
-    @State private var actionOverlayItemID: UUID?
+    @State private var expandedActionsItemID: UUID?
     @State private var headerHeight: CGFloat = 88
     @State private var contentHeight: CGFloat = 0
     @State private var draggingID: UUID?
+    @State private var localOrder: [UUID]?
+    @State private var reorderCommitTask: Task<Void, Never>?
 
     private var accent: Color { ReaderStyle.bubbleColor(queuedColorID) }
+    private var orderedItems: [Companion.Item] {
+        guard let localOrder, localOrder.count == items.count else { return items }
+        let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        let mapped = localOrder.compactMap { byID[$0] }
+        return mapped.count == items.count ? mapped : items
+    }
     private var sendLabel: String { isRunning ? "Send Now" : "Send" }
-    private var armedItem: Companion.Item? { items.first { $0.sendNext == true } }
-    private var selectedCount: Int { items.filter { $0.sendNext == true }.count }
-    private var allSelected: Bool { !items.isEmpty && selectedCount == items.count }
+    private var armedItem: Companion.Item? { orderedItems.first { $0.sendNext == true } }
+    private var selectedCount: Int { orderedItems.filter { $0.sendNext == true }.count }
+    private var allSelected: Bool { !orderedItems.isEmpty && selectedCount == orderedItems.count }
     private var isPaused: Bool { autoResume && autoResumePausedReason != nil }
-    private var isSingle: Bool { items.count == 1 }
+    private var isSingle: Bool { orderedItems.count == 1 }
     private var maxBodyHeight: CGFloat { max(72, maxHeight - (isSingle ? 0 : headerHeight) - 2) }
 
     var body: some View {
@@ -2036,11 +2044,14 @@ private struct MobileQueuedMessagesTray: View {
         }
         .onChange(of: expanded) { _, isExpanded in
             if isExpanded { onExpand?() }
-            else { actionOverlayItemID = nil }
+            else { expandedActionsItemID = nil }
         }
         .onChange(of: items.map(\.id)) { _, ids in
-            if let active = actionOverlayItemID, !ids.contains(active) {
-                actionOverlayItemID = nil
+            if let active = expandedActionsItemID, !ids.contains(active) {
+                expandedActionsItemID = nil
+            }
+            if let localOrder, localOrder == ids || Set(localOrder) != Set(ids) {
+                self.localOrder = nil
             }
         }
         .confirmationDialog(
@@ -2054,13 +2065,34 @@ private struct MobileQueuedMessagesTray: View {
     }
 
     private func moveItem(at index: Int, by delta: Int) {
+        let current = orderedItems.map(\.id)
         let target = index + delta
-        guard target >= 0, target < items.count else { return }
-        var ids = items.map(\.id)
+        guard target >= 0, target < current.count else { return }
+        var ids = current
         let moved = ids.remove(at: index)
         ids.insert(moved, at: target)
         withAnimation(.snappy(duration: 0.18)) {
-            onReorder(ids)
+            localOrder = ids
+        }
+        onReorder(ids)
+    }
+
+    private func updateLocalOrder(_ ids: [UUID]) {
+        localOrder = ids
+        reorderCommitTask?.cancel()
+        reorderCommitTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            commitPendingReorder()
+        }
+    }
+
+    private func commitPendingReorder() {
+        reorderCommitTask?.cancel()
+        reorderCommitTask = nil
+        draggingID = nil
+        if let pending = localOrder, pending != items.map(\.id) {
+            onReorder(pending)
         }
     }
 
@@ -2099,161 +2131,184 @@ private struct MobileQueuedMessagesTray: View {
 
     @ViewBuilder
     private func moreButton(for item: Companion.Item) -> some View {
-        let isOpen = actionOverlayItemID == item.id
+        let isOpen = expandedActionsItemID == item.id
         MobileQueuedActionIconButton(
             systemImage: "ellipsis",
             glyphSize: 13,
             buttonSize: 28,
             hitSize: 32,
             label: isOpen ? "Hide prompt actions" : "Prompt actions",
-            hint: "Shows reorder, send, edit, and delete options",
-            style: isOpen ? .filled(accent) : .neutral(emphasized: true),
+            hint: "Shows send, reorder, and delete options below this prompt",
+            style: isOpen ? .tinted(accent) : .neutral(emphasized: true),
             identifier: "queued-item-more"
         ) {
-            withAnimation(.snappy(duration: 0.18)) {
-                actionOverlayItemID = isOpen ? nil : item.id
+            withAnimation(.snappy(duration: 0.2)) {
+                expandedActionsItemID = isOpen ? nil : item.id
             }
         }
     }
 
     @ViewBuilder
-    private func rowActionOverlay(for item: Companion.Item, index: Int?) -> some View {
-        let isNext = isRunning && item.sendNext == true
-        ZStack {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground).opacity(0.95))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(accent.opacity(0.08))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(accent.opacity(0.35), lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .onTapGesture {
-                    withAnimation(.snappy(duration: 0.16)) { actionOverlayItemID = nil }
-                }
+    private func inlineActionPill(
+        title: String,
+        systemImage: String,
+        style: MobileQueuedActionIconButton.Style,
+        label: String,
+        hint: String,
+        identifier: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let fg: Color = {
+            switch style {
+            case .filled: return .white
+            case .tinted(let c): return c
+            case .neutral(let emphasized): return emphasized ? .primary : .secondary
+            case .destructive: return .red
+            }
+        }()
+        let fill: Color = {
+            switch style {
+            case .filled(let c): return c
+            case .tinted(let c): return c.opacity(0.18)
+            case .neutral(let emphasized): return Color.primary.opacity(emphasized ? 0.13 : 0.08)
+            case .destructive: return Color.red.opacity(0.16)
+            }
+        }()
+        let border: Color = {
+            switch style {
+            case .filled(let c): return c.opacity(0.28)
+            case .tinted(let c): return c.opacity(0.4)
+            case .neutral: return Color.primary.opacity(0.14)
+            case .destructive: return Color.red.opacity(0.32)
+            }
+        }()
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11.5, weight: .semibold))
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(fg)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(Capsule().fill(fill))
+            .overlay(Capsule().strokeBorder(border, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityHint(hint)
+        .accessibilityIdentifier(identifier)
+    }
 
-            HStack(spacing: 6) {
-                if let index, items.count > 1 {
+    /// Inline labeled action strip that slides open directly below the prompt row (never covering its text).
+    @ViewBuilder
+    private func inlineActionStrip(for item: Companion.Item, index: Int?) -> some View {
+        let isNext = isRunning && item.sendNext == true
+        HStack(spacing: 6) {
+            if isRunning && !autoResume {
+                inlineActionPill(
+                    title: isNext ? "Next ✓" : "Next",
+                    systemImage: "return.right",
+                    style: isNext ? .filled(accent) : .neutral(emphasized: true),
+                    label: isNext ? "Sending Next" : "Send Next",
+                    hint: isNext
+                        ? "Auto-sends after this turn finishes; tap to cancel"
+                        : "Auto-sends right after the current turn finishes",
+                    identifier: "queued-send-next"
+                ) {
+                    withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
+                    onSendNext(item.id)
+                }
+            }
+
+            inlineActionPill(
+                title: "Send",
+                systemImage: "arrow.up",
+                style: isRunning ? .neutral(emphasized: true) : .filled(accent),
+                label: sendLabel,
+                hint: isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message",
+                identifier: "queued-send-now"
+            ) {
+                withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
+                onSend(item.id)
+            }
+
+            Spacer(minLength: 4)
+
+            if let index, orderedItems.count > 1 {
+                if index > 0 {
                     MobileQueuedActionIconButton(
                         systemImage: "chevron.up",
                         glyphSize: 12,
-                        buttonSize: 28,
-                        hitSize: 30,
+                        buttonSize: 30,
+                        hitSize: 32,
                         label: "Move up",
                         hint: "Moves this prompt earlier in the queue",
-                        style: .neutral(emphasized: index > 0),
+                        style: .neutral(emphasized: true),
                         identifier: "queued-move-up"
                     ) {
                         moveItem(at: index, by: -1)
                     }
-                    .opacity(index == 0 ? 0.35 : 1)
-                    .disabled(index == 0)
-
+                }
+                if index + 1 < orderedItems.count {
                     MobileQueuedActionIconButton(
                         systemImage: "chevron.down",
                         glyphSize: 12,
-                        buttonSize: 28,
-                        hitSize: 30,
+                        buttonSize: 30,
+                        hitSize: 32,
                         label: "Move down",
                         hint: "Moves this prompt later in the queue",
-                        style: .neutral(emphasized: index + 1 < items.count),
+                        style: .neutral(emphasized: true),
                         identifier: "queued-move-down"
                     ) {
                         moveItem(at: index, by: 1)
                     }
-                    .opacity(index + 1 >= items.count ? 0.35 : 1)
-                    .disabled(index + 1 >= items.count)
-
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.14))
-                        .frame(width: 1, height: 18)
-                        .padding(.horizontal, 2)
-                }
-
-                if isRunning && !autoResume {
-                    MobileQueuedActionIconButton(
-                        systemImage: "return.right",
-                        glyphSize: 13,
-                        buttonSize: 28,
-                        hitSize: 30,
-                        label: isNext ? "Sending Next" : "Send Next",
-                        hint: isNext
-                            ? "Auto-sends after this turn finishes; tap to cancel"
-                            : "Auto-sends right after the current turn finishes",
-                        // Off: white like the other buttons (Shelby, 2026-12-08); on: the queued color.
-                        style: isNext ? .filled(accent) : .neutral(emphasized: true),
-                        identifier: "queued-send-next"
-                    ) {
-                        actionOverlayItemID = nil
-                        onSendNext(item.id)
-                    }
-                }
-
-                MobileQueuedActionIconButton(
-                    systemImage: "arrow.up",
-                    glyphSize: 13,
-                    buttonSize: 28,
-                    hitSize: 30,
-                    label: sendLabel,
-                    hint: isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message",
-                    style: isRunning ? .neutral(emphasized: true) : .filled(accent),
-                    identifier: "queued-send-now"
-                ) {
-                    actionOverlayItemID = nil
-                    onSend(item.id)
-                }
-
-                MobileQueuedActionIconButton(
-                    systemImage: "pencil",
-                    glyphSize: 13,
-                    buttonSize: 28,
-                    hitSize: 30,
-                    label: "Edit",
-                    hint: "Moves the message back into the message box",
-                    style: .neutral(emphasized: false),
-                    identifier: "queued-edit"
-                ) {
-                    actionOverlayItemID = nil
-                    onEdit(item)
-                }
-
-                MobileQueuedActionIconButton(
-                    systemImage: "trash",
-                    glyphSize: 12,
-                    buttonSize: 28,
-                    hitSize: 30,
-                    label: "Remove queued message",
-                    hint: "Removes this message from the queue",
-                    style: .destructive,
-                    identifier: "queued-remove"
-                ) {
-                    actionOverlayItemID = nil
-                    onRemove(item.id)
-                }
-
-                Spacer(minLength: 2)
-
-                MobileQueuedActionIconButton(
-                    systemImage: "xmark",
-                    glyphSize: 12,
-                    buttonSize: 28,
-                    hitSize: 30,
-                    label: "Close options",
-                    hint: "Hides prompt actions",
-                    style: .neutral(emphasized: false),
-                    identifier: "queued-overlay-close"
-                ) {
-                    withAnimation(.snappy(duration: 0.16)) { actionOverlayItemID = nil }
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+
+            MobileQueuedActionIconButton(
+                systemImage: "trash",
+                glyphSize: 12,
+                buttonSize: 30,
+                hitSize: 32,
+                label: "Remove queued message",
+                hint: "Removes this message from the queue",
+                style: .destructive,
+                identifier: "queued-remove"
+            ) {
+                withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
+                onRemove(item.id)
+            }
         }
-        .shadow(color: .black.opacity(0.28), radius: 8, y: 2)
-        .transition(.opacity.combined(with: .scale(scale: 0.97)))
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+
+    private func dragPreviewCard(idx: Int, item: Companion.Item, isSelected: Bool, isNext: Bool) -> some View {
+        HStack(spacing: 8) {
+            rowLeadingBadge(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
+            Text(previewText(for: item))
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "line.3.horizontal")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(minWidth: 260)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(accent.opacity(0.16)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(accent.opacity(0.5), lineWidth: 1))
+        )
     }
 
     private var collapsibleCard: some View {
@@ -2387,74 +2442,100 @@ private struct MobileQueuedMessagesTray: View {
     @ViewBuilder
     private func expandedBody(singleItem: Companion.Item?) -> some View {
         if let singleItem {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
                 if autoResume {
                     autoResumeSubbar(singleItem: singleItem)
+                        .padding(.bottom, 8)
                 }
                 HStack(alignment: .center, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if !singleItem.text.isEmpty {
-                            Text(singleItem.text)
-                                .font(.subheadline)
-                                .foregroundStyle(autoResume && singleItem.sendNext != true ? .secondary : .primary)
-                                .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        expandedActionsItemID = nil
+                        onEdit(singleItem)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !singleItem.text.isEmpty {
+                                Text(singleItem.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(autoResume && singleItem.sendNext != true ? .secondary : .primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if !singleItem.attachments.isEmpty {
+                                Label("\(singleItem.attachments.count) attachment\(singleItem.attachments.count == 1 ? "" : "s")", systemImage: "paperclip")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        if !singleItem.attachments.isEmpty {
-                            Label("\(singleItem.attachments.count) attachment\(singleItem.attachments.count == 1 ? "" : "s")", systemImage: "paperclip")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Tap to edit in message box")
                     moreButton(for: singleItem)
                 }
                 .frame(minHeight: embedded ? 32 : 38)
+
+                if expandedActionsItemID == singleItem.id {
+                    inlineActionStrip(for: singleItem, index: nil)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, embedded ? 9 : 12)
-            .overlay {
-                if actionOverlayItemID == singleItem.id {
-                    rowActionOverlay(for: singleItem, index: nil)
-                        .padding(8)
-                }
-            }
         } else {
+            let currentItems = orderedItems
             VStack(alignment: .leading, spacing: 8) {
                 if autoResume {
                     autoResumeSubbar(singleItem: nil)
                     Divider().opacity(0.35)
                 }
-                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                ForEach(Array(currentItems.enumerated()), id: \.element.id) { idx, item in
                     let isSelected = item.sendNext == true
                     let isNext = isRunning && isSelected
-                    HStack(alignment: .center, spacing: 8) {
-                        rowLeadingBadge(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
-                        rowTextBody(item: item, isSelected: isSelected)
-                        moreButton(for: item)
-                    }
-                    .frame(minHeight: 38)
-                    .padding(.vertical, 2)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(draggingID == item.id ? accent.opacity(0.10) : Color.clear)
-                    )
-                    .overlay {
-                        if actionOverlayItemID == item.id {
-                            rowActionOverlay(for: item, index: idx)
+                    let isDragging = draggingID == item.id
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .center, spacing: 8) {
+                            rowLeadingBadge(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
+                            Button {
+                                expandedActionsItemID = nil
+                                onEdit(item)
+                            } label: {
+                                rowTextBody(item: item, isSelected: isSelected)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("Tap to edit in message box; touch and hold to reorder")
+                            moreButton(for: item)
+                        }
+                        .frame(minHeight: 38)
+
+                        if expandedActionsItemID == item.id {
+                            inlineActionStrip(for: item, index: idx)
                         }
                     }
+                    .padding(.vertical, 2)
+                    .opacity(isDragging ? 0.35 : 1)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isDragging ? accent.opacity(0.12) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
                     .onDrag {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        expandedActionsItemID = nil
                         draggingID = item.id
+                        localOrder = currentItems.map(\.id)
                         return NSItemProvider(object: item.id.uuidString as NSString)
+                    } preview: {
+                        dragPreviewCard(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
                     }
                     .onDrop(of: [.plainText], delegate: MobileQueuedReorderDropDelegate(
                         targetID: item.id,
-                        itemIDs: items.map(\.id),
+                        itemIDs: currentItems.map(\.id),
                         draggingID: $draggingID,
-                        onReorder: onReorder
+                        onLocalReorder: { updateLocalOrder($0) },
+                        onCommit: { commitPendingReorder() }
                     ))
-                    if idx + 1 < items.count { Divider().opacity(0.35) }
+                    if idx + 1 < currentItems.count { Divider().opacity(0.35) }
                 }
             }
             .padding(12)
@@ -2567,7 +2648,8 @@ private struct MobileQueuedReorderDropDelegate: DropDelegate {
     let targetID: UUID
     let itemIDs: [UUID]
     @Binding var draggingID: UUID?
-    let onReorder: ([UUID]) -> Void
+    let onLocalReorder: ([UUID]) -> Void
+    let onCommit: () -> Void
 
     func validateDrop(info: DropInfo) -> Bool { draggingID != nil }
 
@@ -2578,8 +2660,9 @@ private struct MobileQueuedReorderDropDelegate: DropDelegate {
         var updated = itemIDs
         let moved = updated.remove(at: from)
         updated.insert(moved, at: to)
+        UISelectionFeedbackGenerator().selectionChanged()
         withAnimation(.snappy(duration: 0.18)) {
-            onReorder(updated)
+            onLocalReorder(updated)
         }
     }
 
@@ -2589,7 +2672,7 @@ private struct MobileQueuedReorderDropDelegate: DropDelegate {
 
     func performDrop(info: DropInfo) -> Bool {
         let handled = draggingID != nil
-        draggingID = nil
+        onCommit()
         return handled
     }
 }
