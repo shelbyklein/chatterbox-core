@@ -1415,6 +1415,14 @@ final class MobileStore {
     }
 
     @discardableResult
+    func checkDeskAgentWatchers(_ id: UUID, watcherID: UUID? = nil) async throws -> Companion.Desk {
+        var dict: [String: String] = [:]
+        if let watcherID { dict["watcherID"] = watcherID.uuidString }
+        let body = try JSONEncoder().encode(dict)
+        return try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)/watchers/check", method: "POST", body: body) }
+    }
+
+    @discardableResult
     func migrateDeskUSAA() async throws -> Companion.Desk {
         try await changeDesk { try await self.call("/v1/desk/agents/migrate-usaa", method: "POST", body: Data("{}".utf8)) }
     }

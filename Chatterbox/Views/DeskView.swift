@@ -317,6 +317,15 @@ final class DeskModel {
         } catch { note(error, "run the Agent") }
     }
 
+    func checkAgentWatchers(_ id: UUID, watcherID: UUID? = nil) async {
+        do {
+            var body: [String: JSON] = ["action": "checkAgentWatchers", "id": .string(id.uuidString)]
+            if let watcherID { body["watcherID"] = .string(watcherID.uuidString) }
+            load(try await send(body).decode(Companion.Desk.self))
+            problem = nil
+        } catch { note(error, "check the Agent's watchers") }
+    }
+
     @discardableResult
     func migrateUSAAUpdates() async -> Companion.DeskAgent? {
         do {
@@ -3443,6 +3452,8 @@ private struct DeskAgentEditorSheet: View {
     @State private var backend = ""
     @State private var instructions = ""
     @State private var enabled = true
+    @State private var watchers: [Companion.DeskAgentWatcher] = []
+    @State private var editingWatcher: Companion.DeskAgentWatcher?
     @State private var saving = false
     @State private var avatarImage: NSImage?
     @State private var pendingAvatarData: Data?
@@ -3529,6 +3540,72 @@ private struct DeskAgentEditorSheet: View {
                 if existing != nil {
                     Toggle("Enabled", isOn: $enabled)
                 }
+                Section {
+                    if watchers.isEmpty {
+                        Text("No watchers yet. Add an email watcher so this Agent checks for new messages on your parameters and asks you what to do.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach($watchers) { $watcher in
+                            HStack(alignment: .center, spacing: 10) {
+                                Toggle("", isOn: $watcher.enabled)
+                                    .labelsHidden()
+                                    .toggleStyle(.switch)
+                                    .controlSize(.mini)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(watcher.name)
+                                        .font(.subheadline.weight(.medium))
+                                    Text(watcher.summaryLine)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    if let problem = watcher.lastProblem, !problem.isEmpty {
+                                        Text(problem)
+                                            .font(.caption2)
+                                            .foregroundStyle(.orange)
+                                            .lineLimit(2)
+                                    } else if let checked = watcher.lastCheckedAt {
+                                        Text("Checked \(checked.formatted(.relative(presentation: .named)))")
+                                            .font(.caption2)
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                }
+                                Spacer(minLength: 4)
+                                if let existing {
+                                    Button("Check") {
+                                        let wid = watcher.id
+                                        Task { await desk.checkAgentWatchers(existing.id, watcherID: wid) }
+                                    }
+                                    .controlSize(.small)
+                                }
+                                Button("Edit") {
+                                    editingWatcher = watcher
+                                }
+                                .controlSize(.small)
+                                Button(role: .destructive) {
+                                    let wid = watcher.id
+                                    watchers.removeAll { $0.id == wid }
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Remove watcher")
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                    Button {
+                        let fresh = Companion.DeskAgentWatcher.defaultOutlookEmail(
+                            name: watchers.isEmpty ? "Email Watcher" : "Email Watcher \(watchers.count + 1)"
+                        )
+                        watchers.append(fresh)
+                        editingWatcher = fresh
+                    } label: {
+                        Label("Add Watcher", systemImage: "plus")
+                    }
+                    .controlSize(.small)
+                } header: {
+                    Text("Watchers")
+                }
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Standing instructions (instructions.md)").font(.subheadline)
                     TextEditor(text: $instructions)
@@ -3551,7 +3628,16 @@ private struct DeskAgentEditorSheet: View {
             }
             .formStyle(.grouped)
         }
-        .frame(width: 520, height: 520)
+        .frame(width: 560, height: 640)
+        .sheet(item: $editingWatcher) { draft in
+            DeskAgentWatcherEditorSheet(watcher: draft) { updated in
+                if let idx = watchers.firstIndex(where: { $0.id == updated.id }) {
+                    watchers[idx] = updated
+                } else {
+                    watchers.append(updated)
+                }
+            }
+        }
         .onAppear {
             if let existing {
                 name = existing.name
@@ -3561,6 +3647,7 @@ private struct DeskAgentEditorSheet: View {
                 backend = existing.backend ?? ""
                 instructions = existing.instructions ?? ""
                 enabled = existing.enabled
+                watchers = existing.watchers ?? []
                 if let data = DeskMemory.forAgent(existing.id).readAvatar() {
                     avatarImage = NSImage(data: data)
                 }
@@ -3602,14 +3689,16 @@ private struct DeskAgentEditorSheet: View {
             if let existing {
                 await desk.updateAgent(existing.id, .init(
                     name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
-                    backend: backend.isEmpty ? "" : backend, enabled: enabled, instructions: instructions
+                    backend: backend.isEmpty ? "" : backend, enabled: enabled,
+                    instructions: instructions, watchers: watchers
                 ))
                 targetID = existing.id
             } else {
                 let created = await desk.createAgent(.init(
                     name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                     backend: backend.isEmpty ? nil : backend,
-                    instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions
+                    instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions,
+                    watchers: watchers.isEmpty ? nil : watchers
                 ))
                 targetID = created?.id
             }
@@ -3636,6 +3725,148 @@ private struct DeskAgentEditorSheet: View {
         avatarImage = image
         pendingAvatarData = data
         pendingRemoveAvatar = false
+    }
+}
+
+private struct DeskAgentWatcherEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var watcher: Companion.DeskAgentWatcher
+    let onSave: (Companion.DeskAgentWatcher) -> Void
+
+    @State private var useActiveHours = false
+    @State private var startHour = 8
+    @State private var endHour = 18
+    @State private var vipText = ""
+    @State private var ignoreText = ""
+    @State private var keywordsText = ""
+
+    private static let intervalChoices = [1, 3, 5, 10, 15, 30, 60]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Configure Watcher")
+                    .font(.title3.weight(.semibold))
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Done") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(watcher.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(16)
+            Divider()
+            Form {
+                Section("Source") {
+                    TextField("Name", text: $watcher.name, prompt: Text("USA Archery Email"))
+                    Toggle("Enabled", isOn: $watcher.enabled)
+                    Picker("Source", selection: $watcher.kind) {
+                        Text("Agent Browser (Outlook / Gmail)").tag("agentBrowserEmail")
+                        Text("Apple Mail (local index)").tag("appleMail")
+                    }
+                    if watcher.kind == "agentBrowserEmail" {
+                        HStack {
+                            TextField("Inbox URL or site", text: $watcher.url, prompt: Text("https://outlook.cloud.microsoft/mail/inbox"))
+                            Menu("Preset") {
+                                Button("Outlook Web") { watcher.url = "https://outlook.cloud.microsoft/mail/inbox" }
+                                Button("Gmail") { watcher.url = "https://mail.google.com/mail/u/0/#inbox" }
+                                let saved = AgentBrowserClient.shared.savedSites
+                                if !saved.isEmpty {
+                                    Divider()
+                                    ForEach(saved) { site in
+                                        Button(site.name) { watcher.url = site.url }
+                                    }
+                                }
+                            }
+                            .fixedSize()
+                        }
+                    } else if watcher.kind == "appleMail" {
+                        TextField("Account domain", text: $watcher.account, prompt: Text("usarchery.org"))
+                    }
+                    Picker("When new items arrive", selection: $watcher.mode) {
+                        Text("Ask me in chat").tag("askInChat")
+                        Text("Quiet triage to Desk").tag("quietTriage")
+                    }
+                }
+
+                Section("Schedule") {
+                    Picker("Check every", selection: $watcher.intervalMinutes) {
+                        ForEach(Self.intervalChoices, id: \.self) { mins in
+                            Text(mins == 1 ? "1 minute" : "\(mins) minutes").tag(mins)
+                        }
+                    }
+                    Toggle("Weekdays only", isOn: $watcher.weekdaysOnly)
+                    Toggle("Restrict active hours", isOn: $useActiveHours)
+                    if useActiveHours {
+                        HStack {
+                            Picker("From", selection: $startHour) {
+                                ForEach(0..<24, id: \.self) { h in Text(Self.hourLabel(h)).tag(h) }
+                            }
+                            Picker("To", selection: $endHour) {
+                                ForEach(0..<24, id: \.self) { h in Text(Self.hourLabel(h)).tag(h) }
+                            }
+                        }
+                    }
+                }
+
+                Section("Smart Filtering") {
+                    Toggle("Smart filter", isOn: $watcher.smartFilter)
+                    Text("Skips newsletters, receipts, calendar auto-replies, and automated notifications before messaging you.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Toggle("Unread emails only", isOn: $watcher.unreadOnly)
+                    TextField("Always flag (VIP senders)", text: $vipText, prompt: Text("samantha@usarchery.org, ryan@usarchery.org"))
+                    TextField("Always ignore (senders / domains)", text: $ignoreText, prompt: Text("noreply@, newsletter@"))
+                    TextField("Only include keywords (optional)", text: $keywordsText, prompt: Text("invoice, urgent, proof"))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Custom filter instructions").font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text: $watcher.filterPrompt)
+                            .font(.callout)
+                            .frame(minHeight: 72)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        }
+        .frame(width: 500, height: 610)
+        .onAppear {
+            if let s = watcher.activeStartHour, let e = watcher.activeEndHour {
+                useActiveHours = true
+                startHour = s
+                endHour = e
+            }
+            vipText = watcher.vipSenders.joined(separator: ", ")
+            ignoreText = watcher.ignoreSenders.joined(separator: ", ")
+            keywordsText = watcher.includeKeywords.joined(separator: ", ")
+        }
+    }
+
+    private func save() {
+        var out = watcher
+        if useActiveHours {
+            out.activeStartHour = startHour
+            out.activeEndHour = endHour
+        } else {
+            out.activeStartHour = nil
+            out.activeEndHour = nil
+        }
+        out.vipSenders = Self.parseCSV(vipText)
+        out.ignoreSenders = Self.parseCSV(ignoreText)
+        out.includeKeywords = Self.parseCSV(keywordsText)
+        onSave(out)
+        dismiss()
+    }
+
+    private static func parseCSV(_ raw: String) -> [String] {
+        raw.split(whereSeparator: { $0 == "," || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func hourLabel(_ hour: Int) -> String {
+        if hour == 0 { return "12 AM" }
+        if hour < 12 { return "\(hour) AM" }
+        if hour == 12 { return "12 PM" }
+        return "\(hour - 12) PM"
     }
 }
 

@@ -3102,6 +3102,8 @@ struct MobileDeskAgentEditorSheet: View {
     @State private var backend = ""
     @State private var instructions = ""
     @State private var enabled = true
+    @State private var watchers: [Companion.DeskAgentWatcher] = []
+    @State private var editingWatcher: Companion.DeskAgentWatcher?
     @State private var saving = false
     @State private var avatarPick: PhotosPickerItem?
     @State private var avatarImage: UIImage?
@@ -3175,6 +3177,68 @@ struct MobileDeskAgentEditorSheet: View {
                         Toggle("Enabled", isOn: $enabled)
                     }
                 }
+                Section("Watchers") {
+                    if watchers.isEmpty {
+                        Text("No watchers yet. Add one so this Agent watches for new emails and asks you what to do.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach($watchers) { $watcher in
+                            HStack(spacing: 10) {
+                                Toggle("", isOn: $watcher.enabled)
+                                    .labelsHidden()
+                                Button {
+                                    editingWatcher = watcher
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(watcher.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                        Text(watcher.summaryLine)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        if let problem = watcher.lastProblem, !problem.isEmpty {
+                                            Text(problem)
+                                                .font(.caption2)
+                                                .foregroundStyle(.orange)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+                                if let existing {
+                                    Button("Check") {
+                                        let wid = watcher.id
+                                        Task { @MainActor in
+                                            do { _ = try await store.checkDeskAgentWatchers(existing.id, watcherID: wid) }
+                                            catch { onError(error.localizedDescription) }
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    let wid = watcher.id
+                                    watchers.removeAll { $0.id == wid }
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        let fresh = Companion.DeskAgentWatcher.defaultOutlookEmail(
+                            name: watchers.isEmpty ? "Email Watcher" : "Email Watcher \(watchers.count + 1)"
+                        )
+                        watchers.append(fresh)
+                        editingWatcher = fresh
+                    } label: {
+                        Label("Add Watcher", systemImage: "plus")
+                    }
+                }
                 Section("Standing Instructions") {
                     TextEditor(text: $instructions)
                         .frame(minHeight: 120)
@@ -3208,6 +3272,7 @@ struct MobileDeskAgentEditorSheet: View {
                     backend = existing.backend ?? ""
                     instructions = existing.instructions ?? ""
                     enabled = existing.enabled
+                    watchers = existing.watchers ?? []
                 } else if let initialPlace {
                     name = "\(initialPlace.name) Agent"
                     if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString { scopeChoice = "studio:\(sid)" }
@@ -3228,6 +3293,15 @@ struct MobileDeskAgentEditorSheet: View {
                     avatarImage = image
                     pendingAvatarData = png
                     pendingRemoveAvatar = false
+                }
+            }
+            .sheet(item: $editingWatcher) { draft in
+                MobileDeskAgentWatcherEditorSheet(watcher: draft) { updated in
+                    if let idx = watchers.firstIndex(where: { $0.id == updated.id }) {
+                        watchers[idx] = updated
+                    } else {
+                        watchers.append(updated)
+                    }
                 }
             }
         }
@@ -3253,7 +3327,7 @@ struct MobileDeskAgentEditorSheet: View {
                 if let existing {
                     _ = try await store.updateDeskAgent(existing.id, .init(
                         name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
-                        backend: backend, enabled: enabled, instructions: instructions
+                        backend: backend, enabled: enabled, instructions: instructions, watchers: watchers
                     ))
                     targetID = existing.id
                 } else {
@@ -3261,7 +3335,8 @@ struct MobileDeskAgentEditorSheet: View {
                     let updated = try await store.createDeskAgent(.init(
                         name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                         backend: backend.isEmpty ? nil : backend,
-                        instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions
+                        instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions,
+                        watchers: watchers.isEmpty ? nil : watchers
                     ))
                     targetID = (updated.agents ?? []).first(where: { !beforeIDs.contains($0.id) })?.id
                 }
@@ -3277,6 +3352,142 @@ struct MobileDeskAgentEditorSheet: View {
                 onError(error.localizedDescription)
             }
         }
+    }
+}
+
+private struct MobileDeskAgentWatcherEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var watcher: Companion.DeskAgentWatcher
+    let onSave: (Companion.DeskAgentWatcher) -> Void
+
+    @State private var useActiveHours = false
+    @State private var startHour = 8
+    @State private var endHour = 18
+    @State private var vipText = ""
+    @State private var ignoreText = ""
+    @State private var keywordsText = ""
+
+    private static let intervalChoices = [1, 3, 5, 10, 15, 30, 60]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Source") {
+                    TextField("Name", text: $watcher.name)
+                    Toggle("Enabled", isOn: $watcher.enabled)
+                    Picker("Source", selection: $watcher.kind) {
+                        Text("Agent Browser (Outlook / Gmail)").tag("agentBrowserEmail")
+                        Text("Apple Mail (local index)").tag("appleMail")
+                    }
+                    if watcher.kind == "agentBrowserEmail" {
+                        TextField("Inbox URL", text: $watcher.url)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        HStack(spacing: 8) {
+                            Button("Outlook Web") { watcher.url = "https://outlook.cloud.microsoft/mail/inbox" }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            Button("Gmail") { watcher.url = "https://mail.google.com/mail/u/0/#inbox" }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                    } else if watcher.kind == "appleMail" {
+                        TextField("Account domain", text: $watcher.account)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Picker("Delivery", selection: $watcher.mode) {
+                        Text("Ask me in chat").tag("askInChat")
+                        Text("Quiet triage to Desk").tag("quietTriage")
+                    }
+                }
+
+                Section("Schedule") {
+                    Picker("Check every", selection: $watcher.intervalMinutes) {
+                        ForEach(Self.intervalChoices, id: \.self) { mins in
+                            Text(mins == 1 ? "1 minute" : "\(mins) minutes").tag(mins)
+                        }
+                    }
+                    Toggle("Weekdays only", isOn: $watcher.weekdaysOnly)
+                    Toggle("Restrict active hours", isOn: $useActiveHours)
+                    if useActiveHours {
+                        Picker("From", selection: $startHour) {
+                            ForEach(0..<24, id: \.self) { h in Text(Self.hourLabel(h)).tag(h) }
+                        }
+                        Picker("To", selection: $endHour) {
+                            ForEach(0..<24, id: \.self) { h in Text(Self.hourLabel(h)).tag(h) }
+                        }
+                    }
+                }
+
+                Section {
+                    Toggle("Smart filter", isOn: $watcher.smartFilter)
+                    Toggle("Unread emails only", isOn: $watcher.unreadOnly)
+                    TextField("Always flag (VIP senders)", text: $vipText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Always ignore (senders / domains)", text: $ignoreText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Only include keywords", text: $keywordsText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextEditor(text: $watcher.filterPrompt)
+                        .frame(minHeight: 72)
+                } header: {
+                    Text("Smart Filtering")
+                } footer: {
+                    Text("Skips newsletters, receipts, calendar replies, and automated alerts before messaging you. Add plain-English instructions above.")
+                }
+            }
+            .navigationTitle("Configure Watcher")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { save() }
+                        .disabled(watcher.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                if let s = watcher.activeStartHour, let e = watcher.activeEndHour {
+                    useActiveHours = true; startHour = s; endHour = e
+                }
+                vipText = watcher.vipSenders.joined(separator: ", ")
+                ignoreText = watcher.ignoreSenders.joined(separator: ", ")
+                keywordsText = watcher.includeKeywords.joined(separator: ", ")
+            }
+        }
+    }
+
+    private func save() {
+        var out = watcher
+        if useActiveHours {
+            out.activeStartHour = startHour
+            out.activeEndHour = endHour
+        } else {
+            out.activeStartHour = nil
+            out.activeEndHour = nil
+        }
+        out.vipSenders = Self.parseCSV(vipText)
+        out.ignoreSenders = Self.parseCSV(ignoreText)
+        out.includeKeywords = Self.parseCSV(keywordsText)
+        onSave(out)
+        dismiss()
+    }
+
+    private static func parseCSV(_ raw: String) -> [String] {
+        raw.split(whereSeparator: { $0 == "," || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func hourLabel(_ hour: Int) -> String {
+        if hour == 0 { return "12 AM" }
+        if hour < 12 { return "\(hour) AM" }
+        if hour == 12 { return "12 PM" }
+        return "\(hour - 12) PM"
     }
 }
 

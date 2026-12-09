@@ -530,6 +530,81 @@ enum Companion {
         var agents: [DeskAgent]? = nil
     }
 
+    /// A per-Agent background watcher (e.g. watching Outlook Web in Agent Browser, Apple Mail,
+    /// or ClickUp) with customizable filtering, schedule, and delivery mode.
+    struct DeskAgentWatcher: Codable, Identifiable, Equatable, Hashable, Sendable {
+        var id: UUID = UUID()
+        var name: String = "Email Watcher"
+        var enabled: Bool = true
+        /// "agentBrowserEmail", "appleMail", or "clickup".
+        var kind: String = "agentBrowserEmail"
+        /// "askInChat" (wake the Agent's chat to summarize and ask Shelby what to do) or
+        /// "quietTriage" (update Desk cards quietly without pinging unless urgent).
+        var mode: String = "askInChat"
+        /// URL or saved site ID for Agent Browser (e.g. "https://outlook.cloud.microsoft/mail/inbox").
+        var url: String = "https://outlook.cloud.microsoft/mail/inbox"
+        /// Email domain for Apple Mail (e.g. "usarchery.org") or optional account label.
+        var account: String = ""
+        /// Poll interval in minutes (1...1440).
+        var intervalMinutes: Int = 5
+        /// Optional active-hours window in local 24h time (nil = anytime).
+        var activeStartHour: Int? = nil
+        var activeEndHour: Int? = nil
+        var weekdaysOnly: Bool = false
+        /// Smart filter: skips newsletters, receipts, calendar auto-replies, and automated alerts
+        /// before messaging Shelby.
+        var smartFilter: Bool = true
+        /// Only alert on unread messages (email watchers).
+        var unreadOnly: Bool = true
+        /// Always pass through and flag (names, emails, or domains).
+        var vipSenders: [String] = []
+        /// Always ignore locally with zero AI cost (names, emails, prefixes, or domains).
+        var ignoreSenders: [String] = []
+        /// Optional keywords that must match sender, subject, or snippet (empty = all non-ignored).
+        var includeKeywords: [String] = []
+        /// Plain-English guidance for smart filtering and how the Agent should ask Shelby.
+        var filterPrompt: String = ""
+        /// Live checkpoint status (populated in snapshots, not required when saving).
+        var lastCheckedAt: Date? = nil
+        var lastTriggeredAt: Date? = nil
+        var lastProblem: String? = nil
+
+        var kindLabel: String {
+            switch kind {
+            case "agentBrowserEmail": return "Agent Browser Email"
+            case "appleMail": return "Apple Mail"
+            case "clickup": return "ClickUp"
+            default: return kind
+            }
+        }
+
+        var modeLabel: String {
+            mode == "quietTriage" ? "Quiet triage to Desk" : "Ask me in chat"
+        }
+
+        var summaryLine: String {
+            var parts: [String] = [kindLabel, "Every \(max(1, intervalMinutes))m"]
+            if smartFilter { parts.append("Smart filter") }
+            parts.append(mode == "quietTriage" ? "Quiet triage" : "Ask in chat")
+            return parts.joined(separator: " · ")
+        }
+
+        static func defaultOutlookEmail(name: String = "Email Watcher") -> DeskAgentWatcher {
+            DeskAgentWatcher(
+                name: name,
+                enabled: true,
+                kind: "agentBrowserEmail",
+                mode: "askInChat",
+                url: "https://outlook.cloud.microsoft/mail/inbox",
+                account: "",
+                intervalMinutes: 5,
+                weekdaysOnly: false,
+                smartFilter: true,
+                unreadOnly: true
+            )
+        }
+    }
+
     /// A scoped Desk Agent: owns a Studio, a project, or General work on the shared Desk.
     struct DeskAgent: Codable, Identifiable, Equatable, Hashable {
         var id: UUID
@@ -554,6 +629,8 @@ enum Companion {
         var instructions: String? = nil
         /// Timestamp of the Agent's profile picture (`avatar.png`), nil when unset.
         var avatarUpdatedAt: Date? = nil
+        /// Per-Agent background watchers (email, ClickUp, etc.) with custom parameters.
+        var watchers: [DeskAgentWatcher]? = nil
     }
 
     struct DeskAgentCreateRequest: Codable {
@@ -568,6 +645,7 @@ enum Companion {
         var instructions: String? = nil
         /// Optionally reuse an existing session (for migrating USAA Updates, etc.).
         var existingSessionID: UUID? = nil
+        var watchers: [DeskAgentWatcher]? = nil
     }
 
     struct DeskAgentUpdateRequest: Codable {
@@ -580,6 +658,7 @@ enum Companion {
         var effort: String? = nil
         var enabled: Bool? = nil
         var instructions: String? = nil
+        var watchers: [DeskAgentWatcher]? = nil
     }
 
     struct DeskAgentMemoryFile: Codable, Identifiable, Hashable {

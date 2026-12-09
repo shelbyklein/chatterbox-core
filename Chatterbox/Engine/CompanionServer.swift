@@ -633,6 +633,12 @@ final class CompanionServer {
                 .flatMap { $0 as? String }.flatMap(UUID.init(uuidString:))
             do { try DeskStore.shared.runAgent(id, automationID: automationID) } catch { return failure(error) }
             return .json(DeskStore.shared.snapshot())
+        case ("POST", 6) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[4] == "watchers" && parts[5] == "check":
+            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
+            let watcherID = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any])?["watcherID"]
+                .flatMap { $0 as? String }.flatMap(UUID.init(uuidString:))
+            do { try DeskStore.shared.checkAgentWatchers(id, watcherID: watcherID) } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
         case ("GET", 5) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[4] == "memory":
             guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
             do { return .json(try DeskStore.shared.agentMemory(id)) } catch { return failure(error) }

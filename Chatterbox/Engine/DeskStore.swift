@@ -1536,6 +1536,12 @@ final class DeskStore {
             let automationID = body["automationID"]?.string.flatMap(UUID.init(uuidString:))
             try runAgent(id, automationID: automationID)
             return try .value(snapshot())
+        case "checkAgentWatchers":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can trigger Agent watchers directly.") }
+            let id = try Self.requestID(body)
+            let watcherID = body["watcherID"]?.string.flatMap(UUID.init(uuidString:))
+            try checkAgentWatchers(id, watcherID: watcherID)
+            return try .value(snapshot())
         case "agentMemory", "assistantMemory":
             let id = try Self.requestID(body)
             return try .value(agentMemory(id))
@@ -2104,6 +2110,14 @@ final class DeskStore {
             copy.automationCount = nil
             copy.instructions = nil
             copy.avatarUpdatedAt = nil
+            if var watchers = copy.watchers {
+                for i in watchers.indices {
+                    watchers[i].lastCheckedAt = nil
+                    watchers[i].lastTriggeredAt = nil
+                    watchers[i].lastProblem = nil
+                }
+                copy.watchers = watchers.isEmpty ? nil : watchers
+            }
             return copy
         }
         try Companion.encoder.encode(Saved(revision: revision, requests: requests, silences: silences, tasks: tasks, sourceChecks: sourceChecks,
@@ -2131,6 +2145,7 @@ final class DeskStore {
 
     private func liveAgents(byID: [UUID: ChatSession]) -> [Companion.DeskAgent] {
         let routines = ProjectAutomations.routines(in: ProjectAutomations.load())
+        let watcherPoints = AgentWatcherCheckpoints.load()
         return agents.map { deskAgent in
             var copy = deskAgent
             let owned = routines.filter { $0.first?.agentID == deskAgent.id }
@@ -2145,8 +2160,63 @@ final class DeskStore {
             let text = memory.read("instructions.md").trimmingCharacters(in: .whitespacesAndNewlines)
             copy.instructions = text.isEmpty ? nil : text
             copy.avatarUpdatedAt = memory.avatarUpdatedAt
+            if var watchers = copy.watchers {
+                for i in watchers.indices {
+                    let st = watcherPoints.watchers[watchers[i].id.uuidString]
+                    watchers[i].lastCheckedAt = st?.lastCheckedAt
+                    watchers[i].lastTriggeredAt = st?.lastTriggeredAt
+                    watchers[i].lastProblem = st?.lastProblem
+                }
+                copy.watchers = watchers
+            }
             return copy
         }
+    }
+
+    func watchersChanged() {
+        changed()
+    }
+
+    private static func sanitizeWatchers(_ raw: [Companion.DeskAgentWatcher]?) -> [Companion.DeskAgentWatcher]? {
+        guard let raw else { return nil }
+        let cleaned = raw.map { item -> Companion.DeskAgentWatcher in
+            var w = item
+            let name = w.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            w.name = name.isEmpty ? "Email Watcher" : name
+            if !["agentBrowserEmail", "appleMail", "clickup"].contains(w.kind) {
+                w.kind = "agentBrowserEmail"
+            }
+            if !["askInChat", "quietTriage"].contains(w.mode) {
+                w.mode = "askInChat"
+            }
+            w.url = w.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            w.account = w.account.trimmingCharacters(in: .whitespacesAndNewlines)
+            w.intervalMinutes = min(1440, max(1, w.intervalMinutes))
+            w.vipSenders = w.vipSenders.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            w.ignoreSenders = w.ignoreSenders.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            w.includeKeywords = w.includeKeywords.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            w.filterPrompt = w.filterPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            w.lastCheckedAt = nil
+            w.lastTriggeredAt = nil
+            w.lastProblem = nil
+            return w
+        }
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    func checkAgentWatchers(_ id: UUID, watcherID: UUID? = nil) throws {
+        guard let deskAgent = agents.first(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
+        }
+        guard !(deskAgent.watchers ?? []).isEmpty else {
+            throw Failure(status: 400, message: "\(deskAgent.name) has no watchers configured yet.")
+        }
+        #if CHATTERBOX_HEADLESS
+        AgentWatcherEngine.shared.checkNow(agentID: id, watcherID: watcherID)
+        #else
+        _ = watcherID
+        throw Failure(status: 503, message: "Agent watchers run in Chatterbox's background service.")
+        #endif
     }
 
     /// Maps an Agent's scope to its matching DeskPlace when creating cards without `--place`.
@@ -2393,7 +2463,8 @@ final class DeskStore {
         let created = Companion.DeskAgent(
             id: id, name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
             sessionID: sessionID, backend: Self.clean(request.backend), model: Self.clean(request.model),
-            effort: Self.clean(request.effort), enabled: true, createdAt: Self.wholeSeconds()
+            effort: Self.clean(request.effort), enabled: true, createdAt: Self.wholeSeconds(),
+            watchers: Self.sanitizeWatchers(request.watchers)
         )
         agents.append(created)
         changed()
@@ -2432,6 +2503,9 @@ final class DeskStore {
         if let enabled = request.enabled { agents[index].enabled = enabled }
         if let instructions = request.instructions {
             DeskMemory.forAgent(id).writeInstructions(instructions)
+        }
+        if let watchers = request.watchers {
+            agents[index].watchers = Self.sanitizeWatchers(watchers)
         }
         changed()
     }
