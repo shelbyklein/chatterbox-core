@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "In the Mac Activity sidebar, Assistants now appear in their own section at the top as circular profile pictures (up to three per row) with a model-colored ring outline and live status badge.",
             "On the phone and Duo, replaced the queued-prompt action overlay with an inline labeled pill strip below the row (Next, Send, reorder, Delete); tap any queued prompt's text to edit it in the composer, or touch and hold a row to lift and drag-reorder it.",
         ]),
         Day(id: "2026-12-08", changes: [
