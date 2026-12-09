@@ -35,13 +35,14 @@ struct RuntimeTurnSummary: Codable, Identifiable, Hashable {
     var preview: String
     var timestamp: Date?
 
-    /// Every non-queued user prompt starts a turn (plus index 0 if the chat opens with
-    /// non-user content before the first prompt).
-    static func turns(in items: [DisplayItem]) -> [RuntimeTurnSummary] {
+    /// Every non-queued, non-automatic user prompt starts a turn (plus the first non-thought item
+    /// at the start of the chat when `includeLeadingNonUser` is true and the chat opens with
+    /// non-user content before its first prompt).
+    static func turns(in items: [DisplayItem], includeLeadingNonUser: Bool = true) -> [RuntimeTurnSummary] {
         var result: [RuntimeTurnSummary] = []
-        var sawTurn = false
+        var sawTurn = !includeLeadingNonUser
         for (index, item) in items.enumerated() {
-            if item.kind == .user && item.queued != true {
+            if item.kind == .user && item.queued != true && item.automatic != true {
                 result.append(RuntimeTurnSummary(
                     id: item.id,
                     index: index,

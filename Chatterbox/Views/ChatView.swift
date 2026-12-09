@@ -253,6 +253,8 @@ struct ChatView: View {
     @State private var pendingTurnReveal = false
     /// Set while fetching earlier history to jump back to a specific dot in the left turn rail.
     @State private var pendingTurnJumpID: UUID? = nil
+    /// Token invalidating older delayed scroll-to-turn retries when the user clicks again.
+    @State private var scrollJumpToken = UUID()
     /// ⌘F: searching this chat (ChatFind.swift).
     @State private var find = ChatFind()
     /// Messages around a match far back in the history, drawn in place of the latest ones.
@@ -782,7 +784,15 @@ struct ChatView: View {
                 // The typing dots appear when the agent starts, after the message showed: keep them in view.
                 else if !find.isOpen { keepBottom(proxy) }
             }
-            .onChange(of: session.items.count) { if find.isOpen { find.recompute() } else if olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil { scrollToBottom(proxy) } }
+            .onChange(of: session.items.count) {
+                if find.isOpen { find.recompute() }
+            }
+            .onChange(of: session.items.last?.id) { oldID, newID in
+                guard !find.isOpen, oldID != nil, newID != nil, oldID != newID else { return }
+                if olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil {
+                    scrollToBottom(proxy)
+                }
+            }
             .onChange(of: model.delayedPrompts[session.id]) { _, delayed in
                 if delayed != nil, !find.isOpen { scrollToBottom(proxy) }
             }
@@ -876,27 +886,21 @@ struct ChatView: View {
         }
     }
 
-    /// Loads one earlier prompt/response turn above the currently shown top.
+    /// Loads one earlier user prompt and its response above the currently shown top.
     private func loadPreviousTurn(
         page: (rows: [TranscriptRow], agents: [UUID: Backend], start: Int, hasEarlier: Bool),
         proxy: ScrollViewProxy
     ) {
-        // Already held in memory: reveal back to the immediately preceding prompt.
+        // Already held in memory: reveal back to the immediately preceding user prompt.
         if let prevIndex = TranscriptPaging.previousTurnStart(in: session.items, before: page.start) {
             let targetID = session.items[prevIndex].id
             let stillHasEarlier = prevIndex > 0 || session.hasEarlierTranscript
             findWindow = nil
             shownStartID = targetID
-            DispatchQueue.main.async {
-                if stillHasEarlier {
-                    proxy.scrollTo("loadEarlierMessages", anchor: .top)
-                } else {
-                    proxy.scrollTo(targetID, anchor: .top)
-                }
-            }
+            revealLoadedTurn(targetID, keepLoadButtonVisible: stillHasEarlier, proxy: proxy)
             return
         }
-        // Not in memory yet: fetch from the daemon until the previous prompt is loaded (or start of history).
+        // Not in memory yet: fetch from the daemon until the previous user prompt is loaded (or start of history).
         if session.hasEarlierTranscript {
             pendingTurnReveal = true
             olderPageAnchor = page.rows.first?.id
@@ -910,16 +914,10 @@ struct ChatView: View {
                     let targetID = session.items[prevIndex].id
                     let stillHasEarlier = prevIndex > 0 || session.hasEarlierTranscript
                     shownStartID = targetID
-                    DispatchQueue.main.async {
-                        if stillHasEarlier {
-                            proxy.scrollTo("loadEarlierMessages", anchor: .top)
-                        } else {
-                            proxy.scrollTo(targetID, anchor: .top)
-                        }
-                    }
+                    revealLoadedTurn(targetID, keepLoadButtonVisible: stillHasEarlier, proxy: proxy)
                 } else if let first = session.items.first {
                     shownStartID = first.id
-                    DispatchQueue.main.async { proxy.scrollTo(first.id, anchor: .top) }
+                    revealLoadedTurn(first.id, keepLoadButtonVisible: session.hasEarlierTranscript, proxy: proxy)
                 }
             }
             return
@@ -928,7 +926,17 @@ struct ChatView: View {
         if page.start > 0, let first = session.items.first {
             findWindow = nil
             shownStartID = first.id
-            DispatchQueue.main.async { proxy.scrollTo(first.id, anchor: .top) }
+            revealLoadedTurn(first.id, keepLoadButtonVisible: false, proxy: proxy)
+        }
+    }
+
+    private func revealLoadedTurn(_ promptID: UUID, keepLoadButtonVisible: Bool, proxy: ScrollViewProxy) {
+        flashedID = promptID
+        let anchorID: AnyHashable = keepLoadButtonVisible ? AnyHashable("loadEarlierMessages") : AnyHashable(promptID)
+        reinforceScroll(to: anchorID, proxy: proxy, animated: false)
+        Task {
+            try? await Task.sleep(for: .seconds(1.2))
+            if flashedID == promptID { withAnimation { flashedID = nil } }
         }
     }
 
@@ -940,8 +948,9 @@ struct ChatView: View {
     ) {
         findWindow = nil
         if let idx = session.items.firstIndex(where: { $0.id == turn.id }) {
-            if idx < page.start { shownStartID = turn.id }
-            scrollToTurn(turn.id, proxy: proxy)
+            let needsExpand = idx < page.start
+            if needsExpand { shownStartID = turn.id }
+            scrollToTurn(turn.id, proxy: proxy, animated: !needsExpand)
             return
         }
         guard session.hasEarlierTranscript else { return }
@@ -953,22 +962,38 @@ struct ChatView: View {
             olderPageAnchor = nil
             if session.items.contains(where: { $0.id == turn.id }) {
                 shownStartID = turn.id
-                scrollToTurn(turn.id, proxy: proxy)
+                scrollToTurn(turn.id, proxy: proxy, animated: false)
             } else if let first = session.items.first {
                 shownStartID = first.id
-                scrollToTurn(first.id, proxy: proxy)
+                scrollToTurn(first.id, proxy: proxy, animated: false)
             }
         }
     }
 
-    private func scrollToTurn(_ id: UUID, proxy: ScrollViewProxy) {
+    private func scrollToTurn(_ id: UUID, proxy: ScrollViewProxy, animated: Bool = true) {
         flashedID = id
-        DispatchQueue.main.async {
-            withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(id, anchor: .top) }
-        }
+        reinforceScroll(to: AnyHashable(id), proxy: proxy, animated: animated)
         Task {
             try? await Task.sleep(for: .seconds(1.2))
             if flashedID == id { withAnimation { flashedID = nil } }
+        }
+    }
+
+    /// Scrolls to `target` at the top and reinforces across layout passes so newly inserted
+    /// Markdown/step rows in a bottom-anchored ScrollView don't pull the viewport back down.
+    private func reinforceScroll(to target: AnyHashable, proxy: ScrollViewProxy, animated: Bool) {
+        let token = UUID()
+        scrollJumpToken = token
+        let delays: [Double] = animated ? [0, 0.08] : [0, 0.06, 0.18]
+        for (i, delay) in delays.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard scrollJumpToken == token else { return }
+                if animated && i == 0 {
+                    withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(target, anchor: .top) }
+                } else {
+                    proxy.scrollTo(target, anchor: .top)
+                }
+            }
         }
     }
 
@@ -988,7 +1013,7 @@ struct ChatView: View {
         if let startID = shownStartID, let idx = session.items.firstIndex(where: { $0.id == startID }) {
             return paging.page(session.items, from: idx)
         }
-        return paging.turnAlignedInitialPage(session.items, limit: shownRowCount)
+        return paging.turnAlignedInitialPage(session.items, limit: shownRowCount, hasEarlierHistory: session.hasEarlierTranscript)
     }
 
     /// The currently shown rows, and the agent each user message in them went to (worked
@@ -3317,7 +3342,7 @@ private struct TurnDotsRail: View {
         guard turns.count > maxDots else {
             return turns.enumerated().map { DotEntry(number: $0.offset + 1, arrayIndex: $0.offset, turn: $0.element) }
         }
-        var picked = Set<Int>([0, turns.count - 1, firstShownTurnArrayIndex])
+        var picked = Set<Int>([0, turns.count - 1, firstShownTurnArrayIndex, max(0, firstShownTurnArrayIndex - 1)])
         let step = Double(turns.count - 1) / Double(maxDots - 1)
         for slot in 0..<maxDots {
             let idx = min(turns.count - 1, max(0, Int((Double(slot) * step).rounded())))

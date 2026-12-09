@@ -346,7 +346,7 @@ final class ChatSession: Identifiable {
     /// All prompt/response turns in chronological order, combining earlier daemon-indexed turns
     /// with live turns from the currently loaded transcript slice.
     var allTurns: [RuntimeTurnSummary] {
-        let local = RuntimeTurnSummary.turns(in: items).map { turn in
+        let local = RuntimeTurnSummary.turns(in: items, includeLeadingNonUser: transcriptStart == 0).map { turn in
             RuntimeTurnSummary(id: turn.id, index: transcriptStart + turn.index, preview: turn.preview, timestamp: turn.timestamp)
         }
         guard transcriptStart > 0, !transcriptTurns.isEmpty else { return local }

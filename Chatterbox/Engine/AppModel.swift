@@ -1354,16 +1354,31 @@ final class AppModel {
         oneTurn: Bool = false,
         onFinished: (@MainActor () -> Void)? = nil
     ) {
-        guard RuntimeClient.usesDaemon, historyTasks[session.id] == nil,
+        guard RuntimeClient.usesDaemon,
               session.hasEarlierTranscript, session.items.first != nil else {
             onFinished?()
             return
         }
+        if let existing = historyTasks[session.id] {
+            if complete || oneTurn || untilTurnID != nil || untilIndex != nil {
+                existing.cancel()
+                historyTasks[session.id] = nil
+            } else {
+                return
+            }
+        }
         let id = session.id
         session.transcriptLoading = true; session.transcriptProblem = nil
+        let taskID = UUID()
         historyTasks[id] = Task { [weak self, weak session] in
             guard let self, let session else { return }
-            defer { historyTasks[id] = nil; session.transcriptLoading = false }
+            defer {
+                if !Task.isCancelled {
+                    historyTasks[id] = nil
+                    session.transcriptLoading = false
+                }
+            }
+            _ = taskID
             do {
                 var foundTurnPrompt = false
                 repeat {
@@ -1383,7 +1398,7 @@ final class AppModel {
                     let existing = Set(session.items.map(\.id))
                     let earlier = state.record.items.filter { !existing.contains($0.id) }
                     guard !earlier.isEmpty || state.historyStart == 0 else { throw RuntimeFailure("Earlier history did not advance; try again.") }
-                    if earlier.contains(where: { $0.kind == .user && $0.queued != true }) {
+                    if earlier.contains(where: { $0.kind == .user && $0.queued != true && $0.automatic != true }) {
                         foundTurnPrompt = true
                     }
                     session.record.items.insert(contentsOf: earlier, at: 0)

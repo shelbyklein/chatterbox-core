@@ -69,9 +69,9 @@ struct TranscriptPaging {
         return (rows, start, hasEarlier)
     }
 
-    /// True for a non-queued user prompt that begins a prompt/response turn.
+    /// True for a non-queued, non-automatic user prompt that begins a prompt/response turn.
     static func isTurnPrompt(_ item: DisplayItem) -> Bool {
-        item.kind == .user && item.queued != true
+        item.kind == .user && item.queued != true && item.automatic != true
     }
 
     /// Finds the start index of the turn prompt immediately before `beforeIndex` in `items`.
@@ -93,11 +93,11 @@ struct TranscriptPaging {
         return (rows, clamped, hasEarlier)
     }
 
-    /// Initial tail page aligned to a clean turn boundary so opening a session doesn't cut
-    /// a prompt/response in half when its prompt is already loaded.
-    func turnAlignedInitialPage(_ items: [DisplayItem], limit: Int) -> (rows: [TranscriptRow], start: Int, hasEarlier: Bool) {
+    /// Initial tail page aligned to a clean user-prompt boundary so opening a session doesn't cut
+    /// a prompt/response in half when a full newer turn is already loaded.
+    func turnAlignedInitialPage(_ items: [DisplayItem], limit: Int, hasEarlierHistory: Bool = false) -> (rows: [TranscriptRow], start: Int, hasEarlier: Bool) {
         let raw = page(items, limit: limit)
-        guard raw.start > 0, raw.start < items.count, !Self.isTurnPrompt(items[raw.start]) else {
+        guard (raw.start > 0 || hasEarlierHistory), raw.start < items.count, !Self.isTurnPrompt(items[raw.start]) else {
             return raw
         }
         // If there is already a full turn inside `raw`, snap forward to its prompt so no partial turn sits at the top.
