@@ -79,7 +79,7 @@ struct WorkThreadForm: View {
                     }
                 }
                 .accessibilityLabel("Brief")
-            Picker("Agent", selection: $agent) {
+            Picker("Model", selection: $agent) {
                 Text("\(front.record.backend.label), as this session").tag(Backend?.none)
                 Text("Claude").tag(Backend?.some(.claude))
                 Text("Codex").tag(Backend?.some(.codex))

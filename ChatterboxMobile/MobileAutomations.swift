@@ -285,14 +285,14 @@ struct MobileAutomationEditor: View {
                 Text(days.isEmpty ? "Pick at least one day." : "\(MobileAutomations.days(days.sorted())) at \(MobileAutomations.time(hour: hourAndMinute.hour, minute: hourAndMinute.minute)).")
             }
             Section {
-                Picker("Agent", selection: $agent) {
+                Picker("Model", selection: $agent) {
                     Text("Claude").tag(Backend.claude.rawValue)
                     Text("Codex").tag(Backend.codex.rawValue)
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("automation-agent")
             } header: {
-                Text("Agent")
+                Text("Model")
             } footer: {
                 Text(agentFooter)
             }

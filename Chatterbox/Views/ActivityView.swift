@@ -109,48 +109,48 @@ struct ActivitySidebar: View {
     private var dismissals: MacActivityDismissals { MacActivityDismissals.shared }
     private var trimmedSearch: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private struct ActivityAssistantItem: Identifiable {
+    private struct ActivityAgentItem: Identifiable {
         let id: UUID
         let sessionID: UUID
         let name: String
         let scopeLabel: String
-        let assistant: Companion.DeskAssistant?
+        let agent: Companion.DeskAgent?
         let session: ChatSession?
     }
 
-    private var assistantItems: [ActivityAssistantItem] {
+    private var agentItems: [ActivityAgentItem] {
         let needle = trimmedSearch
-        var items: [ActivityAssistantItem] = []
+        var items: [ActivityAgentItem] = []
         var seenSessions = Set<UUID>()
 
-        for assistant in desk.assistants {
-            let session = model.sessions.first { $0.id == assistant.sessionID }
+        for agent in desk.agents {
+            let session = model.sessions.first { $0.id == agent.sessionID }
             if !needle.isEmpty {
-                let haystack = [assistant.name, assistant.scopeLabel, assistant.lastSummary ?? "", session?.title ?? ""]
+                let haystack = [agent.name, agent.scopeLabel, agent.lastSummary ?? "", session?.title ?? ""]
                 guard haystack.contains(where: { $0.localizedCaseInsensitiveContains(needle) }) else { continue }
             }
-            seenSessions.insert(assistant.sessionID)
-            items.append(ActivityAssistantItem(
-                id: assistant.id,
-                sessionID: assistant.sessionID,
-                name: assistant.name,
-                scopeLabel: assistant.scopeLabel,
-                assistant: assistant,
+            seenSessions.insert(agent.sessionID)
+            items.append(ActivityAgentItem(
+                id: agent.id,
+                sessionID: agent.sessionID,
+                name: agent.name,
+                scopeLabel: agent.scopeLabel,
+                agent: agent,
                 session: session
             ))
         }
 
-        for session in model.sidebarAssistants where !seenSessions.contains(session.id) {
+        for session in model.sidebarAgents where !seenSessions.contains(session.id) {
             if !needle.isEmpty {
                 guard matchesSearch(session) else { continue }
             }
             seenSessions.insert(session.id)
-            items.append(ActivityAssistantItem(
-                id: session.record.assistantID ?? session.id,
+            items.append(ActivityAgentItem(
+                id: session.record.agentID ?? session.id,
                 sessionID: session.id,
                 name: session.title,
                 scopeLabel: model.studio(for: session)?.name ?? session.projectName,
-                assistant: nil,
+                agent: nil,
                 session: session
             ))
         }
@@ -158,9 +158,9 @@ struct ActivitySidebar: View {
         return items
     }
 
-    private func isAssistantSession(_ session: ChatSession) -> Bool {
-        if session.record.assistantID != nil { return true }
-        return desk.assistants.contains { $0.sessionID == session.id }
+    private func isAgentSession(_ session: ChatSession) -> Bool {
+        if session.record.agentID != nil { return true }
+        return desk.agents.contains { $0.sessionID == session.id }
     }
 
     // MARK: - Buckets
@@ -211,7 +211,7 @@ struct ActivitySidebar: View {
 
     private var sessionNeedsYouEntries: [Entry] {
         let list = model.activeSessions.filter {
-            $0.record.workOf == nil && !isAssistantSession($0) && $0.isWaitingOnYou && !dismissals.hidesWorking($0) && matchesSearch($0)
+            $0.record.workOf == nil && !isAgentSession($0) && $0.isWaitingOnYou && !dismissals.hidesWorking($0) && matchesSearch($0)
         }
         .sorted { $0.record.updatedAt > $1.record.updatedAt }
         return groupFamilies(list, kind: .needsYou)
@@ -225,7 +225,7 @@ struct ActivitySidebar: View {
         let needsIDs = Set(needsYouEntries.map { $0.session.id })
         let list = model.activeSessions.filter {
             $0.record.workOf == nil
-                && !isAssistantSession($0)
+                && !isAgentSession($0)
                 && ($0.isRunning || $0.hasBackgroundWork)
                 && !needsIDs.contains($0.id)
                 && !dismissals.hidesWorking($0)
@@ -238,7 +238,7 @@ struct ActivitySidebar: View {
     private var replyEntries: [Entry] {
         let activeIDs = Set((needsYouEntries + workingEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
         let list = Attention.shared.activityFinished(in: model).filter {
-            !isAssistantSession($0) && !activeIDs.contains($0.id) && !dismissals.hidesReply(for: $0) && matchesSearch($0)
+            !isAgentSession($0) && !activeIDs.contains($0.id) && !dismissals.hidesReply(for: $0) && matchesSearch($0)
         }
         return groupFamilies(list, kind: .newReply)
     }
@@ -246,14 +246,14 @@ struct ActivitySidebar: View {
     private var queuedEntries: [Entry] {
         let shownIDs = Set((needsYouEntries + workingEntries + replyEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
         return Attention.shared.activityQueued(in: model)
-            .filter { !isAssistantSession($0) && !shownIDs.contains($0.id) && !dismissals.hidesQueued($0) && matchesSearch($0) }
+            .filter { !isAgentSession($0) && !shownIDs.contains($0.id) && !dismissals.hidesQueued($0) && matchesSearch($0) }
             .map { Entry(session: $0, kind: .queued, quests: []) }
     }
 
     private var recentEntries: [Entry] {
         let shownIDs = Set((needsYouEntries + workingEntries + replyEntries + queuedEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
         return Attention.shared.recentChats(in: model, hours: 12)
-            .filter { $0.record.workOf == nil && $0.record.sidequestOf == nil && !isAssistantSession($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
+            .filter { $0.record.workOf == nil && $0.record.sidequestOf == nil && !isAgentSession($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
             .prefix(12)
             .map { Entry(session: $0, kind: .recent, quests: []) }
     }
@@ -286,18 +286,18 @@ struct ActivitySidebar: View {
     }
 
     var body: some View {
-        let assistants = assistantItems
+        let agents = agentItems
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
-                if !assistants.isEmpty {
-                    assistantsSection(assistants)
+                if !agents.isEmpty {
+                    agentsSection(agents)
                     if activeCount > 0 || !recentEntries.isEmpty {
                         Divider().opacity(0.45).padding(.vertical, 2)
                     }
                 }
 
                 if activeCount == 0 && recentEntries.isEmpty {
-                    if assistants.isEmpty {
+                    if agents.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: trimmedSearch.isEmpty ? "checkmark.circle" : "magnifyingglass")
                                 .font(.title2)
@@ -406,13 +406,13 @@ struct ActivitySidebar: View {
         }
     }
 
-    // MARK: - Assistants section
+    // MARK: - Agents section
 
-    private func assistantsSection(_ items: [ActivityAssistantItem]) -> some View {
+    private func agentsSection(_ items: [ActivityAgentItem]) -> some View {
         let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .center), count: 3)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text("Assistants")
+                Text("Agents")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
@@ -425,20 +425,20 @@ struct ActivitySidebar: View {
 
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                 ForEach(items) { item in
-                    assistantCircle(item)
+                    agentCircle(item)
                 }
             }
             .padding(.horizontal, 4)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("activity-assistants-section")
+        .accessibilityIdentifier("activity-agents-section")
     }
 
-    private func assistantCircle(_ item: ActivityAssistantItem) -> some View {
+    private func agentCircle(_ item: ActivityAgentItem) -> some View {
         let session = item.session
         let selected = model.selectedID == item.sessionID
         let modelColor = session.map { appearance.style.color(for: $0) } ?? Color.accentColor
-        let running = session?.isRunning == true || (item.assistant.map { $0.isRunning == true || desk.runningAssistants.contains($0.id) } ?? false)
+        let running = session?.isRunning == true || (item.agent.map { $0.isRunning == true || desk.runningAgents.contains($0.id) } ?? false)
         let waiting = session?.isWaitingOnYou == true
         let unread = Attention.shared.unread.contains(item.sessionID)
         let hasQueued = !(session?.queuedItems.isEmpty ?? true)
@@ -458,8 +458,8 @@ struct ActivitySidebar: View {
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 ZStack {
-                    if let assistant = item.assistant {
-                        DeskAssistantAvatar(assistant: assistant, size: 52)
+                    if let agent = item.agent {
+                        DeskAgentAvatar(agent: agent, size: 52)
                     } else {
                         Circle()
                             .fill(modelColor.opacity(0.16))
@@ -517,19 +517,19 @@ struct ActivitySidebar: View {
         .buttonStyle(.plain)
         .help(helpParts.joined(separator: " \u{00B7} "))
         .accessibilityLabel(helpParts.joined(separator: ", "))
-        .accessibilityIdentifier("activity-assistant-\(item.id.uuidString)")
+        .accessibilityIdentifier("activity-agent-\(item.id.uuidString)")
         .contextMenu {
             if unread {
                 Button { Attention.shared.markSeen(item.sessionID) } label: {
                     Label("Mark as Read", systemImage: "checkmark.circle")
                 }
             }
-            if let assistant = item.assistant {
-                Button("Check Now") { Task { await desk.runAssistant(assistant.id) } }
+            if let agent = item.agent {
+                Button("Check Now") { Task { await desk.runAgent(agent.id) } }
                     .disabled(running)
             }
             if let session {
-                if unread || item.assistant != nil { Divider() }
+                if unread || item.agent != nil { Divider() }
                 menu(session)
             }
         }

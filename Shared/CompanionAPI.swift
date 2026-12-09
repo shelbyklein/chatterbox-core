@@ -201,7 +201,18 @@ enum Companion {
     }
 
     struct ChatGroup: Codable, Identifiable {
-        enum Kind: String, Codable { case projects, studio, chats, assistants }
+        enum Kind: String, Codable {
+            case projects, studio, chats, agents
+
+            init(from decoder: Decoder) throws {
+                let raw = try decoder.singleValueContainer().decode(String.self)
+                if raw == "assistants" { self = .agents; return }
+                guard let kind = Self(rawValue: raw) else {
+                    throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown ChatGroup.Kind: \(raw)"))
+                }
+                self = kind
+            }
+        }
         var id: String
         var kind: Kind
         var title: String
@@ -257,9 +268,9 @@ enum Companion {
         var bedrockModel: String? = nil
         /// Queued user prompts waiting at the bottom of this session; nil/0 when none.
         var queuedCount: Int? = nil
-        /// Set when this session belongs to a Desk Assistant (plans/desk-assistants.md);
-        /// tucked inside the Desk rather than cluttering the main session sidebar.
-        var assistantID: UUID? = nil
+        /// Set when this session belongs to a Desk Agent;
+        /// shown in the dedicated Agents view rather than cluttering the main session list.
+        var agentID: UUID? = nil
         /// Newest final reply's display images/GIFs for active chats, so the mobile app can
         /// prefetch them into its shared cache before the user even taps into the chat.
         var latestMedia: [File]? = nil
@@ -515,12 +526,12 @@ enum Companion {
         var followed: [UUID]? = nil
         /// The always-on Desk, while it's on; older Macs leave it out.
         var watch: DeskWatch? = nil
-        /// Scoped Desk Assistants (plans/desk-assistants.md); nil from services older than Assistants.
-        var assistants: [DeskAssistant]? = nil
+        /// Scoped Desk Agents; nil from services older than Agents.
+        var agents: [DeskAgent]? = nil
     }
 
-    /// A scoped Desk Assistant: owns a Studio, a project, or General work on the shared Desk.
-    struct DeskAssistant: Codable, Identifiable, Equatable, Hashable {
+    /// A scoped Desk Agent: owns a Studio, a project, or General work on the shared Desk.
+    struct DeskAgent: Codable, Identifiable, Equatable, Hashable {
         var id: UUID
         var name: String
         /// "studio", "project", or "general".
@@ -529,7 +540,7 @@ enum Companion {
         var scopeID: String? = nil
         var scopeLabel: String
         var sessionID: UUID
-        /// Default agent for this assistant & its runs ("claude", "codex", "gemini").
+        /// Default model backend for this agent & its runs ("claude", "codex", "gemini").
         var backend: String? = nil
         var model: String? = nil
         var effort: String? = nil
@@ -541,11 +552,11 @@ enum Companion {
         var isRunning: Bool? = nil
         var automationCount: Int? = nil
         var instructions: String? = nil
-        /// Timestamp of the Assistant's profile picture (`avatar.png`), nil when unset.
+        /// Timestamp of the Agent's profile picture (`avatar.png`), nil when unset.
         var avatarUpdatedAt: Date? = nil
     }
 
-    struct DeskAssistantCreateRequest: Codable {
+    struct DeskAgentCreateRequest: Codable {
         var name: String
         /// "studio", "project", or "general".
         var scopeKind: String
@@ -559,7 +570,7 @@ enum Companion {
         var existingSessionID: UUID? = nil
     }
 
-    struct DeskAssistantUpdateRequest: Codable {
+    struct DeskAgentUpdateRequest: Codable {
         var name: String? = nil
         var scopeKind: String? = nil
         var scopeID: String? = nil
@@ -571,25 +582,25 @@ enum Companion {
         var instructions: String? = nil
     }
 
-    struct DeskAssistantMemoryFile: Codable, Identifiable, Hashable {
+    struct DeskAgentMemoryFile: Codable, Identifiable, Hashable {
         var path: String
         var content: String
         var updatedAt: Date? = nil
         var id: String { path }
     }
 
-    struct DeskAssistantMemory: Codable {
-        var assistantID: UUID
+    struct DeskAgentMemory: Codable {
+        var agentID: UUID
         var directory: String
-        var files: [DeskAssistantMemoryFile]
+        var files: [DeskAgentMemoryFile]
     }
 
-    struct DeskAssistantMemoryWriteRequest: Codable {
+    struct DeskAgentMemoryWriteRequest: Codable {
         var path: String
         var content: String
     }
 
-    struct DeskAssistantAvatarRequest: Codable {
+    struct DeskAgentAvatarRequest: Codable {
         var data: Data
     }
 
@@ -602,13 +613,77 @@ enum Companion {
         var hold: Bool? = nil
         var holdReason: String? = nil
         var resume: Bool? = nil
-        var assistantID: UUID? = nil
-        var assistantNote: String? = nil
+        var agentID: UUID? = nil
+        var agentNote: String? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case title, note, appendNote, goal, place, hold, holdReason, resume
+            case agentID, agentNote, assistantID, assistantNote
+        }
+
+        init(
+            title: String? = nil, note: String? = nil, appendNote: String? = nil,
+            goal: String? = nil, place: String? = nil, hold: Bool? = nil,
+            holdReason: String? = nil, resume: Bool? = nil,
+            agentID: UUID? = nil, agentNote: String? = nil
+        ) {
+            self.title = title; self.note = note; self.appendNote = appendNote
+            self.goal = goal; self.place = place; self.hold = hold
+            self.holdReason = holdReason; self.resume = resume
+            self.agentID = agentID; self.agentNote = agentNote
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            title = try c.decodeIfPresent(String.self, forKey: .title)
+            note = try c.decodeIfPresent(String.self, forKey: .note)
+            appendNote = try c.decodeIfPresent(String.self, forKey: .appendNote)
+            goal = try c.decodeIfPresent(String.self, forKey: .goal)
+            place = try c.decodeIfPresent(String.self, forKey: .place)
+            hold = try c.decodeIfPresent(Bool.self, forKey: .hold)
+            holdReason = try c.decodeIfPresent(String.self, forKey: .holdReason)
+            resume = try c.decodeIfPresent(Bool.self, forKey: .resume)
+            agentID = try c.decodeIfPresent(UUID.self, forKey: .agentID) ?? c.decodeIfPresent(UUID.self, forKey: .assistantID)
+            agentNote = try c.decodeIfPresent(String.self, forKey: .agentNote) ?? c.decodeIfPresent(String.self, forKey: .assistantNote)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encodeIfPresent(title, forKey: .title)
+            try c.encodeIfPresent(note, forKey: .note)
+            try c.encodeIfPresent(appendNote, forKey: .appendNote)
+            try c.encodeIfPresent(goal, forKey: .goal)
+            try c.encodeIfPresent(place, forKey: .place)
+            try c.encodeIfPresent(hold, forKey: .hold)
+            try c.encodeIfPresent(holdReason, forKey: .holdReason)
+            try c.encodeIfPresent(resume, forKey: .resume)
+            try c.encodeIfPresent(agentID, forKey: .agentID)
+            try c.encodeIfPresent(agentNote, forKey: .agentNote)
+        }
     }
 
     struct DeskSuggestDoneRequest: Codable {
         var reason: String
-        var assistantID: UUID? = nil
+        var agentID: UUID? = nil
+
+        enum CodingKeys: String, CodingKey { case reason, agentID, assistantID }
+
+        init(reason: String, agentID: UUID? = nil) {
+            self.reason = reason
+            self.agentID = agentID
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            reason = try c.decode(String.self, forKey: .reason)
+            agentID = try c.decodeIfPresent(UUID.self, forKey: .agentID) ?? c.decodeIfPresent(UUID.self, forKey: .assistantID)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(reason, forKey: .reason)
+            try c.encodeIfPresent(agentID, forKey: .agentID)
+        }
     }
 
     struct DeskHeld: Codable, Identifiable, Hashable {
@@ -626,10 +701,10 @@ enum Companion {
         var isWaitingForResponse: Bool { reason == "response" }
         /// "Waiting for response" or "On hold": the card's label.
         var label: String { isWaitingForResponse ? "Waiting for response" : "On hold" }
-        var assistantID: UUID? = nil
-        var assistantName: String? = nil
-        var lastUpdatedByAssistantAt: Date? = nil
-        var lastAssistantNote: String? = nil
+        var agentID: UUID? = nil
+        var agentName: String? = nil
+        var lastUpdatedByAgentAt: Date? = nil
+        var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
     }
 
@@ -799,10 +874,10 @@ enum Companion {
         var check: DeskOriginCheck? = nil
         /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
         var autoStarted: Bool? = nil
-        var assistantID: UUID? = nil
-        var assistantName: String? = nil
-        var lastUpdatedByAssistantAt: Date? = nil
-        var lastAssistantNote: String? = nil
+        var agentID: UUID? = nil
+        var agentName: String? = nil
+        var lastUpdatedByAgentAt: Date? = nil
+        var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
     }
 
@@ -879,10 +954,10 @@ enum Companion {
         var confidence: DeskConfidence? = nil
         /// Found by a Desk check and waiting for Shelby's approval: Start approves it.
         var suggested: Bool? = nil
-        var assistantID: UUID? = nil
-        var assistantName: String? = nil
-        var lastUpdatedByAssistantAt: Date? = nil
-        var lastAssistantNote: String? = nil
+        var agentID: UUID? = nil
+        var agentName: String? = nil
+        var lastUpdatedByAgentAt: Date? = nil
+        var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
     }
 
@@ -919,10 +994,10 @@ enum Companion {
         var check: DeskOriginCheck? = nil
         /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
         var autoStarted: Bool? = nil
-        var assistantID: UUID? = nil
-        var assistantName: String? = nil
-        var lastUpdatedByAssistantAt: Date? = nil
-        var lastAssistantNote: String? = nil
+        var agentID: UUID? = nil
+        var agentName: String? = nil
+        var lastUpdatedByAgentAt: Date? = nil
+        var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
     }
 
@@ -953,10 +1028,10 @@ enum Companion {
         var check: DeskOriginCheck? = nil
         /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
         var autoStarted: Bool? = nil
-        var assistantID: UUID? = nil
-        var assistantName: String? = nil
-        var lastUpdatedByAssistantAt: Date? = nil
-        var lastAssistantNote: String? = nil
+        var agentID: UUID? = nil
+        var agentName: String? = nil
+        var lastUpdatedByAgentAt: Date? = nil
+        var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
     }
 
@@ -1156,9 +1231,64 @@ enum Companion {
         /// Shelby) or "no", with the reason. Without one, a quick pass scores it.
         var confidence: String? = nil
         var reason: String? = nil
-        /// Desk Assistant that created this request (from CHATTERBOX_ASSISTANT_ID); forces To do (never auto-starts).
-        var assistantID: UUID? = nil
-        var assistantNote: String? = nil
+        /// Desk Agent that created this request (from CHATTERBOX_AGENT_ID); forces To do (never auto-starts).
+        var agentID: UUID? = nil
+        var agentNote: String? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case text, source, place, placeID, placeKind, note, goal, origin, originTitle, originURL, confidence, reason
+            case agentID, agentNote, assistantID, assistantNote
+        }
+
+        init(
+            text: String, source: String? = nil, place: String? = nil, placeID: UUID? = nil,
+            placeKind: String? = nil, note: String? = nil, goal: String? = nil,
+            origin: String? = nil, originTitle: String? = nil, originURL: String? = nil,
+            confidence: String? = nil, reason: String? = nil,
+            agentID: UUID? = nil, agentNote: String? = nil
+        ) {
+            self.text = text; self.source = source; self.place = place; self.placeID = placeID
+            self.placeKind = placeKind; self.note = note; self.goal = goal
+            self.origin = origin; self.originTitle = originTitle; self.originURL = originURL
+            self.confidence = confidence; self.reason = reason
+            self.agentID = agentID; self.agentNote = agentNote
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            text = try c.decode(String.self, forKey: .text)
+            source = try c.decodeIfPresent(String.self, forKey: .source)
+            place = try c.decodeIfPresent(String.self, forKey: .place)
+            placeID = try c.decodeIfPresent(UUID.self, forKey: .placeID)
+            placeKind = try c.decodeIfPresent(String.self, forKey: .placeKind)
+            note = try c.decodeIfPresent(String.self, forKey: .note)
+            goal = try c.decodeIfPresent(String.self, forKey: .goal)
+            origin = try c.decodeIfPresent(String.self, forKey: .origin)
+            originTitle = try c.decodeIfPresent(String.self, forKey: .originTitle)
+            originURL = try c.decodeIfPresent(String.self, forKey: .originURL)
+            confidence = try c.decodeIfPresent(String.self, forKey: .confidence)
+            reason = try c.decodeIfPresent(String.self, forKey: .reason)
+            agentID = try c.decodeIfPresent(UUID.self, forKey: .agentID) ?? c.decodeIfPresent(UUID.self, forKey: .assistantID)
+            agentNote = try c.decodeIfPresent(String.self, forKey: .agentNote) ?? c.decodeIfPresent(String.self, forKey: .assistantNote)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(source, forKey: .source)
+            try c.encodeIfPresent(place, forKey: .place)
+            try c.encodeIfPresent(placeID, forKey: .placeID)
+            try c.encodeIfPresent(placeKind, forKey: .placeKind)
+            try c.encodeIfPresent(note, forKey: .note)
+            try c.encodeIfPresent(goal, forKey: .goal)
+            try c.encodeIfPresent(origin, forKey: .origin)
+            try c.encodeIfPresent(originTitle, forKey: .originTitle)
+            try c.encodeIfPresent(originURL, forKey: .originURL)
+            try c.encodeIfPresent(confidence, forKey: .confidence)
+            try c.encodeIfPresent(reason, forKey: .reason)
+            try c.encodeIfPresent(agentID, forKey: .agentID)
+            try c.encodeIfPresent(agentNote, forKey: .agentNote)
+        }
     }
 
     /// POST /v1/desk/<id>/start: start it where proposed, or in `place` instead, on `agent`
@@ -1230,9 +1360,9 @@ enum Companion {
         var projectFolder: String
         var reportSessionID: UUID? = nil
         var reportSessionTitle: String? = nil
-        /// Desk Assistant that owns this routine, if any (plans/desk-assistants.md).
-        var assistantID: UUID? = nil
-        var assistantName: String? = nil
+        /// Desk Agent that owns this routine, if any.
+        var agentID: UUID? = nil
+        var agentName: String? = nil
         /// "claude" or "codex": who does each run.
         var agent: String
         /// The model's name and the effort; nil: the agent's defaults.

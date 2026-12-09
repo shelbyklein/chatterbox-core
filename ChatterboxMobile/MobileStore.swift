@@ -1377,70 +1377,70 @@ final class MobileStore {
         latestDesk = fresh
     }
 
-    // MARK: Desk Assistants
+    // MARK: Desk Agents
 
     @discardableResult
-    func createDeskAssistant(_ request: Companion.DeskAssistantCreateRequest) async throws -> Companion.Desk {
+    func createDeskAgent(_ request: Companion.DeskAgentCreateRequest) async throws -> Companion.Desk {
         let body = try Companion.encoder.encode(request)
-        return try await changeDesk { try await self.call("/v1/desk/assistants", method: "POST", body: body) }
+        return try await changeDesk { try await self.call("/v1/desk/agents", method: "POST", body: body) }
     }
 
     @discardableResult
-    func updateDeskAssistant(_ id: UUID, _ request: Companion.DeskAssistantUpdateRequest) async throws -> Companion.Desk {
+    func updateDeskAgent(_ id: UUID, _ request: Companion.DeskAgentUpdateRequest) async throws -> Companion.Desk {
         let body = try Companion.encoder.encode(request)
-        return try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)", method: "POST", body: body) }
+        return try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)", method: "POST", body: body) }
     }
 
     @discardableResult
-    func deleteDeskAssistant(_ id: UUID) async throws -> Companion.Desk {
-        try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)", method: "DELETE") }
+    func deleteDeskAgent(_ id: UUID) async throws -> Companion.Desk {
+        try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)", method: "DELETE") }
     }
 
     @discardableResult
-    func runDeskAssistant(_ id: UUID, automationID: UUID? = nil) async throws -> Companion.Desk {
+    func runDeskAgent(_ id: UUID, automationID: UUID? = nil) async throws -> Companion.Desk {
         var dict: [String: String] = [:]
         if let automationID { dict["automationID"] = automationID.uuidString }
         let body = try JSONEncoder().encode(dict)
-        return try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)/run", method: "POST", body: body) }
+        return try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)/run", method: "POST", body: body) }
     }
 
     @discardableResult
     func migrateDeskUSAA() async throws -> Companion.Desk {
-        try await changeDesk { try await self.call("/v1/desk/assistants/migrate-usaa", method: "POST", body: Data("{}".utf8)) }
+        try await changeDesk { try await self.call("/v1/desk/agents/migrate-usaa", method: "POST", body: Data("{}".utf8)) }
     }
 
-    func deskAssistantMemory(_ id: UUID) async throws -> Companion.DeskAssistantMemory {
-        try await call("/v1/desk/assistants/\(id.uuidString)/memory")
+    func deskAgentMemory(_ id: UUID) async throws -> Companion.DeskAgentMemory {
+        try await call("/v1/desk/agents/\(id.uuidString)/memory")
     }
 
-    func writeDeskAssistantMemory(_ id: UUID, path: String, content: String) async throws -> Companion.DeskAssistantMemory {
-        let body = try Companion.encoder.encode(Companion.DeskAssistantMemoryWriteRequest(path: path, content: content))
-        return try await call("/v1/desk/assistants/\(id.uuidString)/memory", method: "POST", body: body)
+    func writeDeskAgentMemory(_ id: UUID, path: String, content: String) async throws -> Companion.DeskAgentMemory {
+        let body = try Companion.encoder.encode(Companion.DeskAgentMemoryWriteRequest(path: path, content: content))
+        return try await call("/v1/desk/agents/\(id.uuidString)/memory", method: "POST", body: body)
     }
 
-    static func assistantAvatarCacheKey(id: UUID, updatedAt: Date?) -> String {
-        "assistant-avatar|\(id.uuidString)|\(Int((updatedAt?.timeIntervalSince1970 ?? 0).rounded()))"
+    static func agentAvatarCacheKey(id: UUID, updatedAt: Date?) -> String {
+        "agent-avatar|\(id.uuidString)|\(Int((updatedAt?.timeIntervalSince1970 ?? 0).rounded()))"
     }
 
-    func deskAssistantAvatar(_ id: UUID, updatedAt: Date?) async -> UIImage? {
+    func deskAgentAvatar(_ id: UUID, updatedAt: Date?) async -> UIImage? {
         guard updatedAt != nil else { return nil }
-        let key = Self.assistantAvatarCacheKey(id: id, updatedAt: updatedAt)
+        let key = Self.agentAvatarCacheKey(id: id, updatedAt: updatedAt)
         if let cached = await MobileImageCache.shared.loadImage(key, maxPixels: 256) {
             return cached
         }
-        guard let data = try? await raw("/v1/desk/assistants/\(id.uuidString)/avatar") else { return nil }
+        guard let data = try? await raw("/v1/desk/agents/\(id.uuidString)/avatar") else { return nil }
         return await MobileImageCache.shared.store(data, as: key, maxPixels: 256)
     }
 
     @discardableResult
-    func setDeskAssistantAvatar(_ id: UUID, data: Data) async throws -> Companion.Desk {
-        let body = try Companion.encoder.encode(Companion.DeskAssistantAvatarRequest(data: data))
-        return try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)/avatar", method: "POST", body: body) }
+    func setDeskAgentAvatar(_ id: UUID, data: Data) async throws -> Companion.Desk {
+        let body = try Companion.encoder.encode(Companion.DeskAgentAvatarRequest(data: data))
+        return try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)/avatar", method: "POST", body: body) }
     }
 
     @discardableResult
-    func deleteDeskAssistantAvatar(_ id: UUID) async throws -> Companion.Desk {
-        try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)/avatar", method: "DELETE") }
+    func deleteDeskAgentAvatar(_ id: UUID) async throws -> Companion.Desk {
+        try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)/avatar", method: "DELETE") }
     }
 
     /// Every project's routines, the soonest to run first.

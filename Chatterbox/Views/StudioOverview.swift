@@ -219,7 +219,7 @@ struct ChatHomeView: View {
 
     /// Pinned Studio sessions under their Studios, in Studio order, then pin order.
     private var pinnedGroups: [HomeThreadGroup] {
-        let pinned = model.pinnedThreads.filter { $0.record.assistantID == nil && $0.record.studioID != nil && HomeThreads.matches($0, model, search: search, filter: filter) }
+        let pinned = model.pinnedThreads.filter { $0.record.agentID == nil && $0.record.studioID != nil && HomeThreads.matches($0, model, search: search, filter: filter) }
         return model.activeStudios.compactMap { studio in
             let threads = pinned.filter { $0.record.studioID == studio.id }
             return threads.isEmpty ? nil : HomeThreadGroup(id: studio.id.uuidString, title: studio.name, threads: threads)
@@ -273,7 +273,7 @@ private struct StudioColumn: View {
                             .buttonStyle(.borderless).help("New Studio").accessibilityLabel("New Studio")
                     }
                     .padding(.horizontal, 10).padding(.bottom, 6)
-                    let pinned = model.pinnedThreads.filter { $0.record.assistantID == nil && $0.record.studioID != nil }
+                    let pinned = model.pinnedThreads.filter { $0.record.agentID == nil && $0.record.studioID != nil }
                     entry(.pinned, title: "Pinned", count: pinned.count, attention: pinned.filter(Attention.shared.needsAttention).count, icon: "pin")
                     ForEach(model.activeStudios) { studio in
                         entry(.studio(studio.id), title: studio.name, count: model.chats(in: studio).count,

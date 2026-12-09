@@ -5,7 +5,7 @@ import SwiftUI
 struct AutomationsSheet: View {
     let projectFolder: String?
     let projectName: String
-    let assistant: Companion.DeskAssistant?
+    let agent: Companion.DeskAgent?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var automations: [ProjectAutomation] = []
@@ -16,25 +16,25 @@ struct AutomationsSheet: View {
     @State private var problem: String?
     @State private var running: UUID?
 
-    init(projectFolder: String?, projectName: String, assistant: Companion.DeskAssistant? = nil, initiallyEditing: UUID? = nil) {
-        self.projectFolder = assistant != nil ? nil : projectFolder
-        self.projectName = assistant?.name ?? projectName
-        self.assistant = assistant
+    init(projectFolder: String?, projectName: String, agent: Companion.DeskAgent? = nil, initiallyEditing: UUID? = nil) {
+        self.projectFolder = agent != nil ? nil : projectFolder
+        self.projectName = agent?.name ?? projectName
+        self.agent = agent
         _editing = State(initialValue: initiallyEditing)
     }
 
     private var mine: [ProjectAutomation] {
-        if let assistant {
-            return automations.filter { $0.assistantID == assistant.id }
+        if let agent {
+            return automations.filter { $0.agentID == agent.id }
         }
-        return automations.filter { $0.assistantID == nil && $0.projectFolder == projectFolder }
+        return automations.filter { $0.agentID == nil && $0.projectFolder == projectFolder }
     }
 
     private var adoptableRoutines: [ProjectAutomation] {
-        guard let assistant else { return [] }
+        guard let agent else { return [] }
         return ProjectAutomations.routines(in: automations)
             .compactMap(\.first)
-            .filter { $0.assistantID != assistant.id }
+            .filter { $0.agentID != agent.id }
     }
 
     var body: some View {
@@ -45,16 +45,16 @@ struct AutomationsSheet: View {
                     Text(projectName).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if let assistant, !adoptableRoutines.isEmpty {
+                if let agent, !adoptableRoutines.isEmpty {
                     Menu {
                         ForEach(adoptableRoutines) { routine in
-                            Button(routine.title) { adopt(routine, into: assistant) }
+                            Button(routine.title) { adopt(routine, into: agent) }
                         }
                     } label: { Label("Adopt Existing", systemImage: "tray.and.arrow.down") }
                     .fixedSize()
                 }
                 Menu {
-                    ForEach((projectFolder == nil || assistant != nil) ? [.custom] : ProjectAutomation.Template.allCases) { template in
+                    ForEach((projectFolder == nil || agent != nil) ? [.custom] : ProjectAutomation.Template.allCases) { template in
                         Button(template.label) { add(template) }
                     }
                 } label: { Label("Add Automation", systemImage: "plus") }
@@ -67,11 +67,11 @@ struct AutomationsSheet: View {
                 ContentUnavailableView {
                     Label("No automations yet", systemImage: "clock.arrow.circlepath")
                 } description: {
-                    Text(assistant != nil
-                         ? "Add scheduled checks for \(assistant?.name ?? "this Assistant"). Each run uses its isolated memory, updates Desk cards in scope, and stays quiet when nothing changed."
-                         : projectFolder == nil ? "A general automation runs on a schedule and reports to its own session, with no project required." : "An automation runs on a schedule as a sidequest of this project's main session, with the agent and model you pick. Each run reports back to the session, asks before changing anything, and then archives itself.")
+                    Text(agent != nil
+                         ? "Add scheduled checks for \(agent?.name ?? "this Agent"). Each run uses its isolated memory, updates Desk cards in scope, and stays quiet when nothing changed."
+                         : projectFolder == nil ? "A general automation runs on a schedule and reports to its own session, with no project required." : "An automation runs on a schedule as a sidequest of this project's main session, with the model you pick. Each run reports back to the session, asks before changing anything, and then archives itself.")
                 } actions: {
-                    Button((projectFolder == nil || assistant != nil) ? "Add Automation" : "Keep WordPress Updated") { add((projectFolder == nil || assistant != nil) ? .custom : .wordpress) }
+                    Button((projectFolder == nil || agent != nil) ? "Add Automation" : "Keep WordPress Updated") { add((projectFolder == nil || agent != nil) ? .custom : .wordpress) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -130,15 +130,15 @@ struct AutomationsSheet: View {
             Text("\(ProjectAutomations.scheduleText(automation)) runs stop. Its past runs stay in their sessions.")
         }
         if isEditing {
-            if assistant == nil {
+            if agent == nil {
                 Picker("Scope", selection: Binding(get: { current(automation).projectFolder ?? "" }, set: { move(automation, to: $0.isEmpty ? nil : $0) })) {
                     Text("General").tag("")
                     ForEach(projectFolders, id: \.self) { folder in Text(projectLabel(folder)).tag(folder) }
                 }
             }
-            if automation.isGeneral || automation.isAssistant {
+            if automation.isGeneral || automation.isAgent {
                 LabeledContent("Reports to", value: automation.reportingTitle)
-                Button(automation.isAssistant ? "Open Assistant Chat" : "Open Reporting Session") { openReport(automation) }
+                Button(automation.isAgent ? "Open Agent Chat" : "Open Reporting Session") { openReport(automation) }
             }
             TextField("Name", text: binding(automation, \.title))
             Picker("Every", selection: binding(automation, \.weekday)) {
@@ -156,8 +156,8 @@ struct AutomationsSheet: View {
                 TextEditor(text: binding(automation, \.instructions))
                     .font(.callout)
                     .frame(minHeight: 160)
-                Text(automation.isAssistant
-                     ? "Runs with \(assistant?.name ?? "this Assistant")'s isolated memory, updates Desk cards in scope (new cards always land in To do), suggests Done when sources finish, and stays quiet when nothing changed."
+                Text(automation.isAgent
+                     ? "Runs with \(agent?.name ?? "this Agent")'s isolated memory, updates Desk cards in scope (new cards always land in To do), suggests Done when sources finish, and stays quiet when nothing changed."
                      : "Every run also follows these rules: report first and ask before changing anything, never touch staging or production without your approval, and back up first. Its report goes to \(automation.isGeneral ? automation.reportingTitle : "this project’s session"), and the run archives itself.")
                     .font(.caption).foregroundStyle(Color.metadata)
             }
@@ -227,7 +227,7 @@ struct AutomationsSheet: View {
 
     /// The agent the project's chat uses: a new automation starts on it.
     private var projectBackend: Backend {
-        if let assistant, let preferred = assistant.backend.flatMap(Backend.init(rawValue:)) { return preferred }
+        if let agent, let preferred = agent.backend.flatMap(Backend.init(rawValue:)) { return preferred }
         guard projectFolder != nil else { return Backend(rawValue: AppPreferences.defaults.string(forKey: "defaultBackend") ?? "") ?? .claude }
         return model.activeSessions.first { $0.record.projectFolder == projectFolder && $0.record.worktreeOf == nil && $0.record.sidechatOf == nil }?.record.backend ?? .claude
     }
@@ -235,15 +235,15 @@ struct AutomationsSheet: View {
     private func add(_ template: ProjectAutomation.Template) {
         var automation = ProjectAutomation(projectFolder: projectFolder, title: template.defaultTitle, template: template,
                                            instructions: template.defaultInstructions)
-        // Opens editing, with the agent and model to pick right away.
-        if let assistant {
+        // Opens editing, with the provider and model to pick right away.
+        if let agent {
             automation.projectFolder = nil
-            automation.assistantID = assistant.id
-            automation.reportSessionID = assistant.sessionID
-            automation.reportSessionTitle = assistant.name
-            automation.backend = assistant.backend ?? projectBackend.rawValue
-            automation.model = assistant.model
-            automation.effort = assistant.effort
+            automation.agentID = agent.id
+            automation.reportSessionID = agent.sessionID
+            automation.reportSessionTitle = agent.name
+            automation.backend = agent.backend ?? projectBackend.rawValue
+            automation.model = agent.model
+            automation.effort = agent.effort
         } else {
             if projectFolder == nil { automation.reportSessionID = UUID(); automation.reportSessionTitle = automation.title }
             automation.backend = projectBackend.rawValue
@@ -253,9 +253,9 @@ struct AutomationsSheet: View {
         commit()
     }
 
-    private func adopt(_ routine: ProjectAutomation, into assistant: Companion.DeskAssistant) {
+    private func adopt(_ routine: ProjectAutomation, into agent: Companion.DeskAgent) {
         var all = ProjectAutomations.load()
-        _ = ProjectAutomations.setAssistant(routine.id, assistant: assistant, in: &all)
+        _ = ProjectAutomations.setAgent(routine.id, agent: agent, in: &all)
         do { try ProjectAutomations.save(all); reload(); problem = nil }
         catch { problem = error.localizedDescription }
     }
@@ -312,11 +312,11 @@ struct AutomationsSheet: View {
 
 private struct AutomationScope: Identifiable {
     var folder: String?
-    var assistant: Companion.DeskAssistant? = nil
-    var id: String { assistant.map { "assistant:\($0.id.uuidString)" } ?? folder ?? "general" }
+    var agent: Companion.DeskAgent? = nil
+    var id: String { agent.map { "agent:\($0.id.uuidString)" } ?? folder ?? "general" }
 }
 
-/// Master schedule overview grouped by Assistants · Projects · General.
+/// Master schedule overview grouped by Agents · Projects · General.
 struct AutomationsCenter: View {
     @Environment(AppModel.self) private var model
     @AppStorage("themeBackground") private var theme = "standard"
@@ -324,20 +324,20 @@ struct AutomationsCenter: View {
     @State private var runs: [String: AutomationRunState] = [:]
     @State private var editingTarget: AutomationScope?
     @State private var problem: String?
-    /// The automation whose agent and model are being picked.
+    /// The automation whose provider and model are being picked.
     @State private var pickingModel: UUID?
-    private var assistants: [Companion.DeskAssistant] { DeskModel.shared.snapshot?.assistants ?? [] }
-    private var assistantGroups: [Companion.DeskAssistant] {
-        let idsWithRoutines = Set(routines.compactMap(\.assistantID))
-        return assistants.filter { idsWithRoutines.contains($0.id) }
+    private var agents: [Companion.DeskAgent] { DeskModel.shared.snapshot?.agents ?? [] }
+    private var agentGroups: [Companion.DeskAgent] {
+        let idsWithRoutines = Set(routines.compactMap(\.agentID))
+        return agents.filter { idsWithRoutines.contains($0.id) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     private var projectFoldersWithRoutines: [String] {
-        Array(Set(routines.filter { $0.assistantID == nil }.compactMap(\.projectFolder)))
+        Array(Set(routines.filter { $0.agentID == nil }.compactMap(\.projectFolder)))
             .sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
     }
     private var generalRoutines: [ProjectAutomation] {
-        routines.filter { $0.assistantID == nil && $0.projectFolder == nil }
+        routines.filter { $0.agentID == nil && $0.projectFolder == nil }
     }
     private var projects: [String] { Array(Set(model.activeSessions.filter { $0.record.worktreeOf == nil && $0.record.sidechatOf == nil }.compactMap { $0.record.projectFolder })).sorted { name($0).localizedStandardCompare(name($1)) == .orderedAscending } }
     private func name(_ folder: String?) -> String {
@@ -345,9 +345,9 @@ struct AutomationsCenter: View {
         return model.activeSessions.first { $0.record.projectFolder == folder }?.projectName ?? URL(fileURLWithPath: folder).lastPathComponent
     }
     private func reload() { routines = ProjectAutomations.routines(in: ProjectAutomations.load()).compactMap(\.first); runs = ProjectAutomations.loadState() }
-    /// A project's own agent: what an automation uses when it names none.
-    private func projectBackend(_ folder: String?, assistant: Companion.DeskAssistant? = nil) -> Backend {
-        if let assistant, let preferred = assistant.backend.flatMap(Backend.init(rawValue:)) { return preferred }
+    /// A project's own model backend: what an automation uses when it names none.
+    private func projectBackend(_ folder: String?, agent: Companion.DeskAgent? = nil) -> Backend {
+        if let agent, let preferred = agent.backend.flatMap(Backend.init(rawValue:)) { return preferred }
         guard folder != nil else { return Backend(rawValue: AppPreferences.defaults.string(forKey: "defaultBackend") ?? "") ?? .claude }
         return model.activeSessions.first { $0.record.projectFolder == folder && $0.record.worktreeOf == nil && $0.record.sidechatOf == nil }?.record.backend ?? .claude
     }
@@ -364,15 +364,15 @@ struct AutomationsCenter: View {
             HStack {
                 VStack(alignment: .leading) {
                     Text("Automations").font(.largeTitle.bold())
-                    Text("Assistants, projects, and general routines · \(routines.count) total · \(routines.filter(\.enabled).count) enabled")
+                    Text("Agents, projects, and general routines · \(routines.count) total · \(routines.filter(\.enabled).count) enabled")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Menu {
-                    if !assistants.isEmpty {
-                        Section("Desk Assistants") {
-                            ForEach(assistants) { assistant in
-                                Button(assistant.name) { editingTarget = AutomationScope(folder: nil, assistant: assistant) }
+                    if !agents.isEmpty {
+                        Section("Desk Agents") {
+                            ForEach(agents) { agent in
+                                Button(agent.name) { editingTarget = AutomationScope(folder: nil, agent: agent) }
                             }
                         }
                     }
@@ -388,17 +388,17 @@ struct AutomationsCenter: View {
             if let problem { Text(problem).font(.callout).foregroundStyle(.orange) }
             if routines.isEmpty {
                 ContentUnavailableView("No automations yet", systemImage: "clock.arrow.circlepath",
-                    description: Text("Choose a Desk Assistant, General, or a project with Add Automation to create a routine."))
+                    description: Text("Choose a Desk Agent, General, or a project with Add Automation to create a routine."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
-                        if !assistantGroups.isEmpty {
-                            Text("Assistants").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
-                            ForEach(assistantGroups) { assistant in
-                                groupCard(title: assistant.name, subtitle: assistant.scopeLabel,
-                                          items: routines.filter { $0.assistantID == assistant.id },
-                                          backend: projectBackend(nil, assistant: assistant)) {
-                                    editingTarget = AutomationScope(folder: nil, assistant: assistant)
+                        if !agentGroups.isEmpty {
+                            Text("Agents").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
+                            ForEach(agentGroups) { agent in
+                                groupCard(title: agent.name, subtitle: agent.scopeLabel,
+                                          items: routines.filter { $0.agentID == agent.id },
+                                          backend: projectBackend(nil, agent: agent)) {
+                                    editingTarget = AutomationScope(folder: nil, agent: agent)
                                 }
                             }
                         }
@@ -406,7 +406,7 @@ struct AutomationsCenter: View {
                             Text("Projects").font(.caption.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase)
                             ForEach(projectFoldersWithRoutines, id: \.self) { folder in
                                 groupCard(title: name(folder), subtitle: nil,
-                                          items: routines.filter { $0.assistantID == nil && $0.projectFolder == folder },
+                                          items: routines.filter { $0.agentID == nil && $0.projectFolder == folder },
                                           backend: projectBackend(folder)) {
                                     editingTarget = AutomationScope(folder: folder)
                                 }
@@ -428,7 +428,7 @@ struct AutomationsCenter: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Theme.background(theme) ?? Color(nsColor: .windowBackgroundColor))
         .sheet(item: $editingTarget, onDismiss: reload) { target in
-            AutomationsSheet(projectFolder: target.folder, projectName: target.assistant?.name ?? name(target.folder), assistant: target.assistant)
+            AutomationsSheet(projectFolder: target.folder, projectName: target.agent?.name ?? name(target.folder), agent: target.agent)
                 .environment(model)
         }
         .task {
@@ -462,7 +462,7 @@ struct AutomationsCenter: View {
                         Text(routine.title).font(.headline)
                         Text(ProjectAutomations.routineScheduleText(routine) + (routine.enabled ? "" : " · Paused"))
                             .font(.callout).foregroundStyle(.secondary)
-                        if routine.isGeneral || routine.isAssistant {
+                        if routine.isGeneral || routine.isAgent {
                             Text("Reports to \(routine.reportingTitle)").font(.caption).foregroundStyle(.secondary)
                         }
                         if routine.enabled, let next = ProjectAutomations.nextOccurrence(of: routine) {
@@ -494,7 +494,7 @@ struct AutomationsCenter: View {
                         .fixedSize(horizontal: false, vertical: true)
                     }
                     if let report = routine.reportSessionID {
-                        Button(routine.isAssistant ? "Open Assistant" : "Open Session") { openReport(routine, report: report) }
+                        Button(routine.isAgent ? "Open Agent" : "Open Session") { openReport(routine, report: report) }
                             .help("Reports to \(routine.reportingTitle)")
                     }
                     if let thread = latestRun(routine)?.threadID, model.sessions.contains(where: { $0.id == thread }) {
@@ -571,7 +571,7 @@ struct AutomationModelPicker: View {
     }
 
     var body: some View {
-        Picker("Agent", selection: Binding(get: { backend }, set: { new in
+        Picker("Provider", selection: Binding(get: { backend }, set: { new in
             change { $0.backend = new.rawValue; $0.model = nil; $0.effort = nil; $0.preset = nil }
         })) {
             Text("Claude").tag(Backend.claude)

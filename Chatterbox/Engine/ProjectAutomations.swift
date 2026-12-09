@@ -17,8 +17,8 @@ struct ProjectAutomation: Codable, Identifiable, Equatable {
     var projectFolder: String?
     var reportSessionID: UUID?
     var reportSessionTitle: String?
-    /// Desk Assistant that owns this routine (plans/desk-assistants.md); nil for Project/General.
-    var assistantID: UUID? = nil
+    /// Desk Agent that owns this routine; nil for Project/General.
+    var agentID: UUID? = nil
     var title: String
     var template: Template
     var instructions: String
@@ -30,9 +30,9 @@ struct ProjectAutomation: Codable, Identifiable, Equatable {
     /// A model preset each run starts with (older automations); `backend`/`model`/`effort`,
     /// when set, are what runs use instead.
     var preset: UUID?
-    /// "claude" or "codex"; nil means the project chat's own agent.
+    /// "claude" or "codex"; nil means the project chat's own model backend.
     var backend: String?
-    /// The agent's model id; nil means its default.
+    /// The model id; nil means its default.
     var model: String?
     /// nil means the model's default effort.
     var effort: String?
@@ -40,18 +40,87 @@ struct ProjectAutomation: Codable, Identifiable, Equatable {
     /// Set only on the in-memory copy used for a manual Desk run, never saved to config.
     var deskSourceCheck: Bool? = nil
     var deskSourceCheckIncludeNew: Bool? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case id, projectFolder, reportSessionID, reportSessionTitle, agentID, assistantID
+        case title, template, instructions, weekday, hour, minute, enabled, preset
+        case backend, model, effort, createdAt, deskSourceCheck, deskSourceCheckIncludeNew
+    }
+
+    init(
+        id: UUID = UUID(), projectFolder: String?, reportSessionID: UUID? = nil,
+        reportSessionTitle: String? = nil, agentID: UUID? = nil,
+        title: String, template: Template, instructions: String,
+        weekday: Int = 2, hour: Int = 9, minute: Int = 0, enabled: Bool = true,
+        preset: UUID? = nil, backend: String? = nil, model: String? = nil, effort: String? = nil,
+        createdAt: Date = Date(), deskSourceCheck: Bool? = nil, deskSourceCheckIncludeNew: Bool? = nil
+    ) {
+        self.id = id; self.projectFolder = projectFolder; self.reportSessionID = reportSessionID
+        self.reportSessionTitle = reportSessionTitle; self.agentID = agentID
+        self.title = title; self.template = template; self.instructions = instructions
+        self.weekday = weekday; self.hour = hour; self.minute = minute; self.enabled = enabled
+        self.preset = preset; self.backend = backend; self.model = model; self.effort = effort
+        self.createdAt = createdAt; self.deskSourceCheck = deskSourceCheck
+        self.deskSourceCheckIncludeNew = deskSourceCheckIncludeNew
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        projectFolder = try c.decodeIfPresent(String.self, forKey: .projectFolder)
+        reportSessionID = try c.decodeIfPresent(UUID.self, forKey: .reportSessionID)
+        reportSessionTitle = try c.decodeIfPresent(String.self, forKey: .reportSessionTitle)
+        agentID = try c.decodeIfPresent(UUID.self, forKey: .agentID) ?? c.decodeIfPresent(UUID.self, forKey: .assistantID)
+        title = try c.decode(String.self, forKey: .title)
+        template = try c.decode(Template.self, forKey: .template)
+        instructions = try c.decode(String.self, forKey: .instructions)
+        weekday = try c.decodeIfPresent(Int.self, forKey: .weekday) ?? 2
+        hour = try c.decodeIfPresent(Int.self, forKey: .hour) ?? 9
+        minute = try c.decodeIfPresent(Int.self, forKey: .minute) ?? 0
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        preset = try c.decodeIfPresent(UUID.self, forKey: .preset)
+        backend = try c.decodeIfPresent(String.self, forKey: .backend)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        effort = try c.decodeIfPresent(String.self, forKey: .effort)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        deskSourceCheck = try c.decodeIfPresent(Bool.self, forKey: .deskSourceCheck)
+        deskSourceCheckIncludeNew = try c.decodeIfPresent(Bool.self, forKey: .deskSourceCheckIncludeNew)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encodeIfPresent(projectFolder, forKey: .projectFolder)
+        try c.encodeIfPresent(reportSessionID, forKey: .reportSessionID)
+        try c.encodeIfPresent(reportSessionTitle, forKey: .reportSessionTitle)
+        try c.encodeIfPresent(agentID, forKey: .agentID)
+        try c.encode(title, forKey: .title)
+        try c.encode(template, forKey: .template)
+        try c.encode(instructions, forKey: .instructions)
+        try c.encode(weekday, forKey: .weekday)
+        try c.encode(hour, forKey: .hour)
+        try c.encode(minute, forKey: .minute)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encodeIfPresent(preset, forKey: .preset)
+        try c.encodeIfPresent(backend, forKey: .backend)
+        try c.encodeIfPresent(model, forKey: .model)
+        try c.encodeIfPresent(effort, forKey: .effort)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(deskSourceCheck, forKey: .deskSourceCheck)
+        try c.encodeIfPresent(deskSourceCheckIncludeNew, forKey: .deskSourceCheckIncludeNew)
+    }
 }
 
 extension ProjectAutomation {
-    var isGeneral: Bool { projectFolder == nil && assistantID == nil }
-    var isAssistant: Bool { assistantID != nil }
+    var isGeneral: Bool { projectFolder == nil && agentID == nil }
+    var isAgent: Bool { agentID != nil }
     var reportingTitle: String { reportSessionTitle ?? title }
 
     func validateTarget() throws {
-        if assistantID != nil {
+        if agentID != nil {
             guard projectFolder == nil, reportSessionID != nil else {
                 throw NSError(domain: "AutomationTarget", code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "An Assistant automation must target its Assistant session, not a project folder."])
+                    userInfo: [NSLocalizedDescriptionKey: "An Agent automation must target its Agent session, not a project folder."])
             }
             return
         }
@@ -221,7 +290,7 @@ enum ProjectAutomations {
         var projectFolder: String?
         var reportSessionID: UUID?
         var reportSessionTitle: String?
-        var assistantID: UUID?
+        var agentID: UUID?
         var title: String
         var instructions: String
         var hour: Int
@@ -233,7 +302,7 @@ enum ProjectAutomations {
 
         init(_ automation: ProjectAutomation) {
             projectFolder = automation.projectFolder; reportSessionID = automation.reportSessionID; reportSessionTitle = automation.reportSessionTitle
-            assistantID = automation.assistantID
+            agentID = automation.agentID
             title = automation.title; instructions = automation.instructions
             hour = automation.hour; minute = automation.minute
             backend = automation.backend; model = automation.model; effort = automation.effort; preset = automation.preset
@@ -301,21 +370,21 @@ enum ProjectAutomations {
             automations[index].projectFolder = projectFolder
             automations[index].reportSessionID = reportID
             automations[index].reportSessionTitle = projectFolder == nil ? (reportTitle ?? routine.first?.reportSessionTitle ?? routine.first?.title) : nil
-            automations[index].assistantID = nil
+            automations[index].agentID = nil
         }
         return routine.map(\.id)
     }
 
-    /// Assign every weekday of a routine to a Desk Assistant, routing reports to its persistent session.
-    @discardableResult static func setAssistant(_ id: UUID, assistant: Companion.DeskAssistant,
-                                                in automations: inout [ProjectAutomation]) -> [UUID] {
+    /// Assign every weekday of a routine to a Desk Agent, routing reports to its persistent session.
+    @discardableResult static func setAgent(_ id: UUID, agent: Companion.DeskAgent,
+                                            in automations: inout [ProjectAutomation]) -> [UUID] {
         guard let routine = routines(in: automations).first(where: { $0.contains { $0.id == id } }) else { return [] }
         let ids = Set(routine.map(\.id))
         for index in automations.indices where ids.contains(automations[index].id) {
             automations[index].projectFolder = nil
-            automations[index].assistantID = assistant.id
-            automations[index].reportSessionID = assistant.sessionID
-            automations[index].reportSessionTitle = assistant.name
+            automations[index].agentID = agent.id
+            automations[index].reportSessionID = agent.sessionID
+            automations[index].reportSessionTitle = agent.name
         }
         return routine.map(\.id)
     }
@@ -341,12 +410,12 @@ enum ProjectAutomations {
 
     /// The message each run sends to the Automation thread.
     static func message(for automation: ProjectAutomation, manual: Bool, now: Date = Date(),
-                        assistant: Companion.DeskAssistant? = nil) -> String {
-        if let assistant {
-            let memory = DeskMemory.forAssistant(assistant.id)
-            memory.ensure(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
-            return assistantRunInstructions(automation.instructions, title: automation.title,
-                                            assistant: assistant, memory: memory, manual: manual, now: now)
+                        agent: Companion.DeskAgent? = nil) -> String {
+        if let agent {
+            let memory = DeskMemory.forAgent(agent.id)
+            memory.ensure(agentName: agent.name, scopeLabel: agent.scopeLabel)
+            return agentRunInstructions(automation.instructions, title: automation.title,
+                                        agent: agent, memory: memory, manual: manual, now: now)
         }
         return """
         Automation run: \(automation.title) (\(manual ? "started by hand" : "weekly"), \(now.formatted(date: .abbreviated, time: .shortened))).
@@ -363,26 +432,26 @@ enum ProjectAutomations {
         """
     }
 
-    /// Scoped instructions for a Desk Assistant automation run, including its isolated memory folder.
-    static func assistantRunInstructions(_ configured: String, title: String,
-                                         assistant: Companion.DeskAssistant,
-                                         memory: DeskMemory, manual: Bool, now: Date = Date()) -> String {
+    /// Scoped instructions for a Desk Agent automation run, including its isolated memory folder.
+    static func agentRunInstructions(_ configured: String, title: String,
+                                     agent: Companion.DeskAgent,
+                                     memory: DeskMemory, manual: Bool, now: Date = Date()) -> String {
         let body = configured.trimmingCharacters(in: .whitespacesAndNewlines)
         return """
-        Desk Assistant run: \(assistant.name) — \(title) (\(manual ? "started by hand" : "scheduled"), \(now.formatted(date: .abbreviated, time: .shortened))).
-        Scope: \(assistant.scopeLabel) (\(assistant.scopeKind))
+        Desk Agent run: \(agent.name) — \(title) (\(manual ? "started by hand" : "scheduled"), \(now.formatted(date: .abbreviated, time: .shortened))).
+        Scope: \(agent.scopeLabel) (\(agent.scopeKind))
 
-        \(body.isEmpty ? "Check your configured sources and keep \(assistant.scopeLabel) Desk cards accurate and up to date." : body)
+        \(body.isEmpty ? "Check your configured sources and keep \(agent.scopeLabel) Desk cards accurate and up to date." : body)
 
         Your isolated memory (\(memory.directory.path)):
         \(memory.promptText())
 
-        Rules for this Assistant run:
-        - Start by inspecting `desk list --mine --json` (and `desk list --json` if checking for cross-scope duplicates). The JSON includes both `tasks` in your scope and `threads` (active and recently archived Chatterbox threads in \(assistant.scopeLabel)). Update existing cards instead of creating duplicates.
+        Rules for this Agent run:
+        - Start by inspecting `desk list --mine --json` (and `desk list --json` if checking for cross-scope duplicates). The JSON includes both `tasks` in your scope and `threads` (active and recently archived Chatterbox threads in \(agent.scopeLabel)). Update existing cards instead of creating duplicates.
         - Maintain your project memory file (`\(memory.directory.appendingPathComponent("projects.md").path)`) on every run: keep `## Current Projects` and `## Past Projects` accurate with each project's name, status, Desk task ID, linked Chatterbox thread ID & title, external source references (ClickUp/email/GitHub), key stakeholders, and concise durable context. Move completed or archived projects into `## Past Projects` with their completion date and outcome so you always remember past work.
         - Delegate new updates to the right thread when possible: whenever you pull new data (an email reply, ClickUp comment/status change, proof feedback, new asset/link, deadline change, or resolved blocker) that belongs to a project with an **active (non-archived) Chatterbox thread** (from `projects.md` or `desk list --mine --json`'s `tasks`/`threads`), send a concise, factual summary straight to that thread with `tell "<CHAT_ID>" "<what arrived, who sent it, when, and any verified links>"`. Keep delegated messages informational (never tell another thread to act outbound without Shelby's approval), never `tell` archived threads, and record what you delegated in `projects.md` or `reported.md` so you never send the same update twice.
         - To update an existing card in your scope, use `desk update <TASK_ID> [--note ...] [--append-note ...] [--goal ...] [--hold [reason] | --resume]`.
-        - To add a genuinely new task (when no matching card or active thread already covers it), use `desk add "Short action" --note "One concise line" [--source ...] [--source-title ...] [--source-url ...]`. Cards you add automatically tag \(assistant.scopeLabel) and land in To do waiting for Shelby (never auto-started).
+        - To add a genuinely new task (when no matching card or active thread already covers it), use `desk add "Short action" --note "One concise line" [--source ...] [--source-title ...] [--source-url ...]`. Cards you add automatically tag \(agent.scopeLabel) and land in To do waiting for Shelby (never auto-started).
         - If an upstream source (ClickUp, email, GitHub, etc.) marks a tracked card complete, run `desk suggest-done <TASK_ID> --reason "Short explanation"` so Shelby gets a one-tap Mark Done button — never close or delete cards silently.
         - Check On hold cards in your scope: if a reply, comment, or sent email resolved a blocker, pass `--resume` to `desk update` or `desk source` (and `tell` its active thread if it has one).
         - Never act outbound: do not send emails, post comments, mutate ClickUp/GitHub, or publish anything without Shelby's explicit approval.

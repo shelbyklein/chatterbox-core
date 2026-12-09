@@ -309,7 +309,7 @@ extension ChatSession {
             "approvalPolicy": approvalPolicy(settings),
             "sandbox": .string(["readOnly": "read-only", "fullAccess": "danger-full-access"][settings.modeID] ?? "workspace-write"),
             "developerInstructions": .string(Prompts.fullInstructions(record.personality, backend: .codex, projectFolder: runMachine == nil ? record.boundFolder : nil,
-                                                                         studio: studio, brief: record.brief, workThreads: record.isInProject, assistantID: record.assistantID) + pcInstructions(workspace: codexFolder(settings))),
+                                                                         studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID) + pcInstructions(workspace: codexFolder(settings))),
         ]
         if let model = codexTurnModel(settings).model { params["model"] = .string(model) }
         // Always explicit, so a thread that used another connection switches cleanly.
@@ -330,10 +330,13 @@ extension ChatSession {
             for (key, value) in tools { config[key] = value }
             params["config"] = .object(config)
         }
-        // Saved secrets in scope + this session's ID (for sidequest/tell/agent-browser/desk assistants).
+        // Saved secrets in scope + this session's ID (for sidequest/tell/agent-browser/desk agents).
         var shellEnv = SecretVault.shared.environment(for: self)
         shellEnv["CHATTERBOX_CHAT_ID"] = id.uuidString
-        if let assistantID = record.assistantID { shellEnv["CHATTERBOX_ASSISTANT_ID"] = assistantID.uuidString }
+        if let agentID = record.agentID {
+            shellEnv["CHATTERBOX_AGENT_ID"] = agentID.uuidString
+            shellEnv["CHATTERBOX_ASSISTANT_ID"] = agentID.uuidString
+        }
         var config = params["config"]?.object ?? [:]
         config["shell_environment_policy.set"] = .object(shellEnv.mapValues { .string($0) })
         params["config"] = .object(config)

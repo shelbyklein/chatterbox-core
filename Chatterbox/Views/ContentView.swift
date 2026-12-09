@@ -114,7 +114,7 @@ struct ContentView: View {
                 #if DEBUG
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.search = $0 }
                 #endif
-                if !model.showingAssistantsSidebar {
+                if !model.showingAgentsSidebar {
                     DesktopOverviewControls().fixedSize()
                         #if DEBUG
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.viewToggle = $0 }
@@ -190,11 +190,11 @@ struct ContentView: View {
                     ProgressView()
                     Text(status).foregroundStyle(.secondary)
                 }
-            } else if model.showingAssistantsSidebar {
+            } else if model.showingAgentsSidebar {
                 ContentUnavailableView {
-                    Label("No Assistant Selected", systemImage: "person.2")
+                    Label("No Agent Selected", systemImage: "person.2")
                 } description: {
-                    Text("Pick an Assistant from the sidebar, or create one with +.")
+                    Text("Pick an Agent from the sidebar, or create one with +.")
                 }
             } else {
                 Text("No session selected").foregroundStyle(.secondary)
@@ -1380,8 +1380,8 @@ extension ContentView {
         VStack(spacing: 0) {
             if model.showingActivity {
                 ActivitySidebar(search: searchText, cards: activityCards) { AnyView(threadMenu($0)) }
-            } else if model.showingAssistantsSidebar {
-                AssistantsSidebar(search: searchText) { AnyView(threadMenu($0)) }
+            } else if model.showingAgentsSidebar {
+                AgentsSidebar(search: searchText) { AnyView(threadMenu($0)) }
             } else {
                 // Activity first: what's working and what's new, above the sessions.
                 SidebarActivityStrip(showsEmptyState: model.showingChatsSidebar).padding(.horizontal, 12).padding(.bottom, 6)

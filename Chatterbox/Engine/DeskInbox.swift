@@ -141,12 +141,19 @@ struct DeskMemory {
     /// Max characters of `projects.md` injected into a run prompt so memory stays bounded.
     static let projectsPromptLimit = 12_000
 
-    /// An Assistant's own isolated memory directory (`Desk/Assistants/<id>/`).
-    static func forAssistant(_ id: UUID, root: URL = RuntimePaths.data) -> DeskMemory {
-        DeskMemory(directory: root.appendingPathComponent("Desk/Assistants/\(id.uuidString)", isDirectory: true))
+    /// An Agent's own isolated memory directory (`Desk/Agents/<id>/`, falling back to legacy
+    /// `Desk/Assistants/<id>/` when an existing agent's files live there).
+    static func forAgent(_ id: UUID, root: URL = RuntimePaths.data) -> DeskMemory {
+        let agentsDir = root.appendingPathComponent("Desk/Agents/\(id.uuidString)", isDirectory: true)
+        let legacyDir = root.appendingPathComponent("Desk/Assistants/\(id.uuidString)", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: agentsDir.path),
+           FileManager.default.fileExists(atPath: legacyDir.path) {
+            return DeskMemory(directory: legacyDir)
+        }
+        return DeskMemory(directory: agentsDir)
     }
 
-    /// The Assistant's profile picture file, beside its memory files (`Desk/Assistants/<id>/avatar.png`).
+    /// The Agent's profile picture file, beside its memory files (`avatar.png`).
     var avatarURL: URL { directory.appendingPathComponent("avatar.png") }
 
     var avatarUpdatedAt: Date? {
@@ -171,14 +178,14 @@ struct DeskMemory {
         try? FileManager.default.removeItem(at: avatarURL)
     }
 
-    func ensure(assistantName: String? = nil, scopeLabel: String? = nil, initialInstructions: String? = nil) {
+    func ensure(agentName: String? = nil, scopeLabel: String? = nil, initialInstructions: String? = nil) {
         let fm = FileManager.default
         for folder in ["notes", "progress"] { try? fm.createDirectory(at: directory.appendingPathComponent(folder), withIntermediateDirectories: true) }
         let scope = scopeLabel ?? "General"
         let defaultInstructions: String
         if let custom = initialInstructions?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
             defaultInstructions = custom + "\n"
-        } else if let name = assistantName {
+        } else if let name = agentName {
             defaultInstructions = """
                 # \(name) (\(scope))
 
@@ -224,8 +231,8 @@ struct DeskMemory {
 
     /// Lists all text/markdown memory files in this directory, core files first (`projects.md`,
     /// `instructions.md`, `index.md`, `reported.md`), then nested notes/progress files alphabetically.
-    func listFiles(assistantName: String? = nil, scopeLabel: String? = nil) -> [Companion.DeskAssistantMemoryFile] {
-        ensure(assistantName: assistantName, scopeLabel: scopeLabel)
+    func listFiles(agentName: String? = nil, scopeLabel: String? = nil) -> [Companion.DeskAgentMemoryFile] {
+        ensure(agentName: agentName, scopeLabel: scopeLabel)
         let fm = FileManager.default
         let root = directory.standardizedFileURL
         let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
@@ -253,13 +260,13 @@ struct DeskMemory {
         return orderedPaths.compactMap { rel in
             guard let url = found[rel], let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
             let updatedAt = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            return Companion.DeskAssistantMemoryFile(path: rel, content: content, updatedAt: updatedAt)
+            return Companion.DeskAgentMemoryFile(path: rel, content: content, updatedAt: updatedAt)
         }
     }
 
     /// Safely writes a UTF-8 file strictly inside this memory directory.
-    func writeFile(relativePath: String, content: String, assistantName: String? = nil, scopeLabel: String? = nil) throws {
-        ensure(assistantName: assistantName, scopeLabel: scopeLabel)
+    func writeFile(relativePath: String, content: String, agentName: String? = nil, scopeLabel: String? = nil) throws {
+        ensure(agentName: agentName, scopeLabel: scopeLabel)
         let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("\\") else {
             throw NSError(domain: "DeskMemory", code: 400, userInfo: [NSLocalizedDescriptionKey: "Invalid memory file path."])
@@ -272,7 +279,7 @@ struct DeskMemory {
         let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
         let target = root.appendingPathComponent(segments.joined(separator: "/")).standardizedFileURL
         guard target.path.hasPrefix(rootPrefix) else {
-            throw NSError(domain: "DeskMemory", code: 400, userInfo: [NSLocalizedDescriptionKey: "Path escapes Assistant memory directory."])
+            throw NSError(domain: "DeskMemory", code: 400, userInfo: [NSLocalizedDescriptionKey: "Path escapes Agent memory directory."])
         }
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try content.write(to: target, atomically: true, encoding: .utf8)

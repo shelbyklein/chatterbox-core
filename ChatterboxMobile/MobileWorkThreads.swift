@@ -169,8 +169,8 @@ struct MobileWorkStartSheet: View {
                 } header: { Text("Brief") } footer: {
                     Text("A fresh thread in this folder that starts from the brief alone, not this conversation. It goes on the Desk as a task, and its result comes back here when it finishes.")
                 }
-                Section("Agent") {
-                    Picker("Agent", selection: $agent) {
+                Section("Model") {
+                    Picker("Model", selection: $agent) {
                         Text("\(Backend.label(summary.backend)), as this session").tag("")
                         Text("Claude").tag("claude")
                         Text("Codex").tag("codex")

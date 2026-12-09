@@ -775,11 +775,11 @@ struct ChatDetailView: View {
     /// Tap the name for About this thread: its status and model, where it works, its task
     /// and work threads, what it made, its notes and tools.
     private var titleButton: some View {
-        let headerAssistant = store.latestDesk?.assistants?.first(where: { $0.sessionID == chat.id })
+        let headerAgent = store.latestDesk?.agents?.first(where: { $0.sessionID == chat.id })
         return Button { toggleAbout() } label: {
             HStack(spacing: 6) {
-                if let headerAssistant {
-                    MobileAssistantAvatar(assistant: headerAssistant, size: 24)
+                if let headerAgent {
+                    MobileAgentAvatar(agent: headerAgent, size: 24)
                 }
                 Text(summary.project ?? summary.title).font(.headline).lineLimit(1).foregroundStyle(.primary)
                 Image(systemName: aboutShown ? "chevron.up" : "chevron.down")

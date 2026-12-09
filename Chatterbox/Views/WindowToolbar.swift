@@ -138,9 +138,9 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     private var lastViewCounts: Attention.ViewCounts?
     /// The view button apply() last highlighted; a click changes one, which tells pickView which.
     private var viewIndex = 1
-    /// Activity, Projects, Studios, Chats, Assistants, then Command Center. Automations has its own button, on the right.
+    /// Activity, Projects, Studios, Chats, Agents, then Command Center. Automations has its own button, on the right.
     private static let viewSymbols = ["waveform.path", "folder", "paintpalette", "bubble.left", "person.2", "rectangle.split.2x2"]
-    private static let viewLabels = ["Activity", "Projects", "Studios", "Chats", "Assistants", "Command Center"]
+    private static let viewLabels = ["Activity", "Projects", "Studios", "Chats", "Agents", "Command Center"]
 
     /// Fixed-size icons reserve badge space even when the count is zero.
     private static func viewImage(_ symbol: String, count: Int) -> NSImage {
@@ -204,7 +204,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         let desk = model.showingDesk
         let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
             : model.showingHome ? (desk ? "Desk" : "Studios")
-            : model.selected?.title ?? session?.title ?? (model.showingAssistantsSidebar ? "Assistants" : Flavor.current.appName)
+            : model.selected?.title ?? session?.title ?? (model.showingAgentsSidebar ? "Agents" : Flavor.current.appName)
         if window?.title != title { window?.title = title }
         if titleLabel.stringValue != title { titleLabel.stringValue = title }
         titleLabel.toolTip = title
@@ -216,7 +216,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             let index = model.showingArchive || model.showingSettings || model.showingAutomations || desk ? -1
                 : model.showingActivity ? 0
                 : model.showingCommandCenter ? 5
-                : model.showingAssistantsSidebar ? 4
+                : model.showingAgentsSidebar ? 4
                 : (model.showingHome || model.showingStudiosSidebar) ? 2
                 : model.showingChatsSidebar ? 3 : 1
             // Set here, one or none (Settings, Automations): a select-one group always keeps one.
@@ -225,14 +225,14 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             let counts = Attention.shared.viewCounts(in: model)
             if counts != lastViewCounts {
                 lastViewCounts = counts
-                let values = [counts.activity, counts.projects, counts.studios, counts.chats, counts.assistants, 0]
+                let values = [counts.activity, counts.projects, counts.studios, counts.chats, counts.agents, 0]
                 for (i, subitem) in views.subitems.enumerated() {
                     guard i < 5 else { continue }
                     subitem.image = Self.viewImage(Self.viewSymbols[i], count: values[i])
                     if i == 0 {
                         subitem.toolTip = "Activity (⌘1)" + (values[i] > 0 ? " · \(values[i]) sessions need you or have new replies" : " · Working sessions and new replies")
                     } else if i == 4 {
-                        subitem.toolTip = "Assistants (⌘5)" + (values[i] > 0 ? " · \(values[i]) assistants need you or have new replies" : " · Scoped Desk Assistants")
+                        subitem.toolTip = "Agents (⌘5)" + (values[i] > 0 ? " · \(values[i]) agents need you or have new replies" : " · Scoped Desk Agents")
                     } else {
                         subitem.toolTip = Self.viewLabels[i] + (values[i] > 0 ? " · \(values[i]) sessions need you (unseen replies or pending requests)" : " · Nothing waiting for you")
                     }
@@ -298,7 +298,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
                                            target: self, action: #selector(pickView(_:)))
             group.label = "View"
             group.paletteLabel = "View"
-            let tips = ["Activity: working sessions and new replies (⌘1)", "Projects and their sessions", "Your Studios, as thumbnails", "Standalone chat sessions", "Scoped Desk Assistants (⌘5)", "Several live sessions in one window"]
+            let tips = ["Activity: working sessions and new replies (⌘1)", "Projects and their sessions", "Your Studios, as thumbnails", "Standalone chat sessions", "Scoped Desk Agents (⌘5)", "Several live sessions in one window"]
             for (sub, tip) in zip(group.subitems, tips) { sub.toolTip = tip }
             group.selectedIndex = 1
             item = group
@@ -364,7 +364,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     // MARK: - Actions
 
     @objc private func startNewChat() {
-        model.showingAssistantsSidebar = false
+        model.showingAgentsSidebar = false
         model.showingChatsSidebar = true
         AppPreferences.defaults.set(false, forKey: "sidebarChatsCollapsed")
         model.showingAutomations = false
@@ -390,7 +390,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             AppPreferences.defaults.set(false, forKey: "sidebarChatsCollapsed")
             model.showView(.chats)
         case 4:
-            model.showView(.assistants)
+            model.showView(.agents)
         case 5:
             model.showingHome = false; model.showingActivity = false; model.showingSettings = false; model.showingAutomations = false
             model.showingCommandCenter = true
@@ -402,10 +402,10 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
 
     /// To the chat view; already there in a window too narrow for the sidebar, it slides it over.
     @objc private func showChats() {
-        let wasChats = model.showingChatsSidebar || model.showingAssistantsSidebar || model.studioSidebarID != nil
+        let wasChats = model.showingChatsSidebar || model.showingAgentsSidebar || model.studioSidebarID != nil
         model.studioSidebarID = nil
         model.showingChatsSidebar = false
-        model.showingAssistantsSidebar = false
+        model.showingAgentsSidebar = false
         if model.showingArchive || model.showingAgentBrowser || model.showingAutomations || model.showingHome || model.showingActivity || model.showingCommandCenter || model.showingSettings {
             model.showingArchive = false; model.showingAgentBrowser = false; model.showingAutomations = false
             model.showingHome = false; model.showingActivity = false; model.showingCommandCenter = false; model.showingSettings = false

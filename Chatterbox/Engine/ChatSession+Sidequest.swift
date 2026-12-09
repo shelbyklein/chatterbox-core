@@ -80,11 +80,11 @@ extension ChatSession {
     /// An automation's run: a sidequest of its project's chat on the automation's agent, told
     /// what it is rather than handed the chat's transcript.
     static func automationRunRecord(_ automation: ProjectAutomation, of project: ChatSession, number: Int, manual: Bool,
-                                    assistant: Companion.DeskAssistant? = nil) -> ConversationRecord {
+                                    agent: Companion.DeskAgent? = nil) -> ConversationRecord {
         var record = sidequestRecord(of: project, anchor: project, number: number, backend: automationBackend(automation, project: project),
-                                     task: ProjectAutomations.message(for: automation, manual: manual, assistant: assistant))
+                                     task: ProjectAutomations.message(for: automation, manual: manual, agent: agent))
         record.automationID = automation.id
-        record.assistantID = automation.assistantID ?? assistant?.id ?? project.record.assistantID
+        record.agentID = automation.agentID ?? agent?.id ?? project.record.agentID
         record.deskSourceCheck = automation.deskSourceCheck
         record.deskSourceCheckIncludeNew = automation.deskSourceCheckIncludeNew
         if automation.deskSourceCheck == true {
@@ -92,7 +92,7 @@ extension ChatSession {
         }
         record.title = "Automation \u{00B7} " + automation.title
         record.parentContext = nil
-        record.pendingHandoff = Prompts.automationStart(title: automation.title, project: (automation.isGeneral || automation.isAssistant) ? nil : project.projectName)
+        record.pendingHandoff = Prompts.automationStart(title: automation.title, project: (automation.isGeneral || automation.isAgent) ? nil : project.projectName)
         return record
     }
 
@@ -175,11 +175,11 @@ extension ChatSession {
             onChange?(self)
             return
         }
-        if let assistantID = record.assistantID, record.automationID != nil {
-            // Assistant automation runs stay quiet when nothing changed and post a concise
+        if let agentID = record.agentID, record.automationID != nil {
+            // Agent automation runs stay quiet when nothing changed and post a concise
             // notice (never waking a second AI turn) when Desk cards were added or updated.
             let summary = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let deskChanged = RuntimeHooks.assistantRunEnded(assistantID, id, summary)
+            let deskChanged = RuntimeHooks.agentRunEnded(agentID, id, summary)
             let looksQuiet = summary.isEmpty
                 || summary.lowercased() == "no changes"
                 || summary.lowercased() == "no changes."
@@ -229,9 +229,9 @@ extension ConversationRecord {
 /// another information. The receiving agent hears it as a <session_message> and picks it up.
 extension ChatSession {
     static let tellLimitPerTurn = 3
-    /// Desk Assistants pull updates across multiple projects in one sweep, so they may delegate
+    /// Desk Agents pull updates across multiple projects in one sweep, so they may delegate
     /// to more threads per turn while still bounding runaway loops.
-    static let assistantTellLimitPerTurn = 12
+    static let agentTellLimitPerTurn = 12
     /// How far a message may travel: 1 a message, 2 its reply. A reply can't be answered.
     static let tellMaxHops = 2
 
@@ -249,7 +249,7 @@ extension ChatSession {
     }
 
     /// Hands `text` to `target`. Throws a readable reason when it can't: the same session,
-    /// archived, empty, too long, a reply to a reply, out of scope for a Desk Assistant, or too many this turn.
+    /// archived, empty, too long, a reply to a reply, out of scope for a Desk Agent, or too many this turn.
     func tell(_ target: ChatSession, _ text: String) throws {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard target.id != id else { throw RuntimeFailure("That's this session.") }
@@ -260,15 +260,15 @@ extension ChatSession {
         guard hops <= Self.tellMaxHops else {
             throw RuntimeFailure("This turn started from a reply another session sent; it can't be answered with another message. Tell the user instead.")
         }
-        let limit = record.assistantID != nil ? Self.assistantTellLimitPerTurn : Self.tellLimitPerTurn
+        let limit = record.agentID != nil ? Self.agentTellLimitPerTurn : Self.tellLimitPerTurn
         let turn = turnStart?.id
         if tellsThisTurn.turn != turn { tellsThisTurn = (turn, 0) }
         guard tellsThisTurn.count < limit else {
             throw RuntimeFailure("That's \(limit) messages to other sessions this turn, the most one turn may send.")
         }
-        let assistantSender = try record.assistantID.flatMap { try RuntimeHooks.assistantTell($0, target) }
-        let senderTitle = assistantSender?.name ?? title
-        let senderID = assistantSender?.sessionID ?? id
+        let agentSender = try record.agentID.flatMap { try RuntimeHooks.agentTell($0, target) }
+        let senderTitle = agentSender?.name ?? title
+        let senderID = agentSender?.sessionID ?? id
         tellsThisTurn.count += 1
         target.sendAutomatic(.init(text: Prompts.sessionMessage(from: senderTitle, id: senderID, hops: hops, text: text),
                                    automatic: true, detail: "From \u{201C}\(senderTitle)\u{201D}"))

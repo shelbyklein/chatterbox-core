@@ -172,7 +172,7 @@ extension ChatSession {
             opened = result
             // A new session knows nothing of this chat yet: its instructions, and what came before.
             var intro = Prompts.fullInstructions(record.personality, backend: .gemini, projectFolder: record.boundFolder,
-                                                 studio: studio, brief: record.brief, workThreads: record.isInProject, assistantID: record.assistantID)
+                                                 studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID)
             if record.pendingHandoff == nil, earlierItems > 0 {
                 let transcript = Self.transcript(record.items[0..<earlierItems])
                 if !transcript.isEmpty {
@@ -223,7 +223,10 @@ extension ChatSession {
 
     var geminiLaunchEnvironment: [String: String] {
         var sessionEnv = ["CHATTERBOX_CHAT_ID": id.uuidString]
-        if let assistantID = record.assistantID { sessionEnv["CHATTERBOX_ASSISTANT_ID"] = assistantID.uuidString }
+        if let agentID = record.agentID {
+            sessionEnv["CHATTERBOX_AGENT_ID"] = agentID.uuidString
+            sessionEnv["CHATTERBOX_ASSISTANT_ID"] = agentID.uuidString
+        }
         return SecretVault.shared.environment(for: self).merging(sessionEnv) { $1 }
     }
 

@@ -35,13 +35,13 @@ final class AppModel {
                 if showingActivity {
                     studioSidebarID = nil
                     showingChatsSidebar = false
-                    showingAssistantsSidebar = false
-                } else if session.record.assistantID != nil {
+                    showingAgentsSidebar = false
+                } else if session.record.agentID != nil {
                     studioSidebarID = nil
                     showingChatsSidebar = false
-                    showingAssistantsSidebar = true
+                    showingAgentsSidebar = true
                 } else {
-                    showingAssistantsSidebar = false
+                    showingAgentsSidebar = false
                     // A chat whose Studio is gone is listed under Chats (see sidebarChats).
                     // Opening a Studio's linked project from inside that Studio keeps the Studio sidebar open.
                     if let studioID = session.record.studioID, activeStudios.contains(where: { $0.id == studioID }) {
@@ -70,12 +70,12 @@ final class AppModel {
     /// List refreshes must not reopen a chat after the user archived the selected one.
     @ObservationIgnored private var selectionClearedByArchive = false
     /// The main views, each returning to where it was left.
-    enum MainView: String { case projects, studios, chats, assistants }
+    enum MainView: String { case projects, studios, chats, agents }
 
-    /// The view a session belongs to: Assistants (its own top-level category), its Studio's,
+    /// The view a session belongs to: Agents (its own top-level category), its Studio's,
     /// its project's (worktrees and Sidechats too), or Chats.
     static func view(of session: ChatSession) -> MainView {
-        if session.record.assistantID != nil { return .assistants }
+        if session.record.agentID != nil { return .agents }
         if session.record.studioID != nil { return .studios }
         if session.record.projectFolder != nil || session.record.worktreeOf != nil || session.record.sidechatProjectFolder != nil { return .projects }
         return .chats
@@ -105,7 +105,7 @@ final class AppModel {
         let candidates = activeSessions.filter { session in
             Self.view(of: session) == view &&
             (view != .studios || activeStudios.contains(where: { $0.id == session.record.studioID })) &&
-            (view != .assistants || session.record.automationID == nil)
+            (view != .agents || session.record.automationID == nil)
         }
         let last = lastInView[view.rawValue].flatMap(UUID.init(uuidString:))
             .flatMap { id in candidates.first { $0.id == id } }
@@ -116,7 +116,7 @@ final class AppModel {
         showingHome = false
         studioSidebarID = view == .studios ? destination?.record.studioID : nil
         showingChatsSidebar = view == .chats
-        showingAssistantsSidebar = view == .assistants
+        showingAgentsSidebar = view == .agents
         sidebarRevealRequest += 1
     }
 
@@ -131,23 +131,23 @@ final class AppModel {
         showingAutomations = false
         studioSidebarID = nil
         showingChatsSidebar = false
-        showingAssistantsSidebar = false
+        showingAgentsSidebar = false
         showingActivity = true
         sidebarRevealRequest += 1
     }
 
     var showingCloneFromGitHub = false
     var showingNewProject = false
-    /// Projects, standalone chats, and Assistants have separate sidebar pages in the Mac UI.
+    /// Projects, standalone chats, and Agents have separate sidebar pages in the Mac UI.
     var showingChatsSidebar = false
-    var showingAssistantsSidebar = false
+    var showingAgentsSidebar = false
     private var emptySidebarView: MainView = .projects
     var showingStudiosSidebar: Bool { studioSidebarID != nil || (selectedID == nil && emptySidebarView == .studios) }
     var studioSidebarID: UUID?
     var sidebarStudio: Studio? { studio(studioSidebarID) }
     /// Settings, shown in the main window in place of the chat.
     var showingHome = false { didSet { if showingHome { showingArchive = false; showingAgentBrowser = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
-    var showingActivity = false { didSet { if showingActivity { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil; studioSidebarID = nil; showingChatsSidebar = false; showingAssistantsSidebar = false } } }
+    var showingActivity = false { didSet { if showingActivity { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil; studioSidebarID = nil; showingChatsSidebar = false; showingAgentsSidebar = false } } }
     var showingCommandCenter = false { didSet { if showingCommandCenter { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
     var showingAutomations = false { didSet { if showingAutomations { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
     /// Embedded interactive viewer for persistent headless `agent-browser` (CDP) in the center pane.
@@ -379,7 +379,7 @@ final class AppModel {
     /// Projects (by recent activity, staleness, or name), then each open Studio's chats, then other chats by most recent: the
     /// sidebar's order, which Next and Previous Chat follow.
     var sidebarProjects: [ChatSession] {
-        let projects = activeSessions.filter { $0.record.assistantID == nil && $0.record.projectFolder != nil && $0.record.worktreeOf == nil }
+        let projects = activeSessions.filter { $0.record.agentID == nil && $0.record.projectFolder != nil && $0.record.worktreeOf == nil }
         return ordered(projects, by: ProjectSort.current, name: \.projectName)
     }
     /// Threads in a sort's order; ties go by name.
@@ -413,20 +413,20 @@ final class AppModel {
     }
 
     /// Chats in neither a project nor a Studio. A chat whose Studio is gone shows here too.
-    /// Assistant sessions have their own top-level Assistants category.
+    /// Agent sessions have their own top-level Agents category.
     var sidebarChats: [ChatSession] {
         let studioIDs = Set(activeStudios.map(\.id))
         let chats = activeSessions.filter { session in
-            session.record.assistantID == nil && session.record.projectFolder == nil && !hasVisibleSidechatParent(session) && !(session.record.studioID.map(studioIDs.contains) ?? false)
+            session.record.agentID == nil && session.record.projectFolder == nil && !hasVisibleSidechatParent(session) && !(session.record.studioID.map(studioIDs.contains) ?? false)
         }
         return ordered(chats, by: ProjectSort.currentForChats, name: \.title)
     }
-    /// Dedicated Assistant sessions, kept separate from Projects, Studios, and Chats.
-    var sidebarAssistants: [ChatSession] {
-        let assistants = activeSessions.filter { session in
-            session.record.assistantID != nil && session.record.automationID == nil && !hasVisibleSidechatParent(session)
+    /// Dedicated Agent sessions, kept separate from Projects, Studios, and Chats.
+    var sidebarAgents: [ChatSession] {
+        let agents = activeSessions.filter { session in
+            session.record.agentID != nil && session.record.automationID == nil && !hasVisibleSidechatParent(session)
         }
-        return ordered(assistants, by: ProjectSort.currentForChats, name: \.title)
+        return ordered(agents, by: ProjectSort.currentForChats, name: \.title)
     }
     /// A Studio's chats in the order its sessions list shows them.
     func sortedChats(in studio: Studio) -> [ChatSession] {
@@ -448,7 +448,7 @@ final class AppModel {
             for chat in sortedChats(in: studio) where !pinned.contains(where: { $0 === chat }) { ordered += studioFamily(of: chat) }
         }
         for chat in sidebarChats where !pinned.contains(where: { $0 === chat }) { ordered += [chat] + sidechats(of: chat) }
-        for assistant in sidebarAssistants where !pinned.contains(where: { $0 === assistant }) { ordered += [assistant] + sidechats(of: assistant) }
+        for agent in sidebarAgents where !pinned.contains(where: { $0 === agent }) { ordered += [agent] + sidechats(of: agent) }
         return ordered
     }
 
@@ -792,7 +792,7 @@ final class AppModel {
     /// Hides a chat from the main lists and stops its agent. Nothing is removed; a project
     /// chat keeps its folder, and opening that folder again brings the chat back.
     func archive(_ session: ChatSession) {
-        let discardEmpty = !session.hasMessages && session.record.projectFolder == nil && session.record.sidechatOf == nil && session.record.assistantID == nil
+        let discardEmpty = !session.hasMessages && session.record.projectFolder == nil && session.record.sidechatOf == nil && session.record.agentID == nil
         if selectedID == session.id {
             let home = showingHome, activity = showingActivity, automations = showingAutomations, commandCenter = showingCommandCenter, archive = showingArchive
             selectedID = nil
@@ -1099,7 +1099,7 @@ final class AppModel {
     /// a project or Studio, a name, tags, an archive, or an agent, model, effort or mode that
     /// differs from what a new chat starts with. An untouched "New chat" isn't kept.
     private func carriesUserIntent(_ record: ConversationRecord) -> Bool {
-        if record.projectFolder != nil || record.studioID != nil || record.worktreeOf != nil || record.sidechatOf != nil || record.assistantID != nil || record.archivedAt != nil { return true }
+        if record.projectFolder != nil || record.studioID != nil || record.worktreeOf != nil || record.sidechatOf != nil || record.agentID != nil || record.archivedAt != nil { return true }
         if deskThreads.contains(record.id) { return true }
         if record.title != "New chat" || !(record.tags ?? []).isEmpty { return true }
         let defaults = AppPreferences.defaults

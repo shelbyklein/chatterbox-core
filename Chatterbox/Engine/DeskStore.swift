@@ -26,12 +26,12 @@ final class DeskStore {
 
     /// Every task, newest first: To do, linked to a thread, or done this week.
     private(set) var tasks: [TaskRecord] = []
-    /// Scoped Desk Assistants (plans/desk-assistants.md): each owns a Studio, project, or General slice.
-    private(set) var assistants: [Companion.DeskAssistant] = []
-    /// Tracks how many Desk card changes occurred during an Assistant's active run(s), for quiet no-op reporting.
-    private var assistantRunChanges: [UUID: Int] = [:]
-    /// Tracks how many messages an Assistant delegated to project threads via `tell` during its active run.
-    private var assistantRunDelegations: [UUID: Int] = [:]
+    /// Scoped Desk Agents: each owns a Studio, project, or General slice.
+    private(set) var agents: [Companion.DeskAgent] = []
+    /// Tracks how many Desk card changes occurred during an Agent's active run(s), for quiet no-op reporting.
+    private var agentRunChanges: [UUID: Int] = [:]
+    /// Tracks how many messages an Agent delegated to project threads via `tell` during its active run.
+    private var agentRunDelegations: [UUID: Int] = [:]
     /// To do: tasks waiting to be placed and started (or linked), newest first.
     var requests: [Companion.DeskRequest] { tasks.filter(isToDo).map { request(for: $0) } }
     /// Waiting things Shelby silenced: off the Desk, still waiting in their sessions. Each goes
@@ -112,26 +112,85 @@ final class DeskStore {
         /// Added by a Desk source check (the always-on Desk, Check for updates): it waits for
         /// Shelby to start it, whatever its score (Shelby, November 24: approve on the Desk).
         var suggested: Bool? = nil
-        /// Desk Assistant provenance (plans/desk-assistants.md).
-        var assistantID: UUID? = nil
-        var lastUpdatedByAssistantAt: Date? = nil
-        var lastAssistantNote: String? = nil
+        /// Desk Agent provenance.
+        var agentID: UUID? = nil
+        var lastUpdatedByAgentAt: Date? = nil
+        var lastAgentNote: String? = nil
         /// Set by `desk suggest-done` when an upstream source says the task is complete; shows one-tap Mark Done.
         var suggestedDoneReason: String? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case id, text, source, createdAt, proposed, note, goal, chatID, linkedAt, completedAt, dismissedAt
+            case followsThread, origin, confidence, autoStarted, heldAt, heldReason, suggested, suggestedDoneReason
+            case agentID, lastUpdatedByAgentAt, lastAgentNote
+            case assistantID, lastUpdatedByAssistantAt, lastAssistantNote
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(UUID.self, forKey: .id)
+            text = try c.decode(String.self, forKey: .text)
+            source = try c.decode(String.self, forKey: .source)
+            createdAt = try c.decode(Date.self, forKey: .createdAt)
+            proposed = try c.decodeIfPresent(Companion.DeskPlace.self, forKey: .proposed)
+            note = try c.decodeIfPresent(String.self, forKey: .note)
+            goal = try c.decodeIfPresent(String.self, forKey: .goal)
+            chatID = try c.decodeIfPresent(UUID.self, forKey: .chatID)
+            linkedAt = try c.decodeIfPresent(Date.self, forKey: .linkedAt)
+            completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+            dismissedAt = try c.decodeIfPresent(Date.self, forKey: .dismissedAt)
+            followsThread = try c.decodeIfPresent(Bool.self, forKey: .followsThread)
+            origin = try c.decodeIfPresent(Companion.DeskOrigin.self, forKey: .origin)
+            confidence = try c.decodeIfPresent(Companion.DeskConfidence.self, forKey: .confidence)
+            autoStarted = try c.decodeIfPresent(Bool.self, forKey: .autoStarted)
+            heldAt = try c.decodeIfPresent(Date.self, forKey: .heldAt)
+            heldReason = try c.decodeIfPresent(String.self, forKey: .heldReason)
+            suggested = try c.decodeIfPresent(Bool.self, forKey: .suggested)
+            agentID = try c.decodeIfPresent(UUID.self, forKey: .agentID) ?? c.decodeIfPresent(UUID.self, forKey: .assistantID)
+            lastUpdatedByAgentAt = try c.decodeIfPresent(Date.self, forKey: .lastUpdatedByAgentAt) ?? c.decodeIfPresent(Date.self, forKey: .lastUpdatedByAssistantAt)
+            lastAgentNote = try c.decodeIfPresent(String.self, forKey: .lastAgentNote) ?? c.decodeIfPresent(String.self, forKey: .lastAssistantNote)
+            suggestedDoneReason = try c.decodeIfPresent(String.self, forKey: .suggestedDoneReason)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+            try c.encode(source, forKey: .source)
+            try c.encode(createdAt, forKey: .createdAt)
+            try c.encodeIfPresent(proposed, forKey: .proposed)
+            try c.encodeIfPresent(note, forKey: .note)
+            try c.encodeIfPresent(goal, forKey: .goal)
+            try c.encodeIfPresent(chatID, forKey: .chatID)
+            try c.encodeIfPresent(linkedAt, forKey: .linkedAt)
+            try c.encodeIfPresent(completedAt, forKey: .completedAt)
+            try c.encodeIfPresent(dismissedAt, forKey: .dismissedAt)
+            try c.encodeIfPresent(followsThread, forKey: .followsThread)
+            try c.encodeIfPresent(origin, forKey: .origin)
+            try c.encodeIfPresent(confidence, forKey: .confidence)
+            try c.encodeIfPresent(autoStarted, forKey: .autoStarted)
+            try c.encodeIfPresent(heldAt, forKey: .heldAt)
+            try c.encodeIfPresent(heldReason, forKey: .heldReason)
+            try c.encodeIfPresent(suggested, forKey: .suggested)
+            try c.encodeIfPresent(agentID, forKey: .agentID)
+            try c.encodeIfPresent(lastUpdatedByAgentAt, forKey: .lastUpdatedByAgentAt)
+            try c.encodeIfPresent(lastAgentNote, forKey: .lastAgentNote)
+            try c.encodeIfPresent(suggestedDoneReason, forKey: .suggestedDoneReason)
+        }
 
         init(_ request: Companion.DeskRequest) {
             id = request.id; text = request.text; source = request.source; createdAt = request.createdAt
             proposed = request.proposed; note = request.note; goal = request.goal; origin = request.origin; confidence = request.confidence
-            suggested = request.suggested; assistantID = request.assistantID
-            lastUpdatedByAssistantAt = request.lastUpdatedByAssistantAt; lastAssistantNote = request.lastAssistantNote
+            suggested = request.suggested; agentID = request.agentID
+            lastUpdatedByAgentAt = request.lastUpdatedByAgentAt; lastAgentNote = request.lastAgentNote
             suggestedDoneReason = request.suggestedDoneReason
         }
-        var request: Companion.DeskRequest { request(assistantName: nil) }
-        func request(assistantName: String?) -> Companion.DeskRequest {
+        var request: Companion.DeskRequest { request(agentName: nil) }
+        func request(agentName: String?) -> Companion.DeskRequest {
             .init(id: id, text: text, source: source, createdAt: createdAt, proposed: proposed, note: note, goal: goal,
                   origin: origin, check: DeskOriginRules.check(origin, column: .todo, since: createdAt), confidence: confidence,
-                  suggested: suggested, assistantID: assistantID, assistantName: assistantName,
-                  lastUpdatedByAssistantAt: lastUpdatedByAssistantAt, lastAssistantNote: lastAssistantNote,
+                  suggested: suggested, agentID: agentID, agentName: agentName,
+                  lastUpdatedByAgentAt: lastUpdatedByAgentAt, lastAgentNote: lastAgentNote,
                   suggestedDoneReason: suggestedDoneReason)
         }
         var isOpen: Bool { completedAt == nil }
@@ -148,8 +207,45 @@ final class DeskStore {
         var sourceChecks: [String: Companion.DeskIngestResult]? = nil
         /// Nil in a desk.json from before following.
         var followed: [UUID]? = nil
-        /// Scoped Desk Assistants (plans/desk-assistants.md); nil in older desk.json files.
-        var assistants: [Companion.DeskAssistant]? = nil
+        /// Scoped Desk Agents; nil in older desk.json files (also reads legacy "assistants").
+        var agents: [Companion.DeskAgent]? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case revision, requests, silences, tasks, sourceChecks, followed, agents, assistants
+        }
+
+        init(
+            revision: Int, requests: [Companion.DeskRequest], silences: [Silence]? = nil,
+            tasks: [TaskRecord]? = nil, sourceChecks: [String: Companion.DeskIngestResult]? = nil,
+            followed: [UUID]? = nil, agents: [Companion.DeskAgent]? = nil
+        ) {
+            self.revision = revision; self.requests = requests; self.silences = silences
+            self.tasks = tasks; self.sourceChecks = sourceChecks; self.followed = followed
+            self.agents = agents
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            revision = try c.decode(Int.self, forKey: .revision)
+            requests = try c.decode([Companion.DeskRequest].self, forKey: .requests)
+            silences = try c.decodeIfPresent([Silence].self, forKey: .silences)
+            tasks = try c.decodeIfPresent([TaskRecord].self, forKey: .tasks)
+            sourceChecks = try c.decodeIfPresent([String: Companion.DeskIngestResult].self, forKey: .sourceChecks)
+            followed = try c.decodeIfPresent([UUID].self, forKey: .followed)
+            agents = try c.decodeIfPresent([Companion.DeskAgent].self, forKey: .agents)
+                ?? c.decodeIfPresent([Companion.DeskAgent].self, forKey: .assistants)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(revision, forKey: .revision)
+            try c.encode(requests, forKey: .requests)
+            try c.encodeIfPresent(silences, forKey: .silences)
+            try c.encodeIfPresent(tasks, forKey: .tasks)
+            try c.encodeIfPresent(sourceChecks, forKey: .sourceChecks)
+            try c.encodeIfPresent(followed, forKey: .followed)
+            try c.encodeIfPresent(agents, forKey: .agents)
+        }
     }
     private struct Content: Equatable {
         var needsYou: [Companion.DeskWaiting]
@@ -162,7 +258,7 @@ final class DeskStore {
         var sourcePull: Companion.DeskSourcePull? = nil
         var onHold: [Companion.DeskHeld] = []
         var followed: [UUID] = []
-        var assistants: [Companion.DeskAssistant] = []
+        var agents: [Companion.DeskAgent] = []
     }
     /// Something a session waits on Shelby for.
     private struct Waiting {
@@ -207,9 +303,9 @@ final class DeskStore {
             silences = saved.silences ?? []
             followed = Set(saved.followed ?? [])
             sourceChecks = saved.sourceChecks ?? [:]
-            assistants = saved.assistants ?? []
-            for assistant in assistants {
-                DeskMemory.forAssistant(assistant.id).ensure(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
+            agents = saved.agents ?? []
+            for agent in agents {
+                DeskMemory.forAgent(agent.id).ensure(agentName: agent.name, scopeLabel: agent.scopeLabel)
             }
             // Sessions may have changed while the service was down.
             revision = saved.revision + 1
@@ -328,7 +424,7 @@ final class DeskStore {
         let note = Self.clean(body.note).map { String($0.prefix(4_000)) }
         let goal = Self.clean(body.goal).map { String($0.prefix(4_000)) }
         let source = Self.clean(body.source).map { String($0.lowercased().prefix(32)) } ?? fallback
-        let assistant = body.assistantID.flatMap { id in assistants.first { $0.id == id } }
+        let deskAgent = body.agentID.flatMap { id in agents.first { $0.id == id } }
         let choices = choices()
         var proposed: Companion.DeskPlace?
         if body.placeKind?.lowercased() == "loose" {
@@ -344,13 +440,13 @@ final class DeskStore {
             } else {
                 throw Failure(status: 404, message: "No single Studio or project is called \(name).")
             }
-        } else if let assistant, let scopedPlace = placeForAssistant(assistant, among: choices) {
+        } else if let deskAgent, let scopedPlace = placeForAgent(deskAgent, among: choices) {
             proposed = scopedPlace
         } else {
             proposed = PlaceSuggestion.best(for: text + (note.map { "\n" + $0 } ?? ""), among: choices).map(Self.place)
         }
-        if let assistant {
-            try assertInScope(place: proposed, assistant: assistant)
+        if let deskAgent {
+            try assertInScope(place: proposed, agent: deskAgent)
         }
         // Whole seconds, as desk.json keeps it.
         let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
@@ -390,19 +486,19 @@ final class DeskStore {
         let request = Companion.DeskRequest(
             id: UUID(), text: text, source: source, createdAt: now, proposed: proposed, note: note, goal: goal,
             origin: origin, confidence: confidence,
-            // Cards added by an Assistant always land in To do waiting for Shelby (never auto-started).
-            suggested: assistant != nil ? true : nil,
-            assistantID: assistant?.id, assistantName: assistant?.name,
-            lastUpdatedByAssistantAt: assistant != nil ? now : nil,
-            lastAssistantNote: assistant != nil ? (Self.clean(body.assistantNote) ?? note) : nil
+            // Cards added by an Agent always land in To do waiting for Shelby (never auto-started).
+            suggested: deskAgent != nil ? true : nil,
+            agentID: deskAgent?.id, agentName: deskAgent?.name,
+            lastUpdatedByAgentAt: deskAgent != nil ? now : nil,
+            lastAgentNote: deskAgent != nil ? (Self.clean(body.agentNote) ?? note) : nil
         )
         tasks.insert(TaskRecord(request), at: 0)
-        if let assistant { assistantRunChanges[assistant.id, default: 0] += 1 }
+        if let deskAgent { agentRunChanges[deskAgent.id, default: 0] += 1 }
         // The oldest to do go first; linked and done ones stay.
         let todo = tasks.filter(isToDo)
         if todo.count > Self.limit { let old = Set(todo.suffix(todo.count - Self.limit).map(\.id)); tasks.removeAll { old.contains($0.id) } }
         changed()
-        if !ingesting, assistant == nil {
+        if !ingesting, deskAgent == nil {
             // A task added with a combined goal waits in To do for Shelby & an agent to work on
             // together rather than auto-starting an autonomous thread without her.
             if confidence == nil {
@@ -1129,8 +1225,8 @@ final class DeskStore {
             return Companion.DeskHeld(id: task.id, text: task.text, heldAt: task.heldAt!,
                 place: session.flatMap { placeName($0) } ?? task.proposed?.name, chatID: session?.id, note: task.note,
                 goal: task.goal, reason: task.heldReason,
-                assistantID: task.assistantID, assistantName: assistantName(for: task.assistantID),
-                lastUpdatedByAssistantAt: task.lastUpdatedByAssistantAt, lastAssistantNote: task.lastAssistantNote,
+                agentID: task.agentID, agentName: agentName(for: task.agentID),
+                lastUpdatedByAgentAt: task.lastUpdatedByAgentAt, lastAgentNote: task.lastAgentNote,
                 suggestedDoneReason: task.suggestedDoneReason)
         }.sorted { $0.heldAt == $1.heldAt ? $0.id.uuidString < $1.id.uuidString : $0.heldAt > $1.heldAt }
     }
@@ -1288,13 +1384,13 @@ final class DeskStore {
         case "get":
             var result = try JSON.value(snapshot()).object ?? [:]
             // Agent inventory includes every stored task, even hidden/older review and done.
-            // When assistantID + mine=true (or scope name) is passed, filter to that scope.
+            // When agentID + mine=true (or scope name) is passed, filter to that scope.
             var listed = tasks
             if body["mine"]?.bool == true,
-               let aid = body["assistantID"]?.string.flatMap(UUID.init(uuidString:)),
-               let assistant = assistants.first(where: { $0.id == aid }) {
-                listed = listed.filter { taskMatchesAssistant($0, assistant: assistant) }
-                result["threads"] = try .value(scopeThreads(for: assistant))
+               let aid = (body["agentID"]?.string ?? body["assistantID"]?.string).flatMap(UUID.init(uuidString:)),
+               let deskAgent = agents.first(where: { $0.id == aid }) {
+                listed = listed.filter { taskMatchesAgent($0, agent: deskAgent) }
+                result["threads"] = try .value(scopeThreads(for: deskAgent))
             } else if let scope = Self.clean(body["scope"]?.string) {
                 listed = listed.filter { taskMatchesScopeName($0, name: scope) }
             }
@@ -1416,66 +1512,66 @@ final class DeskStore {
             let session = try self.start(id, start)
             guard let model else { throw Failure(status: 503, message: "Chatterbox is starting.") }
             return try .value(CompanionMapper.detail(session, model: model))
-        case "createAssistant":
-            guard !agent else { throw Failure(status: 403, message: "Only Shelby can create a Desk Assistant.") }
-            guard let request = try? body.decode(Companion.DeskAssistantCreateRequest.self) else { throw Failure(status: 400, message: "Name the Assistant and choose its scope.") }
-            let created = try createAssistant(request)
+        case "createAgent", "createAssistant":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can create a Desk Agent.") }
+            guard let request = try? body.decode(Companion.DeskAgentCreateRequest.self) else { throw Failure(status: 400, message: "Name the Agent and choose its scope.") }
+            let created = try createAgent(request)
             var result = try JSON.value(snapshot()).object ?? [:]
-            result["assistant"] = try .value(created)
+            result["agent"] = try .value(created)
             return .object(result)
-        case "updateAssistant":
-            guard !agent else { throw Failure(status: 403, message: "Only Shelby can edit a Desk Assistant.") }
+        case "updateAgent", "updateAssistant":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can edit a Desk Agent.") }
             let id = try Self.requestID(body)
-            guard let request = try? body.decode(Companion.DeskAssistantUpdateRequest.self) else { throw Failure(status: 400, message: "Invalid Assistant changes.") }
-            try updateAssistant(id, request)
+            guard let request = try? body.decode(Companion.DeskAgentUpdateRequest.self) else { throw Failure(status: 400, message: "Invalid Agent changes.") }
+            try updateAgent(id, request)
             return try .value(snapshot())
-        case "deleteAssistant":
-            guard !agent else { throw Failure(status: 403, message: "Only Shelby can remove a Desk Assistant.") }
+        case "deleteAgent", "deleteAssistant":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can remove a Desk Agent.") }
             let id = try Self.requestID(body)
-            try deleteAssistant(id)
+            try deleteAgent(id)
             return try .value(snapshot())
-        case "runAssistant":
-            guard !agent else { throw Failure(status: 403, message: "Only Shelby can trigger an Assistant run directly.") }
+        case "runAgent", "runAssistant":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can trigger an Agent run directly.") }
             let id = try Self.requestID(body)
             let automationID = body["automationID"]?.string.flatMap(UUID.init(uuidString:))
-            try runAssistant(id, automationID: automationID)
+            try runAgent(id, automationID: automationID)
             return try .value(snapshot())
-        case "assistantMemory":
+        case "agentMemory", "assistantMemory":
             let id = try Self.requestID(body)
-            return try .value(assistantMemory(id))
-        case "writeAssistantMemory":
-            guard !agent else { throw Failure(status: 403, message: "Only Shelby can write Assistant memory through this action.") }
+            return try .value(agentMemory(id))
+        case "writeAgentMemory", "writeAssistantMemory":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can write Agent memory through this action.") }
             let id = try Self.requestID(body)
-            guard let request = try? body.decode(Companion.DeskAssistantMemoryWriteRequest.self) else {
+            guard let request = try? body.decode(Companion.DeskAgentMemoryWriteRequest.self) else {
                 throw Failure(status: 400, message: "Give path and content.")
             }
-            return try .value(writeAssistantMemory(id, path: request.path, content: request.content))
-        case "setAssistantAvatar":
-            guard !agent else { throw Failure(status: 403, message: "Only Shelby can update an Assistant profile picture.") }
+            return try .value(writeAgentMemory(id, path: request.path, content: request.content))
+        case "setAgentAvatar", "setAssistantAvatar":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can update an Agent profile picture.") }
             let id = try Self.requestID(body)
             guard let b64 = body["data"]?.string, let data = Data(base64Encoded: b64) else {
                 throw Failure(status: 400, message: "Give image data.")
             }
-            try setAssistantAvatar(id, data: data)
+            try setAgentAvatar(id, data: data)
             return try .value(snapshot())
-        case "deleteAssistantAvatar":
-            guard !agent else { throw Failure(status: 403, message: "Only Shelby can remove an Assistant profile picture.") }
+        case "deleteAgentAvatar", "deleteAssistantAvatar":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can remove an Agent profile picture.") }
             let id = try Self.requestID(body)
-            try deleteAssistantAvatar(id)
+            try deleteAgentAvatar(id)
             return try .value(snapshot())
         case "adoptAutomation":
-            guard !agent else { throw Failure(status: 403, message: "Only Shelby can assign automations to an Assistant.") }
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can assign automations to an Agent.") }
             guard let automationID = body["automationID"]?.string.flatMap(UUID.init(uuidString:)),
-                  let assistantID = body["assistantID"]?.string.flatMap(UUID.init(uuidString:)) else {
-                throw Failure(status: 400, message: "Give automationID and assistantID.")
+                  let agentID = (body["agentID"]?.string ?? body["assistantID"]?.string).flatMap(UUID.init(uuidString:)) else {
+                throw Failure(status: 400, message: "Give automationID and agentID.")
             }
-            try adoptAutomation(automationID, assistantID: assistantID)
+            try adoptAutomation(automationID, agentID: agentID)
             return try .value(snapshot())
         case "migrateUSAA":
             guard !agent else { throw Failure(status: 403, message: "Only Shelby can migrate existing Desk routines.") }
             let created = try migrateUSAAUpdates()
             var result = try JSON.value(snapshot()).object ?? [:]
-            result["assistant"] = try .value(created)
+            result["agent"] = try .value(created)
             return .object(result)
         case "updateTask":
             let id = try Self.requestID(body)
@@ -1485,7 +1581,7 @@ final class DeskStore {
         case "suggestDone":
             let id = try Self.requestID(body)
             guard let request = try? body.decode(Companion.DeskSuggestDoneRequest.self) else { throw Failure(status: 400, message: "Give a reason for suggesting Done.") }
-            try suggestDone(id, reason: request.reason, assistantID: request.assistantID)
+            try suggestDone(id, reason: request.reason, agentID: request.agentID)
             return try .value(snapshot())
         default:
             throw RuntimeFailure("unsupported_operation")
@@ -1533,10 +1629,10 @@ final class DeskStore {
                 shown.item.goal = task?.goal
                 shown.item.origin = task?.origin
                 shown.item.autoStarted = task?.autoStarted
-                shown.item.assistantID = task?.assistantID
-                shown.item.assistantName = assistantName(for: task?.assistantID)
-                shown.item.lastUpdatedByAssistantAt = task?.lastUpdatedByAssistantAt
-                shown.item.lastAssistantNote = task?.lastAssistantNote
+                shown.item.agentID = task?.agentID
+                shown.item.agentName = agentName(for: task?.agentID)
+                shown.item.lastUpdatedByAgentAt = task?.lastUpdatedByAgentAt
+                shown.item.lastAgentNote = task?.lastAgentNote
                 shown.item.suggestedDoneReason = task?.suggestedDoneReason
                 shown.item.check = task.flatMap { DeskOriginRules.check($0.origin, column: .needsYou, since: $0.linkedAt ?? $0.createdAt) }
                 needs.append((shown.date, shown.item))
@@ -1553,8 +1649,8 @@ final class DeskStore {
                                       task: task?.id, taskText: task?.text, goal: task?.goal, origin: task?.origin,
                                       check: task.flatMap { DeskOriginRules.check($0.origin, column: .working, since: $0.linkedAt ?? $0.createdAt) },
                                       autoStarted: task?.autoStarted,
-                                      assistantID: task?.assistantID, assistantName: assistantName(for: task?.assistantID),
-                                      lastUpdatedByAssistantAt: task?.lastUpdatedByAssistantAt, lastAssistantNote: task?.lastAssistantNote,
+                                      agentID: task?.agentID, agentName: agentName(for: task?.agentID),
+                                      lastUpdatedByAgentAt: task?.lastUpdatedByAgentAt, lastAgentNote: task?.lastAgentNote,
                                       suggestedDoneReason: task?.suggestedDoneReason)))
             } else {
                 let finished = finished(session, task: task)
@@ -1598,7 +1694,7 @@ final class DeskStore {
                        done: done.map { (date: $0.completedAt, item: $0) }.sorted(by: newestFirst).map(\.item),
                        linked: linked, sourcePull: sourcePullState(), onHold: heldItems,
                        followed: followed.filter { byID[$0] != nil }.sorted { $0.uuidString < $1.uuidString },
-                       assistants: liveAssistants(byID: byID))
+                       agents: liveAgents(byID: byID))
     }
 
     /// Show on the Desk (or off it) for a session without a task: from the Mac's or phone's switch.
@@ -1699,8 +1795,8 @@ final class DeskStore {
                                                 assets: reply.map { Self.assets(of: $0, folder: session.workingFolder) }.flatMap { $0.isEmpty ? nil : $0 },
                                                 origin: task?.origin, check: DeskOriginRules.check(task?.origin, column: .review, since: date),
                                                 autoStarted: task?.autoStarted,
-                                                assistantID: task?.assistantID, assistantName: assistantName(for: task?.assistantID),
-                                                lastUpdatedByAssistantAt: task?.lastUpdatedByAssistantAt, lastAssistantNote: task?.lastAssistantNote,
+                                                agentID: task?.agentID, agentName: agentName(for: task?.agentID),
+                                                lastUpdatedByAgentAt: task?.lastUpdatedByAgentAt, lastAgentNote: task?.lastAgentNote,
                                                 suggestedDoneReason: task?.suggestedDoneReason),
                         replyID: reply?.id ?? session.id)
     }
@@ -1868,7 +1964,7 @@ final class DeskStore {
     private static func desk(_ content: Content, revision: Int) -> Companion.Desk {
         .init(revision: revision, needsYou: content.needsYou, incoming: content.incoming, working: content.working, silenced: content.silenced,
               ready: content.ready, done: content.done, linked: content.linked, sourcePull: content.sourcePull, onHold: content.onHold,
-              followed: content.followed, watch: watchState(), assistants: content.assistants)
+              followed: content.followed, watch: watchState(), agents: content.agents)
     }
 
     /// The always-on Desk's status line, while it's on (not part of what counts as a change:
@@ -2002,7 +2098,7 @@ final class DeskStore {
 
     private func persist() throws {
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let savedAssistants = assistants.map { item -> Companion.DeskAssistant in
+        let savedAgents = agents.map { item -> Companion.DeskAgent in
             var copy = item
             copy.isRunning = nil
             copy.automationCount = nil
@@ -2012,40 +2108,40 @@ final class DeskStore {
         }
         try Companion.encoder.encode(Saved(revision: revision, requests: requests, silences: silences, tasks: tasks, sourceChecks: sourceChecks,
                                            followed: followed.sorted { $0.uuidString < $1.uuidString },
-                                           assistants: savedAssistants.isEmpty ? nil : savedAssistants)).write(to: file, options: .atomic)
+                                           agents: savedAgents.isEmpty ? nil : savedAgents)).write(to: file, options: .atomic)
     }
 
-    // MARK: - Desk Assistants (plans/desk-assistants.md)
+    // MARK: - Desk Agents
 
-    func assistant(id: UUID) -> Companion.DeskAssistant? {
-        assistants.first { $0.id == id }
+    func agent(id: UUID) -> Companion.DeskAgent? {
+        agents.first { $0.id == id }
     }
 
-    func assistant(forSession sessionID: UUID) -> Companion.DeskAssistant? {
-        assistants.first { $0.sessionID == sessionID }
+    func agent(forSession sessionID: UUID) -> Companion.DeskAgent? {
+        agents.first { $0.sessionID == sessionID }
     }
 
-    private func assistantName(for id: UUID?) -> String? {
-        id.flatMap { aid in assistants.first { $0.id == aid }?.name }
+    private func agentName(for id: UUID?) -> String? {
+        id.flatMap { aid in agents.first { $0.id == aid }?.name }
     }
 
     private func request(for task: TaskRecord) -> Companion.DeskRequest {
-        task.request(assistantName: assistantName(for: task.assistantID))
+        task.request(agentName: agentName(for: task.agentID))
     }
 
-    private func liveAssistants(byID: [UUID: ChatSession]) -> [Companion.DeskAssistant] {
+    private func liveAgents(byID: [UUID: ChatSession]) -> [Companion.DeskAgent] {
         let routines = ProjectAutomations.routines(in: ProjectAutomations.load())
-        return assistants.map { assistant in
-            var copy = assistant
-            let owned = routines.filter { $0.first?.assistantID == assistant.id }
+        return agents.map { deskAgent in
+            var copy = deskAgent
+            let owned = routines.filter { $0.first?.agentID == deskAgent.id }
             copy.automationCount = owned.count
-            let sessionRunning = byID[assistant.sessionID]?.isRunning ?? false
+            let sessionRunning = byID[deskAgent.sessionID]?.isRunning ?? false
             let runRunning = byID.values.contains {
-                $0.record.archivedAt == nil && $0.record.assistantID == assistant.id && $0.record.automationID != nil
+                $0.record.archivedAt == nil && $0.record.agentID == deskAgent.id && $0.record.automationID != nil
                     && ($0.isRunning || $0.record.pressureHold != nil)
             }
             copy.isRunning = sessionRunning || runRunning
-            let memory = DeskMemory.forAssistant(assistant.id)
+            let memory = DeskMemory.forAgent(deskAgent.id)
             let text = memory.read("instructions.md").trimmingCharacters(in: .whitespacesAndNewlines)
             copy.instructions = text.isEmpty ? nil : text
             copy.avatarUpdatedAt = memory.avatarUpdatedAt
@@ -2053,25 +2149,25 @@ final class DeskStore {
         }
     }
 
-    /// Maps an Assistant's scope to its matching DeskPlace when creating cards without `--place`.
-    private func placeForAssistant(_ assistant: Companion.DeskAssistant, among choices: [PlaceSuggestion.Place]) -> Companion.DeskPlace? {
-        switch assistant.scopeKind {
+    /// Maps an Agent's scope to its matching DeskPlace when creating cards without `--place`.
+    private func placeForAgent(_ deskAgent: Companion.DeskAgent, among choices: [PlaceSuggestion.Place]) -> Companion.DeskPlace? {
+        switch deskAgent.scopeKind {
         case "studio":
-            if let id = assistant.scopeID.flatMap(UUID.init(uuidString:)),
+            if let id = deskAgent.scopeID.flatMap(UUID.init(uuidString:)),
                let match = choices.first(where: { $0.kind == .studio && $0.id == id }) {
                 return Self.place(match)
             }
-            if let match = choices.first(where: { $0.kind == .studio && $0.name.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame }) {
+            if let match = choices.first(where: { $0.kind == .studio && $0.name.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame }) {
                 return Self.place(match)
             }
             return nil
         case "project":
-            if let folder = assistant.scopeID, let model,
+            if let folder = deskAgent.scopeID, let model,
                let session = model.sidebarProjects.first(where: { $0.record.projectFolder == folder }),
                let match = choices.first(where: { $0.kind == .project && $0.id == session.id }) {
                 return Self.place(match)
             }
-            if let match = choices.first(where: { $0.kind == .project && $0.name.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame }) {
+            if let match = choices.first(where: { $0.kind == .project && $0.name.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame }) {
                 return Self.place(match)
             }
             return nil
@@ -2096,8 +2192,8 @@ final class DeskStore {
         return task.proposed?.name
     }
 
-    /// Compact summary of a Chatterbox session in an Assistant's scope (active or recently archived)
-    /// so the Assistant can keep `projects.md` current and delegate new data to the right thread.
+    /// Compact summary of a Chatterbox session in an Agent's scope (active or recently archived)
+    /// so the Agent can keep `projects.md` current and delegate new data to the right thread.
     struct ScopeThread: Codable, Equatable {
         var id: UUID
         var title: String
@@ -2109,43 +2205,43 @@ final class DeskStore {
         var updatedAt: Date
     }
 
-    /// Whether `session` belongs to `assistant`'s scope (excluding the Assistant's own chat and
+    /// Whether `session` belongs to `agent`'s scope (excluding the Agent's own chat and
     /// ephemeral automation sidequests).
-    func sessionMatchesAssistant(_ session: ChatSession, assistant: Companion.DeskAssistant) -> Bool {
-        guard session.id != assistant.sessionID,
+    func sessionMatchesAgent(_ session: ChatSession, agent deskAgent: Companion.DeskAgent) -> Bool {
+        guard session.id != deskAgent.sessionID,
               session.record.automationID == nil,
-              session.record.assistantID == nil else { return false }
-        if assistant.scopeKind == "general" { return true }
-        // A thread carrying any Desk task in this Assistant's scope always counts as in-scope.
-        if tasks.contains(where: { $0.chatID == session.id && taskMatchesAssistant($0, assistant: assistant) }) {
+              session.record.agentID == nil else { return false }
+        if deskAgent.scopeKind == "general" { return true }
+        // A thread carrying any Desk task in this Agent's scope always counts as in-scope.
+        if tasks.contains(where: { $0.chatID == session.id && taskMatchesAgent($0, agent: deskAgent) }) {
             return true
         }
-        switch assistant.scopeKind {
+        switch deskAgent.scopeKind {
         case "studio":
-            if let studioID = assistant.scopeID.flatMap(UUID.init(uuidString:)),
+            if let studioID = deskAgent.scopeID.flatMap(UUID.init(uuidString:)),
                session.record.studioID == studioID { return true }
-            return placeName(session)?.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame
+            return placeName(session)?.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame
         case "project":
-            if let folder = assistant.scopeID {
+            if let folder = deskAgent.scopeID {
                 if session.record.projectFolder == folder { return true }
                 if let frontID = session.record.workOf,
                    let front = model?.sessions.first(where: { $0.id == frontID }),
                    front.record.projectFolder == folder { return true }
             }
-            return placeName(session)?.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame
+            return placeName(session)?.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame
         default:
             return true
         }
     }
 
-    /// Active threads plus up to 40 recently archived threads in `assistant`'s scope, newest first.
-    func scopeThreads(for assistant: Companion.DeskAssistant, archivedLimit: Int = 40) -> [ScopeThread] {
+    /// Active threads plus up to 40 recently archived threads in `agent`'s scope, newest first.
+    func scopeThreads(for deskAgent: Companion.DeskAgent, archivedLimit: Int = 40) -> [ScopeThread] {
         guard let model else { return [] }
         var taskByChat: [UUID: UUID] = [:]
         for task in tasks {
             if let chat = task.chatID, taskByChat[chat] == nil { taskByChat[chat] = task.id }
         }
-        let matching = model.sessions.filter { sessionMatchesAssistant($0, assistant: assistant) }
+        let matching = model.sessions.filter { sessionMatchesAgent($0, agent: deskAgent) }
             .sorted { $0.record.updatedAt > $1.record.updatedAt }
         let active = matching.filter { $0.record.archivedAt == nil }
         let archived = matching.filter { $0.record.archivedAt != nil }.prefix(archivedLimit)
@@ -2163,71 +2259,71 @@ final class DeskStore {
         }
     }
 
-    /// Validates an Assistant's `tell` delegation against its scope and returns the Assistant's
-    /// persistent name + chat ID so delegated messages show the Assistant's name and replies
+    /// Validates an Agent's `tell` delegation against its scope and returns the Agent's
+    /// persistent name + chat ID so delegated messages show the Agent's name and replies
     /// reach its live chat instead of an ephemeral archived automation run.
-    func prepareAssistantDelegation(assistantID: UUID, to target: ChatSession) throws -> (name: String, sessionID: UUID)? {
-        guard let assistant = assistants.first(where: { $0.id == assistantID }) else { return nil }
-        guard target.id != assistant.sessionID else {
-            throw Failure(status: 400, message: "Can't delegate to \(assistant.name)'s own chat.")
+    func prepareAgentDelegation(agentID: UUID, to target: ChatSession) throws -> (name: String, sessionID: UUID)? {
+        guard let deskAgent = agents.first(where: { $0.id == agentID }) else { return nil }
+        guard target.id != deskAgent.sessionID else {
+            throw Failure(status: 400, message: "Can't delegate to \(deskAgent.name)'s own chat.")
         }
         guard target.record.automationID == nil else {
             throw Failure(status: 400, message: "Can't delegate to an automation run.")
         }
-        guard sessionMatchesAssistant(target, assistant: assistant) else {
-            throw Failure(status: 403, message: "\(assistant.name) can only delegate messages to threads in \(assistant.scopeLabel).")
+        guard sessionMatchesAgent(target, agent: deskAgent) else {
+            throw Failure(status: 403, message: "\(deskAgent.name) can only delegate messages to threads in \(deskAgent.scopeLabel).")
         }
-        assistantRunDelegations[assistant.id, default: 0] += 1
-        return (name: assistant.name, sessionID: assistant.sessionID)
+        agentRunDelegations[deskAgent.id, default: 0] += 1
+        return (name: deskAgent.name, sessionID: deskAgent.sessionID)
     }
 
-    /// Whether `task` falls within `assistant`'s scope. General assistants see everything.
-    func taskMatchesAssistant(_ task: TaskRecord, assistant: Companion.DeskAssistant) -> Bool {
-        if assistant.scopeKind == "general" { return true }
-        if task.assistantID == assistant.id { return true }
-        switch assistant.scopeKind {
+    /// Whether `task` falls within `agent`'s scope. General agents see everything.
+    func taskMatchesAgent(_ task: TaskRecord, agent deskAgent: Companion.DeskAgent) -> Bool {
+        if deskAgent.scopeKind == "general" { return true }
+        if task.agentID == deskAgent.id { return true }
+        switch deskAgent.scopeKind {
         case "studio":
-            if let studioID = assistant.scopeID.flatMap(UUID.init(uuidString:)) {
+            if let studioID = deskAgent.scopeID.flatMap(UUID.init(uuidString:)) {
                 if task.proposed?.kind == "studio", task.proposed?.id == studioID { return true }
                 if let chatID = task.chatID, let session = model?.sessions.first(where: { $0.id == chatID }),
                    session.record.studioID == studioID { return true }
             }
-            return taskPlaceName(task)?.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame
+            return taskPlaceName(task)?.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame
         case "project":
-            if let folder = assistant.scopeID, let chatID = task.chatID,
+            if let folder = deskAgent.scopeID, let chatID = task.chatID,
                let session = model?.sessions.first(where: { $0.id == chatID }),
                session.record.projectFolder == folder { return true }
-            if let folder = assistant.scopeID, let model,
+            if let folder = deskAgent.scopeID, let model,
                let project = model.sidebarProjects.first(where: { $0.record.projectFolder == folder }),
                task.proposed?.kind == "project", task.proposed?.id == project.id { return true }
-            return taskPlaceName(task)?.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame
+            return taskPlaceName(task)?.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame
         default:
             return true
         }
     }
 
-    private func assertInScope(place: Companion.DeskPlace?, assistant: Companion.DeskAssistant) throws {
-        guard assistant.scopeKind != "general" else { return }
+    private func assertInScope(place: Companion.DeskPlace?, agent deskAgent: Companion.DeskAgent) throws {
+        guard deskAgent.scopeKind != "general" else { return }
         guard let place else { return }
-        if assistant.scopeKind == "studio" {
-            if let studioID = assistant.scopeID.flatMap(UUID.init(uuidString:)), place.kind == "studio", place.id == studioID { return }
-            if place.name.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame { return }
-        } else if assistant.scopeKind == "project" {
-            if place.name.caseInsensitiveCompare(assistant.scopeLabel) == .orderedSame { return }
+        if deskAgent.scopeKind == "studio" {
+            if let studioID = deskAgent.scopeID.flatMap(UUID.init(uuidString:)), place.kind == "studio", place.id == studioID { return }
+            if place.name.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame { return }
+        } else if deskAgent.scopeKind == "project" {
+            if place.name.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame { return }
         }
-        throw Failure(status: 403, message: "\(assistant.name) can only manage cards in \(assistant.scopeLabel).")
+        throw Failure(status: 403, message: "\(deskAgent.name) can only manage cards in \(deskAgent.scopeLabel).")
     }
 
-    private func assertInScope(task: TaskRecord, assistant: Companion.DeskAssistant) throws {
-        guard taskMatchesAssistant(task, assistant: assistant) else {
-            throw Failure(status: 403, message: "\(assistant.name) can only update cards in \(assistant.scopeLabel).")
+    private func assertInScope(task: TaskRecord, agent deskAgent: Companion.DeskAgent) throws {
+        guard taskMatchesAgent(task, agent: deskAgent) else {
+            throw Failure(status: 403, message: "\(deskAgent.name) can only update cards in \(deskAgent.scopeLabel).")
         }
     }
 
     @discardableResult
-    func createAssistant(_ request: Companion.DeskAssistantCreateRequest) throws -> Companion.DeskAssistant {
+    func createAgent(_ request: Companion.DeskAgentCreateRequest) throws -> Companion.DeskAgent {
         let name = request.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { throw Failure(status: 400, message: "Name the Assistant.") }
+        guard !name.isEmpty else { throw Failure(status: 400, message: "Name the Agent.") }
         let kind = request.scopeKind.lowercased()
         guard ["studio", "project", "general"].contains(kind) else {
             throw Failure(status: 400, message: "Scope must be studio, project, or general.")
@@ -2251,7 +2347,7 @@ final class DeskStore {
         let id = UUID()
         let sessionID: UUID
         if let existing = request.existingSessionID, let session = model?.sessions.first(where: { $0.id == existing }) {
-            session.record.assistantID = id
+            session.record.agentID = id
             if session.record.archivedAt != nil { session.setArchived(false) }
             session.onChange?(session)
             sessionID = session.id
@@ -2272,7 +2368,7 @@ final class DeskStore {
                 #endif
             }
             session.record.title = name
-            session.record.assistantID = id
+            session.record.agentID = id
             if let m = Self.clean(request.model) {
                 switch session.record.backend {
                 case .claude: session.setModel(m)
@@ -2292,31 +2388,31 @@ final class DeskStore {
         } else {
             sessionID = request.existingSessionID ?? UUID()
         }
-        let memory = DeskMemory.forAssistant(id)
-        memory.ensure(assistantName: name, scopeLabel: label, initialInstructions: request.instructions)
-        let created = Companion.DeskAssistant(
+        let memory = DeskMemory.forAgent(id)
+        memory.ensure(agentName: name, scopeLabel: label, initialInstructions: request.instructions)
+        let created = Companion.DeskAgent(
             id: id, name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
             sessionID: sessionID, backend: Self.clean(request.backend), model: Self.clean(request.model),
             effort: Self.clean(request.effort), enabled: true, createdAt: Self.wholeSeconds()
         )
-        assistants.append(created)
+        agents.append(created)
         changed()
         return created
     }
 
-    func updateAssistant(_ id: UUID, _ request: Companion.DeskAssistantUpdateRequest) throws {
-        guard let index = assistants.firstIndex(where: { $0.id == id }) else {
-            throw Failure(status: 404, message: "That Assistant is gone.")
+    func updateAgent(_ id: UUID, _ request: Companion.DeskAgentUpdateRequest) throws {
+        guard let index = agents.firstIndex(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
         }
         if let name = Self.clean(request.name) {
-            assistants[index].name = name
-            if let session = model?.sessions.first(where: { $0.id == assistants[index].sessionID }) {
+            agents[index].name = name
+            if let session = model?.sessions.first(where: { $0.id == agents[index].sessionID }) {
                 session.record.title = name
                 session.onChange?(session)
             }
             var all = ProjectAutomations.load()
             var updatedAutomations = false
-            for i in all.indices where all[i].assistantID == id {
+            for i in all.indices where all[i].agentID == id {
                 all[i].reportSessionTitle = name
                 updatedAutomations = true
             }
@@ -2326,30 +2422,30 @@ final class DeskStore {
             }
         }
         if let kind = request.scopeKind?.lowercased(), ["studio", "project", "general"].contains(kind) {
-            assistants[index].scopeKind = kind
+            agents[index].scopeKind = kind
         }
-        if let scopeID = request.scopeID { assistants[index].scopeID = Self.clean(scopeID) }
-        if let label = Self.clean(request.scopeLabel) { assistants[index].scopeLabel = label }
-        if let backend = request.backend { assistants[index].backend = Self.clean(backend) }
-        if let modelName = request.model { assistants[index].model = Self.clean(modelName) }
-        if let effort = request.effort { assistants[index].effort = Self.clean(effort) }
-        if let enabled = request.enabled { assistants[index].enabled = enabled }
+        if let scopeID = request.scopeID { agents[index].scopeID = Self.clean(scopeID) }
+        if let label = Self.clean(request.scopeLabel) { agents[index].scopeLabel = label }
+        if let backend = request.backend { agents[index].backend = Self.clean(backend) }
+        if let modelName = request.model { agents[index].model = Self.clean(modelName) }
+        if let effort = request.effort { agents[index].effort = Self.clean(effort) }
+        if let enabled = request.enabled { agents[index].enabled = enabled }
         if let instructions = request.instructions {
-            DeskMemory.forAssistant(id).writeInstructions(instructions)
+            DeskMemory.forAgent(id).writeInstructions(instructions)
         }
         changed()
     }
 
-    func deleteAssistant(_ id: UUID) throws {
-        guard let index = assistants.firstIndex(where: { $0.id == id }) else {
-            throw Failure(status: 404, message: "That Assistant is gone.")
+    func deleteAgent(_ id: UUID) throws {
+        guard let index = agents.firstIndex(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
         }
-        let removed = assistants.remove(at: index)
+        let removed = agents.remove(at: index)
         // Detach and pause its automations safely rather than deleting them blindly.
         var all = ProjectAutomations.load()
         var touched = false
-        for i in all.indices where all[i].assistantID == id {
-            all[i].assistantID = nil
+        for i in all.indices where all[i].agentID == id {
+            all[i].agentID = nil
             all[i].enabled = false
             touched = true
         }
@@ -2358,64 +2454,64 @@ final class DeskStore {
             model?.automationsChanged()
         }
         if let session = model?.sessions.first(where: { $0.id == removed.sessionID }) {
-            session.record.assistantID = nil
+            session.record.agentID = nil
             session.setArchived(true)
             session.onChange?(session)
         }
         changed()
     }
 
-    func assistantMemory(_ id: UUID) throws -> Companion.DeskAssistantMemory {
-        guard let assistant = assistants.first(where: { $0.id == id }) else {
-            throw Failure(status: 404, message: "That Assistant is gone.")
+    func agentMemory(_ id: UUID) throws -> Companion.DeskAgentMemory {
+        guard let deskAgent = agents.first(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
         }
-        let memory = DeskMemory.forAssistant(assistant.id)
-        let files = memory.listFiles(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
-        return Companion.DeskAssistantMemory(assistantID: assistant.id, directory: memory.directory.path, files: files)
+        let memory = DeskMemory.forAgent(deskAgent.id)
+        let files = memory.listFiles(agentName: deskAgent.name, scopeLabel: deskAgent.scopeLabel)
+        return Companion.DeskAgentMemory(agentID: deskAgent.id, directory: memory.directory.path, files: files)
     }
 
-    func writeAssistantMemory(_ id: UUID, path: String, content: String) throws -> Companion.DeskAssistantMemory {
-        guard let assistant = assistants.first(where: { $0.id == id }) else {
-            throw Failure(status: 404, message: "That Assistant is gone.")
+    func writeAgentMemory(_ id: UUID, path: String, content: String) throws -> Companion.DeskAgentMemory {
+        guard let deskAgent = agents.first(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
         }
-        let memory = DeskMemory.forAssistant(assistant.id)
+        let memory = DeskMemory.forAgent(deskAgent.id)
         do {
-            try memory.writeFile(relativePath: path, content: content, assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
+            try memory.writeFile(relativePath: path, content: content, agentName: deskAgent.name, scopeLabel: deskAgent.scopeLabel)
         } catch {
             throw Failure(status: 400, message: error.localizedDescription)
         }
-        let files = memory.listFiles(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
-        return Companion.DeskAssistantMemory(assistantID: assistant.id, directory: memory.directory.path, files: files)
+        let files = memory.listFiles(agentName: deskAgent.name, scopeLabel: deskAgent.scopeLabel)
+        return Companion.DeskAgentMemory(agentID: deskAgent.id, directory: memory.directory.path, files: files)
     }
 
-    func assistantAvatar(_ id: UUID) throws -> Data? {
-        guard assistants.contains(where: { $0.id == id }) else {
-            throw Failure(status: 404, message: "That Assistant is gone.")
+    func agentAvatar(_ id: UUID) throws -> Data? {
+        guard agents.contains(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
         }
-        return DeskMemory.forAssistant(id).readAvatar()
+        return DeskMemory.forAgent(id).readAvatar()
     }
 
-    func setAssistantAvatar(_ id: UUID, data: Data) throws {
-        guard assistants.contains(where: { $0.id == id }) else {
-            throw Failure(status: 404, message: "That Assistant is gone.")
+    func setAgentAvatar(_ id: UUID, data: Data) throws {
+        guard agents.contains(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
         }
         guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else {
             throw Failure(status: 400, message: "Profile picture must be under 16 MB.")
         }
         let normalized = Self.normalizeAvatarPNG(data) ?? data
         do {
-            try DeskMemory.forAssistant(id).writeAvatar(normalized)
+            try DeskMemory.forAgent(id).writeAvatar(normalized)
         } catch {
             throw Failure(status: 400, message: error.localizedDescription)
         }
         changed()
     }
 
-    func deleteAssistantAvatar(_ id: UUID) throws {
-        guard assistants.contains(where: { $0.id == id }) else {
-            throw Failure(status: 404, message: "That Assistant is gone.")
+    func deleteAgentAvatar(_ id: UUID) throws {
+        guard agents.contains(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
         }
-        DeskMemory.forAssistant(id).deleteAvatar()
+        DeskMemory.forAgent(id).deleteAvatar()
         changed()
     }
 
@@ -2436,27 +2532,27 @@ final class DeskStore {
         return out as Data
     }
 
-    func adoptAutomation(_ automationID: UUID, assistantID: UUID) throws {
-        guard let assistant = assistants.first(where: { $0.id == assistantID }) else {
-            throw Failure(status: 404, message: "That Assistant is gone.")
+    func adoptAutomation(_ automationID: UUID, agentID: UUID) throws {
+        guard let deskAgent = agents.first(where: { $0.id == agentID }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
         }
         var all = ProjectAutomations.load()
-        let ids = ProjectAutomations.setAssistant(automationID, assistant: assistant, in: &all)
+        let ids = ProjectAutomations.setAgent(automationID, agent: deskAgent, in: &all)
         guard !ids.isEmpty else { throw Failure(status: 404, message: "That automation is gone.") }
         try ProjectAutomations.save(all)
         model?.automationsChanged()
         changed()
     }
 
-    /// One-click migration of the legacy `USAA Updates` routine + DeskMemory into USA Archery Assistant.
+    /// One-click migration of the legacy `USAA Updates` routine + DeskMemory into USA Archery Agent.
     @discardableResult
-    func migrateUSAAUpdates() throws -> Companion.DeskAssistant {
+    func migrateUSAAUpdates() throws -> Companion.DeskAgent {
         let allAutomations = ProjectAutomations.load()
         let routine = try ProjectAutomations.deskSourceRoutine(in: allAutomations)
         guard let first = routine.first else { throw Failure(status: 404, message: "No legacy Desk source routine found.") }
         let studio = model?.activeStudios.first { $0.name.localizedCaseInsensitiveContains("Archery") || $0.name.localizedCaseInsensitiveContains("USAA") }
-        let assistant = try createAssistant(.init(
-            name: studio.map { "\($0.name) Assistant" } ?? "USA Archery Assistant",
+        let deskAgent = try createAgent(.init(
+            name: studio.map { "\($0.name) Agent" } ?? "USA Archery Agent",
             scopeKind: studio != nil ? "studio" : "general",
             scopeID: studio?.id.uuidString,
             scopeLabel: studio?.name ?? "USA Archery",
@@ -2465,10 +2561,10 @@ final class DeskStore {
             effort: first.effort,
             existingSessionID: first.reportSessionID
         ))
-        // Copy existing shared Desk/memory files into the new Assistant's isolated memory directory.
+        // Copy existing shared Desk/memory files into the new Agent's isolated memory directory.
         let legacy = DeskMemory()
-        let dest = DeskMemory.forAssistant(assistant.id)
-        dest.ensure(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
+        let dest = DeskMemory.forAgent(deskAgent.id)
+        dest.ensure(agentName: deskAgent.name, scopeLabel: deskAgent.scopeLabel)
         let fm = FileManager.default
         if let items = try? fm.contentsOfDirectory(atPath: legacy.directory.path) {
             for item in items {
@@ -2478,45 +2574,45 @@ final class DeskStore {
                 try? fm.copyItem(at: src, to: dst)
             }
         }
-        try adoptAutomation(first.id, assistantID: assistant.id)
-        return assistant
+        try adoptAutomation(first.id, agentID: deskAgent.id)
+        return deskAgent
     }
 
-    /// Triggers an immediate run for an Assistant: one specific automation, its enabled automations,
-    /// or an ad-hoc check run using the Assistant's standing instructions.
-    func runAssistant(_ id: UUID, automationID: UUID? = nil) throws {
-        guard let assistant = assistants.first(where: { $0.id == id }) else {
-            throw Failure(status: 404, message: "That Assistant is gone.")
+    /// Triggers an immediate run for an Agent: one specific automation, its enabled automations,
+    /// or an ad-hoc check run using the Agent's standing instructions.
+    func runAgent(_ id: UUID, automationID: UUID? = nil) throws {
+        guard let deskAgent = agents.first(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
         }
-        // Serialize per Assistant: never overlap two runs for the same Assistant.
+        // Serialize per Agent: never overlap two runs for the same Agent.
         if let model, model.sessions.contains(where: {
-            $0.record.archivedAt == nil && $0.record.assistantID == id && $0.record.automationID != nil
+            $0.record.archivedAt == nil && $0.record.agentID == id && $0.record.automationID != nil
                 && ($0.isRunning || $0.record.pressureHold != nil)
         }) {
-            throw Failure(status: 409, message: "\(assistant.name) is already running a check.")
+            throw Failure(status: 409, message: "\(deskAgent.name) is already running a check.")
         }
         let all = ProjectAutomations.load()
-        let owned = ProjectAutomations.routines(in: all).filter { $0.first?.assistantID == id }
+        let owned = ProjectAutomations.routines(in: all).filter { $0.first?.agentID == id }
         let target: ProjectAutomation
         if let automationID {
             guard let match = owned.first(where: { $0.contains { $0.id == automationID } })?.first else {
-                throw Failure(status: 404, message: "That automation doesn't belong to \(assistant.name).")
+                throw Failure(status: 404, message: "That automation doesn't belong to \(deskAgent.name).")
             }
             target = match
         } else if let first = owned.first(where: { $0.contains(where: \.enabled) })?.first ?? owned.first?.first {
             target = first
         } else {
-            // Ad-hoc check using the Assistant's own standing instructions.
+            // Ad-hoc check using the Agent's own standing instructions.
             target = ProjectAutomation(
-                id: UUID(), projectFolder: nil, reportSessionID: assistant.sessionID,
-                reportSessionTitle: assistant.name, assistantID: assistant.id,
+                id: UUID(), projectFolder: nil, reportSessionID: deskAgent.sessionID,
+                reportSessionTitle: deskAgent.name, agentID: deskAgent.id,
                 title: "Check now", template: .custom,
-                instructions: DeskMemory.forAssistant(assistant.id).read("instructions.md"),
-                backend: assistant.backend, model: assistant.model, effort: assistant.effort
+                instructions: DeskMemory.forAgent(deskAgent.id).read("instructions.md"),
+                backend: deskAgent.backend, model: deskAgent.model, effort: deskAgent.effort
             )
         }
-        assistantRunChanges[id] = 0
-        assistantRunDelegations[id] = 0
+        agentRunChanges[id] = 0
+        agentRunDelegations[id] = 0
         #if CHATTERBOX_HEADLESS
         guard let runner = AutomationRunner.shared else { throw Failure(status: 503, message: "Automations aren't running yet.") }
         _ = try runner.run(target, manual: true)
@@ -2524,40 +2620,40 @@ final class DeskStore {
         changed()
         #else
         _ = target
-        throw Failure(status: 503, message: "Assistant runs execute in Chatterbox's background service.")
+        throw Failure(status: 503, message: "Agent runs execute in Chatterbox's background service.")
         #endif
     }
 
-    /// Called when an Assistant's automation sidequest finishes. Returns true if Desk cards changed
+    /// Called when an Agent's automation sidequest finishes. Returns true if Desk cards changed
     /// or messages were delegated to project threads during the run.
     @discardableResult
-    func recordAssistantRunEnded(assistantID: UUID, runSessionID: UUID, summary: String?) -> Bool {
-        let count = assistantRunChanges.removeValue(forKey: assistantID) ?? 0
-        let delegated = assistantRunDelegations.removeValue(forKey: assistantID) ?? 0
-        if let index = assistants.firstIndex(where: { $0.id == assistantID }) {
-            assistants[index].lastCheckedAt = Self.wholeSeconds()
+    func recordAgentRunEnded(agentID: UUID, runSessionID: UUID, summary: String?) -> Bool {
+        let count = agentRunChanges.removeValue(forKey: agentID) ?? 0
+        let delegated = agentRunDelegations.removeValue(forKey: agentID) ?? 0
+        if let index = agents.firstIndex(where: { $0.id == agentID }) {
+            agents[index].lastCheckedAt = Self.wholeSeconds()
             var parts: [String] = []
             if count > 0 { parts.append("\(count) update\(count == 1 ? "" : "s")") }
             if delegated > 0 { parts.append("\(delegated) delegated") }
             if !parts.isEmpty {
-                assistants[index].lastSummary = parts.joined(separator: " · ")
+                agents[index].lastSummary = parts.joined(separator: " · ")
             } else if let cleaned = Self.clean(summary), !cleaned.lowercased().hasPrefix("no changes") {
-                assistants[index].lastSummary = Self.short(cleaned, limit: 80)
+                agents[index].lastSummary = Self.short(cleaned, limit: 80)
             } else {
-                assistants[index].lastSummary = "No changes"
+                agents[index].lastSummary = "No changes"
             }
             changed()
         }
         return count > 0 || delegated > 0
     }
 
-    /// Surgical update to an existing Desk card (used by Assistants and `desk update`).
+    /// Surgical update to an existing Desk card (used by Agents and `desk update`).
     func updateTask(_ id: UUID, _ request: Companion.DeskTaskUpdateRequest) throws {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else {
             throw Failure(status: 404, message: "That task is gone.")
         }
-        let assistant = request.assistantID.flatMap { aid in assistants.first { $0.id == aid } }
-        if let assistant { try assertInScope(task: tasks[index], assistant: assistant) }
+        let deskAgent = request.agentID.flatMap { aid in agents.first { $0.id == aid } }
+        if let deskAgent { try assertInScope(task: tasks[index], agent: deskAgent) }
         if let title = Self.clean(request.title) {
             tasks[index].text = String(title.prefix(400))
         }
@@ -2582,7 +2678,7 @@ final class DeskStore {
             } else {
                 throw Failure(status: 404, message: "No single Studio or project is called \(placeName).")
             }
-            if let assistant { try assertInScope(place: resolved, assistant: assistant) }
+            if let deskAgent { try assertInScope(place: resolved, agent: deskAgent) }
             tasks[index].proposed = resolved
         }
         if request.hold == true {
@@ -2592,38 +2688,38 @@ final class DeskStore {
             tasks[index].heldAt = nil
             tasks[index].heldReason = nil
         }
-        if let assistant {
-            tasks[index].assistantID = assistant.id
-            tasks[index].lastUpdatedByAssistantAt = Self.wholeSeconds()
-            tasks[index].lastAssistantNote = Self.clean(request.assistantNote)
+        if let deskAgent {
+            tasks[index].agentID = deskAgent.id
+            tasks[index].lastUpdatedByAgentAt = Self.wholeSeconds()
+            tasks[index].lastAgentNote = Self.clean(request.agentNote)
                 ?? Self.clean(request.appendNote)
                 ?? Self.clean(request.note)
                 ?? (request.resume == true ? "Resumed from On hold" : "Updated card")
-            assistantRunChanges[assistant.id, default: 0] += 1
+            agentRunChanges[deskAgent.id, default: 0] += 1
         }
         changed()
     }
 
     /// Flags a tracked card with a one-tap "Mark Done" suggestion when an upstream source says it's complete.
-    func suggestDone(_ id: UUID, reason: String, assistantID: UUID?) throws {
+    func suggestDone(_ id: UUID, reason: String, agentID: UUID?) throws {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else {
             throw Failure(status: 404, message: "That task is gone.")
         }
         let cleaned = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { throw Failure(status: 400, message: "Give a short reason for suggesting Done.") }
-        let assistant = assistantID.flatMap { aid in assistants.first { $0.id == aid } }
-        if let assistant { try assertInScope(task: tasks[index], assistant: assistant) }
+        let deskAgent = agentID.flatMap { aid in agents.first { $0.id == aid } }
+        if let deskAgent { try assertInScope(task: tasks[index], agent: deskAgent) }
         tasks[index].suggestedDoneReason = String(cleaned.prefix(300))
         // If the card was waiting on hold and upstream finished, bring it back so Shelby sees Mark Done.
         if tasks[index].heldAt != nil {
             tasks[index].heldAt = nil
             tasks[index].heldReason = nil
         }
-        if let assistant {
-            tasks[index].assistantID = assistant.id
-            tasks[index].lastUpdatedByAssistantAt = Self.wholeSeconds()
-            tasks[index].lastAssistantNote = "Suggested Done: \(String(cleaned.prefix(160)))"
-            assistantRunChanges[assistant.id, default: 0] += 1
+        if let deskAgent {
+            tasks[index].agentID = deskAgent.id
+            tasks[index].lastUpdatedByAgentAt = Self.wholeSeconds()
+            tasks[index].lastAgentNote = "Suggested Done: \(String(cleaned.prefix(160)))"
+            agentRunChanges[deskAgent.id, default: 0] += 1
         }
         changed()
     }

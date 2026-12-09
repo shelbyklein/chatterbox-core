@@ -220,8 +220,8 @@ struct ConversationRecord: Codable {
     var pcErrand: Bool?
     /// Set on a project's Automation thread: the automation it runs (see ProjectAutomations).
     var automationID: UUID?
-    /// Set on a Desk Assistant's persistent chat and its automation sidequest runs (plans/desk-assistants.md).
-    var assistantID: UUID? = nil
+    /// Set on a Desk Agent's persistent chat and its automation sidequest runs.
+    var agentID: UUID? = nil
     /// A manual Desk source run: its result is ingested directly, without a parent reply.
     var deskSourceCheck: Bool? = nil
     var deskSourceCheckIncludeNew: Bool? = nil
@@ -355,6 +355,29 @@ struct ConversationRecord: Codable {
     var geminiHost: HostLink?
     /// Subagents and background commands still running (see BackgroundTasks.swift).
     var backgroundTasks: [BackgroundTask]?
+
+    /// Keeps the persisted JSON key `"assistantID"` for backward compatibility with existing
+    /// saved `Conversations/*.json` files while using `agentID` throughout Swift code.
+    enum CodingKeys: String, CodingKey {
+        case id, title, createdAt, archivedAt, updatedAt, model, effort, claudeFastMode, personality
+        case sentPersonality, instructionsVersion, sentUserInstructions, sentSecretsKey
+        case useComputer, sentComputerNote, runOn, remoteFolder, openModel, bedrockModel
+        case sentStudioInstructions, brief, sentBrief, claudeForkPending, forkedFrom
+        case remoteControl, claudeTasks, items, claudeSessionID, codex, gemini, activeBackend
+        case projectFolder, worktreeOf, worktreeBranch, sidechatOf, parentContext
+        case sidequestOf, sidequestTask, sidequestReturned, pcErrand, automationID
+        case agentID = "assistantID"
+        case deskSourceCheck, deskSourceCheckIncludeNew
+        case workOf, workReported, workReportedAt, workTurnEndedAt, workPendingSince
+        case pressureHold, pendingAutomaticMessages, autoResumeQueued, autoResumePausedReason
+        case sidechatFolder, sidechatProjectFolder, convertedProjectFolder
+        case studioID, studioFolder, studioWorkingFolder, githubRepo, gitRemote, currentIssue
+        case projectNickname, tags, claudeCanEdit, claudeMode
+        case claudeSeenThrough, codexSeenThrough, geminiSeenThrough, pendingHandoff
+        case turnStartedAt, turnDates, turnCompletions, savedContext
+        case pendingShellContext, pendingDraftEdits
+        case claudeHost, codexHost, geminiHost, backgroundTasks
+    }
 
     /// Navigation has no reason to retain agent instructions, replay state or messages.
     func navigationMetadata() -> ConversationRecord {

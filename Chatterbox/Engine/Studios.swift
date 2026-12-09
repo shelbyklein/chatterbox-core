@@ -34,7 +34,7 @@ extension AppModel {
 
     /// A Studio's open chats, most recent first.
     func chats(in studio: Studio) -> [ChatSession] {
-        activeSessions.filter { $0.record.assistantID == nil && $0.record.studioID == studio.id && !hasVisibleSidechatParent($0) && !hasVisibleConvertedParent($0) }
+        activeSessions.filter { $0.record.agentID == nil && $0.record.studioID == studio.id && !hasVisibleSidechatParent($0) && !hasVisibleConvertedParent($0) }
     }
 
     func hasVisibleConvertedParent(_ chat: ChatSession) -> Bool {

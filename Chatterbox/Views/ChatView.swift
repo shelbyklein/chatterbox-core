@@ -1590,12 +1590,12 @@ struct ChatView: View {
 
     /// The thread's name, large, with its Studio or project and its agent's color.
     private var titleHeader: some View {
-        let headerAssistant = session.record.assistantID.flatMap { aid in
-            DeskModel.shared.assistants.first(where: { $0.id == aid })
+        let headerAgent = session.record.agentID.flatMap { aid in
+            DeskModel.shared.agents.first(where: { $0.id == aid })
         }
         return HStack(alignment: .center, spacing: 10) {
-            if let headerAssistant {
-                DeskAssistantAvatar(assistant: headerAssistant, size: 26)
+            if let headerAgent {
+                DeskAgentAvatar(agent: headerAgent, size: 26)
             } else {
                 Circle()
                     .fill(appearance.style.agentColor(for: session))
@@ -3247,7 +3247,7 @@ private struct AgentSwitch: View {
         .padding(2)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.08)))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Agent")
+        .accessibilityLabel("Model")
     }
 }
 

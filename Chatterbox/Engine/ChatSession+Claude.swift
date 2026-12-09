@@ -193,11 +193,11 @@ extension ChatSession {
             effort: claudeEffort,
             permissionMode: claudePermissionMode,
             appendSystemPrompt: Prompts.fullInstructions(record.personality, backend: .claude, projectFolder: machine == nil ? record.boundFolder : nil,
-                                                         studio: studio, brief: record.brief, workThreads: record.isInProject, assistantID: record.assistantID)
+                                                         studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID)
                 + pcInstructions(workspace: cwd),
             resumeSessionID: record.claudeSessionID,
             extraDirectories: machine == nil
-                ? [Attachments.directory.path] + (record.assistantID.map { [DeskMemory.forAssistant($0).directory.path] } ?? [])
+                ? [Attachments.directory.path] + (record.agentID.map { [DeskMemory.forAgent($0).directory.path] } ?? [])
                 : [],
             forkSession: record.claudeForkPending == true,
             toolsMCPConfig: local ? claudeToolsMCPConfigFile(tools) : nil,
@@ -729,7 +729,10 @@ extension ChatSession {
     /// model replaces the proxy.
     var claudeLaunchEnvironment: [String: String] {
         var sessionEnv = ["CHATTERBOX_CHAT_ID": id.uuidString]
-        if let assistantID = record.assistantID { sessionEnv["CHATTERBOX_ASSISTANT_ID"] = assistantID.uuidString }
+        if let agentID = record.agentID {
+            sessionEnv["CHATTERBOX_AGENT_ID"] = agentID.uuidString
+            sessionEnv["CHATTERBOX_ASSISTANT_ID"] = agentID.uuidString
+        }
         return claudeProxyEnvironment.merging(SecretVault.shared.environment(for: self)) { $1 }
             .merging(sessionEnv) { $1 }
             .merging(openModelClaudeEnvironment) { $1 }

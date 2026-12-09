@@ -404,7 +404,7 @@ struct ToolServerEditor: View {
                     }
                     .help("Sent as a bearer token. Servers that need a browser sign-in: sign in from the agent's own settings.")
                 }
-                Section("Agents") {
+                Section("Models") {
                     ForEach(Backend.allCases) { agent in
                         Toggle(agent.label, isOn: Binding(get: { server.agents.contains(agent) }, set: { on in
                             if on { server.agents.append(agent) } else { server.agents.removeAll { $0 == agent } }

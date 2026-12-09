@@ -203,7 +203,7 @@ struct SettingsView: View {
     private var newChatsPane: some View {
         Form {
             Section("New sessions") {
-                Picker("Agent", selection: $defaultBackend) {
+                Picker("Model", selection: $defaultBackend) {
                     ForEach(Backend.allCases) { Text($0.label).tag($0) }
                 }
                 Picker("Tone", selection: $defaultPersonality) {

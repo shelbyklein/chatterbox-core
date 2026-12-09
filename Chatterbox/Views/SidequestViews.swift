@@ -69,7 +69,7 @@ struct PCErrandForm: View {
                 return true
             }
             HStack {
-                Picker("Agent", selection: $agent) {
+                Picker("Model", selection: $agent) {
                     Text("Claude").tag(Backend.claude)
                     Text("Codex").tag(Backend.codex)
                 }

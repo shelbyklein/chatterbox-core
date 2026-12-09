@@ -57,10 +57,10 @@ enum Prompts {
 
     /// Everything Chatterbox adds for an agent: its own block, then yours, then the project's
     /// file meant for the other agent.
-    static func fullInstructions(_ p: Personality, backend: Backend, projectFolder: String?, studio: Studio? = nil, brief: String? = nil, workThreads: Bool = true, assistantID: UUID? = nil) -> String {
+    static func fullInstructions(_ p: Personality, backend: Backend, projectFolder: String?, studio: Studio? = nil, brief: String? = nil, workThreads: Bool = true, agentID: UUID? = nil) -> String {
         var parts = [agentInstructions(p, workThreads: workThreads)]
         if let studio { parts.append(studioNote(studio)) }
-        if let assistantID { parts.append(deskAssistantMemoryNote(assistantID)) }
+        if let agentID { parts.append(deskAgentMemoryNote(agentID)) }
         if let brief = brief?.trimmingCharacters(in: .whitespacesAndNewlines), !brief.isEmpty { parts.append(briefBlock(brief)) }
         let user = userInstructions
         if !user.isEmpty { parts.append("# The user's instructions for every session\n\n" + user) }
@@ -69,16 +69,16 @@ enum Prompts {
         return parts.joined(separator: "\n\n")
     }
 
-    /// Tells a Desk Assistant session (both its persistent chat and its scheduled runs) where its
+    /// Tells a Desk Agent session (both its persistent chat and its scheduled runs) where its
     /// isolated memory folder lives so it keeps `projects.md` updated and delegates cleanly.
-    static func deskAssistantMemoryNote(_ assistantID: UUID) -> String {
-        let memory = DeskMemory.forAssistant(assistantID)
+    static func deskAgentMemoryNote(_ agentID: UUID) -> String {
+        let memory = DeskMemory.forAgent(agentID)
         memory.ensure()
         let dir = memory.directory.path
         let projectsFile = memory.directory.appendingPathComponent("projects.md").path
         return """
-        # Desk Assistant memory & delegation
-        You are a Chatterbox Desk Assistant. Your isolated memory folder is `\(dir)`:
+        # Desk Agent memory & delegation
+        You are a Chatterbox Desk Agent. Your isolated memory folder is `\(dir)`:
         - `\(projectsFile)` — keep an up-to-date map of **Current Projects** and **Past Projects** in your scope (project name, status, Desk task ID, linked Chatterbox thread ID & title, source refs, stakeholders, and durable context).
         - `\(dir)/instructions.md`, `\(dir)/index.md`, `\(dir)/reported.md`, `\(dir)/notes/`, `\(dir)/progress/`.
         Use `desk list --mine --json` to inspect both Desk `tasks` and active/archived `threads` in your scope. When you pull new incoming data (email replies, ClickUp updates, proof feedback, assets, or resolved blockers) belonging to an active thread in your scope, delegate a concise factual update to that thread with `tell "<CHAT_ID>" "..."` (never `tell` archived threads or repeat an update already sent).

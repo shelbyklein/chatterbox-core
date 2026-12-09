@@ -102,8 +102,8 @@ struct MenuBarPanel: View {
 
     private func open(_ session: ChatSession) {
         model.showingSettings = false; model.showingHome = false; model.showingActivity = false; model.showingCommandCenter = false
-        model.showingAssistantsSidebar = session.record.assistantID != nil
-        model.showingChatsSidebar = session.record.assistantID == nil && session.record.projectFolder == nil && session.record.studioID == nil
+        model.showingAgentsSidebar = session.record.agentID != nil
+        model.showingChatsSidebar = session.record.agentID == nil && session.record.projectFolder == nil && session.record.studioID == nil
         model.selectedID = session.id
         Attention.shared.markSeen(session.id)
         reveal()
