@@ -145,6 +145,7 @@ struct A2UISurfaceView: View {
         guard isInteractive, let replyActions else { return }
         let message = store.formatActionMessage(action: action, buttonLabel: buttonLabel, basePath: basePath)
         guard !message.isEmpty else { return }
+        ActiveDraftEditors.commitAll()
         submittedButtonId = buttonId
         submittedMessage = message
         replyActions.send(message)

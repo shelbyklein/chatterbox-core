@@ -82,6 +82,9 @@ final class MobileStore {
     @ObservationIgnored private var delayedPromptTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var delayedPromptDelivered: [UUID: (Companion.ChatDetail) -> Void] = [:]
     @ObservationIgnored private var delayedPromptFailed: [UUID: (String) -> Void] = [:]
+    /// In-flight inline draft-card edits per chat, awaited before any send/queue POST so
+    /// auto-committed edits always reach the Mac service before the next turn starts.
+    @ObservationIgnored private var pendingItemEdits: [UUID: Task<Void, Never>] = [:]
     var showingUsage = false
     var showingAgentBrowser = false
     /// Session that opened Agent Browser, so it jumps straight to that session's dedicated tab.
@@ -677,6 +680,7 @@ final class MobileStore {
     /// `now` stops the agent and sends right away ("Send Now"); `queue` appends to the waiting queue even when idle;
     /// `sendNext` arms the newly queued message to auto-send as soon as the active turn finishes.
     func send(_ text: String, images: [Companion.Upload] = [], now: Bool = false, queue: Bool = false, sendNext: Bool = false, to id: UUID) async throws -> Companion.ChatDetail {
+        await waitForPendingItemEdits(in: id)
         let body = try JSONEncoder().encode(Companion.SendRequest(text: text, images: images.isEmpty ? nil : images, now: now ? true : nil, queue: queue ? true : nil, sendNext: sendNext ? true : nil))
         let detail: Companion.ChatDetail = try await call("/v1/chats/\(id.uuidString)/messages", method: "POST", body: body)
         applySummary(detail.summary)
@@ -825,6 +829,31 @@ final class MobileStore {
         return result
     }
 
+    /// Starts an inline item edit and registers its task synchronously so any immediate send
+    /// waits for the edited draft to be recorded on the Mac before starting the next turn.
+    func submitItemEdit(_ itemID: UUID, in chat: UUID, text: String, onResult: @escaping (Result<Companion.ChatDetail, Error>) -> Void) {
+        let previous = pendingItemEdits[chat]
+        let task = Task<Void, Never> {
+            _ = await previous?.value
+            do {
+                let result = try await editItem(itemID, in: chat, text: text)
+                onResult(.success(result))
+            } catch {
+                onResult(.failure(error))
+            }
+        }
+        pendingItemEdits[chat] = task
+    }
+
+    func waitForPendingItemEdits(in chat: UUID) async {
+        while let task = pendingItemEdits[chat] {
+            await task.value
+            if pendingItemEdits[chat] == task {
+                pendingItemEdits.removeValue(forKey: chat)
+            }
+        }
+    }
+
     func promotionOptions(_ chat: UUID) async throws -> Companion.PromotionOptions {
         try await call("/v1/chats/\(chat.uuidString)/organization")
     }
@@ -878,6 +907,7 @@ final class MobileStore {
     }
 
     func sendQueuedNow(_ item: UUID, in chat: UUID) async throws -> Companion.ChatDetail {
+        await waitForPendingItemEdits(in: chat)
         let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/\(item.uuidString)/now", method: "POST", body: Data("{}".utf8))
         applySummary(detail.summary)
         return detail
@@ -917,6 +947,7 @@ final class MobileStore {
     }
 
     func sendAllQueued(in chat: UUID) async throws -> Companion.ChatDetail {
+        await waitForPendingItemEdits(in: chat)
         let detail: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/queued/send-all", method: "POST", body: Data("{}".utf8))
         applySummary(detail.summary)
         return detail

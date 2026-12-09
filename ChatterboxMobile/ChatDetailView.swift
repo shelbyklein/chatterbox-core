@@ -1069,8 +1069,21 @@ struct ChatDetailView: View {
         ItemActions(
             decide: { item, decision in perform { try await store.decide(decision, item: item, in: chat.id) } },
             answer: { item, answers in perform { try await store.answer(answers, item: item, in: chat.id) } },
-            sendQueuedNow: { item in perform { try await store.sendQueuedNow(item, in: chat.id) } },
-            editItem: { item, text in perform { try await store.editItem(item, in: chat.id, text: text) } },
+            sendQueuedNow: { item in
+                ActiveDraftEditors.commitAll()
+                perform { try await store.sendQueuedNow(item, in: chat.id) }
+            },
+            editItem: { item, text in
+                store.submitItemEdit(item, in: chat.id, text: text) { result in
+                    switch result {
+                    case .success(let detail):
+                        history.apply(detail)
+                        error = nil
+                    case .failure(let err):
+                        error = err.localizedDescription
+                    }
+                }
+            },
             markUp: { image in sketch = SketchRequest(background: image) },
             send: { text in
                 let generation = scrollWork.generation
@@ -1209,6 +1222,7 @@ struct ChatDetailView: View {
     /// `sendNext`: when queuing while running, arm this message to auto-send right after the active turn ends.
     private func send(now: Bool = false, queue: Bool = false, sendNext: Bool = false, bypassQueuePrompt: Bool = false) async {
         guard !retryingRateLimit else { return }
+        ActiveDraftEditors.commitAll()
         let state = composerState
         let rawText = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawImages = state.images
@@ -1669,9 +1683,15 @@ struct ChatDetailView: View {
                     onToggleAutoResume: { enabled in perform { try await store.setAutoResumeQueued(enabled, in: chat.id) } },
                     onSelectAllAutoSend: { selected in perform { try await store.setAllQueuedAutoSend(selected, in: chat.id) } },
                     onReorder: { ids in perform { try await store.reorderQueued(ids, in: chat.id) } },
-                    onSend: { item in perform { try await store.sendQueuedNow(item, in: chat.id) } },
+                    onSend: { item in
+                        ActiveDraftEditors.commitAll()
+                        perform { try await store.sendQueuedNow(item, in: chat.id) }
+                    },
                     onSendNext: { item in perform { try await store.toggleSendNext(item, in: chat.id) } },
-                    onSendAll: { perform { try await store.sendAllQueued(in: chat.id) } },
+                    onSendAll: {
+                        ActiveDraftEditors.commitAll()
+                        perform { try await store.sendAllQueued(in: chat.id) }
+                    },
                     onEdit: { recallQueuedItem($0) },
                     onRemove: { item in perform { try await store.removeQueued(item, in: chat.id) } },
                     onClearAll: { perform { try await store.clearAllQueued(in: chat.id) } }

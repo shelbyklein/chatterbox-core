@@ -622,6 +622,7 @@ struct ActionButtons: View {
                     return
                 }
                 guard state == .live, let context else { return }
+                ActiveDraftEditors.commitAll()
                 tapped = action.message
                 context.send(action.message)
             } label: {
@@ -742,6 +743,27 @@ extension EnvironmentValues {
     }
 }
 
+/// Tracks any open inline DraftCard editors on screen so tapping a reply action button
+/// or hitting Send commits unsaved draft edits first (avoiding sending stale text).
+@MainActor
+enum ActiveDraftEditors {
+    private static var committers: [UUID: () -> Void] = [:]
+
+    static func register(_ id: UUID, commit: @escaping () -> Void) {
+        committers[id] = commit
+    }
+
+    static func unregister(_ id: UUID) {
+        committers.removeValue(forKey: id)
+    }
+
+    static func commitAll() {
+        let pending = Array(committers.values)
+        committers.removeAll()
+        for commit in pending { commit() }
+    }
+}
+
 /// Something to send or paste elsewhere (an email, a message), from a ```draft block:
 /// shown as it will read, with inline Edit, Copy (formatted, for Mail and Outlook, and plain)
 /// and, for an email, its subject on its own and Open in Mail.
@@ -754,6 +776,7 @@ struct DraftCard: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.onEditDraft) private var onEditDraft
     @State private var copied: String?
+    @State private var editorID = UUID()
     @State private var isEditing = false
     @State private var hasSubject = false
     @State private var editingSubject = ""
@@ -799,7 +822,10 @@ struct DraftCard: View {
                 .lineLimit(1).fixedSize()
                 Spacer(minLength: 4)
                 if isEditing {
-                    Button("Cancel") { isEditing = false }
+                    Button("Cancel") {
+                        isEditing = false
+                        ActiveDraftEditors.unregister(editorID)
+                    }
                         .buttonStyle(.borderless)
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -877,6 +903,21 @@ struct DraftCard: View {
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 10).fill(.quaternary.opacity(0.35)))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(isEditing ? AnyShapeStyle(Color.accentColor.opacity(0.55)) : AnyShapeStyle(.quaternary)))
+        .onChange(of: isEditing) { _, editing in
+            if editing { syncEditorRegistration() } else { ActiveDraftEditors.unregister(editorID) }
+        }
+        .onChange(of: editingSubject) { _, _ in
+            if isEditing { syncEditorRegistration() }
+        }
+        .onChange(of: editingBody) { _, _ in
+            if isEditing { syncEditorRegistration() }
+        }
+        .onDisappear { ActiveDraftEditors.unregister(editorID) }
+    }
+
+    private func syncEditorRegistration() {
+        let commit = saveEdits
+        ActiveDraftEditors.register(editorID) { commit() }
     }
 
     private func beginEditing(subject: String?, body: String) {
@@ -884,10 +925,12 @@ struct DraftCard: View {
         editingSubject = subject ?? ""
         editingBody = body
         isEditing = true
+        syncEditorRegistration()
     }
 
     private func saveEdits() {
-        guard canSave else { return }
+        ActiveDraftEditors.unregister(editorID)
+        guard isEditing, canSave else { return }
         let updated = Self.compose(subject: hasSubject ? editingSubject : nil, body: editingBody)
         isEditing = false
         onEditDraft?(draftIndex, updated)

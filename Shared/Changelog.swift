@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "Inline edits to Email draft and Draft cards are now passed directly to the agent on your next action or reply (across Claude, Codex, and Gemini), and any unsaved draft edit auto-saves if you tap an action button or hit Send.",
             "Images and videos pasted or attached into the phone/Duo prompt box now use desktop's compact horizontal attachment chip (small thumbnail, name, annotate pencil, and remove button).",
             "Refined Mac queued prompt rows: moved delete to a red trashcan on the far left, aligned the first line of prompt text with the icon center, swapped Edit and Send on the right, and matched the Send button color to the chat's model.",
             "Swapped the Send Next arrow to arrow.turn.down.right (no top hook) on Mac and phone, and refined Mac queued rows so action buttons always anchor top-right and attached images sit below the prompt in a compact, gracefully scaled horizontal row.",

@@ -1242,9 +1242,15 @@ struct ChatView: View {
                     onToggleAutoResume: { session.setAutoResumeQueued($0) },
                     onSelectAllAutoSend: { session.setAllQueuedAutoSend($0) },
                     onReorder: { session.reorderQueued($0) },
-                    onSend: { session.sendQueuedNow($0) },
+                    onSend: {
+                        ActiveDraftEditors.commitAll()
+                        session.sendQueuedNow($0)
+                    },
                     onSendNext: { session.toggleSendNext($0) },
-                    onSendAll: { session.sendAllQueued() },
+                    onSendAll: {
+                        ActiveDraftEditors.commitAll()
+                        session.sendAllQueued()
+                    },
                     onEdit: { recallQueuedItem($0) },
                     onRemove: { session.removeQueued($0) },
                     onClearAll: { session.clearAllQueued() },
@@ -1525,6 +1531,7 @@ struct ChatView: View {
     /// `now`: ⌘↩ while the agent works stops it and sends this message right away.
     private func submit(now: Bool, queue: Bool = false, sendNext: Bool = false, bypassQueuePrompt: Bool = false, requiresActiveTile: Bool = true) {
         guard (!requiresActiveTile || tileActive), !isMainChat || (!switchingChats && model.selectedID == session.id) else { return }
+        ActiveDraftEditors.commitAll()
         if !canSend {
             if now, model.delayedPrompts[session.id] != nil {
                 model.flushDelayedPrompt(for: session, now: session.isRunning)

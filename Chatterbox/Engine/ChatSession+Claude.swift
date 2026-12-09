@@ -79,6 +79,7 @@ extension ChatSession {
             if let brief = takeBriefUpdate() { content.append(.text(brief)) }
             if let secrets = takeSecretsUpdate() { content.append(.text(secrets)) }
             if let computer = takeComputerUpdate() { content.append(.text(computer)) }
+            if let draftEdits = takeDraftEditsUpdate() { content.append(.text(draftEdits)) }
             content += Attachments.claudeContent(for: message)
             claudeAwaitingEcho.append(message.text)
             process.sendUser(content)

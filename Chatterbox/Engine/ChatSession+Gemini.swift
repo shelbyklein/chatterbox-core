@@ -65,6 +65,7 @@ extension ChatSession {
         if let brief = takeBriefUpdate() { preamble.append(brief) }
         if let secrets = takeSecretsUpdate() { preamble.append(secrets) }
         if let computer = takeComputerUpdate() { preamble.append(computer) }
+        if let draftEdits = takeDraftEditsUpdate() { preamble.append(draftEdits) }
 
         var blocks: [JSON] = preamble.map { ["type": "text", "text": .string($0)] }
         var text = message.text

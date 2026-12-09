@@ -297,6 +297,8 @@ struct ConversationRecord: Codable {
     var savedContext: [String: ContextUsage]?
     /// "!" commands you ran and their output, delivered with your next message to the agent.
     var pendingShellContext: String?
+    /// In-place edits the user made to ```draft / ```email cards, delivered to the agent on the next turn.
+    var pendingDraftEdits: [PendingDraftEdit]?
 
     var backend: Backend { activeBackend ?? (codex == nil ? .claude : .codex) }
 
@@ -359,7 +361,7 @@ struct ConversationRecord: Codable {
         var copy = self
         copy.items = []
         copy.claudeHost = nil; copy.codexHost = nil; copy.geminiHost = nil
-        copy.pendingHandoff = nil; copy.pendingShellContext = nil
+        copy.pendingHandoff = nil; copy.pendingShellContext = nil; copy.pendingDraftEdits = nil
         copy.parentContext = nil
         copy.sentPersonality = nil; copy.instructionsVersion = nil
         copy.sentUserInstructions = nil; copy.sentSecretsKey = nil
@@ -377,11 +379,20 @@ struct ConversationRecord: Codable {
         copy.items = []
         copy.pendingHandoff = nil
         copy.pendingShellContext = nil
+        copy.pendingDraftEdits = nil
         copy.parentContext = nil
         copy.sentUserInstructions = nil
         copy.sentStudioInstructions = nil
         return copy
     }
+}
+
+/// An in-place edit the user made to a ```draft / ```email card in an assistant message,
+/// waiting to be sent to the agent on the next turn so actions use the edited text.
+struct PendingDraftEdit: Codable, Equatable {
+    var itemID: UUID
+    var draftIndex: Int
+    var text: String
 }
 
 /// What a work thread waits on while the Mac is under pressure (ChatSession+Pressure): its first

@@ -210,6 +210,7 @@ extension ChatSession {
             if let secrets = takeSecretsUpdate() { input.append(Self.textInput(secrets)) }
             if let computer = takeComputerUpdate() { input.append(Self.textInput(computer)) }
             if let route = takeCodexRouteUpdate() { input.append(Self.textInput(route)) }
+            if let draftEdits = takeDraftEditsUpdate() { input.append(Self.textInput(draftEdits)) }
             input += inputs(for: message)
 
             var params: [String: JSON] = [
@@ -364,9 +365,16 @@ extension ChatSession {
     private func codexSteer(_ message: UserMessage, turn: String, item: UUID) async {
         guard let thread = record.codex?.threadId else { return }
         do {
+            var steerInput: [JSON] = []
+            let draftEdits = record.pendingDraftEdits
+            if let edits = draftEdits, !edits.isEmpty {
+                steerInput.append(Self.textInput(Prompts.draftEditsUpdate(edits)))
+            }
+            steerInput += inputs(for: message)
             _ = try await server.request("turn/steer", [
-                "threadId": .string(thread), "input": .array(inputs(for: message)), "expectedTurnId": .string(turn),
+                "threadId": .string(thread), "input": .array(steerInput), "expectedTurnId": .string(turn),
             ])
+            if draftEdits != nil { record.pendingDraftEdits = nil }
             markPickedUp(item)
         } catch {
             // The turn most likely finished a moment ago; send the text as a new turn.

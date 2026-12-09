@@ -130,6 +130,51 @@ enum Prompts {
         return "<app_note>\n\(body)\n</app_note>"
     }
 
+    static let draftLanguages: Set<String> = ["draft", "email"]
+
+    /// Extracts the bodies of closed ```draft / ```email fenced blocks in Markdown text, in order.
+    static func extractDraftBlocks(in markdown: String) -> [String] {
+        let lines = markdown.components(separatedBy: "\n")
+        var drafts: [String] = []
+        var index = 0
+        while index < lines.count {
+            let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                let language = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces).lowercased()
+                var inner: [String] = []
+                index += 1
+                while index < lines.count, !lines[index].trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+                    inner.append(lines[index])
+                    index += 1
+                }
+                let hasClose = index < lines.count
+                if hasClose { index += 1 }
+                if hasClose, draftLanguages.contains(language) {
+                    drafts.append(inner.joined(separator: "\n"))
+                }
+            } else {
+                index += 1
+            }
+        }
+        return drafts
+    }
+
+    /// One or more ```draft / ```email cards the user edited in place since the last turn.
+    static func draftEditsUpdate(_ edits: [PendingDraftEdit]) -> String {
+        let blocks = edits.map { edit -> String in
+            let trimmed = edit.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "```draft\n\(trimmed)\n```"
+        }.joined(separator: "\n\n")
+        let noun = edits.count == 1 ? "the draft card" : "these \(edits.count) draft cards"
+        return """
+        <app_note>
+        The user edited \(noun) in your earlier message in place. Use this exact edited text (replacing your earlier unedited version) for any send, copy, reply, or follow-up action:
+
+        \(blocks)
+        </app_note>
+        """
+    }
+
     /// Added to Claude Code's system prompt and to Codex's developer instructions.
     /// Both agents bring their own base prompt; this adds the tone and the app context.
     static func agentInstructions(_ p: Personality, workThreads: Bool = true) -> String {

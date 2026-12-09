@@ -267,9 +267,41 @@ final class ChatSession: Identifiable {
         }
         ensureHistory()
         guard let idx = record.items.firstIndex(where: { $0.id == itemID }) else { return }
+        let previous = record.items[idx].text
         record.items[idx].text = text
         record.updatedAt = Date()
+        if previous != text {
+            recordDraftEdits(itemID: itemID, previous: previous, updated: text)
+        }
         onChange?(self)
+    }
+
+    private func recordDraftEdits(itemID: UUID, previous: String, updated: String) {
+        let oldDrafts = Prompts.extractDraftBlocks(in: previous)
+        let newDrafts = Prompts.extractDraftBlocks(in: updated)
+        var pending = record.pendingDraftEdits ?? []
+        var changed = false
+        for (draftIndex, draftText) in newDrafts.enumerated() {
+            let oldText = draftIndex < oldDrafts.count ? oldDrafts[draftIndex] : nil
+            guard oldText != draftText else { continue }
+            let edit = PendingDraftEdit(itemID: itemID, draftIndex: draftIndex, text: draftText)
+            if let existing = pending.firstIndex(where: { $0.itemID == itemID && $0.draftIndex == draftIndex }) {
+                pending[existing] = edit
+            } else {
+                pending.append(edit)
+            }
+            changed = true
+        }
+        if changed {
+            record.pendingDraftEdits = pending
+        }
+    }
+
+    /// Pending in-place draft card edits formatted as an <app_note>, cleared once taken.
+    func takeDraftEditsUpdate() -> String? {
+        guard let edits = record.pendingDraftEdits, !edits.isEmpty else { return nil }
+        record.pendingDraftEdits = nil
+        return Prompts.draftEditsUpdate(edits)
     }
 
     func takeStudioInstructionsUpdate() -> String? {
@@ -389,6 +421,7 @@ final class ChatSession: Identifiable {
         merged.parentContext = merged.parentContext ?? disk.parentContext
         merged.pendingHandoff = merged.pendingHandoff ?? disk.pendingHandoff
         merged.pendingShellContext = merged.pendingShellContext ?? disk.pendingShellContext
+        merged.pendingDraftEdits = merged.pendingDraftEdits ?? disk.pendingDraftEdits
         merged.pendingAutomaticMessages = merged.pendingAutomaticMessages ?? disk.pendingAutomaticMessages
         merged.sentUserInstructions = merged.sentUserInstructions ?? disk.sentUserInstructions
         merged.sentStudioInstructions = merged.sentStudioInstructions ?? disk.sentStudioInstructions
