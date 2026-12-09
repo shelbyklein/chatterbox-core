@@ -1629,9 +1629,13 @@ struct ChatDetailView: View {
     /// (working timer + context %), and send/queue buttons tucked below.
     private var composerRow: some View {
         let offlineItems = store.offlineQueued(for: chat.id)
+        let windowHeight = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow)?.bounds.height) ?? UIScreen.main.bounds.height
+        // Grow as tall as the expanded queue needs, up to the screen less the top bar and prompt box;
+        // scroll only past that. While typing with the keyboard open, keep a single long item bounded.
         let maxQueuedHeight: CGFloat = keyboardShown
-            ? 110
-            : min(220, max(120, (chatHeight > 0 ? chatHeight : UIScreen.main.bounds.height) * 0.32))
+            ? max(120, windowHeight * 0.35)
+            : max(180, windowHeight - 250)
         return VStack(alignment: .leading, spacing: 0) {
             if let detail, !queuedItems.isEmpty {
                 MobileQueuedMessagesTray(
@@ -1642,6 +1646,7 @@ struct ChatDetailView: View {
                     maxHeight: maxQueuedHeight,
                     embedded: true,
                     collapseToken: queueCollapseToken,
+                    onExpand: { dismissKeyboard() },
                     onToggleAutoResume: { enabled in perform { try await store.setAutoResumeQueued(enabled, in: chat.id) } },
                     onSelectAllAutoSend: { selected in perform { try await store.setAllQueuedAutoSend(selected, in: chat.id) } },
                     onReorder: { ids in perform { try await store.reorderQueued(ids, in: chat.id) } },
@@ -1988,6 +1993,7 @@ private struct MobileQueuedMessagesTray: View {
     let maxHeight: CGFloat
     var embedded: Bool = false
     var collapseToken: Int = 0
+    var onExpand: (() -> Void)? = nil
     let onToggleAutoResume: (Bool) -> Void
     let onSelectAllAutoSend: (Bool) -> Void
     let onReorder: ([UUID]) -> Void
@@ -2029,7 +2035,8 @@ private struct MobileQueuedMessagesTray: View {
             }
         }
         .onChange(of: expanded) { _, isExpanded in
-            if !isExpanded { actionOverlayItemID = nil }
+            if isExpanded { onExpand?() }
+            else { actionOverlayItemID = nil }
         }
         .onChange(of: items.map(\.id)) { _, ids in
             if let active = actionOverlayItemID, !ids.contains(active) {

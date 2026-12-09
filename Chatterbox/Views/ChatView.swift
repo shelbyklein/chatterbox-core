@@ -1229,7 +1229,7 @@ struct ChatView: View {
                     autoResume: session.autoResumeQueued,
                     autoResumePausedReason: session.autoResumePausedReason,
                     accent: appearance.style.queuedColor,
-                    maxHeight: chatHeight > 0 ? max(110, min(260, chatHeight * 0.34)) : 220,
+                    maxHeight: chatHeight > 0 ? max(180, chatHeight - 220) : 520,
                     onToggleAutoResume: { session.setAutoResumeQueued($0) },
                     onSelectAllAutoSend: { session.setAllQueuedAutoSend($0) },
                     onReorder: { session.reorderQueued($0) },
