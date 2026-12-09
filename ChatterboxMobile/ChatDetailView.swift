@@ -1518,70 +1518,85 @@ struct ChatDetailView: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
     }
 
-    /// Images and videos waiting to be sent; tap an image to add notes, tap × to drop one.
+    /// Images and videos waiting to be sent, mirroring desktop's compact horizontal AttachmentChip
+    /// (`[28×28 thumb | name | ✎ | ⊗]`): tap an image chip to add notes/markup, tap × to drop one.
     private var pendingTray: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(pendingImages) { pending in
-                    ZStack {
+                    HStack(spacing: 6) {
                         if pending.isVideo {
-                            Image(uiImage: pending.preview)
-                                .resizable().aspectRatio(contentMode: .fill)
-                                .frame(width: 64, height: 64)
-                                .overlay {
-                                    Image(systemName: "play.circle.fill")
-                                        .font(.title3)
-                                        .foregroundStyle(.white)
-                                        .shadow(radius: 2)
-                                }
-                                .overlay(alignment: .bottomLeading) {
-                                    if let duration = pending.durationText {
-                                        Text(duration)
-                                            .font(.system(size: 9, weight: .semibold).monospacedDigit())
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 4).padding(.vertical, 1)
-                                            .background(Capsule().fill(.black.opacity(0.65)))
-                                            .padding(4)
-                                    }
-                                }
-                        } else {
-                            Button { annotatingPending = pending } label: {
+                            HStack(spacing: 6) {
                                 Image(uiImage: pending.preview)
                                     .resizable().aspectRatio(contentMode: .fill)
-                                    .frame(width: 64, height: 64)
-                                    .overlay(alignment: .bottomLeading) {
-                                        Image(systemName: "pencil")
+                                    .frame(width: 28, height: 28)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .overlay {
+                                        Image(systemName: "play.fill")
                                             .font(.system(size: 10, weight: .bold))
                                             .foregroundStyle(.white)
-                                            .padding(4)
-                                            .background(Circle().fill(.black.opacity(0.6)))
-                                            .padding(4)
+                                            .shadow(radius: 1.5)
                                     }
+                                Text(pending.durationText.map { "\(pending.upload.name) \u{00B7} \($0)" } ?? pending.upload.name)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 160, alignment: .leading)
+                            }
+                        } else {
+                            Button { annotatingPending = pending } label: {
+                                HStack(spacing: 6) {
+                                    Image(uiImage: pending.preview)
+                                        .resizable().aspectRatio(contentMode: .fill)
+                                        .frame(width: 28, height: 28)
+                                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    Text(pending.upload.name)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: 160, alignment: .leading)
+                                    Image(systemName: "pencil")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Annotate \(pending.upload.name)")
                             .accessibilityHint("Opens notes and markup for this image")
                         }
-                    }
-                    .frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .overlay(alignment: .topTrailing) {
                         Button { pendingImages.removeAll { $0.id == pending.id } } label: {
-                            Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
-                                .foregroundStyle(.white, .black.opacity(0.6))
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 24, minHeight: 28)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .accessibilityLabel("Remove \(pending.upload.name)")
-                        .padding(3)
                     }
+                    .font(.callout)
+                    .padding(.leading, 4)
+                    .padding(.trailing, 6)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(uiColor: .secondarySystemFill)))
                 }
                 if preparingVideo {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color(uiColor: .secondarySystemBackground))
-                        .frame(width: 64, height: 64)
-                        .overlay { ProgressView() }
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Preparing video\u{2026}")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(uiColor: .secondarySystemFill)))
                 }
             }
+            .padding(.vertical, 2)
         }
+        .accessibilityIdentifier("pending-attachment-tray")
     }
 
     /// Compact status tucked into the bottom row of the stacked composer card (context ring + turn timer).
