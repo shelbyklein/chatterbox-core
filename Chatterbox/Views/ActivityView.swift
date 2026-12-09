@@ -100,6 +100,8 @@ final class MacActivityDismissals {
 struct ActivitySidebar: View {
     @Environment(AppModel.self) private var model
     @AppStorage("sidebarRowSpacing") private var sidebarRowSpacing = 0.0
+    /// The Agents grid's width, which sets its columns and circle size.
+    @State private var agentsWidth: CGFloat = 0
     let search: String
     let cards: Bool
     let menu: (ChatSession) -> AnyView
@@ -408,8 +410,20 @@ struct ActivitySidebar: View {
 
     // MARK: - Agents section
 
+    /// Columns for the Agents grid at this width (Shelby, 2026-12-09): like a wrapping flexbox,
+    /// as many ~64pt circles as fit, 3 at the narrowest up to 5 at the widest; each circle then
+    /// grows to fill its column. Items start top-left.
+    nonisolated static func agentGrid(width: CGFloat, spacing: CGFloat = 10) -> (columns: Int, cell: CGFloat) {
+        guard width > 0 else { return (3, 59) }
+        let fit = Int((width + spacing) / (64 + spacing))
+        let columns = min(5, max(3, fit))
+        return (columns, (width - spacing * CGFloat(columns - 1)) / CGFloat(columns))
+    }
+
     private func agentsSection(_ items: [ActivityAgentItem]) -> some View {
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 10, alignment: .center), count: 3)
+        // A couple of points short of the edge, so the selection ring isn't clipped.
+        let grid = Self.agentGrid(width: max(0, agentsWidth - 3))
+        let columns = Array(repeating: GridItem(.fixed(grid.cell), spacing: 10, alignment: .topLeading), count: grid.columns)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
                 Text("Agents")
@@ -425,16 +439,20 @@ struct ActivitySidebar: View {
 
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                 ForEach(items) { item in
-                    agentCircle(item)
+                    agentCircle(item, size: grid.cell)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { agentsWidth = $0 }
             .padding(.horizontal, 4)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("activity-agents-section")
     }
 
-    private func agentCircle(_ item: ActivityAgentItem) -> some View {
+    private func agentCircle(_ item: ActivityAgentItem, size: CGFloat) -> some View {
+        // The picture fills the cell inside its model ring (3.5pt gap each side).
+        let avatar = max(32, size - 8)
         let session = item.session
         let selected = model.selectedID == item.sessionID
         let modelColor = session.map { appearance.style.color(for: $0) } ?? Color.accentColor
@@ -459,14 +477,14 @@ struct ActivitySidebar: View {
             ZStack(alignment: .bottomTrailing) {
                 ZStack {
                     if let agent = item.agent {
-                        DeskAgentAvatar(agent: agent, size: 52)
+                        DeskAgentAvatar(agent: agent, size: avatar)
                     } else {
                         Circle()
                             .fill(modelColor.opacity(0.16))
-                            .frame(width: 52, height: 52)
+                            .frame(width: avatar, height: avatar)
                             .overlay {
                                 Image(systemName: "person.fill")
-                                    .font(.system(size: 22, weight: .semibold))
+                                    .font(.system(size: avatar * 0.42, weight: .semibold))
                                     .foregroundStyle(modelColor)
                             }
                     }
