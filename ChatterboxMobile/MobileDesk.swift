@@ -7,18 +7,16 @@ import SwiftUI
 // thread's state; Needs you marks threads that aren't tasks (Make this a task); To do cards Link
 // a thread; task cards Unlink from their menu.
 
-/// The board's columns, left to right.
+/// The board's columns, left to right: To do, Active, Waiting, Done.
 enum MobileDeskColumn: String, CaseIterable, Identifiable {
-    // No Needs you column (Shelby, 2026-12-08): what waits on you leads Working; On hold before Review.
-    case todo, working, onHold = "on-hold", ready, done
+    case todo, active, waiting, done
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .todo: "To do"
-        case .working: "Working"
-        case .ready: "Review"
-        case .onHold: "On hold"
+        case .active: "Active"
+        case .waiting: "Waiting"
         case .done: "Done"
         }
     }
@@ -28,9 +26,8 @@ enum MobileDeskColumn: String, CaseIterable, Identifiable {
     var empty: String {
         switch self {
         case .todo: "Nothing waiting to start."
-        case .working: "Nothing running."
-        case .ready: "Nothing finished to mark complete."
-        case .onHold: "Put a task on hold from its menu."
+        case .active: "No active tasks."
+        case .waiting: "Nothing waiting on others."
         case .done: "Nothing completed this week."
         }
     }
@@ -149,7 +146,7 @@ struct MobileDeskView: View {
     }
     private var allHeld: [Companion.DeskHeld] { desk?.onHold ?? [] }
     private var supportsHold: Bool { desk?.onHold != nil }
-    private var columns: [MobileDeskColumn] { MobileDeskColumn.allCases.filter { $0 != .onHold || supportsHold } }
+    private var columns: [MobileDeskColumn] { MobileDeskColumn.allCases.filter { $0 != .waiting || supportsHold } }
     private var allDone: [Companion.DeskDone] {
         (desk?.done ?? []).filter { !reopening.contains($0.id) && !dismissingDone.contains($0.id) }
     }
@@ -260,15 +257,14 @@ struct MobileDeskView: View {
     private func count(_ column: MobileDeskColumn) -> Int {
         switch column {
         case .todo: incoming.count
-        case .working: needsYou.count + working.count
-        case .ready: ready.count
-        case .onHold: held.count
+        case .active: needsYou.count + working.count + ready.count
+        case .waiting: held.count
         case .done: done.count
         }
     }
 
     private var wide: Bool { Self.isWide(width) }
-    private var shown: MobileDeskColumn { column ?? (needsYou.isEmpty ? .todo : .working) }
+    private var shown: MobileDeskColumn { column ?? (needsYou.isEmpty ? .todo : .active) }
 
     var body: some View {
         NavigationStack {
@@ -432,9 +428,9 @@ struct MobileDeskView: View {
         .alert("Couldn't update the Desk", isPresented: Binding(get: { actionProblem != nil }, set: { if !$0 { actionProblem = nil } })) {
             Button("OK", role: .cancel) { actionProblem = nil }
         } message: { Text(actionProblem ?? "") }
-        // The phone opens on Working when something there needs you, else To do; then stays where it's put.
+        // The phone opens on Active when something there needs you, else To do; then stays where it's put.
         .onChange(of: desk != nil, initial: true) { _, loaded in
-            if loaded, column == nil { column = needsYou.isEmpty ? .todo : .working }
+            if loaded, column == nil { column = needsYou.isEmpty ? .todo : .active }
         }
         // On screen: kept current, like the chat list.
         .task(id: isAppActive) {
@@ -646,7 +642,7 @@ struct MobileDeskView: View {
                 Button { withAnimation(.snappy(duration: 0.2)) { self.column = column } } label: {
                     VStack(spacing: 1) {
                         Text("\(count)").font(.headline.monospacedDigit())
-                            .foregroundStyle(column == .working && !needsYou.isEmpty ? Color.attention : on ? Color.primary : Color.metadata)
+                            .foregroundStyle(column == .active && !needsYou.isEmpty ? Color.attention : on ? Color.primary : Color.metadata)
                         Text(column.short).font(.caption2.weight(on ? .semibold : .medium)).lineLimit(1).minimumScaleFactor(0.8)
                             .foregroundStyle(on ? Color.primary : Color.metadata)
                     }
@@ -695,7 +691,7 @@ struct MobileDeskView: View {
                 .onChange(of: needsYou.isEmpty, initial: true) { _, empty in
                     guard !empty, !showedNeedsYou else { return }
                     showedNeedsYou = true
-                    proxy.scrollTo(MobileDeskColumn.working, anchor: .center)
+                    proxy.scrollTo(MobileDeskColumn.active, anchor: .center)
                 }
             }
         }
@@ -708,9 +704,9 @@ struct MobileDeskView: View {
             HStack(spacing: 8) {
                 Text(column.title).font(.subheadline.weight(.semibold))
                 Text("\(count(column))").font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(column == .working && !needsYou.isEmpty ? Color(uiColor: .systemBackground) : Color.metadata)
+                    .foregroundStyle(column == .active && !needsYou.isEmpty ? Color(uiColor: .systemBackground) : Color.metadata)
                     .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Capsule().fill(column == .working && !needsYou.isEmpty ? Color.attention : Color.primary.opacity(0.08)))
+                    .background(Capsule().fill(column == .active && !needsYou.isEmpty ? Color.attention : Color.primary.opacity(0.08)))
                 Spacer(minLength: 0)
                 if column == .done, !done.isEmpty {
                     Button("Clear", action: clearDone)
@@ -759,8 +755,8 @@ struct MobileDeskView: View {
                                 hold: supportsHold ? { setHold(request.id) } : nil,
                                 wait: supportsHold ? { setHold(request.id, waiting: true) } : nil)
             }
-        case .working:
-            // What waits on you first, then what's running.
+        case .active:
+            // Needs you first, then actively working, then open ongoing tasks.
             ForEach(needsYou) { item in
                 DeskWaitingCard(item: item, busy: busy.contains(item.id) || busy.contains(item.task ?? item.chatID), swipes: !wide,
                                 open: { open(item.chatID) },
@@ -782,10 +778,6 @@ struct MobileDeskView: View {
                                 writeBack: item.task.map { task in { writeBack(task) } },
                                 editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } })
             }
-            if !silenced.isEmpty {
-                DeskSilencedList(items: silenced, busy: unsilencing) { unsilence($0) }
-            }
-        case .ready:
             ForEach(ready) { item in
                 DeskReadyCard(item: item, busy: busy.contains(item.task ?? item.id), swipes: !wide, open: { open(item.id) }, complete: { complete(item) }, silence: { silence(item) },
                               unlink: item.task.map { task in { unlink(task) } },
@@ -793,9 +785,12 @@ struct MobileDeskView: View {
                               sync: { syncTask(item.task ?? item.id) },
                               editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
                               hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
-                                wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil)
+                              wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil)
             }
-        case .onHold:
+            if !silenced.isEmpty {
+                DeskSilencedList(items: silenced, busy: unsilencing) { unsilence($0) }
+            }
+        case .waiting:
             ForEach(held) { item in
                 MobileDeskHeldCard(item: item, busy: busy.contains(item.id),
                     resume: { setHold(item.id, resume: true) },
@@ -804,7 +799,7 @@ struct MobileDeskView: View {
                     setWaiting: supportsHold ? { setHold(item.id, waiting: $0) } : nil,
                     changePlace: item.chatID == nil ? { retaggingHeld = item } : nil,
                     editGoal: { editingGoal = GoalDraft(id: item.id, title: item.text, goal: item.goal ?? "") },
-                    markDone: item.chatID == nil ? { markDoneTask(item.id) } : nil)
+                    markDone: item.chatID.map { chat in { completeChat(chat) } } ?? { markDoneTask(item.id) })
             }
         case .done:
             if !wide, !done.isEmpty {
@@ -828,9 +823,8 @@ struct MobileDeskView: View {
     private func ids(_ column: MobileDeskColumn) -> [UUID] {
         switch column {
         case .todo: incoming.map(\.id)
-        case .working: needsYou.map(\.id) + working.map(\.id)
-        case .ready: ready.map(\.id)
-        case .onHold: held.map(\.id)
+        case .active: needsYou.map(\.id) + working.map(\.id) + ready.map(\.id)
+        case .waiting: held.map(\.id)
         case .done: done.map(\.id)
         }
     }
@@ -1090,7 +1084,7 @@ struct MobileDeskView: View {
             defer { unsilencing.remove(key) }
             do {
                 _ = try await store.unsilenceDesk(item)
-                withAnimation { column = .working }
+                withAnimation { column = .active }
             } catch let error as MobileError where error.status == 404 {
                 actionProblem = "Unsilencing needs the newest Chatterbox on the Mac. Update it there to use it."
             } catch { actionProblem = Self.describe(error) }
@@ -1113,10 +1107,10 @@ struct MobileDeskView: View {
             defer { busy.remove(task) }
             do {
                 let updated = try await store.holdDesk(task, resume: resume, waiting: waiting)
-                if !resume { column = .onHold }
-                else if updated.ready?.contains(where: { $0.task == task }) == true { column = .ready }
-                else if updated.needsYou.contains(where: { $0.task == task }) { column = .working }
-                else if updated.working.contains(where: { $0.task == task }) { column = .working }
+                if !resume { column = .waiting }
+                else if updated.ready?.contains(where: { $0.task == task }) == true
+                    || updated.needsYou.contains(where: { $0.task == task })
+                    || updated.working.contains(where: { $0.task == task }) { column = .active }
                 else { column = .todo }
             } catch { actionProblem = Self.describe(error) }
         }
@@ -1385,13 +1379,6 @@ private struct DeskWaitingCard: View {
                         .buttonStyle(.bordered)
                         .accessibilityLabel("Open")
                         .accessibilityIdentifier("desk-open-\(id)")
-                    if let sync {
-                        Button(action: taps(sync)) { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                            .buttonStyle(.bordered)
-                            .disabled(busy)
-                            .accessibilityLabel("Sync updates")
-                            .accessibilityIdentifier("desk-waiting-sync-\(id)")
-                    }
                 }
                 .controlSize(.small)
                 .font(.subheadline.weight(.medium))
@@ -1418,13 +1405,6 @@ private struct DeskWaitingCard: View {
                         .buttonStyle(.bordered)
                         .accessibilityLabel("Open")
                         .accessibilityIdentifier("desk-open-\(id)")
-                    if let sync {
-                        Button(action: taps(sync)) { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                            .buttonStyle(.bordered)
-                            .disabled(busy)
-                            .accessibilityLabel("Sync updates")
-                            .accessibilityIdentifier("desk-waiting-sync-\(id)")
-                    }
                 }
                 .controlSize(.small)
                 .font(.subheadline.weight(.medium))
@@ -1516,7 +1496,25 @@ private struct DeskSilencedList: View {
     }
 }
 
-/// A session working now: its name, place and what it's doing; a tap (or Open) opens it.
+/// Compact model glyph for unified Desk cards on iOS.
+private struct MobileDeskProviderGlyph: View {
+    let session: Companion.ChatSummary
+    var size: CGFloat = 13
+
+    var body: some View {
+        if session.bedrockModel != nil {
+            Image(systemName: "cloud.fill")
+                .resizable().scaledToFit().frame(width: size, height: size)
+                .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
+        } else {
+            Image((Backend(rawValue: session.backend) ?? .claude).iconName)
+                .resizable().scaledToFit().frame(width: size, height: size)
+                .foregroundStyle(MobileConversationStyle.accent(for: session.backend))
+        }
+    }
+}
+
+/// A session working now: unified single-box card matching Mac; a tap opens it.
 private struct DeskWorkingCard: View {
     @Environment(MobileStore.self) private var store
     let item: Companion.DeskWorking
@@ -1529,64 +1527,61 @@ private struct DeskWorkingCard: View {
 
     var body: some View {
         let session = store.deskSession(item.id)
-        VStack(alignment: .leading, spacing: 12) {
-            if let session {
-                // The session itself, as its own card (Shelby, 2026-12-08): agent, title, what it's
-                // doing and its spinner, in place of the lines and Open below; a tap opens it.
-                if let place = item.place { DeskPlaceTag(name: place) }
-                ChatCard(chat: session, activity: item.activity, embedded: true, identifier: "desk-working-\(item.id.uuidString)", open: open)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-                if let task = item.taskText, ![item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
-                if let goal = item.goal, !goal.isEmpty {
-                    MobileDeskGoalLine(goal: goal)
-                        .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
-                }
-            } else {
+        let displayTitle = Companion.deskTitle(item.title, task: item.taskText)
+        let timestamp = item.since ?? session?.updatedAt
+        VStack(alignment: .leading, spacing: 8) {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 6) {
-                    if let place = item.place { DeskPlaceTag(name: place) }
-                    HStack(spacing: 8) {
-                        if stale {
-                            Label("Last seen working", systemImage: "clock")
-                                .font(.caption.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(1)
-                        } else {
-                            ProgressView().controlSize(.mini)
-                            Text(item.since.map { "Working · \(MobileDeskView.ago($0))" } ?? "Working")
-                                .font(.caption.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(1)
+                    HStack(spacing: 6) {
+                        if let place = item.place { DeskPlaceTag(name: place) }
+                        HStack(spacing: 4) {
+                            if stale {
+                                Image(systemName: "clock").font(.caption2).foregroundStyle(Color.metadata)
+                            } else {
+                                ProgressView().controlSize(.mini)
+                            }
+                            Text(stale ? "Last seen" : "Working")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(stale ? Color.metadata : .blue)
                         }
-                        Spacer(minLength: 8)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Capsule().fill((stale ? Color.secondary : Color.blue).opacity(0.14)))
+                        Spacer(minLength: 4)
+                        if let session { MobileDeskProviderGlyph(session: session) }
+                        if let timestamp {
+                            Text(MobileDeskView.ago(timestamp))
+                                .font(.caption)
+                                .foregroundStyle(Color.metadata)
+                                .lineLimit(1)
+                        }
                     }
-                    Text(item.title).font(.headline).lineLimit(2).multilineTextAlignment(.leading)
-                    if let subtitle = item.subtitle {
-                        Text(subtitle).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
-                    }
-                    if let task = item.taskText, ![item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
-                    if let goal = item.goal, !goal.isEmpty {
-                        MobileDeskGoalLine(goal: goal)
-                            .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
-                    }
+                    Text(displayTitle)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if let activity = item.activity, !activity.isEmpty {
-                        Text(activity).font(.subheadline).foregroundStyle(Color.metadata).lineLimit(2).multilineTextAlignment(.leading)
+                        Text(activity)
+                            .font(.footnote)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(item.title)\(item.subtitle.map { ", " + $0 } ?? ""), \(stale ? "last seen working" : "working")\(item.place.flatMap { $0 != item.title ? ", in \($0)" : nil } ?? "")\(item.activity.map { ": " + $0 } ?? "")")
+            .accessibilityLabel("\(displayTitle), \(stale ? "last seen working" : "working")\(item.activity.map { ": " + $0 } ?? "")")
             .accessibilityHint("Opens the session")
             .accessibilityIdentifier("desk-working-\(item.id.uuidString)")
-            }
-            if item.autoStarted == true { MobileDeskAutoStartedTag() }
-            if let agentName = item.agentName {
-                MobileDeskAgentMetaLine(name: agentName, note: item.lastAgentNote, at: item.lastUpdatedByAgentAt)
+
+            if let goal = item.goal, !goal.isEmpty {
+                MobileDeskGoalLine(goal: goal, edit: editGoal)
+                    .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
             }
             MobileDeskSourceLine(id: (item.task ?? item.id).uuidString, origin: item.origin, check: item.check, writeBack: writeBack)
-            if session == nil {
-                Button("Open", action: open)
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("desk-working-open-\(item.id.uuidString)")
-            }
         }
         .deskCard()
         .contextMenu {
@@ -1597,8 +1592,8 @@ private struct DeskWorkingCard: View {
     }
 }
 
-/// A session that finished and asks nothing: Mark Complete (or swipe it left) archives it into
-/// Done; long-press for Open, Mark Complete and Silence (hidden until something new happens).
+/// An active ongoing task: unified single-box card matching To do / Waiting / Done.
+/// Tap card body to open session; ✓ marks complete; ··· holds Waiting / Sync / Silence.
 private struct DeskReadyCard: View {
     @Environment(MobileStore.self) private var store
     let item: Companion.DeskReady
@@ -1612,99 +1607,89 @@ private struct DeskReadyCard: View {
     var writeBack: (() -> Void)? = nil
     var sync: (() -> Void)? = nil
     var editGoal: (() -> Void)? = nil
-
     var hold: (() -> Void)? = nil
-    /// On hold because you're waiting for someone's response.
     var wait: (() -> Void)? = nil
-
-    @AppStorage(Companion.DeskCardExpansion.key) private var openCards = ""
-    private var expanded: Bool { Companion.DeskCardExpansion.isOpen(item.id, in: openCards) }
 
     var body: some View {
         DeskSwipe(action: .complete, id: item.id.uuidString, enabled: swipes, perform: complete) { taps in card(taps) }
     }
 
     private func card(_ taps: DeskSwipeTaps) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let place = item.place { DeskPlaceTag(name: place) }
-            // An accordion: the title and the buttons; a tap on the title shows the rest. The
-            // details themselves aren't a button (a touch there is often a scroll starting).
-            MobileDeskCardTitle(title: Companion.deskTitle(item.title, task: item.taskText), expanded: expanded,
-                                toggle: taps { openCards = Companion.DeskCardExpansion.toggled(item.id, in: openCards) })
-                .accessibilityAction(named: "Open", open)
-                .accessibilityAction(named: "Mark Complete", complete)
-                .accessibilityAction(named: "Silence", silence)
-                .accessibilityIdentifier("desk-ready-\(item.id.uuidString)")
-            // The session itself, as its own card, in place of Open (Shelby, 2026-12-08).
-            if let session = store.deskSession(item.id) {
-                ChatCard(chat: session, embedded: true, identifier: "desk-ready-open-\(item.id.uuidString)", open: taps(open))
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-            }
-            if expanded {
+        let session = store.deskSession(item.id)
+        let displayTitle = Companion.deskTitle(item.title, task: item.taskText)
+        let summary = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: 8) {
+            Button(action: taps(open)) {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        // The icon carries the color; the words stay readable in light mode.
-                        Label { Text("Finished \(MobileDeskView.ago(item.finishedAt))").foregroundStyle(Color.metadata) } icon: {
-                            Image(systemName: "checkmark.circle").foregroundStyle(.green)
-                        }
-                        .font(.caption.weight(.semibold)).lineLimit(1)
-                        Spacer(minLength: 8)
+                    HStack(spacing: 6) {
+                        if let place = item.place { DeskPlaceTag(name: place) }
+                        Spacer(minLength: 4)
+                        if let session { MobileDeskProviderGlyph(session: session) }
+                        Text(MobileDeskView.ago(session?.updatedAt ?? item.finishedAt))
+                            .font(.caption)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(1)
                     }
-                    if let subtitle = item.subtitle {
-                        Text(subtitle).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
-                    }
-                    if let task = item.taskText, ![Companion.deskTitle(item.title, task: item.taskText), item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
-                    if let goal = item.goal, !goal.isEmpty {
-                        MobileDeskGoalLine(goal: goal, edit: editGoal.map { action in taps(action) })
-                            .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
-                    }
-                    Text(item.text).font(.subheadline).foregroundStyle(Color.metadata).lineLimit(3).multilineTextAlignment(.leading)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("desk-ready-details-\(item.id.uuidString)")
-            // What it made: links open in Safari; files and images are in the session.
-            if let assets = item.assets, !assets.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(assets, id: \.self) { asset in
-                        Button(action: taps {
-                            if let link = asset.url.flatMap(URL.init(string:)) { UIApplication.shared.open(link) } else { open() }
-                        }) {
-                            Label(asset.title, systemImage: asset.kind == "image" ? "photo" : asset.kind == "link" ? "link" : "doc")
-                                .font(.subheadline).lineLimit(1).truncationMode(.middle)
-                        }
-                        .buttonStyle(.borderless)
+                    Text(displayTitle)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !summary.isEmpty && summary.caseInsensitiveCompare(displayTitle) != .orderedSame {
+                        Text(summary)
+                            .font(.footnote)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .accessibilityIdentifier("desk-ready-assets-\(item.id.uuidString)")
+                .contentShape(Rectangle())
             }
-            if item.autoStarted == true { MobileDeskAutoStartedTag() }
+            .buttonStyle(.plain)
+            .accessibilityAction(named: "Open", open)
+            .accessibilityAction(named: "Mark Complete", complete)
+            .accessibilityAction(named: "Silence", silence)
+            .accessibilityIdentifier("desk-ready-open-\(item.id.uuidString)")
+
             if let reason = item.suggestedDoneReason, !reason.isEmpty {
                 MobileDeskSuggestDoneBanner(reason: reason, markDone: taps(complete))
             }
-            if let agentName = item.agentName {
-                MobileDeskAgentMetaLine(name: agentName, note: item.lastAgentNote, at: item.lastUpdatedByAgentAt)
-            }
             MobileDeskSourceLine(id: (item.task ?? item.id).uuidString, origin: item.origin, check: item.check,
                                  writeBack: writeBack, taps: { taps($0) })
-            }
-            // Small, one-line buttons with short labels, so the row stays one compact line.
+
             HStack(spacing: 6) {
-                ViewThatFits(in: .horizontal) {
-                    readyActionRow(taps, compact: false)
-                    readyActionRow(taps, compact: true)
+                Menu {
+                    Button("Open", systemImage: "arrow.up.forward.square", action: taps(open))
+                    if let wait { Button("Waiting for response", systemImage: "ellipsis.bubble", action: taps(wait)) }
+                    if let hold { Button("Move to Waiting", systemImage: "clock", action: taps(hold)) }
+                    if let sync { Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath", action: taps(sync)) }
+                    if let editGoal { Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: taps(editGoal)) }
+                    if let unlink { Button("Unlink Task", systemImage: "link", action: taps(unlink)) }
+                    Divider()
+                    Button("Silence", systemImage: "bell.slash", action: taps(silence))
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.metadata)
+                        .frame(width: 28, height: 26)
+                        .contentShape(Rectangle())
                 }
+                .accessibilityLabel("More actions")
+                .accessibilityIdentifier("desk-ready-menu-\(item.id.uuidString)")
+
                 Spacer(minLength: 0)
-                // Complete: a green check at the right end (Shelby, 2026-11-23), whatever fits left of it.
-                Button(action: taps(complete)) { Image(systemName: "checkmark").fontWeight(.bold).padding(.horizontal, 4) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .accessibilityLabel("Mark Complete")
-                    .accessibilityIdentifier("desk-complete-\(item.id.uuidString)")
+
+                Button(action: taps(complete)) {
+                    Image(systemName: "checkmark").font(.caption.weight(.bold)).padding(.horizontal, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.green)
+                .controlSize(.small)
+                .accessibilityLabel("Mark Complete")
+                .accessibilityIdentifier("desk-complete-\(item.id.uuidString)")
             }
-            .controlSize(.small)
-            .font(.subheadline.weight(.medium))
-            .lineLimit(1)
-            .fixedSize(horizontal: false, vertical: true)
         }
         .deskCard()
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1713,52 +1698,16 @@ private struct DeskReadyCard: View {
             if let editGoal { Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: editGoal) }
             if let sync { Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath", action: sync) }
             if let wait { Button("Waiting for response", systemImage: "ellipsis.bubble", action: wait) }
-            if let hold { Button("Put on hold", systemImage: "pause.circle", action: hold) }
+            if let hold { Button("Move to Waiting", systemImage: "clock", action: hold) }
             Button("Mark Complete", systemImage: "checkmark.circle", action: complete)
             if let unlink { Button("Unlink Task", systemImage: "link", action: unlink) }
             Button("Silence", systemImage: "bell.slash", action: silence)
         }
-    }
-
-    private func readyActionRow(_ taps: DeskSwipeTaps, compact: Bool) -> some View {
-        HStack(spacing: compact ? 4 : 6) {
-            if store.deskSession(item.id) == nil {
-                Button(action: taps(open)) { Label("Open", systemImage: "arrow.up.forward") }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("Open")
-                    .accessibilityIdentifier("desk-ready-open-\(item.id.uuidString)")
-            }
-            if let sync {
-                Button(action: taps(sync)) {
-                    if compact { Image(systemName: "arrow.triangle.2.circlepath") }
-                    else { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                }
-                .buttonStyle(.bordered)
-                .disabled(busy)
-                .accessibilityLabel("Sync updates")
-                .accessibilityHint("Check email and ClickUp for updates just for this task")
-                .accessibilityIdentifier("desk-ready-sync-\(item.id.uuidString)")
-            }
-            // Waiting on someone's reply: off Review until resumed.
-            // Asks why: waiting for someone's response, or just on hold.
-            if let hold {
-                Menu {
-                    if let wait { Button("Waiting for response", systemImage: "ellipsis.bubble", action: taps(wait)) }
-                    Button("On hold", systemImage: "pause.circle", action: taps(hold))
-                } label: {
-                    if compact { Image(systemName: "pause") }
-                    else { Label("Hold", systemImage: "pause") }
-                }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("On Hold")
-                    .accessibilityIdentifier("desk-ready-hold-\(item.id.uuidString)")
-            }
-        }
-        .fixedSize(horizontal: !compact, vertical: false)
+        .accessibilityIdentifier("desk-ready-\(item.id.uuidString)")
     }
 }
 
-/// A session marked complete this week (archived): Reopen brings it back; Dismiss clears it from Done.
+/// A task completed this week: unified compact card matching Mac; Reopen brings it back.
 private struct DeskDoneCard: View {
     let item: Companion.DeskDone
     let busy: Bool
@@ -1769,42 +1718,36 @@ private struct DeskDoneCard: View {
 
     var body: some View {
         DeskSwipe(action: .dismiss, id: item.id.uuidString, enabled: swipes, fullSwipe: true, perform: dismiss) { taps in
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .top, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if let place = item.place { DeskPlaceTag(name: place) }
-                        Label("Completed \(MobileDeskView.ago(item.completedAt))", systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.medium)).foregroundStyle(Color.metadata).lineLimit(1)
-                        Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(2)
-                        if let subtitle = item.subtitle {
-                            Text(subtitle).font(.footnote).foregroundStyle(Color.metadata).lineLimit(1)
-                        }
-                        if let task = item.taskText, ![item.title, item.subtitle].contains(task) { DeskTaskLine(text: task) }
-                        if let goal = item.goal, !goal.isEmpty {
-                            MobileDeskGoalLine(goal: goal, quiet: true)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("desk-done-\(item.id.uuidString)")
-                    HStack(spacing: 6) {
-                        Button("Reopen", action: taps(reopen))
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(busy)
-                            .accessibilityIdentifier("desk-reopen-\(item.id.uuidString)")
-                        Button(action: taps(dismiss)) {
-                            Image(systemName: "xmark")
-                                .font(.caption.weight(.semibold))
-                        }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    if let place = item.place { DeskPlaceTag(name: place) }
+                    Text(MobileDeskView.ago(item.completedAt))
+                        .font(.caption)
+                        .foregroundStyle(Color.metadata)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Reopen", action: taps(reopen))
                         .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .controlSize(.mini)
                         .disabled(busy)
-                        .accessibilityLabel("Dismiss")
-                        .accessibilityHint("Removes this card from Done while keeping its archived session")
-                        .accessibilityIdentifier("desk-dismiss-\(item.id.uuidString)")
+                        .accessibilityIdentifier("desk-reopen-\(item.id.uuidString)")
+                    Button(action: taps(dismiss)) {
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.semibold))
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(busy)
+                    .accessibilityLabel("Dismiss")
+                    .accessibilityHint("Removes this card from Done while keeping its archived session")
+                    .accessibilityIdentifier("desk-dismiss-\(item.id.uuidString)")
                 }
+                Text(item.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.metadata)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("desk-done-\(item.id.uuidString)")
                 MobileDeskSourceLine(id: (item.task ?? item.id).uuidString, origin: item.origin, check: item.check, writeBack: writeBack.map { taps($0) })
             }
             .deskCard()
@@ -2004,10 +1947,11 @@ private struct DeskRequestCard: View {
     var body: some View {
         DeskSwipe(action: .remove, id: request.id.uuidString, enabled: swipes && !busy, fullSwipe: false, perform: ignore) { taps in card(taps) }
             .contextMenu {
-                if let editGoal { Button(request.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: editGoal) }
+                if let link { Button("Link a Thread…", systemImage: "link", action: link) }
                 if let sync { Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath", action: sync) }
+                if let editGoal { Button(request.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: editGoal) }
                 if let wait { Button("Waiting for response", systemImage: "ellipsis.bubble", action: wait) }
-            if let hold { Button("Put on hold", systemImage: "pause.circle", action: hold) }
+                if let hold { Button("Move to Waiting", systemImage: "clock", action: hold) }
             }
     }
 
@@ -2108,23 +2052,6 @@ private struct DeskRequestCard: View {
     private func actionRow(_ taps: DeskSwipeTaps, compact: Bool) -> some View {
         HStack(spacing: compact ? 4 : 8) {
             startButton(taps)
-            if let link {
-                Button(action: taps(link)) {
-                    if compact { Image(systemName: "link") } else { Text("Link\u{2026}") }
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Link a thread")
-                .accessibilityIdentifier("desk-link-\(request.id.uuidString)")
-            }
-            if let sync {
-                Button(action: taps(sync)) {
-                    if compact { Image(systemName: "arrow.triangle.2.circlepath") } else { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                }
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Sync updates")
-                .accessibilityHint("Check email and ClickUp for updates just for this task")
-                .accessibilityIdentifier("desk-request-sync-\(request.id.uuidString)")
-            }
             Spacer(minLength: 0)
             if let markDone {
                 Button(action: taps(markDone)) {
@@ -2743,62 +2670,103 @@ private struct MobileDeskHeldCard: View {
     let resume: () -> Void
     var open: (() -> Void)?
     var sync: (() -> Void)? = nil
-    /// Switches why it's held: true for waiting for a response.
+    /// Switches why it's waiting: true for waiting for a response.
     var setWaiting: ((Bool) -> Void)? = nil
     var changePlace: (() -> Void)? = nil
     var editGoal: (() -> Void)? = nil
     var markDone: (() -> Void)? = nil
-    @AppStorage(Companion.DeskCardExpansion.key) private var openCards = ""
-    private var expanded: Bool { Companion.DeskCardExpansion.isOpen(item.id, in: openCards) }
     private var heldSession: Companion.ChatSummary? { item.chatID.flatMap { store.deskSession($0) } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let place = item.place { DeskPlaceTag(name: place) }
-            // An accordion: the title (and that it's waiting for a response) and the buttons.
-            MobileDeskCardTitle(title: item.text, expanded: expanded, mark: item.isWaitingForResponse ? "ellipsis.bubble" : nil,
-                                toggle: { openCards = Companion.DeskCardExpansion.toggled(item.id, in: openCards) })
-                .accessibilityIdentifier("desk-held-toggle-" + item.id.uuidString)
-            // Its session as its own card (Shelby, 2026-12-08); a tap takes it off hold and opens
-            // it, as Open did (Shelby, 2026-11-23).
-            if let session = heldSession {
-                ChatCard(chat: session, embedded: true, identifier: "desk-resume-" + item.id.uuidString) { resume(); open?() }
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.05)))
-                    .accessibilityHint("Takes it off hold and opens its session")
+        let note = item.note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                resume()
+                open?()
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if let place = item.place { DeskPlaceTag(name: place) }
+                        if item.isWaitingForResponse {
+                            Label("Reply", systemImage: "ellipsis.bubble")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.purple)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Capsule().fill(Color.purple.opacity(0.14)))
+                                .accessibilityIdentifier("desk-held-label-" + item.id.uuidString)
+                        }
+                        Spacer(minLength: 4)
+                        if let session = heldSession { MobileDeskProviderGlyph(session: session) }
+                        Text(MobileDeskView.ago(heldSession?.updatedAt ?? item.heldAt))
+                            .font(.caption)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(1)
+                    }
+                    Text(item.text)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(3)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let note, !note.isEmpty, note.caseInsensitiveCompare(item.text) != .orderedSame {
+                        Text(note)
+                            .font(.footnote)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                .contentShape(Rectangle())
             }
-            if expanded {
-            HStack {
-                Label(item.label, systemImage: item.isWaitingForResponse ? "ellipsis.bubble" : "pause.circle")
-                    .font(.subheadline.weight(item.isWaitingForResponse ? .semibold : .regular))
-                    .foregroundStyle(item.isWaitingForResponse ? Color.purple : Color.metadata)
-                    .accessibilityIdentifier("desk-held-label-" + item.id.uuidString)
-                Spacer(minLength: 4)
+            .buttonStyle(.plain)
+            .accessibilityHint("Resumes and opens its session")
+            .accessibilityIdentifier("desk-resume-" + item.id.uuidString)
+
+            if let reason = item.suggestedDoneReason, !reason.isEmpty, let markDone {
+                MobileDeskSuggestDoneBanner(reason: reason, markDone: markDone)
             }
-            Text("Held " + MobileDeskView.ago(item.heldAt)).font(.footnote).foregroundStyle(Color.metadata)
-            if let goal = item.goal, !goal.isEmpty {
-                MobileDeskGoalLine(goal: goal, edit: editGoal)
-                    .accessibilityIdentifier("desk-goal-\(item.id.uuidString)")
-            }
-            if let note = item.note { Text(note).font(.footnote).foregroundStyle(Color.metadata).lineLimit(3) }
-            }
+
             HStack(spacing: 6) {
-                // One button: Open takes it off hold and opens its session (Shelby, 2026-11-23);
-                // with the session's card above, the card does it.
-                if heldSession == nil {
-                    Button("Open") { resume(); open?() }.buttonStyle(.bordered)
-                        .accessibilityHint("Takes it off hold and opens its session")
-                        .accessibilityIdentifier("desk-resume-" + item.id.uuidString)
+                Button("Resume", action: resume)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                Menu {
+                    if let open {
+                        Button("Open Session", systemImage: "arrow.up.forward.square") { resume(); open() }
+                    }
+                    if let sync { Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath", action: sync) }
+                    if let editGoal { Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target", action: editGoal) }
+                    if let setWaiting {
+                        if item.isWaitingForResponse { Button("Mark as Paused", systemImage: "pause.circle") { setWaiting(false) } }
+                        else { Button("Waiting for Response", systemImage: "ellipsis.bubble") { setWaiting(true) } }
+                    }
+                    if let changePlace {
+                        Divider()
+                        Button("Tag Studio or Project", systemImage: "tag", action: changePlace)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.metadata)
+                        .frame(width: 28, height: 26)
+                        .contentShape(Rectangle())
                 }
-                if let sync {
-                    Button(action: sync) { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                        .buttonStyle(.bordered)
-                        .accessibilityLabel("Sync updates")
-                        .accessibilityHint("Check email and ClickUp for updates just for this task")
-                        .accessibilityIdentifier("desk-held-sync-" + item.id.uuidString)
+                .accessibilityLabel("More actions")
+
+                Spacer(minLength: 0)
+
+                if let markDone {
+                    Button(action: markDone) {
+                        Image(systemName: "checkmark").font(.caption.weight(.bold)).padding(.horizontal, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.small)
+                    .accessibilityLabel("Mark Done")
                 }
             }
-            .controlSize(.small)
-            .font(.subheadline.weight(.medium))
         }
         .deskCard()
         .contextMenu {
@@ -2806,7 +2774,7 @@ private struct MobileDeskHeldCard: View {
             if let sync { Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath", action: sync) }
             Button("Resume Without Opening", systemImage: "play.circle", action: resume)
             if let setWaiting {
-                if item.isWaitingForResponse { Button("Just On Hold", systemImage: "pause.circle") { setWaiting(false) } }
+                if item.isWaitingForResponse { Button("Mark as Paused", systemImage: "pause.circle") { setWaiting(false) } }
                 else { Button("Waiting for Response", systemImage: "ellipsis.bubble") { setWaiting(true) } }
             }
             if let changePlace {
@@ -3562,12 +3530,12 @@ struct MobileAgentsList: View {
         var openTotal: Int { needsYou + todo + working + onHold + ready }
 
         var summary: String {
+            let active = needsYou + working + ready
             var parts: [String] = []
-            if needsYou > 0 { parts.append("\(needsYou) needs you") }
+            if needsYou > 0 { parts.append("\(needsYou) need\(needsYou == 1 ? "s" : "") you") }
             if todo > 0 { parts.append("\(todo) to do") }
-            if working > 0 { parts.append("\(working) working") }
-            if onHold > 0 { parts.append("\(onHold) on hold") }
-            if ready > 0 { parts.append("\(ready) review") }
+            if active > 0 { parts.append("\(active) active") }
+            if onHold > 0 { parts.append("\(onHold) waiting") }
             return parts.isEmpty ? "All clear" : parts.joined(separator: " \u{00B7} ")
         }
     }

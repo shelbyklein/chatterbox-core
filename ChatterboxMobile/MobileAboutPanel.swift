@@ -318,9 +318,11 @@ struct MobileAboutPanel: View {
         store.latestDesk?.linked?.first { $0.chatID == summary.id && $0.completedAt == nil }
     }
     private var taskColumn: MobileDeskColumn {
-        if summary.isWaitingOnYou { return .working }
-        if summary.isRunning { return .working }
-        return store.latestDesk?.ready?.contains { $0.id == summary.id } == true ? .ready : .working
+        if let taskID = carriedTask?.id,
+           store.latestDesk?.onHold?.contains(where: { $0.id == taskID }) == true {
+            return .waiting
+        }
+        return .active
     }
     private var canStartWork: Bool { !summary.isSidequest && summary.workOf == nil && detail?.isArchived != true }
     private var tasksKept: Bool { store.latestDesk?.linked != nil && !summary.isSidequest && detail?.isArchived != true }

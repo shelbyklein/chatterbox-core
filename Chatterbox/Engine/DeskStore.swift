@@ -1616,6 +1616,9 @@ final class DeskStore {
         // Sidechats and work threads).
         let onDesk = Self.onDesk(followed: followed, carrying: Set(carried.keys), byID: byID)
         for session in model.sessions where session.record.archivedAt == nil {
+            // Permanent Desk Agents (Archie, SKD, Playbot) have their own Agents view and never
+            // appear as Desk task cards in Active/Waiting.
+            if session.record.agentID != nil && session.record.automationID == nil { continue }
             let task = carried[session.id]
             if task?.heldAt != nil { continue }
             if task == nil, !onDesk(session) { continue }

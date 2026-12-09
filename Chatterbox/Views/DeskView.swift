@@ -68,27 +68,24 @@ enum DeskColumnFolds {
 /// What the Desk shows: the board's columns (plans/desk-board.md). A column with nothing in it
 /// says so in one quiet line.
 struct DeskSections: Equatable {
-    /// The columns, left to right.
+    /// The columns, left to right: To do, Active, Waiting, Done.
     enum Section: String, CaseIterable, Identifiable {
-        // No Needs you column (Shelby, 2026-12-08): what waits on you leads Working; On hold before Review.
-        case todo = "To do", working = "Working", onHold = "On hold", ready = "Review", done = "Done"
+        case todo = "To do", active = "Active", waiting = "Waiting", done = "Done"
         var id: String { key }
-        /// For DeskDebug's frames ("section:working").
+        /// For DeskDebug's frames ("section:active").
         var key: String {
             switch self {
             case .todo: "todo"
-            case .working: "working"
-            case .ready: "ready"
-            case .onHold: "onHold"
+            case .active: "active"
+            case .waiting: "waiting"
             case .done: "done"
             }
         }
         var empty: String {
             switch self {
             case .todo: "Nothing waiting to start."
-            case .working: "Nothing running."
-            case .ready: "Nothing finished to mark complete."
-            case .onHold: "Put a task on hold from its menu."
+            case .active: "No active tasks."
+            case .waiting: "Nothing waiting on others."
             case .done: "Nothing completed this week."
             }
         }
@@ -107,28 +104,25 @@ struct DeskSections: Equatable {
     func count(_ section: Section) -> Int {
         switch section {
         case .todo: incoming.count
-        case .working: needsYou.count + working.count
-        case .ready: ready.count
-        case .onHold: onHold.count
+        case .active: needsYou.count + working.count + ready.count
+        case .waiting: onHold.count
         case .done: done.count
         }
     }
     var summary: String {
-        let active = Self.summary(needsYou: needsYou.count, incoming: incoming.count, working: working.count, ready: ready.count)
-        guard !onHold.isEmpty else { return active }
-        return (active == "All clear" ? "" : active + " · ") + "\(onHold.count) on hold"
+        Self.summary(needsYou: needsYou.count, incoming: incoming.count, active: needsYou.count + working.count + ready.count, waiting: onHold.count)
     }
     /// What needs acting on: the toolbar's Desk badge. Not what's ready to mark complete:
     /// nothing waits on that.
     var actionCount: Int { needsYou.count + incoming.count }
 
-    /// The header's line: "2 need you · 1 to do · 3 working · 4 ready".
-    static func summary(needsYou: Int, incoming: Int, working: Int, ready: Int = 0) -> String {
+    /// The header's line: "2 need you · 1 to do · 5 active · 2 waiting".
+    static func summary(needsYou: Int, incoming: Int, active: Int, waiting: Int = 0) -> String {
         var parts: [String] = []
         if needsYou > 0 { parts.append("\(needsYou) need\(needsYou == 1 ? "s" : "") you") }
         if incoming > 0 { parts.append("\(incoming) to do") }
-        if working > 0 { parts.append("\(working) working") }
-        if ready > 0 { parts.append("\(ready) ready") }
+        if active > 0 { parts.append("\(active) active") }
+        if waiting > 0 { parts.append("\(waiting) waiting") }
         return parts.isEmpty ? "All clear" : parts.joined(separator: " · ")
     }
 
@@ -1212,7 +1206,7 @@ struct DeskView: View {
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 14) {
-                        ForEach(DeskSections.Section.allCases.filter { $0 != .onHold || desk.canHold }) { section in
+                        ForEach(DeskSections.Section.allCases.filter { $0 != .waiting || desk.canHold }) { section in
                             column(section, sections).id(section)
                         }
                     }
@@ -1222,7 +1216,7 @@ struct DeskView: View {
                 .onChange(of: sections.needsYou.isEmpty, initial: true) { _, empty in
                     guard !empty, !showedNeedsYou else { return }
                     showedNeedsYou = true
-                    proxy.scrollTo(DeskSections.Section.working, anchor: .center)
+                    proxy.scrollTo(DeskSections.Section.active, anchor: .center)
                 }
             }
         }
@@ -1598,7 +1592,7 @@ struct DeskView: View {
     @ViewBuilder private func column(_ section: DeskSections.Section, _ sections: DeskSections) -> some View {
         let count = sections.count(section)
         if DeskColumnFolds.isCollapsed(section.key, count: count, in: columnFolds) {
-            collapsedColumn(section, count: count, urgent: section == .working && !sections.needsYou.isEmpty)
+            collapsedColumn(section, count: count, urgent: section == .active && !sections.needsYou.isEmpty)
         } else {
             openColumn(section, sections)
         }
@@ -1647,7 +1641,7 @@ struct DeskView: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(section.rawValue).font(.headline).lineLimit(1)
-                countPill(section, count: count, urgent: section == .working && !sections.needsYou.isEmpty)
+                countPill(section, count: count, urgent: section == .active && !sections.needsYou.isEmpty)
                 Spacer(minLength: 0)
                 if section == .done, count > 0, desk.canSilence {
                     Button("Clear") { Task { await desk.clearDone(sections.done) } }
@@ -1694,13 +1688,13 @@ struct DeskView: View {
     @ViewBuilder private func cards(_ section: DeskSections.Section, _ sections: DeskSections) -> some View {
         switch section {
         case .todo: ForEach(sections.incoming) { DeskRequestRow(request: $0, desk: desk) }
-        case .working:
-            // What waits on you first, then what's running.
+        case .active:
+            // Needs you first, then actively streaming, then open ongoing tasks.
             ForEach(sections.needsYou) { DeskNeedRow(need: $0, desk: desk) }
             ForEach(sections.working) { DeskWorkingCard(item: $0, desk: desk) }
+            ForEach(sections.ready) { DeskReadyRow(item: $0, desk: desk) }
             if !sections.silenced.isEmpty { DeskSilencedRows(items: sections.silenced, desk: desk) }
-        case .ready: ForEach(sections.ready) { DeskReadyRow(item: $0, desk: desk) }
-        case .onHold: ForEach(sections.onHold) { DeskHeldRow(item: $0, desk: desk) }
+        case .waiting: ForEach(sections.onHold) { DeskHeldRow(item: $0, desk: desk) }
         case .done: ForEach(sections.done) { DeskDoneRow(item: $0, desk: desk) }
         }
     }
@@ -1708,9 +1702,8 @@ struct DeskView: View {
     private func ids(_ section: DeskSections.Section, _ sections: DeskSections) -> [UUID] {
         switch section {
         case .todo: sections.incoming.map(\.id)
-        case .working: sections.needsYou.map(\.id) + sections.working.map(\.id)
-        case .ready: sections.ready.map(\.id)
-        case .onHold: sections.onHold.map(\.id)
+        case .active: sections.needsYou.map(\.id) + sections.working.map(\.id) + sections.ready.map(\.id)
+        case .waiting: sections.onHold.map(\.id)
         case .done: sections.done.map(\.id)
         }
     }
@@ -1765,11 +1758,6 @@ private struct DeskNeedRow: View {
                     Button("Open") { desk.open(waiting.chatID, in: model) }
                         .help(waiting.kind == "questions" ? "Answer in the session" : "Reply in the session")
                         .deskFrame("open:\(need.id)")
-                    let syncID = waiting.task ?? waiting.chatID
-                    Button { Task { await desk.syncTask(syncID, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                        .disabled(desk.busy.contains(syncID))
-                        .help("Check email and ClickUp for updates just for this task")
-                        .deskFrame("waitingSync:\(need.id)")
                 }
                 .padding(.top, 4)
             }
@@ -1976,21 +1964,6 @@ private struct DeskRequestRow: View {
                         DeskStartPopover(step: DeskStartStep(request: request, desk: desk)) { starting = false }
                     }
                     .deskFrame("start:\(request.id)")
-                if desk.hasTasks, let place {
-                    Button { linking = true } label: { Image(systemName: "link") }
-                        .disabled(busy)
-                        .help("Link a thread already in \(place.name): this task is done there")
-                        .accessibilityLabel("Link a thread")
-                        .popover(isPresented: $linking, arrowEdge: .bottom) {
-                            DeskLinkPopover(request: request, place: place, desk: desk) { linking = false }
-                        }
-                        .deskFrame("link:\(request.id)")
-                }
-                Button { Task { await desk.syncTask(request.id, in: model) } } label: { Image(systemName: "arrow.triangle.2.circlepath") }
-                    .disabled(busy)
-                    .help("Check email and ClickUp for updates just for this task")
-                    .accessibilityLabel("Sync updates")
-                    .deskFrame("requestSync:\(request.id)")
                 Spacer(minLength: 0)
                 Button { Task { await desk.markDone(request) } } label: {
                     Image(systemName: "checkmark")
@@ -2018,14 +1991,23 @@ private struct DeskRequestRow: View {
             .padding(.top, 2)
         }
         .deskCard()
+        .popover(isPresented: $linking, arrowEdge: .bottom) {
+            if let place {
+                DeskLinkPopover(request: request, place: place, desk: desk) { linking = false }
+            }
+        }
         .accessibilityElement(children: .contain)
         .contextMenu {
+            if desk.hasTasks, place != nil {
+                Button("Link a Thread…", systemImage: "link") { linking = true }
+            }
+            Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath") { Task { await desk.syncTask(request.id, in: model) } }
             Button(request.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target") {
                 desk.editingGoal = .init(id: request.id, title: request.text, goal: request.goal ?? "")
             }
             if desk.canHold {
                 Button("Waiting for response", systemImage: "ellipsis.bubble") { Task { await desk.hold(request.id, waiting: true) } }
-                Button("Put on hold", systemImage: "pause.circle") { Task { await desk.hold(request.id) } }
+                Button("Move to Waiting", systemImage: "clock") { Task { await desk.hold(request.id) } }
             }
         }
         .accessibilityLabel("Request: \(request.text)")
@@ -2667,7 +2649,7 @@ struct DeskLinkPopover: View {
 
 // MARK: - Working, Review, Done
 
-/// A session working now: its name, place and what it's doing; a click opens it.
+/// A session working now: unified single-box card; a click opens it.
 private struct DeskWorkingCard: View {
     @Environment(AppModel.self) private var model
     let item: Companion.DeskWorking
@@ -2676,200 +2658,194 @@ private struct DeskWorkingCard: View {
 
     var body: some View {
         let session = model.sessions.first { $0.id == item.id }
-        VStack(alignment: .leading, spacing: 6) {
-            if let place = item.place { DeskScopeTag(name: place) }
-            if let session {
-                // The session itself, as its own card (Shelby, 2026-12-08): its icon, agent, title,
-                // time and spinner in place of the lines below; a click opens it.
-                DeskSessionCard(session: session) { desk.openWorking(item.id, in: model) }
-                    .deskFrame("workingOpen:\(item.id)")
-            } else {
-                HStack(spacing: 6) {
-                    ActivitySpinner(color: .blue).frame(width: 10, height: 10)
-                    Text(item.since.map { "Working · \(DeskText.ago($0))" } ?? "Working").font(.caption.weight(.semibold)).foregroundStyle(Color.metadata)
-                    Spacer(minLength: 0)
+        let displayTitle = Companion.deskTitle(item.title, task: item.taskText)
+        let age = ShortAge.string(since: item.since ?? session?.record.updatedAt ?? Date())
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                if let place = item.place { DeskScopeTag(name: place) }
+                HStack(spacing: 4) {
+                    ActivitySpinner(color: .blue).frame(width: 9, height: 9)
+                    Text("Working")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.blue)
                 }
-                Text(item.title).font(.headline).lineLimit(2)
-                if let subtitle = item.subtitle { Text(subtitle).font(.subheadline.weight(.medium)).lineLimit(2) }
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Capsule().fill(Color.blue.opacity(0.14)))
+                Spacer(minLength: 4)
+                if let session {
+                    SessionProviderIcon(session: session, size: 13)
+                }
+                Text(age.isEmpty ? "now" : age)
+                    .font(.caption)
+                    .foregroundStyle(Color.metadata)
+                    .lineLimit(1)
             }
-            DeskTaskText(text: item.taskText, title: item.title, subtitle: item.subtitle)
-            if let goal = item.goal, !goal.isEmpty {
-                DeskGoalLine(goal: goal, edit: item.task.map { id in { desk.editingGoal = .init(id: id, title: item.taskText ?? item.title, goal: goal) } })
-                    .deskFrame("goal:\(item.id)")
-            }
-            // What it's doing now: the session's card doesn't say.
+            Text(displayTitle)
+                .font(.body.weight(.medium))
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if let activity = item.activity, !activity.isEmpty {
-                Text(activity).font(.subheadline).foregroundStyle(Color.metadata).lineLimit(2)
+                Text(activity)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.metadata)
+                    .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if item.autoStarted == true { DeskAutoStartedTag().deskFrame("auto:\(item.id)") }
-            // Working can't be completed mid-reply: only the write-back.
+            if let goal = item.goal, !goal.isEmpty {
+                DeskGoalLine(goal: goal, edit: item.task.map { id in { desk.editingGoal = .init(id: id, title: displayTitle, goal: goal) } })
+                    .deskFrame("goal:\(item.id)")
+            }
             DeskSourceLine(id: item.task ?? item.id, origin: item.origin, check: item.check,
                            writeBack: item.task.map { task in { Task { await desk.writeBack(task, in: model) } } })
-            if session == nil {
-                Button("Open") { desk.openWorking(item.id, in: model) }
-                    .padding(.top, 4)
-                    .deskFrame("workingOpen:\(item.id)")
-            }
         }
-        .deskCard(fill: Color(nsColor: .controlBackgroundColor).opacity(hovered ? 0.8 : 1))
+        .deskCard(fill: Color(nsColor: .controlBackgroundColor).opacity(hovered ? 0.85 : 1))
         .contentShape(Rectangle())
         .onTapGesture { desk.openWorking(item.id, in: model) }
         .onHover { hovered = $0 }
         .contextMenu {
             Button("Open Session") { desk.openWorking(item.id, in: model) }
-            DeskTaskMenuItems(chatID: item.id, task: item.task, taskTitle: item.taskText ?? item.title, goal: item.goal, desk: desk, canHoldHere: false)
+            DeskTaskMenuItems(chatID: item.id, task: item.task, taskTitle: displayTitle, goal: item.goal, desk: desk, canHoldHere: false)
         }
-        .help("\(item.title)\(item.subtitle.map { " · " + $0 } ?? "")\(item.place.flatMap { $0 != item.title ? " · " + $0 : nil } ?? "") is working. Click to open it.")
+        .help("\(displayTitle) is working. Click to open it.")
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(item.title), working\(item.activity.map { ": " + $0 } ?? "")")
+        .accessibilityLabel("\(displayTitle), working\(item.activity.map { ": " + $0 } ?? "")")
+        .deskFrame("workingOpen:\(item.id)")
         .deskFrame("working:\(item.id)")
     }
 }
 
-/// A session that finished and asks nothing: Mark complete archives it into Done; the bell
-/// (or right-click) silences it until something new happens in it.
+/// An active ongoing task: unified single-box card matching To do / Waiting / Done.
+/// Click the card body to open the session; ✓ marks complete; ··· holds Waiting / Sync / Silence.
 private struct DeskReadyRow: View {
     @Environment(AppModel.self) private var model
     let item: Companion.DeskReady
     let desk: DeskModel
-    @AppStorage(Companion.DeskCardExpansion.key) private var openCards = ""
-    private var expanded: Bool { Companion.DeskCardExpansion.isOpen(item.id, in: openCards) }
+    @State private var hovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let place = item.place { DeskScopeTag(name: place) }
-            // An accordion: the title and the actions; a click on the title shows the rest.
-            DeskCardTitle(title: Companion.deskTitle(item.title, task: item.taskText), expanded: expanded) {
-                openCards = Companion.DeskCardExpansion.toggled(item.id, in: openCards)
-            }
-            .deskFrame("readyToggle:\(item.id)")
-            #if DEBUG
-            // Tests read where parts are: a closed card's hidden parts are nowhere.
-            .onChange(of: expanded) { _, open in
-                if !open { for part in ["readySilence", "auto", "source"] { DeskDebug.frames["\(part):\(item.id)"] = nil } }
-            }
-            #endif
-            // The session itself, as its own card, in place of Open (Shelby, 2026-12-08).
-            if let session = model.sessions.first(where: { $0.id == item.id }) {
-                DeskSessionCard(session: session) { desk.open(item.id, in: model) }
-                    .deskFrame("readyOpen:\(item.id)")
-            }
-            if expanded {
-            HStack(spacing: 6) {
-                Image(systemName: "checkmark.circle").foregroundStyle(.green)
-                Text("Finished \(DeskText.ago(item.finishedAt))").font(.caption.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(1)
-                Spacer(minLength: 4)
-                if desk.canSilence {
-                    Button { Task { await desk.silence(item) } } label: { Image(systemName: "bell.slash") }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(Color.metadata)
-                        .help("Silence: take this off the Desk on every device until something new happens in the session.")
-                        .accessibilityLabel("Silence")
-                        .deskFrame("readySilence:\(item.id)")
+        let session = model.sessions.first { $0.id == item.id }
+        let displayTitle = Companion.deskTitle(item.title, task: item.taskText)
+        let age = ShortAge.string(since: session?.record.updatedAt ?? item.finishedAt)
+        let summary = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        VStack(alignment: .leading, spacing: 8) {
+            Button { desk.open(item.id, in: model) } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if let place = item.place { DeskScopeTag(name: place) }
+                        Spacer(minLength: 4)
+                        if let session {
+                            SessionProviderIcon(session: session, size: 13)
+                        }
+                        Text(age.isEmpty ? "now" : age)
+                            .font(.caption)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(1)
+                    }
+                    Text(displayTitle)
+                        .font(.body.weight(.medium))
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !summary.isEmpty && summary.caseInsensitiveCompare(displayTitle) != .orderedSame {
+                        Text(summary)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
+                .contentShape(Rectangle())
             }
-            DeskTaskText(text: item.taskText, title: Companion.deskTitle(item.title, task: item.taskText), subtitle: item.subtitle)
-            if let goal = item.goal, !goal.isEmpty {
-                DeskGoalLine(goal: goal, edit: item.task.map { id in { desk.editingGoal = .init(id: id, title: item.taskText ?? item.title, goal: goal) } })
-                    .deskFrame("goal:\(item.id)")
-            }
-            Text(item.text).font(.subheadline).foregroundStyle(Color.metadata).lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if let assets = item.assets, !assets.isEmpty { DeskAssetLinks(assets: assets) }
-            if item.autoStarted == true { DeskAutoStartedTag().deskFrame("auto:\(item.id)") }
+            .buttonStyle(.plain)
+            .deskFrame("readyOpen:\(item.id)")
+
             if let reason = item.suggestedDoneReason, !reason.isEmpty {
                 DeskSuggestDoneBanner(reason: reason) { Task { await desk.complete(item) } }
             }
-            if let agentName = item.agentName {
-                DeskAgentMetaLine(name: agentName, note: item.lastAgentNote, at: item.lastUpdatedByAgentAt)
-            }
-            // Mark complete is already on the card.
             DeskSourceLine(id: item.task ?? item.id, origin: item.origin, check: item.check,
                            writeBack: item.task.map { task in { Task { await desk.writeBack(task, in: model) } } })
-            }
-            HStack(spacing: 8) {
-                if !model.sessions.contains(where: { $0.id == item.id }) {
-                    Button("Open") { desk.open(item.id, in: model) }
-                        .deskFrame("readyOpen:\(item.id)")
-                }
-                let syncID = item.task ?? item.id
-                Button { Task { await desk.syncTask(syncID, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                    .disabled(desk.busy.contains(syncID))
-                    .help("Check email and ClickUp for updates just for this task")
-                    .deskFrame("readySync:\(item.id)")
-                // Waiting on someone's reply: off Review until resumed (Shelby, 2026-11-10).
-                if desk.canHold, let task = item.task {
-                    // A click holds it; the arrow says why (waiting for someone's response).
-                    Menu {
+
+            HStack(spacing: 6) {
+                Menu {
+                    Button("Open Session", systemImage: "arrow.up.forward.square") { desk.open(item.id, in: model) }
+                    if desk.canHold, let task = item.task {
                         Button("Waiting for response", systemImage: "ellipsis.bubble") { Task { await desk.hold(task, waiting: true) } }
-                        Button("On hold", systemImage: "pause.circle") { Task { await desk.hold(task) } }
-                    } label: { Label("On hold", systemImage: "pause.circle") } primaryAction: { Task { await desk.hold(task) } }
-                        .fixedSize()
-                        .help("Move it to On hold; the arrow marks it as waiting for a response. Resume brings it back to Review.")
-                        .deskFrame("readyHold:\(item.id)")
+                        Button("Move to Waiting", systemImage: "clock") { Task { await desk.hold(task) } }
+                    }
+                    Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath") { Task { await desk.syncTask(item.task ?? item.id, in: model) } }
+                    if let task = item.task {
+                        Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target") {
+                            desk.editingGoal = .init(id: task, title: displayTitle, goal: item.goal ?? "")
+                        }
+                        Button("Unlink Task", systemImage: "link.badge.plus") { Task { await desk.unlink(task) } }
+                    }
+                    if desk.canSilence {
+                        Divider()
+                        Button("Silence", systemImage: "bell.slash") { Task { await desk.silence(item) } }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.metadata)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More actions (Waiting, Sync, Goal, Silence)")
+                .deskFrame("readyMenu:\(item.id)")
+
                 Spacer(minLength: 0)
-                // Complete on the right, apart from Open and On hold (Shelby, 2026-11-23).
+
                 Button { Task { await desk.complete(item) } } label: {
-                    Image(systemName: "checkmark").fontWeight(.bold).foregroundStyle(.white)
-                        .frame(width: 34, height: 22)
+                    Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.white)
+                        .frame(width: 30, height: 22)
                         .background(Capsule().fill(desk.canSilence ? Color.green : Color.green.opacity(0.4)))
                         .contentShape(Capsule())
                 }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Complete")
-                    .disabled(!desk.canSilence)
-                    .help("Archive the session, completing its task. It shows in Done for a week, where Reopen brings it back.")
-                    .deskFrame("complete:\(item.id)")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Complete")
+                .disabled(!desk.canSilence)
+                .help("Mark done (archives the session; Reopen brings it back from Done)")
+                .deskFrame("complete:\(item.id)")
             }
-            .padding(.top, 4)
+            .padding(.top, 2)
         }
-        .deskCard()
+        .deskCard(fill: Color(nsColor: .controlBackgroundColor).opacity(hovered ? 0.85 : 1))
+        .onHover { hovered = $0 }
         .contextMenu {
             Button("Open Session") { desk.open(item.id, in: model) }
             Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath") { Task { await desk.syncTask(item.task ?? item.id, in: model) } }
             if desk.canSilence {
                 Button("Mark Complete", systemImage: "checkmark.circle") { Task { await desk.complete(item) } }
-                DeskTaskMenuItems(chatID: item.id, task: item.task, taskTitle: item.taskText ?? item.title, goal: item.goal, desk: desk)
+                DeskTaskMenuItems(chatID: item.id, task: item.task, taskTitle: displayTitle, goal: item.goal, desk: desk)
                 Divider()
                 Button("Silence", systemImage: "bell.slash") { Task { await desk.silence(item) } }
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(item.title), finished: \(item.text)")
+        .accessibilityLabel("\(displayTitle), active")
         .accessibilityAction(named: "Mark Complete") { Task { await desk.complete(item) } }
         .deskFrame("ready:\(item.id)")
     }
 }
 
-/// A session marked complete this week (archived): Reopen brings it back.
+/// A task completed this week: unified compact card; Reopen brings it back.
 private struct DeskDoneRow: View {
     @Environment(AppModel.self) private var model
     let item: Companion.DeskDone
     let desk: DeskModel
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
+        let age = ShortAge.string(since: item.completedAt)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
                 if let place = item.place { DeskScopeTag(name: place) }
-                HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
-                    Text("Completed \(DeskText.ago(item.completedAt))").lineLimit(1)
-                }
-                .font(.caption.weight(.medium)).foregroundStyle(Color.metadata)
-                Text(item.title).font(.subheadline.weight(.semibold)).foregroundStyle(Color.metadata).lineLimit(2)
-                if let subtitle = item.subtitle { Text(subtitle).font(.caption).foregroundStyle(Color.metadata).lineLimit(1) }
-                DeskTaskText(text: item.taskText, title: item.title, subtitle: item.subtitle, quiet: true)
-                if let goal = item.goal, !goal.isEmpty {
-                    DeskGoalLine(goal: goal, quiet: true)
-                }
-                if item.autoStarted == true { DeskAutoStartedTag() }
-                DeskSourceLine(id: item.task ?? item.id, origin: item.origin, check: item.check,
-                               writeBack: item.task.map { task in { Task { await desk.writeBack(task, in: model) } } })
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 4) {
+                Text(age.isEmpty ? "now" : age)
+                    .font(.caption)
+                    .foregroundStyle(Color.metadata)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
                 Button("Reopen") { Task { await desk.reopen(item) } }
                     .controlSize(.small)
                     .disabled(!desk.canSilence || desk.reopening.contains(item.id) || desk.dismissingDone.contains(item.id))
@@ -2878,7 +2854,7 @@ private struct DeskDoneRow: View {
                 Button { Task { await desk.dismissDone(item) } } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.semibold))
-                        .frame(width: 22, height: 22)
+                        .frame(width: 20, height: 20)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
@@ -2888,6 +2864,13 @@ private struct DeskDoneRow: View {
                 .accessibilityLabel("Dismiss")
                 .deskFrame("dismissDone:\(item.id)")
             }
+            Text(item.title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Color.metadata)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            DeskSourceLine(id: item.task ?? item.id, origin: item.origin, check: item.check,
+                           writeBack: item.task.map { task in { Task { await desk.writeBack(task, in: model) } } })
         }
         .deskCard(fill: Color.primary.opacity(0.03), stroke: Color.primary.opacity(0.07))
         .contextMenu {
@@ -3083,81 +3066,135 @@ struct DeskCardTitle: View {
     }
 }
 
-/// A held task keeps its conversation and finished work; Resume restores its derived lane.
+/// A waiting task: unified single-box card; clicking opens & resumes it, Resume moves it back to Active.
 private struct DeskHeldRow: View {
     @Environment(AppModel.self) private var model
     let item: Companion.DeskHeld
     let desk: DeskModel
-    @AppStorage(Companion.DeskCardExpansion.key) private var openCards = ""
-    private var expanded: Bool { Companion.DeskCardExpansion.isOpen(item.id, in: openCards) }
+    @State private var hovered = false
 
     var body: some View {
+        let session = item.chatID.flatMap { chat in model.sessions.first { $0.id == chat } }
+        let age = ShortAge.string(since: session?.record.updatedAt ?? item.heldAt)
+        let note = item.note?.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 8) {
-            if let place = item.place { DeskScopeTag(name: place) }
-            // An accordion: the title (and that it's waiting for a response) and the actions.
-            DeskCardTitle(title: item.text, expanded: expanded, mark: item.isWaitingForResponse ? "ellipsis.bubble" : nil) {
-                openCards = Companion.DeskCardExpansion.toggled(item.id, in: openCards)
-            }
-            .deskFrame("heldToggle:\(item.id)")
-            // Its session as its own card (Shelby, 2026-12-08); a click takes it off hold and opens
-            // it, as Open did (Shelby, 2026-11-23: "resume should just be open").
-            if let chat = item.chatID, let session = model.sessions.first(where: { $0.id == chat }) {
-                DeskSessionCard(session: session) {
-                    Task {
-                        await desk.hold(item.id, resume: true)
-                        desk.open(chat, in: model)
+            Button {
+                Task {
+                    await desk.hold(item.id, resume: true)
+                    if let chat = item.chatID { desk.open(chat, in: model) }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if let place = item.place { DeskScopeTag(name: place) }
+                        if item.isWaitingForResponse {
+                            Label("Reply", systemImage: "ellipsis.bubble")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.purple)
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Capsule().fill(Color.purple.opacity(0.14)))
+                                .deskFrame("heldLabel:\(item.id)")
+                        }
+                        Spacer(minLength: 4)
+                        if let session {
+                            SessionProviderIcon(session: session, size: 13)
+                        }
+                        Text(age.isEmpty ? "now" : age)
+                            .font(.caption)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(1)
+                    }
+                    Text(item.text)
+                        .font(.body.weight(.medium))
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if let note, !note.isEmpty, note.caseInsensitiveCompare(item.text) != .orderedSame {
+                        Text(note)
+                            .font(.subheadline)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .help("Take it off hold and open its session")
-                .deskFrame("resume:\(item.id)")
+                .contentShape(Rectangle())
             }
-            if expanded {
-            HStack {
-                Label(item.label, systemImage: item.isWaitingForResponse ? "ellipsis.bubble" : "pause.circle").font(.caption.weight(item.isWaitingForResponse ? .semibold : .regular))
-                    .foregroundStyle(item.isWaitingForResponse ? Color.purple : Color.metadata)
-                    .deskFrame("heldLabel:\(item.id)")
-                Spacer(minLength: 4)
-            }
-            Text("Held " + DeskText.ago(item.heldAt)).font(.caption).foregroundStyle(Color.metadata)
-            if let goal = item.goal, !goal.isEmpty {
-                DeskGoalLine(goal: goal) {
-                    desk.editingGoal = .init(id: item.id, title: item.text, goal: goal)
-                }
-                .deskFrame("goal:\(item.id)")
-            }
-            if let note = item.note { Text(note).font(.callout).foregroundStyle(Color.metadata).lineLimit(3) }
+            .buttonStyle(.plain)
+            .help(item.chatID == nil ? "Move back to Active" : "Resume and open session")
+
             if let reason = item.suggestedDoneReason, !reason.isEmpty {
                 DeskSuggestDoneBanner(reason: reason) {
                     Task {
                         if let chat = item.chatID {
                             await desk.completeChat(chat)
                         } else {
-                            await desk.markDone(Companion.DeskRequest(id: item.id, text: item.text, source: "you", createdAt: item.heldAt, proposed: nil))
+                            await desk.markDone(item.id)
                         }
                     }
                 }
             }
-            if let agentName = item.agentName {
-                DeskAgentMetaLine(name: agentName, note: item.lastAgentNote, at: item.lastUpdatedByAgentAt)
-            }
-            }
-            HStack(spacing: 8) {
-                if item.chatID.flatMap({ chat in model.sessions.first { $0.id == chat } }) == nil {
-                    Button("Open") {
-                        Task {
-                            await desk.hold(item.id, resume: true)
-                            if let chat = item.chatID { desk.open(chat, in: model) }
+
+            HStack(spacing: 6) {
+                Button("Resume") {
+                    Task { await desk.hold(item.id, resume: true) }
+                }
+                .controlSize(.small)
+                .help("Move back to Active without opening")
+                .deskFrame("resume:\(item.id)")
+
+                Menu {
+                    if let chat = item.chatID {
+                        Button("Open Session", systemImage: "arrow.up.forward.square") {
+                            Task {
+                                await desk.hold(item.id, resume: true)
+                                desk.open(chat, in: model)
+                            }
                         }
                     }
-                    .help(item.chatID == nil ? "Take it off hold" : "Take it off hold and open its session")
-                    .deskFrame("resume:\(item.id)")
+                    Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath") { Task { await desk.syncTask(item.id, in: model) } }
+                    Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target") {
+                        desk.editingGoal = .init(id: item.id, title: item.text, goal: item.goal ?? "")
+                    }
+                    if item.isWaitingForResponse {
+                        Button("Mark as Paused", systemImage: "pause.circle") { Task { await desk.hold(item.id) } }
+                    } else {
+                        Button("Waiting for Response", systemImage: "ellipsis.bubble") { Task { await desk.hold(item.id, waiting: true) } }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.metadata)
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
                 }
-                Button { Task { await desk.syncTask(item.id, in: model) } } label: { Label("Sync", systemImage: "arrow.triangle.2.circlepath") }
-                    .help("Check email and ClickUp for updates just for this task")
-                    .deskFrame("heldSync:\(item.id)")
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More actions")
+
+                Spacer(minLength: 0)
+
+                Button {
+                    Task {
+                        if let chat = item.chatID {
+                            await desk.completeChat(chat)
+                        } else {
+                            await desk.markDone(item.id)
+                        }
+                    }
+                } label: {
+                    Image(systemName: "checkmark").font(.caption.weight(.bold)).foregroundStyle(.white)
+                        .frame(width: 30, height: 22)
+                        .background(Capsule().fill(Color.green))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Mark Done")
+                .help("Mark done")
             }
+            .padding(.top, 2)
         }
-        .deskCard()
+        .deskCard(fill: Color(nsColor: .controlBackgroundColor).opacity(hovered ? 0.85 : 1))
+        .onHover { hovered = $0 }
         .contextMenu {
             Button(item.goal == nil ? "Set Goal…" : "Edit Goal…", systemImage: "target") {
                 desk.editingGoal = .init(id: item.id, title: item.text, goal: item.goal ?? "")
@@ -3165,7 +3202,7 @@ private struct DeskHeldRow: View {
             Button("Sync Updates", systemImage: "arrow.triangle.2.circlepath") { Task { await desk.syncTask(item.id, in: model) } }
             Button("Resume Without Opening", systemImage: "play.circle") { Task { await desk.hold(item.id, resume: true) } }
             if item.isWaitingForResponse {
-                Button("Just On Hold", systemImage: "pause.circle") { Task { await desk.hold(item.id) } }
+                Button("Mark as Paused", systemImage: "pause.circle") { Task { await desk.hold(item.id) } }
             } else {
                 Button("Waiting for Response", systemImage: "ellipsis.bubble") { Task { await desk.hold(item.id, waiting: true) } }
             }
