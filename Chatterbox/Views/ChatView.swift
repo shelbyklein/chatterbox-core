@@ -1103,38 +1103,26 @@ struct ChatView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Single-line height of the composer box (`body` line 16pt + 9pt top/bottom padding),
-    /// shared by all side icons so they sit on one horizontal centerline.
-    private static let composerControlHeight: CGFloat = 34
-    /// Horizontal offset from the composer's leading edge to the text box (`paperclip` 17pt + spacing 10pt).
-    private static let composerTextLeading: CGFloat = 27
+    /// Minimum height of the prompt text area inside the stacked composer card.
+    private static let composerControlHeight: CGFloat = 24
+    /// Elements above the composer align flush with the full-width stacked composer card.
+    private static let composerTextLeading: CGFloat = 0
 
     private var waitingTray: some View {
         let maxTrayHeight = max(220, chatHeight > 0 ? chatHeight * 0.5 : 360)
-        // Approvals align above the text field; questions replace the text field and span full composer width.
-        return HStack(alignment: .top, spacing: 10) {
-            if !isAskingQuestion {
-                Color.clear.frame(width: 17, height: 1)
-            }
-            ScrollView {
-                if let item = waitingCard {
-                    ItemView(item: item, agent: session.record.backend,
-                             onApproval: session.resolveApproval, onAnswer: session.answerQuestions)
-                        .environment(\.cardFillsWidth, true)
-                        .environment(\.approvalContext, DeskText.context(of: session, in: model))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .id(item.id)
-                }
-            }
-            // Tall cards (a long plan or multi-option question) scroll inside the tray instead of pushing the chat away.
-            .frame(maxHeight: maxTrayHeight)
-            .fixedSize(horizontal: false, vertical: true)
-            if !isAskingQuestion {
-                Color.clear.frame(width: 18, height: 1)
-                Color.clear.frame(width: 26, height: 1)
-                Color.clear.frame(width: 26, height: 1)
+        return ScrollView {
+            if let item = waitingCard {
+                ItemView(item: item, agent: session.record.backend,
+                         onApproval: session.resolveApproval, onAnswer: session.answerQuestions)
+                    .environment(\.cardFillsWidth, true)
+                    .environment(\.approvalContext, DeskText.context(of: session, in: model))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .id(item.id)
             }
         }
+        // Tall cards (a long plan or multi-option question) scroll inside the tray instead of pushing the chat away.
+        .frame(maxHeight: maxTrayHeight)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var composer: some View {
@@ -1171,8 +1159,9 @@ struct ChatView: View {
                     Label(attachError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                 }
                 composerRow
+            } else {
+                modelStatus
             }
-            modelStatus
         }
         .padding(.horizontal, compact ? 12 : 20)
         .padding(.vertical, compact ? 10 : 12)
@@ -1252,21 +1241,10 @@ struct ChatView: View {
         session.isRunning && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
     }
 
+    /// Full-width stacked composer card (Shelby, 2026-12-08): the prompt spans 100% of the width on top,
+    /// with attach, permissions, context, model/effort, dictation, and send/queue controls tucked below.
     private var composerRow: some View {
-        HStack(alignment: .bottom, spacing: 10) {
-            Button(action: chooseFiles) {
-                Image(systemName: "paperclip")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 17, height: 17)
-                    .frame(width: 17, height: Self.composerControlHeight)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Attach files or images. You can also paste or drag them in.")
-            .accessibilityLabel("Attach Files")
-
+        VStack(alignment: .leading, spacing: 8) {
             // Grows with the message to just under half the chat, then scrolls. Return sends;
             // Shift-Return starts a new line. ⌘↩ while the agent works stops it and sends now.
             ComposerBox(text: $draft,
@@ -1313,117 +1291,143 @@ struct ChatView: View {
                         },
                         onSubmit: submit)
                 .onChange(of: draft) { commandIndex = 0 }
-                .padding(.vertical, 9)
-                .padding(.horizontal, 12)
                 .frame(minHeight: Self.composerControlHeight)
-                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.background))
-                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(appearance.style.agentColor(for: session).opacity(composerFocused ? 0.8 : 0.45),
-                                  lineWidth: composerFocused ? 1.5 : 1))
-                .animation(.easeOut(duration: 0.15), value: session.record.backend)
+                .padding(.horizontal, 14)
+                .padding(.top, 11)
 
-            Button(action: startDictation) {
-                Image(systemName: "mic")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 16, height: 16)
-                    .frame(width: 18, height: Self.composerControlHeight)
-                    .contentShape(Rectangle())
+            ComposerStatusLayout {
+                HStack(spacing: 10) {
+                    Button(action: chooseFiles) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(Color.primary.opacity(0.09)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Attach files or images. You can also paste or drag them in.")
+                    .accessibilityLabel("Attach Files")
+
+                    modeMenu.fixedSize()
+                    UsageMeter(compact: compact, session: session,
+                               color: appearance.style.agentColor(for: session)).fixedSize()
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+                HStack(spacing: 8) {
+                    currentModelPicker
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Button(action: startDictation) {
+                        Image(systemName: "mic")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(Color.primary.opacity(0.07)))
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dictate with Apple Dictation (or press Fn twice)")
+                    .accessibilityLabel("Dictate")
+
+                    composerActionButtons
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 8)
+        }
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.background))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(appearance.style.agentColor(for: session).opacity(composerFocused ? 0.8 : 0.45),
+                          lineWidth: composerFocused ? 1.5 : 1))
+        .animation(.easeOut(duration: 0.15), value: session.record.backend)
+    }
+
+    @ViewBuilder
+    private var composerActionButtons: some View {
+        let accent = appearance.style.agentColor(for: session)
+        if defaultsToQueue {
+            let sendOnClick = commandHeld
+            Button {
+                tileContext?.activate()
+                submit(now: false, queue: true, sendNext: true, bypassQueuePrompt: true, requiresActiveTile: false)
+            } label: {
+                Image(systemName: "return.right")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(canQueue ? accent : Color.primary.opacity(0.09)))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Dictate with Apple Dictation (or press Fn twice)")
-            .accessibilityLabel("Dictate")
+            .disabled(!canQueue)
+            .accessibilityLabel("Send Next")
+            .accessibilityIdentifier("sendNextComposerMessage")
+            .help("Send next as soon as this turn finishes")
 
-            if defaultsToQueue {
-                let sendOnClick = commandHeld
-                Button {
-                    tileContext?.activate()
-                    submit(now: false, queue: true, sendNext: true, bypassQueuePrompt: true, requiresActiveTile: false)
-                } label: {
-                    ZStack {
-                        Circle().fill(canQueue ? Color.primary : Color.secondary)
-                        Image(systemName: "return.right")
-                            .font(.system(size: 12, weight: .bold))
-                            .blendMode(.destinationOut)
-                    }
-                    .compositingGroup()
+            Button {
+                tileContext?.activate()
+                let heldNow = commandHeld || NSEvent.modifierFlags.contains(.command)
+                if heldNow {
+                    submit(now: false, queue: false, bypassQueuePrompt: true, requiresActiveTile: false)
+                } else {
+                    submit(now: false, queue: true, bypassQueuePrompt: true, requiresActiveTile: false)
+                }
+            } label: {
+                let active = sendOnClick ? canSend : canQueue
+                let fill = sendOnClick ? accent : appearance.style.queuedColor
+                Image(systemName: sendOnClick ? "arrow.up" : "clock.fill")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(active ? Color.white : Color.secondary)
                     .frame(width: 26, height: 26)
-                    .frame(width: 26, height: Self.composerControlHeight)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!canQueue)
-                .accessibilityLabel("Send Next")
-                .accessibilityIdentifier("sendNextComposerMessage")
-                .help("Send next as soon as this turn finishes")
-
-                Button {
-                    tileContext?.activate()
-                    let heldNow = commandHeld || NSEvent.modifierFlags.contains(.command)
-                    if heldNow {
-                        submit(now: false, queue: false, bypassQueuePrompt: true, requiresActiveTile: false)
-                    } else {
-                        submit(now: false, queue: true, bypassQueuePrompt: true, requiresActiveTile: false)
-                    }
-                } label: {
-                    Image(systemName: sendOnClick ? "arrow.up.circle.fill" : "clock.circle.fill")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 26, height: 26)
-                        .frame(width: 26, height: Self.composerControlHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(
-                    sendOnClick
-                        ? (canSend ? Color.primary : Color.secondary)
-                        : (canQueue ? appearance.style.queuedColor : Color.secondary)
-                )
-                .disabled(sendOnClick ? !canSend : !canQueue)
-                .accessibilityLabel(sendOnClick ? "Send" : "Queue")
-                .accessibilityIdentifier(sendOnClick ? "sendComposerMessage" : "queueComposerMessage")
-                .help(sendOnClick
-                      ? "Send now with timer (\u{2318}\u{21A9})"
-                      : "Queue message (\u{21A9}) — hold \u{2318} or press \u{2318}\u{21A9} to send instead (with timer)")
-            } else {
-                Button {
-                    tileContext?.activate()
-                    submit(now: false, queue: true, requiresActiveTile: false)
-                } label: {
-                    Image(systemName: "clock.circle.fill")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 26, height: 26)
-                        .frame(width: 26, height: Self.composerControlHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(canQueue ? appearance.style.queuedColor : Color.secondary)
-                .disabled(!canQueue)
-                .accessibilityLabel("Queue")
-                .accessibilityIdentifier("queueComposerMessage")
-                .help("Queue message instead of sending (\u{21E7}\u{2318}\u{21A9})")
-
-                Button {
-                    tileContext?.activate()
-                    submit(now: false, requiresActiveTile: false)
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 26, height: 26)
-                        .frame(width: 26, height: Self.composerControlHeight)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(canSend ? Color.primary : Color.secondary)
-                .disabled(!canSend)
-                // Named for VoiceOver and for assistants that work the Mac through Accessibility,
-                // which otherwise only see an unnamed arrow icon.
-                .accessibilityLabel("Send")
-                .help(session.isRunning ? "Add to the current reply (\u{21A9}), \u{21E7}\u{2318}\u{21A9} to queue, or \u{2318}\u{21A9} to stop and send now" : "Send (\u{21A9}) — \u{21E7}\u{2318}\u{21A9} to queue")
+                    .background(Circle().fill(active ? fill : Color.primary.opacity(0.09)))
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .disabled(sendOnClick ? !canSend : !canQueue)
+            .accessibilityLabel(sendOnClick ? "Send" : "Queue")
+            .accessibilityIdentifier(sendOnClick ? "sendComposerMessage" : "queueComposerMessage")
+            .help(sendOnClick
+                  ? "Send now with timer (\u{2318}\u{21A9})"
+                  : "Queue message (\u{21A9}) — hold \u{2318} or press \u{2318}\u{21A9} to send instead (with timer)")
+        } else {
+            Button {
+                tileContext?.activate()
+                submit(now: false, queue: true, requiresActiveTile: false)
+            } label: {
+                Image(systemName: "clock.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(canQueue ? appearance.style.queuedColor : Color.primary.opacity(0.09)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canQueue)
+            .accessibilityLabel("Queue")
+            .accessibilityIdentifier("queueComposerMessage")
+            .help("Queue message instead of sending (\u{21E7}\u{2318}\u{21A9})")
+
+            Button {
+                tileContext?.activate()
+                submit(now: false, requiresActiveTile: false)
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(canSend ? Color.white : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(canSend ? accent : Color.primary.opacity(0.09)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            // Named for VoiceOver and for assistants that work the Mac through Accessibility,
+            // which otherwise only see an unnamed arrow icon.
+            .accessibilityLabel("Send")
+            .help(session.isRunning ? "Add to the current reply (\u{21A9}), \u{21E7}\u{2318}\u{21A9} to queue, or \u{2318}\u{21A9} to stop and send now" : "Send (\u{21A9}) — \u{21E7}\u{2318}\u{21A9} to queue")
         }
     }
 
