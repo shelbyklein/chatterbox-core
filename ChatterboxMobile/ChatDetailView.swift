@@ -181,6 +181,7 @@ struct ChatDetailView: View {
     /// A message About asked to see (a file or draft in it).
     @State private var revealRequest: UUID?
     @State private var chatHeight: CGFloat = 0
+    @State private var queueCollapseToken = 0
     @State private var questionContentHeight: CGFloat = 0
 
     private var pendingQuestion: Companion.Item? {
@@ -472,7 +473,6 @@ struct ChatDetailView: View {
                     if let detail {
                         let activeQuestionID = pendingQuestion?.id
                         let visibleItems = detail.items.filter { !($0.kind == .user && $0.isQueued) && $0.id != activeQuestionID }
-                        let queuedItems = detail.items.filter { $0.kind == .user && $0.isQueued }
                         if detail.earlierCount > 0 {
                             Text("\(detail.earlierCount) earlier messages are on the Mac.")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -494,26 +494,6 @@ struct ChatDetailView: View {
                             }
                             .id("working")
                         }
-                        if !queuedItems.isEmpty {
-                            let maxQueuedHeight = max(140, (chatHeight > 0 ? chatHeight : UIScreen.main.bounds.height) * 0.5)
-                            MobileQueuedMessagesTray(
-                                items: queuedItems,
-                                isRunning: summary.isRunning,
-                                autoResume: detail.autoResumeQueued == true,
-                                autoResumePausedReason: detail.autoResumePausedReason,
-                                maxHeight: maxQueuedHeight,
-                                onToggleAutoResume: { enabled in perform { try await store.setAutoResumeQueued(enabled, in: chat.id) } },
-                                onSelectAllAutoSend: { selected in perform { try await store.setAllQueuedAutoSend(selected, in: chat.id) } },
-                                onReorder: { ids in perform { try await store.reorderQueued(ids, in: chat.id) } },
-                                onSend: { item in perform { try await store.sendQueuedNow(item, in: chat.id) } },
-                                onSendNext: { item in perform { try await store.toggleSendNext(item, in: chat.id) } },
-                                onSendAll: { perform { try await store.sendAllQueued(in: chat.id) } },
-                                onEdit: { recallQueuedItem($0) },
-                                onRemove: { item in perform { try await store.removeQueued(item, in: chat.id) } },
-                                onClearAll: { perform { try await store.clearAllQueued(in: chat.id) } }
-                            )
-                            .id("queued-tray")
-                        }
                     } else if error == nil && history.problem == nil {
                         ProgressView().frame(maxWidth: .infinity)
                     }
@@ -534,20 +514,6 @@ struct ChatDetailView: View {
                             }
                         )
                         .id("delayed-\(delayed.id)")
-                    }
-                    let offlineItems = store.offlineQueued(for: chat.id)
-                    if !offlineItems.isEmpty {
-                        MobileOfflineQueueTray(
-                            items: offlineItems,
-                            isFlushing: store.flushingOfflineQueue,
-                            onRetry: { Task { await store.flushOfflineQueue() } },
-                            onEdit: { id in
-                                store.recallOfflineQueued(id)
-                                composing = true
-                            },
-                            onRemove: { store.removeOfflineQueued($0) }
-                        )
-                        .id("offline-queued-tray")
                     }
                     if let error = error ?? history.problem { MobileProblemCard(error) }
                     // Include the bottom margin in the target, so scrolling reaches the true end.
@@ -1658,28 +1624,74 @@ struct ChatDetailView: View {
         }
     }
 
-    /// Full-width stacked composer card (Shelby, 2026-12-08): text spans 100% of the column on top,
-    /// with +, inline status (working timer + context %), and send/queue buttons tucked below.
+    /// Full-width stacked composer card (Shelby, 2026-12-08): queued/offline prompts dock as a
+    /// flush top shelf inside the same container above the prompt box, with +, inline status
+    /// (working timer + context %), and send/queue buttons tucked below.
     private var composerRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            TextField(store.delayedPrompts[chat.id] != nil
-                        ? "Add to pending prompt\u{2026}"
-                        : summary.isRunning ? "Queue a message while it works\u{2026}" : "Message",
-                      text: Binding(get: { draft }, set: { draft = $0 }), axis: .vertical)
-                .accessibilityLabel("Message")
-                .accessibilityIdentifier("messageComposer")
-                .lineLimit(1...6)
-                .focused($composing)
-                .task(id: "\(store.pendingComposerFocus?.uuidString ?? "")|\(scenePhase)") {
-                    guard scenePhase == .active, store.pendingComposerFocus == chat.id else { return }
-                    await Task.yield()
-                    guard !Task.isCancelled, store.pendingComposerFocus == chat.id else { return }
-                    composing = true
-                    store.pendingComposerFocus = nil
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .padding(.top, 10)
+        let offlineItems = store.offlineQueued(for: chat.id)
+        let maxQueuedHeight: CGFloat = keyboardShown
+            ? 110
+            : min(220, max(120, (chatHeight > 0 ? chatHeight : UIScreen.main.bounds.height) * 0.32))
+        return VStack(alignment: .leading, spacing: 0) {
+            if let detail, !queuedItems.isEmpty {
+                MobileQueuedMessagesTray(
+                    items: queuedItems,
+                    isRunning: summary.isRunning,
+                    autoResume: detail.autoResumeQueued == true,
+                    autoResumePausedReason: detail.autoResumePausedReason,
+                    maxHeight: maxQueuedHeight,
+                    embedded: true,
+                    collapseToken: queueCollapseToken,
+                    onToggleAutoResume: { enabled in perform { try await store.setAutoResumeQueued(enabled, in: chat.id) } },
+                    onSelectAllAutoSend: { selected in perform { try await store.setAllQueuedAutoSend(selected, in: chat.id) } },
+                    onReorder: { ids in perform { try await store.reorderQueued(ids, in: chat.id) } },
+                    onSend: { item in perform { try await store.sendQueuedNow(item, in: chat.id) } },
+                    onSendNext: { item in perform { try await store.toggleSendNext(item, in: chat.id) } },
+                    onSendAll: { perform { try await store.sendAllQueued(in: chat.id) } },
+                    onEdit: { recallQueuedItem($0) },
+                    onRemove: { item in perform { try await store.removeQueued(item, in: chat.id) } },
+                    onClearAll: { perform { try await store.clearAllQueued(in: chat.id) } }
+                )
+                .id("queued-tray")
+                Divider().opacity(0.55)
+            }
+            if !offlineItems.isEmpty {
+                MobileOfflineQueueTray(
+                    items: offlineItems,
+                    isFlushing: store.flushingOfflineQueue,
+                    embedded: true,
+                    onRetry: { Task { await store.flushOfflineQueue() } },
+                    onEdit: { id in
+                        store.recallOfflineQueued(id)
+                        composing = true
+                    },
+                    onRemove: { store.removeOfflineQueued($0) }
+                )
+                .id("offline-queued-tray")
+                Divider().opacity(0.55)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                TextField(store.delayedPrompts[chat.id] != nil
+                            ? "Add to pending prompt\u{2026}"
+                            : summary.isRunning ? "Queue a message while it works\u{2026}" : "Message",
+                          text: Binding(get: { draft }, set: { draft = $0 }), axis: .vertical)
+                    .accessibilityLabel("Message")
+                    .accessibilityIdentifier("messageComposer")
+                    .lineLimit(1...6)
+                    .focused($composing)
+                    .onChange(of: composing) { _, focused in
+                        if focused { queueCollapseToken += 1 }
+                    }
+                    .task(id: "\(store.pendingComposerFocus?.uuidString ?? "")|\(scenePhase)") {
+                        guard scenePhase == .active, store.pendingComposerFocus == chat.id else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled, store.pendingComposerFocus == chat.id else { return }
+                        composing = true
+                        store.pendingComposerFocus = nil
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
 
             HStack(alignment: .center, spacing: 8) {
                 // The pickers open from the chat, not from inside the menu, where iOS doesn't
@@ -1801,8 +1813,10 @@ struct ChatDetailView: View {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 7)
+            }
         }
-        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(uiColor: .secondarySystemBackground)))
+        .background(Color(uiColor: .secondarySystemBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(agentAccent.opacity(0.35), lineWidth: 1))
     }
 }
@@ -1853,6 +1867,7 @@ private struct MobileTranscriptRows: View {
 private struct MobileOfflineQueueTray: View {
     let items: [OfflineQueuedMessage]
     let isFlushing: Bool
+    var embedded: Bool = false
     let onRetry: () -> Void
     let onEdit: (UUID) -> Void
     let onRemove: (UUID) -> Void
@@ -1946,16 +1961,20 @@ private struct MobileOfflineQueueTray: View {
             }
             .padding(12)
         }
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(uiColor: .secondarySystemBackground))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.orange.opacity(0.08)))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.orange.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                )
-        )
-        .padding(.top, 6)
+        .background {
+            if embedded {
+                Color.orange.opacity(0.08)
+            } else {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color(uiColor: .secondarySystemBackground))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.orange.opacity(0.08)))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    )
+            }
+        }
+        .padding(.top, embedded ? 0 : 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("offline-queued-tray")
     }
@@ -1967,6 +1986,8 @@ private struct MobileQueuedMessagesTray: View {
     let autoResume: Bool
     let autoResumePausedReason: String?
     let maxHeight: CGFloat
+    var embedded: Bool = false
+    var collapseToken: Int = 0
     let onToggleAutoResume: (Bool) -> Void
     let onSelectAllAutoSend: (Bool) -> Void
     let onReorder: ([UUID]) -> Void
@@ -1999,9 +2020,14 @@ private struct MobileQueuedMessagesTray: View {
             collapsibleCard
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.top, 6)
+        .padding(.top, embedded ? 0 : 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("queued-messages-tray")
+        .onChange(of: collapseToken) {
+            if expanded {
+                withAnimation(.snappy(duration: 0.2)) { expanded = false }
+            }
+        }
         .onChange(of: expanded) { _, isExpanded in
             if !isExpanded { actionOverlayItemID = nil }
         }
@@ -2321,30 +2347,34 @@ private struct MobileQueuedMessagesTray: View {
                 }
             }
         }
-        .background(
-            ZStack {
-                if !expanded && !isSingle {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(accent.opacity(0.06))
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(accent.opacity(0.24), lineWidth: 1))
-                        .padding(.horizontal, 6)
-                        .offset(y: 4)
-                }
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemBackground))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).fill((isPaused ? Color.orange : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.14 : 0.08)))
-                    .overlay(
+        .background {
+            if embedded {
+                (isPaused ? Color.orange : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.14 : 0.08)
+            } else {
+                ZStack {
+                    if !expanded && !isSingle {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(
-                                (isPaused ? Color.orange : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.6 : 0.35),
-                                style: (isSingle && !isNextArmed && !autoResume)
-                                    ? StrokeStyle(lineWidth: 1, dash: [4, 3])
-                                    : StrokeStyle(lineWidth: (isSingle && isNextArmed) || autoResume ? 1.25 : 1)
-                            )
-                    )
+                            .fill(accent.opacity(0.06))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(accent.opacity(0.24), lineWidth: 1))
+                            .padding(.horizontal, 6)
+                            .offset(y: 4)
+                    }
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color(uiColor: .secondarySystemBackground))
+                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).fill((isPaused ? Color.orange : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.14 : 0.08)))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(
+                                    (isPaused ? Color.orange : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.6 : 0.35),
+                                    style: (isSingle && !isNextArmed && !autoResume)
+                                        ? StrokeStyle(lineWidth: 1, dash: [4, 3])
+                                        : StrokeStyle(lineWidth: (isSingle && isNextArmed) || autoResume ? 1.25 : 1)
+                                )
+                        )
+                }
             }
-        )
-        .padding(.bottom, (expanded || isSingle) ? 0 : 4)
+        }
+        .padding(.bottom, (embedded || expanded || isSingle) ? 0 : 4)
     }
 
     @ViewBuilder
@@ -2371,10 +2401,11 @@ private struct MobileQueuedMessagesTray: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     moreButton(for: singleItem)
                 }
-                .frame(minHeight: 38)
+                .frame(minHeight: embedded ? 32 : 38)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, embedded ? 9 : 12)
             .overlay {
                 if actionOverlayItemID == singleItem.id {
                     rowActionOverlay(for: singleItem, index: nil)

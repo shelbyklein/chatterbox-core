@@ -193,30 +193,6 @@ struct ChatView: View {
                         }
                     }
                 }
-            if !session.queuedItems.isEmpty {
-                QueuedMessagesTray(
-                    items: session.queuedItems,
-                    isRunning: session.isRunning,
-                    autoResume: session.autoResumeQueued,
-                    autoResumePausedReason: session.autoResumePausedReason,
-                    accent: appearance.style.queuedColor,
-                    maxHeight: chatHeight > 0 ? max(120, chatHeight * 0.5) : 320,
-                    onToggleAutoResume: { session.setAutoResumeQueued($0) },
-                    onSelectAllAutoSend: { session.setAllQueuedAutoSend($0) },
-                    onReorder: { session.reorderQueued($0) },
-                    onSend: { session.sendQueuedNow($0) },
-                    onSendNext: { session.toggleSendNext($0) },
-                    onSendAll: { session.sendAllQueued() },
-                    onEdit: { recallQueuedItem($0) },
-                    onRemove: { session.removeQueued($0) },
-                    onClearAll: { session.clearAllQueued() }
-                )
-                .padding(.horizontal, compact ? 14 : 24)
-                .padding(.bottom, 6)
-                .frame(maxWidth: appearance.style.contentWidth)
-                .frame(maxWidth: .infinity)
-                .id("queued-tray")
-            }
             ThreadRestartStatus(session: session).padding(.horizontal, 20)
             if let stopStatus { Text(stopStatus).font(.caption).foregroundStyle(.secondary).padding(.horizontal, 20) }
             composer
@@ -1241,13 +1217,37 @@ struct ChatView: View {
         session.isRunning && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
     }
 
-    /// Full-width stacked composer card (Shelby, 2026-12-08): the prompt spans 100% of the width on top,
-    /// with attach, permissions, context, model/effort, dictation, and send/queue controls tucked below.
+    /// Full-width stacked composer card (Shelby, 2026-12-08): queued prompts dock as a flush top
+    /// shelf inside the same container above the prompt box, with attach, permissions, context,
+    /// model/effort, dictation, and send/queue controls tucked below.
     private var composerRow: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            // Grows with the message to just under half the chat, then scrolls. Return sends;
-            // Shift-Return starts a new line. ⌘↩ while the agent works stops it and sends now.
-            ComposerBox(text: $draft,
+        VStack(alignment: .leading, spacing: 0) {
+            if !session.queuedItems.isEmpty {
+                QueuedMessagesTray(
+                    items: session.queuedItems,
+                    isRunning: session.isRunning,
+                    autoResume: session.autoResumeQueued,
+                    autoResumePausedReason: session.autoResumePausedReason,
+                    accent: appearance.style.queuedColor,
+                    maxHeight: chatHeight > 0 ? max(110, min(260, chatHeight * 0.34)) : 220,
+                    onToggleAutoResume: { session.setAutoResumeQueued($0) },
+                    onSelectAllAutoSend: { session.setAllQueuedAutoSend($0) },
+                    onReorder: { session.reorderQueued($0) },
+                    onSend: { session.sendQueuedNow($0) },
+                    onSendNext: { session.toggleSendNext($0) },
+                    onSendAll: { session.sendAllQueued() },
+                    onEdit: { recallQueuedItem($0) },
+                    onRemove: { session.removeQueued($0) },
+                    onClearAll: { session.clearAllQueued() },
+                    embedded: true
+                )
+                .id("queued-tray")
+                Divider().opacity(0.55)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                // Grows with the message to just under half the chat, then scrolls. Return sends;
+                // Shift-Return starts a new line. ⌘↩ while the agent works stops it and sends now.
+                ComposerBox(text: $draft,
                         placeholder: model.delayedPrompts[session.id] != nil
                             ? "Add to pending prompt\u{2026}"
                             : session.isRunning ? "Queue a message while it works\u{2026}"
@@ -1338,8 +1338,10 @@ struct ChatView: View {
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 8)
+            }
         }
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.background))
+        .background(.background)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .strokeBorder(appearance.style.agentColor(for: session).opacity(composerFocused ? 0.8 : 0.45),
                           lineWidth: composerFocused ? 1.5 : 1))
@@ -2084,6 +2086,7 @@ struct QueuedMessagesTray: View {
     let onEdit: (DisplayItem) -> Void
     let onRemove: (UUID) -> Void
     let onClearAll: () -> Void
+    var embedded: Bool = false
 
     @State var expanded = false
     @State private var confirmingClearAll = false
@@ -2104,7 +2107,7 @@ struct QueuedMessagesTray: View {
             collapsibleCard
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.top, 6)
+        .padding(.top, embedded ? 0 : 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("queued-messages-tray")
         .confirmationDialog(
@@ -2340,30 +2343,34 @@ struct QueuedMessagesTray: View {
                 }
             }
         }
-        .background(
-            ZStack {
-                if !expanded && !isSingle {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(accent.opacity(0.05))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(accent.opacity(0.22), lineWidth: 1))
-                        .padding(.horizontal, 6)
-                        .offset(y: 4)
-                }
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).fill((isPaused ? Color.attention : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.11 : 0.07)))
-                    .overlay(
+        .background {
+            if embedded {
+                (isPaused ? Color.attention : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.12 : 0.07)
+            } else {
+                ZStack {
+                    if !expanded && !isSingle {
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(
-                                (isPaused ? Color.attention : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.55 : 0.32),
-                                style: (isSingle && !isNextArmed && !autoResume)
-                                    ? StrokeStyle(lineWidth: 1, dash: [4, 3])
-                                    : StrokeStyle(lineWidth: (isSingle && isNextArmed) || autoResume ? 1.25 : 1)
-                            )
-                    )
+                            .fill(accent.opacity(0.05))
+                            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(accent.opacity(0.22), lineWidth: 1))
+                            .padding(.horizontal, 6)
+                            .offset(y: 4)
+                    }
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).fill((isPaused ? Color.attention : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.11 : 0.07)))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(
+                                    (isPaused ? Color.attention : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.55 : 0.32),
+                                    style: (isSingle && !isNextArmed && !autoResume)
+                                        ? StrokeStyle(lineWidth: 1, dash: [4, 3])
+                                        : StrokeStyle(lineWidth: (isSingle && isNextArmed) || autoResume ? 1.25 : 1)
+                                )
+                        )
+                }
             }
-        )
-        .padding(.bottom, (expanded || isSingle) ? 0 : 4)
+        }
+        .padding(.bottom, (embedded || expanded || isSingle) ? 0 : 4)
     }
 
     @ViewBuilder
@@ -2389,7 +2396,8 @@ struct QueuedMessagesTray: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, embedded ? 9 : 12)
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if autoResume {
