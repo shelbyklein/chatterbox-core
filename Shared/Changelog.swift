@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "Settings → Gemini has a Switch Google Account button: it opens Google's account chooser in your browser, and Gemini chats use the account you pick. Cancel or close the tab and Gemini keeps the account it had.",
             "The usage panel (Mac and phone) now lists your EasyCLIProxy Gemini accounts as a Gemini Rollover Pool, with how much Gemini and Claude model quota each has left and when it resets.",
             "Compacted Agent cards on both Mac and phone into a clean single-row layout with a colored scope subtitle under the name and an interactive status chip on the right (shows time since last check and runs Check now on click, switches to Checking… while running, or amber Needs you when waiting on you). On Mac, Memory, Automations, and Settings icons appear quietly on hover.",
             "Simplified the Desk on both Mac and phone into four columns (To do, Active, Waiting, Done) with unified single-box cards, removed Link and Sync buttons from To do cards (keeping just Start, with Link/Sync/Waiting tucked in the card menu), and excluded permanent Agents (like Archie and SKD) from showing up as Desk task cards.",

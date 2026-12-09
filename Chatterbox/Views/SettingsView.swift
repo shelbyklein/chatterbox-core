@@ -4,6 +4,8 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var detectedCodex: String?
     @State private var detectedAgy: String?
+    @State private var switchingGemini = false
+    @State private var geminiSwitchNote: String?
     @State private var detectedAWS: String?
     @AppStorage("agyPath") private var agyPath = ""
     @AppStorage("geminiDefaultModel") private var geminiDefaultModel = ""
@@ -369,12 +371,37 @@ struct SettingsView: View {
 
             Section {
                 TextField("agy path", text: $agyPath, prompt: Text(detectedAgy ?? "Auto-detect"))
+                if let agy = detectedAgy {
+                    HStack(spacing: 8) {
+                        Button(switchingGemini ? "Waiting for Google…" : "Switch Google Account…") {
+                            switchingGemini = true
+                            geminiSwitchNote = "Pick the account in your browser. Close the tab to keep the current one."
+                            Task {
+                                let outcome = await GeminiAccount.switchAccount(agy: agy)
+                                switchingGemini = false
+                                switch outcome {
+                                case .switched:
+                                    geminiSwitchNote = "Switched. Gemini chats use the new account from their next message."
+                                    GeminiUsage.shared.refresh()
+                                case .kept(let why), .failed(let why):
+                                    geminiSwitchNote = why
+                                }
+                            }
+                        }
+                        .disabled(switchingGemini)
+                        .accessibilityIdentifier("gemini-switch-account")
+                        if switchingGemini { ProgressView().controlSize(.small) }
+                    }
+                    if let note = geminiSwitchNote {
+                        Text(note).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             } header: {
                 Text("Gemini")
             } footer: {
                 Text(detectedAgy == nil
                      ? "Couldn't find the `agy` command. Install Antigravity CLI (antigravity.google/cli), or enter its full path."
-                     : "Uses your installed Antigravity CLI (`agy`) and your Google sign-in. To sign in or switch accounts, run `agy` in Terminal.")
+                     : "Uses your installed Antigravity CLI (`agy`) and your Google sign-in. Switch Google Account opens Google's account chooser in your browser.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
