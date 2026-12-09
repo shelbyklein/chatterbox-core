@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "Logging into a website in Agent Browser now pops up a prompt to save (or update) the login in Chatterbox Secrets, pre-filled with the site name, username, variable name, current Studio or project scope, and optional auto-login link—on both Mac and phone.",
             "Renamed Assistants to Agents across Mac, phone, and under the hood (keeping all existing agents, memory folders, chats, and Desk cards intact), and updated Claude/Codex/Gemini pickers in Settings, Automations, Desk, and Work Threads to say Model or Provider so the terms stay clear.",
             "Hovering the Mac session header's Agent Browser icon now opens the live Picture-in-Picture preview; clicking anywhere on the preview expands it to full screen, and moving your mouse off hides it again.",
             "The Mac Agent Browser tab sidebar can now be resized by dragging its divider, snapped down to a compact icons-only rail (with site favicons/monograms, count badges on collapsed groups, and tooltips), or hidden completely—via the divider or the toolbar sidebar button (click to cycle Full → Icons → Hidden, right-click to jump to any mode).",

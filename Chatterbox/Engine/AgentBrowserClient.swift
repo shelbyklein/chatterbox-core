@@ -77,6 +77,8 @@ final class AgentBrowserClient {
     private(set) var viewportHeight: CGFloat = 960
     private(set) var savedSites: [SavedSite] = []
     private(set) var busyAction: String?
+    private(set) var pendingSecretPrompt: Companion.BrowserPendingLogin? = nil
+    private(set) var savedSecretBanner: String? = nil
     var fitWindow = true {
         didSet {
             guard fitWindow != oldValue else { return }
@@ -100,6 +102,11 @@ final class AgentBrowserClient {
     @ObservationIgnored private var frameDecodeSeq = 0
     @ObservationIgnored private var pendingRestoreGroupID: String?
     @ObservationIgnored var sessionTitleLookup: ((UUID) -> String?)?
+    @ObservationIgnored private var stagedLogin: BrowserCredentialHelper.StagedCapture? = nil
+    @ObservationIgnored private var presentedLogin: BrowserCredentialHelper.StagedCapture? = nil
+    @ObservationIgnored private var lastUsernameByHost: [String: String] = [:]
+    @ObservationIgnored private var loginPromptTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var savedBannerTask: Task<Void, Never>? = nil
     @ObservationIgnored private let urlSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 4
@@ -167,6 +174,14 @@ final class AgentBrowserClient {
         self.groups = groups
         self.selectedTabID = selectedTabID
         isRunning = true
+    }
+
+    /// Test helper: stages and presents a login prompt without requiring live Chrome.
+    func showPendingLoginForTesting(_ capture: BrowserCredentialHelper.StagedCapture) {
+        if let prompt = SecretVault.shared.pendingBrowserLogin(for: capture, sitesFileURL: sitesFileURL) {
+            presentedLogin = capture
+            pendingSecretPrompt = prompt
+        }
     }
 
     /// Selects the active tab in `chatID`'s group (or schedules on-demand restore of its saved
@@ -295,6 +310,7 @@ final class AgentBrowserClient {
         tabPollTask = nil
         fitDebounceTask?.cancel()
         fitDebounceTask = nil
+        clearPendingCredentials()
         lastFitSize = .zero
         let taskToClose = wsTask
         tearDownSocket(clearFrame: true)
@@ -438,6 +454,10 @@ final class AgentBrowserClient {
 
         do {
             _ = try await sendCDP("Page.enable")
+            _ = try? await sendCDP("Runtime.enable")
+            _ = try? await sendCDP("Runtime.addBinding", params: ["name": BrowserCredentialHelper.bindingName])
+            _ = try? await sendCDP("Page.addScriptToEvaluateOnNewDocument", params: ["source": BrowserCredentialHelper.captureScript])
+            _ = try? await sendCDP("Runtime.evaluate", params: ["expression": BrowserCredentialHelper.captureScript, "silent": true])
             _ = try? await sendCDP("Emulation.setFocusEmulationEnabled", params: ["enabled": true])
             try await applyViewportMode()
             await refreshNavigationHistory()
@@ -526,6 +546,7 @@ final class AgentBrowserClient {
             if let frame = params["frame"] as? [String: Any], frame["parentId"] == nil,
                let url = frame["url"] as? String {
                 currentURL = url
+                handleNavigationForStagedLogin(url: url)
                 Task {
                     await refreshNavigationHistory()
                     await refreshTabs(autoConnect: false)
@@ -534,12 +555,19 @@ final class AgentBrowserClient {
         case "Page.navigatedWithinDocument":
             if let url = params["url"] as? String {
                 currentURL = url
+                handleNavigationForStagedLogin(url: url)
                 Task { await refreshNavigationHistory() }
             }
         case "Page.loadEventFired":
+            sendCDPFireAndForget("Runtime.evaluate", params: ["expression": BrowserCredentialHelper.captureScript, "silent": true])
             Task {
                 await refreshNavigationHistory()
                 await refreshTabs(autoConnect: false)
+            }
+        case "Runtime.bindingCalled":
+            if (params["name"] as? String) == BrowserCredentialHelper.bindingName,
+               let payload = params["payload"] as? String {
+                handleCredentialBindingPayload(payload)
             }
         default:
             break
@@ -1027,6 +1055,196 @@ final class AgentBrowserClient {
     func revealDownloads() {
         try? FileManager.default.createDirectory(at: downloadsDirectoryURL, withIntermediateDirectories: true)
         NSWorkspace.shared.open(downloadsDirectoryURL)
+    }
+
+    // MARK: - Login Capture & Save to Secrets
+
+    /// Exposes the captured password only when the user explicitly toggles reveal in the local
+    /// Mac save-secret popup. Never logged or transmitted.
+    func pendingPasswordForReveal() -> String {
+        presentedLogin?.password ?? ""
+    }
+
+    func dismissSecretPrompt(neverForSite: Bool = false) {
+        if neverForSite, let host = pendingSecretPrompt?.host, !host.isEmpty {
+            BrowserCredentialHelper.addNeverSaveHost(host)
+        }
+        clearPendingCredentials()
+    }
+
+    func clearPendingCredentials() {
+        loginPromptTask?.cancel()
+        loginPromptTask = nil
+        stagedLogin = nil
+        presentedLogin = nil
+        pendingSecretPrompt = nil
+    }
+
+    /// Saves the captured login to Chatterbox Secrets (Keychain + Secrets.json), optionally
+    /// links it in `AgentBrowser/sites.json`, and authorizes the background service when active.
+    func savePendingSecret(
+        name: String,
+        variable: String,
+        username: String,
+        note: String,
+        projects: [String],
+        studios: [UUID],
+        updateExistingID: UUID?,
+        saveSite: Bool,
+        passwordOverride: String? = nil
+    ) async throws -> Bool {
+        guard let prompt = pendingSecretPrompt else {
+            throw NSError(domain: "AgentBrowser", code: -1, userInfo: [NSLocalizedDescriptionKey: "No pending login to save."])
+        }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanVar = variable.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard !trimmedName.isEmpty else {
+            throw NSError(domain: "AgentBrowser", code: -1, userInfo: [NSLocalizedDescriptionKey: "Enter a name for this secret."])
+        }
+        guard SecretEntry.isValidVariable(cleanVar) else {
+            throw NSError(domain: "AgentBrowser", code: -1, userInfo: [NSLocalizedDescriptionKey: "Variable must start with a letter and use only A-Z, 0-9, and _."])
+        }
+        let secretValue = (passwordOverride?.isEmpty == false ? passwordOverride : presentedLogin?.password) ?? ""
+        guard !secretValue.isEmpty else {
+            throw NSError(domain: "AgentBrowser", code: -1, userInfo: [NSLocalizedDescriptionKey: "Password is empty."])
+        }
+
+        let vault = SecretVault.shared
+        try? vault.reload()
+        var entry: SecretEntry
+        if let updateExistingID, let existing = vault.entries.first(where: { $0.id == updateExistingID }) {
+            entry = existing
+            entry.name = trimmedName
+            entry.variable = cleanVar
+            entry.username = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            entry.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            entry.projects = projects
+            entry.studios = studios
+        } else {
+            entry = SecretEntry(
+                name: trimmedName,
+                variable: cleanVar,
+                note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                projects: projects,
+                studios: studios
+            )
+        }
+
+        try vault.save(entry, value: secretValue)
+
+        if saveSite {
+            _ = try? BrowserCredentialHelper.upsertSavedSite(
+                name: trimmedName,
+                originURL: prompt.originURL,
+                loginURL: prompt.loginURL,
+                secretVariable: cleanVar,
+                sitesFileURL: sitesFileURL
+            )
+            loadSavedSites()
+        }
+
+        // Wipe captured password from browser client memory immediately once written to Keychain.
+        clearPendingCredentials()
+
+        var daemonAuthorized = true
+        if RuntimeClient.usesDaemon {
+            _ = try? await RuntimeClient.shared.request("refreshSecrets")
+            do {
+                let reply = try await RuntimeClient.shared.request(
+                    "authorizeSecret",
+                    body: ["secretID": .string(entry.id.uuidString)],
+                    timeout: .seconds(180)
+                )
+                daemonAuthorized = reply["authorized"]?.bool == true
+            } catch {
+                daemonAuthorized = false
+            }
+        }
+
+        showSavedSecretBanner(
+            daemonAuthorized
+                ? "Saved \(trimmedName) ($\(cleanVar)) to Chatterbox Secrets"
+                : "Saved \(trimmedName) — allow Keychain access in Settings → Secrets for background agents"
+        )
+        return daemonAuthorized
+    }
+
+    private func showSavedSecretBanner(_ text: String) {
+        savedBannerTask?.cancel()
+        savedSecretBanner = text
+        savedBannerTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard !Task.isCancelled, let self else { return }
+            self.savedSecretBanner = nil
+        }
+    }
+
+    private func handleCredentialBindingPayload(_ payload: String) {
+        guard let data = payload.data(using: .utf8),
+              let event = try? JSONDecoder().decode(BrowserCredentialHelper.CapturedEvent.self, from: data) else {
+            return
+        }
+        let rawURL = event.url ?? currentURL
+        let rawHost = event.host ?? URL(string: rawURL)?.host ?? ""
+        let host = BrowserCredentialHelper.normalizeHost(rawHost)
+        guard !host.isEmpty else { return }
+        let slugKey = BrowserCredentialHelper.siteSlug(forHost: host)
+        let hostKey = slugKey.isEmpty ? host : slugKey
+
+        let trimmedUser = (event.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedUser.isEmpty {
+            lastUsernameByHost[hostKey] = trimmedUser
+        }
+
+        guard event.kind == "submit" else { return }
+        guard !BrowserCredentialHelper.isNeverSaveHost(host) else { return }
+        guard let password = event.password, password.count >= 4 else { return }
+
+        let resolvedUsername = trimmedUser.isEmpty ? (lastUsernameByHost[hostKey] ?? "") : trimmedUser
+        let capture = BrowserCredentialHelper.StagedCapture(
+            host: host,
+            originURL: BrowserCredentialHelper.originURL(from: rawURL),
+            loginURL: rawURL,
+            pageTitle: (event.title?.isEmpty == false ? event.title! : currentTitle),
+            username: resolvedUsername,
+            password: password
+        )
+        stagedLogin = capture
+        scheduleStagedLoginPromotion(delayMilliseconds: 1400)
+    }
+
+    private func handleNavigationForStagedLogin(url: String) {
+        guard let staged = stagedLogin else { return }
+        guard !BrowserTabGroupStore.isBlankURL(url) else { return }
+        let nextURL = URL(string: url)
+        let stagedURL = URL(string: staged.loginURL)
+        let changed = nextURL?.host != stagedURL?.host || nextURL?.path != stagedURL?.path
+        if changed {
+            scheduleStagedLoginPromotion(delayMilliseconds: 350)
+        }
+    }
+
+    private func scheduleStagedLoginPromotion(delayMilliseconds: Int) {
+        loginPromptTask?.cancel()
+        loginPromptTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMilliseconds))
+            guard !Task.isCancelled, let self else { return }
+            self.promoteStagedLogin()
+        }
+    }
+
+    private func promoteStagedLogin() {
+        loginPromptTask = nil
+        guard let capture = stagedLogin else { return }
+        stagedLogin = nil
+        guard !BrowserCredentialHelper.isNeverSaveHost(capture.host) else { return }
+        guard let prompt = SecretVault.shared.pendingBrowserLogin(for: capture, sitesFileURL: sitesFileURL) else {
+            // Identical password is already saved in Chatterbox Secrets.
+            return
+        }
+        presentedLogin = capture
+        pendingSecretPrompt = prompt
     }
 
     private func runAgentBrowser(arguments: [String]) async throws {

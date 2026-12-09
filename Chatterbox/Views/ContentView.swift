@@ -162,7 +162,13 @@ struct ContentView: View {
                         sessionTitleLookup: { id in
                             (model.sessions.first(where: { $0.id == id })
                                 ?? model.archivedSessions.first(where: { $0.id == id }))?.title
-                        }
+                        },
+                        defaultProjectFolder: model.selected?.record.projectFolder,
+                        defaultStudioID: model.selected?.record.studioID,
+                        availableProjects: model.sidebarProjects.compactMap { session in
+                            session.record.projectFolder.map { (name: session.projectName, folder: $0) }
+                        },
+                        availableStudios: model.studios.map { (name: $0.name, id: $0.id) }
                     ) { model.showingAgentBrowser = false }
                     if let session = model.selected {
                         FloatingChat(session: session, storageKey: "agentBrowserFloatingChatCollapsed") {

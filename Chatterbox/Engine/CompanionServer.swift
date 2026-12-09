@@ -296,7 +296,11 @@ final class CompanionServer {
     func respondAsync(to request:HTTPRequest) async -> HTTPResponse {
         if request.path == "/v1/browser" || request.path.hasPrefix("/v1/browser/") {
             guard authorize(request) != nil else { return .error(401, "Pair this device again.") }
-            return await DaemonBrowserBridge.shared.handle(request)
+            return await DaemonBrowserBridge.shared.handle(request) { [weak self] in
+                for session in self?.model?.sessions ?? [] where session.record.backend == .claude {
+                    session.restartClaudeForNewTools()
+                }
+            }
         }
         if request.method == "GET", request.path == "/v1/project-folders" {
             guard authorize(request) != nil else { return .error(401, "Pair this device again.") }
@@ -2270,6 +2274,11 @@ final class DaemonBrowserBridge {
     private var nextMessageID = 1
     private var pendingCalls: [Int: CheckedContinuation<[String: Any], Error>] = [:]
     private var frameWaiters: [(id: UUID, after: Int, cont: CheckedContinuation<Bool, Never>)] = []
+    private var stagedLogin: BrowserCredentialHelper.StagedCapture? = nil
+    private var presentedLogin: BrowserCredentialHelper.StagedCapture? = nil
+    private var pendingLoginPrompt: Companion.BrowserPendingLogin? = nil
+    private var lastUsernameByHost: [String: String] = [:]
+    private var loginPromptTask: Task<Void, Never>? = nil
 
     private let urlSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
@@ -2310,7 +2319,7 @@ final class DaemonBrowserBridge {
 
     private var baseHTTPURL: String { "http://127.0.0.1:\(activePort)" }
 
-    func handle(_ request: HTTPRequest) async -> HTTPResponse {
+    func handle(_ request: HTTPRequest, onSecretSaved: (() -> Void)? = nil) async -> HTTPResponse {
         let parts = request.path.split(separator: "/").map(String.init)
         guard parts.count >= 3, parts[0] == "v1", parts[1] == "browser" else {
             return .error(404, "Not found")
@@ -2344,6 +2353,15 @@ final class DaemonBrowserBridge {
                 return .error(400, "Bad browser action.")
             }
             return await handleAction(action)
+        case ("POST", "save-secret"):
+            guard let req = try? Companion.decoder.decode(Companion.BrowserSaveSecretRequest.self, from: request.body) else {
+                return .error(400, "Bad save-secret request.")
+            }
+            return await handleSaveSecret(req, onSecretSaved: onSecretSaved)
+        case ("POST", "dismiss-secret"):
+            let req = (try? Companion.decoder.decode(Companion.BrowserDismissSecretRequest.self, from: request.body))
+                ?? Companion.BrowserDismissSecretRequest()
+            return await handleDismissSecret(req)
         default:
             return .error(404, "Not found")
         }
@@ -2456,7 +2474,8 @@ final class DaemonBrowserBridge {
             isMobileViewport: desiredViewport?.mobile,
             savedSites: saved,
             frameSeq: frameSeq,
-            groups: groups
+            groups: groups,
+            pendingLogin: pendingLoginPrompt
         )
     }
 
@@ -2556,6 +2575,10 @@ final class DaemonBrowserBridge {
 
         do {
             _ = try await sendCDP("Page.enable")
+            _ = try? await sendCDP("Runtime.enable")
+            _ = try? await sendCDP("Runtime.addBinding", params: ["name": BrowserCredentialHelper.bindingName])
+            _ = try? await sendCDP("Page.addScriptToEvaluateOnNewDocument", params: ["source": BrowserCredentialHelper.captureScript])
+            _ = try? await sendCDP("Runtime.evaluate", params: ["expression": BrowserCredentialHelper.captureScript, "silent": true])
             _ = try? await sendCDP("Emulation.setFocusEmulationEnabled", params: ["enabled": true])
             if desiredViewport != nil {
                 await applyViewportEmulation(reloadIfModeChanged: true)
@@ -2738,6 +2761,7 @@ final class DaemonBrowserBridge {
     func detach() {
         idleWatchTask?.cancel()
         idleWatchTask = nil
+        clearPendingCredentials()
         let hadEmulation = desiredViewport != nil
         desiredViewport = nil
         appliedModeByTab.removeAll()
@@ -2832,18 +2856,176 @@ final class DaemonBrowserBridge {
             if let frame = params["frame"] as? [String: Any], frame["parentId"] == nil,
                let url = frame["url"] as? String {
                 currentURL = url
+                handleNavigationForStagedLogin(url: url)
                 Task { await refreshNavigationHistory() }
             }
         case "Page.navigatedWithinDocument":
             if let url = params["url"] as? String {
                 currentURL = url
+                handleNavigationForStagedLogin(url: url)
                 Task { await refreshNavigationHistory() }
             }
         case "Page.loadEventFired":
+            sendCDPFireAndForget("Runtime.evaluate", params: ["expression": BrowserCredentialHelper.captureScript, "silent": true])
             Task { await refreshNavigationHistory() }
+        case "Runtime.bindingCalled":
+            if (params["name"] as? String) == BrowserCredentialHelper.bindingName,
+               let payload = params["payload"] as? String {
+                handleCredentialBindingPayload(payload)
+            }
         default:
             break
         }
+    }
+
+    private func clearPendingCredentials() {
+        loginPromptTask?.cancel()
+        loginPromptTask = nil
+        stagedLogin = nil
+        presentedLogin = nil
+        pendingLoginPrompt = nil
+    }
+
+    private func handleCredentialBindingPayload(_ payload: String) {
+        guard let data = payload.data(using: .utf8),
+              let event = try? JSONDecoder().decode(BrowserCredentialHelper.CapturedEvent.self, from: data) else {
+            return
+        }
+        let rawURL = event.url ?? currentURL
+        let rawHost = event.host ?? URL(string: rawURL)?.host ?? ""
+        let host = BrowserCredentialHelper.normalizeHost(rawHost)
+        guard !host.isEmpty else { return }
+        let slugKey = BrowserCredentialHelper.siteSlug(forHost: host)
+        let hostKey = slugKey.isEmpty ? host : slugKey
+
+        let trimmedUser = (event.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedUser.isEmpty {
+            lastUsernameByHost[hostKey] = trimmedUser
+        }
+
+        guard event.kind == "submit" else { return }
+        guard !BrowserCredentialHelper.isNeverSaveHost(host) else { return }
+        guard let password = event.password, password.count >= 4 else { return }
+
+        let resolvedUsername = trimmedUser.isEmpty ? (lastUsernameByHost[hostKey] ?? "") : trimmedUser
+        stagedLogin = BrowserCredentialHelper.StagedCapture(
+            host: host,
+            originURL: BrowserCredentialHelper.originURL(from: rawURL),
+            loginURL: rawURL,
+            pageTitle: (event.title?.isEmpty == false ? event.title! : currentTitle),
+            username: resolvedUsername,
+            password: password
+        )
+        scheduleStagedLoginPromotion(delayMilliseconds: 1400)
+    }
+
+    private func handleNavigationForStagedLogin(url: String) {
+        guard let staged = stagedLogin, !BrowserTabGroupStore.isBlankURL(url) else { return }
+        let nextURL = URL(string: url)
+        let stagedURL = URL(string: staged.loginURL)
+        if nextURL?.host != stagedURL?.host || nextURL?.path != stagedURL?.path {
+            scheduleStagedLoginPromotion(delayMilliseconds: 350)
+        }
+    }
+
+    private func scheduleStagedLoginPromotion(delayMilliseconds: Int) {
+        loginPromptTask?.cancel()
+        loginPromptTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(delayMilliseconds))
+            guard !Task.isCancelled, let self else { return }
+            self.promoteStagedLogin()
+        }
+    }
+
+    private func promoteStagedLogin() {
+        loginPromptTask = nil
+        guard let capture = stagedLogin else { return }
+        stagedLogin = nil
+        guard !BrowserCredentialHelper.isNeverSaveHost(capture.host) else { return }
+        guard let prompt = SecretVault.shared.pendingBrowserLogin(for: capture, sitesFileURL: sitesFileURL) else {
+            return
+        }
+        presentedLogin = capture
+        pendingLoginPrompt = prompt
+    }
+
+    private func handleSaveSecret(
+        _ req: Companion.BrowserSaveSecretRequest,
+        onSecretSaved: (() -> Void)?
+    ) async -> HTTPResponse {
+        touchActivity()
+        guard let capture = presentedLogin, let prompt = pendingLoginPrompt, capture.id == req.captureID else {
+            return .error(404, "That login prompt expired. Log in again to save it.")
+        }
+        let name = req.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let variable = req.variable.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let username = req.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note = req.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return .error(400, "Enter a name for this secret.") }
+        guard SecretEntry.isValidVariable(variable) else {
+            return .error(400, "Variable names use uppercase letters, digits, and underscores, starting with a letter.")
+        }
+
+        let vault = SecretVault.shared
+        try? vault.reload()
+        if vault.entries.contains(where: { $0.id != req.updateSecretID && $0.variable.caseInsensitiveCompare(variable) == .orderedSame }) {
+            return .error(409, "A secret named $\(variable) already exists.")
+        }
+        var seenProjects: Set<String> = []
+        let projects = req.projects.filter { !$0.isEmpty && seenProjects.insert($0).inserted }
+        var seenStudios: Set<UUID> = []
+        let studios = req.studios.filter { seenStudios.insert($0).inserted }
+
+        var entry: SecretEntry
+        if let updateID = req.updateSecretID, let existing = vault.entries.first(where: { $0.id == updateID }) {
+            entry = existing
+            entry.name = name
+            entry.variable = variable
+            entry.username = username
+            entry.note = note
+            entry.projects = projects
+            entry.studios = studios
+        } else {
+            entry = SecretEntry(
+                name: name,
+                variable: variable,
+                note: note,
+                username: username,
+                projects: projects,
+                studios: studios
+            )
+        }
+
+        do {
+            try vault.save(entry, value: capture.password)
+        } catch {
+            return .error(500, error.localizedDescription)
+        }
+
+        if req.saveSite {
+            _ = try? BrowserCredentialHelper.upsertSavedSite(
+                name: name,
+                originURL: prompt.originURL,
+                loginURL: prompt.loginURL,
+                secretVariable: variable,
+                sitesFileURL: sitesFileURL
+            )
+        }
+
+        clearPendingCredentials()
+        onSecretSaved?()
+        return .json(Companion.BrowserActionResponse(ok: true, text: "Saved \(name) ($\(variable))", status: await buildStatus()))
+    }
+
+    private func handleDismissSecret(_ req: Companion.BrowserDismissSecretRequest) async -> HTTPResponse {
+        touchActivity()
+        if req.neverForSite, let host = pendingLoginPrompt?.host, !host.isEmpty {
+            BrowserCredentialHelper.addNeverSaveHost(host)
+        }
+        if req.captureID == nil || req.captureID == pendingLoginPrompt?.id {
+            clearPendingCredentials()
+        }
+        return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
     }
 
     private func handleAction(_ action: Companion.BrowserActionRequest) async -> HTTPResponse {

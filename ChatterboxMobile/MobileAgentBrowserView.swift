@@ -61,6 +61,8 @@ struct MobileAgentBrowserView: View {
     @State private var starting = false
     @State private var errorMessage: String?
     @State private var toastText: String?
+    @State private var savingLoginPrompt: Companion.BrowserPendingLogin?
+    @State private var locallyDismissedLoginID: UUID?
 
     // Touch zoom/pan state (1× = aspect-fit full page; >1× = zoomed for precise taps on small UI)
     @State private var zoomScale: CGFloat = 1
@@ -237,6 +239,21 @@ struct MobileAgentBrowserView: View {
                 creatingGroupForTab = nil
                 newGroupName = ""
             }
+        }
+        .sheet(item: $savingLoginPrompt) { prompt in
+            MobileBrowserSaveSecretSheet(
+                prompt: prompt,
+                activeChatID: store.agentBrowserChatID,
+                onSaved: { updatedStatus, message in
+                    if let updatedStatus { status = updatedStatus }
+                    locallyDismissedLoginID = prompt.id
+                    showToast(message)
+                },
+                onDismissPrompt: { neverForSite in
+                    dismissPendingLogin(prompt, neverForSite: neverForSite)
+                }
+            )
+            .environment(store)
         }
     }
 
@@ -560,6 +577,59 @@ struct MobileAgentBrowserView: View {
                         Spacer()
                     }
                 }
+            }
+
+            if let pendingLogin = status?.pendingLogin,
+               pendingLogin.id != locallyDismissedLoginID,
+               savingLoginPrompt == nil {
+                VStack {
+                    HStack(spacing: 10) {
+                        Image(systemName: "key.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(pendingLogin.isUpdate
+                                 ? "Update \(pendingLogin.suggestedName) in Secrets?"
+                                 : "Save \(pendingLogin.suggestedName) to Secrets?")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if !pendingLogin.username.isEmpty {
+                                Text(pendingLogin.username)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        Button("Not Now") {
+                            dismissPendingLogin(pendingLogin, neverForSite: false)
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        Button("Save…") {
+                            urlFocused = false
+                            inputFocused = false
+                            showingSystemInput = false
+                            savingLoginPrompt = pendingLogin
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+                    Spacer()
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
 
             if let toastText {
@@ -2590,6 +2660,219 @@ private final class TrackpadSurfaceView: UIView {
                         onTap(1)
                     }
                 }
+            }
+        }
+    }
+}
+
+private extension MobileAgentBrowserView {
+    func dismissPendingLogin(_ prompt: Companion.BrowserPendingLogin, neverForSite: Bool) {
+        locallyDismissedLoginID = prompt.id
+        Task {
+            if let resp = try? await store.browserDismissSecret(.init(captureID: prompt.id, neverForSite: neverForSite)),
+               let updated = resp.status {
+                status = updated
+            }
+        }
+    }
+}
+
+/// Compact sheet presented from Mobile Agent Browser to save a captured login directly into the
+/// Mac's Keychain (the password stays in `chatterboxd` memory and never travels over the network).
+private struct MobileBrowserSaveSecretSheet: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    let prompt: Companion.BrowserPendingLogin
+    let activeChatID: UUID?
+    let onSaved: (Companion.BrowserStatus?, String) -> Void
+    let onDismissPrompt: (Bool) -> Void
+
+    @State private var name = ""
+    @State private var variable = ""
+    @State private var variableEdited = false
+    @State private var username = ""
+    @State private var note = ""
+    @State private var everywhere = true
+    @State private var selectedProjects: Set<String> = []
+    @State private var selectedStudios: Set<UUID> = []
+    @State private var projects: [Companion.SecretsResponse.ProjectOption] = []
+    @State private var studios: [Companion.SecretsResponse.StudioOption] = []
+    @State private var saveSite = true
+    @State private var saveAsNew = false
+    @State private var saving = false
+    @State private var problem: String?
+
+    private var updatingExisting: Bool { prompt.isUpdate && !saveAsNew }
+
+    private static func variableName(from text: String) -> String {
+        let cleaned = text.uppercased()
+            .replacingOccurrences(of: "[^A-Z0-9]+", with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return cleaned.first?.isLetter == true ? cleaned : (cleaned.isEmpty ? "" : "SECRET_" + cleaned)
+    }
+
+    private static func isValidVariable(_ text: String) -> Bool {
+        text.range(of: "^[A-Z][A-Z0-9_]*$", options: .regularExpression) != nil
+    }
+
+    private var canSave: Bool {
+        !saving
+            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && Self.isValidVariable(variable.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+            && (everywhere || !selectedProjects.isEmpty || !selectedStudios.isEmpty)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $name)
+                        .onChange(of: name) { _, next in
+                            if !variableEdited && !updatingExisting {
+                                variable = Self.variableName(from: next)
+                            }
+                        }
+                    TextField("Username or email", text: $username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Variable", text: Binding(
+                        get: { variable },
+                        set: { variable = $0.uppercased(); variableEdited = true }
+                    ))
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .font(.body.monospaced())
+                    TextField("Note", text: $note, axis: .vertical)
+                        .lineLimit(1...3)
+                } header: {
+                    Text(prompt.host)
+                } footer: {
+                    let v = variable.isEmpty ? "NAME" : variable
+                    Text("Saved straight to your Mac's Keychain without sending the password over the network. Agents get $\(v) and $\(v)_USER.")
+                }
+
+                Section {
+                    Toggle("Link site for Agent Browser auto-login", isOn: $saveSite)
+                    if prompt.isUpdate {
+                        Button(saveAsNew
+                               ? "Update existing “\(prompt.existingSecretName ?? prompt.suggestedName)” instead"
+                               : "Save as a separate secret instead") {
+                            saveAsNew.toggle()
+                            if saveAsNew {
+                                variableEdited = false
+                                variable = Self.variableName(from: name)
+                            } else if let v = prompt.existingSecretVariable {
+                                variable = v
+                                variableEdited = true
+                            }
+                        }
+                    }
+                }
+
+                Section("Available to") {
+                    Toggle("All sessions", isOn: $everywhere)
+                    if !everywhere {
+                        ForEach(studios) { studio in
+                            Toggle("\(studio.name) Studio", isOn: Binding(
+                                get: { selectedStudios.contains(studio.id) },
+                                set: { on in
+                                    if on { selectedStudios.insert(studio.id) } else { selectedStudios.remove(studio.id) }
+                                }
+                            ))
+                        }
+                        ForEach(projects) { project in
+                            Toggle(project.name, isOn: Binding(
+                                get: { selectedProjects.contains(project.folder) },
+                                set: { on in
+                                    if on { selectedProjects.insert(project.folder) } else { selectedProjects.remove(project.folder) }
+                                }
+                            ))
+                        }
+                    }
+                }
+
+                if let problem {
+                    Section {
+                        Text(problem)
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                Section {
+                    Button("Never ask for \(prompt.host)", role: .destructive) {
+                        onDismissPrompt(true)
+                        dismiss()
+                    }
+                }
+            }
+            .navigationTitle(updatingExisting ? "Update Secret" : "Save to Secrets")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(updatingExisting ? "Update" : "Save") { submit() }
+                        .disabled(!canSave)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .task {
+            name = prompt.suggestedName
+            variable = prompt.suggestedVariable
+            variableEdited = prompt.isUpdate
+            username = prompt.username
+            note = prompt.suggestedNote
+            if let resp = try? await store.secrets() {
+                projects = resp.projects
+                studios = resp.studios
+                if let existingID = prompt.existingSecretID,
+                   let existing = resp.secrets.first(where: { $0.id == existingID }) {
+                    everywhere = existing.projects.isEmpty && existing.studios.isEmpty
+                    selectedProjects = Set(existing.projects)
+                    selectedStudios = Set(existing.studios)
+                } else if let chatID = activeChatID,
+                          let group = store.chatList?.groups.first(where: { $0.chats.contains(where: { $0.id == chatID }) }),
+                          let chat = group.chats.first(where: { $0.id == chatID }) {
+                    if let studioID = group.studioID, studios.contains(where: { $0.id == studioID }) {
+                        everywhere = false
+                        selectedStudios = [studioID]
+                    } else if let projectName = chat.project,
+                              let match = projects.first(where: { $0.name.caseInsensitiveCompare(projectName) == .orderedSame }) {
+                        everywhere = false
+                        selectedProjects = [match.folder]
+                    }
+                }
+            }
+        }
+    }
+
+    private func submit() {
+        saving = true
+        problem = nil
+        let req = Companion.BrowserSaveSecretRequest(
+            captureID: prompt.id,
+            name: name.trimmingCharacters(in: .whitespacesAndNewlines),
+            variable: variable.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            projects: everywhere ? [] : Array(selectedProjects),
+            studios: everywhere ? [] : Array(selectedStudios),
+            updateSecretID: updatingExisting ? prompt.existingSecretID : nil,
+            saveSite: saveSite
+        )
+        Task {
+            do {
+                let resp = try await store.browserSaveSecret(req)
+                onSaved(resp.status, resp.text ?? "Saved to Chatterbox Secrets")
+                dismiss()
+            } catch {
+                problem = error.localizedDescription
+                saving = false
             }
         }
     }

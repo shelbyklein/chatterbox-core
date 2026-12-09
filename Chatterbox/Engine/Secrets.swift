@@ -122,6 +122,37 @@ final class SecretVault {
 
     func hasValue(_ entry: SecretEntry) -> Bool { !(values[entry.id] ?? "").isEmpty }
 
+    /// Compares a candidate password against the in-memory value for `id` without exposing the value.
+    func matchesSavedValue(_ candidate: String, for id: UUID) -> Bool {
+        guard let stored = values[id], !stored.isEmpty else { return false }
+        return stored == candidate
+    }
+
+    /// Evaluates a captured Agent Browser login against saved secrets. Returns `nil` when an
+    /// existing entry already stores the exact same password.
+    func pendingBrowserLogin(
+        for capture: BrowserCredentialHelper.StagedCapture,
+        sitesFileURL: URL
+    ) -> Companion.BrowserPendingLogin? {
+        try? reload()
+        let summaries = entries.map {
+            BrowserCredentialHelper.SecretSummary(
+                id: $0.id,
+                name: $0.name,
+                variable: $0.variable,
+                username: $0.username,
+                note: $0.note
+            )
+        }
+        return BrowserCredentialHelper.buildPendingLogin(
+            from: capture,
+            entries: summaries,
+            sitesFileURL: sitesFileURL
+        ) { [weak self] id, password in
+            self?.matchesSavedValue(password, for: id) ?? false
+        }
+    }
+
     /// A secret's value by its variable, for an MCP server's key (see ToolScopes).
     func value(forVariable variable: String) -> String? {
         entries.first { $0.variable == variable }.flatMap { values[$0.id] }.flatMap { $0.isEmpty ? nil : $0 }

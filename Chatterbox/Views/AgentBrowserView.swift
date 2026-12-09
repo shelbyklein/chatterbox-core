@@ -51,6 +51,10 @@ struct AgentBrowserView: View {
     var activeSessionID: UUID? = nil
     var activeSessionTitle: String? = nil
     var sessionTitleLookup: ((UUID) -> String?)? = nil
+    var defaultProjectFolder: String? = nil
+    var defaultStudioID: UUID? = nil
+    var availableProjects: [(name: String, folder: String)] = []
+    var availableStudios: [(name: String, id: UUID)] = []
     var compact: Bool = false
     var width: CGFloat = 232
     let onClose: () -> Void
@@ -405,7 +409,372 @@ struct AgentBrowserView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) {
+            VStack(alignment: .trailing, spacing: 8) {
+                if let prompt = client.pendingSecretPrompt {
+                    AgentBrowserSaveSecretCard(
+                        prompt: prompt,
+                        client: client,
+                        defaultProjectFolder: defaultProjectFolder,
+                        defaultStudioID: defaultStudioID,
+                        availableProjects: availableProjects,
+                        availableStudios: availableStudios
+                    )
+                    .id(prompt.id)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                } else if let banner = client.savedSecretBanner {
+                    HStack(spacing: 8) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                        Text(banner)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(2)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .padding(14)
+            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: client.pendingSecretPrompt?.id)
+            .animation(.easeOut(duration: 0.2), value: client.savedSecretBanner)
+        }
         .clipped()
+    }
+}
+
+/// Floating Chrome/Safari-style prompt that appears in the top-right corner of Agent Browser
+/// after a login is submitted, offering to store the credentials in Chatterbox Secrets.
+struct AgentBrowserSaveSecretCard: View {
+    enum ScopeChoice: Hashable {
+        case everywhere
+        case studio(UUID)
+        case project(String)
+    }
+
+    let prompt: Companion.BrowserPendingLogin
+    let client: AgentBrowserClient
+    let defaultProjectFolder: String?
+    let defaultStudioID: UUID?
+    let availableProjects: [(name: String, folder: String)]
+    let availableStudios: [(name: String, id: UUID)]
+
+    @State private var name = ""
+    @State private var variable = ""
+    @State private var variableEdited = false
+    @State private var username = ""
+    @State private var note = ""
+    @State private var revealPassword = false
+    @State private var editedPassword = ""
+    @State private var passwordEdited = false
+    @State private var scope: ScopeChoice = .everywhere
+    @State private var saveSite = true
+    @State private var saveAsNew = false
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    private var updatingExisting: Bool {
+        prompt.isUpdate && !saveAsNew
+    }
+
+    private var canSave: Bool {
+        !saving
+            && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && SecretEntry.isValidVariable(variable.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.16))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(updatingExisting ? "Update in Chatterbox Secrets?" : "Save to Chatterbox Secrets?")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(prompt.host)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    client.dismissSecretPrompt()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+                .accessibilityLabel("Dismiss save secret prompt")
+            }
+
+            VStack(alignment: .leading, spacing: 7) {
+                fieldRow("Name") {
+                    TextField("Site name", text: $name)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                        .onChange(of: name) { _, next in
+                            if !variableEdited && !updatingExisting {
+                                variable = SecretEntry.variableName(from: next)
+                            }
+                        }
+                }
+
+                fieldRow("User") {
+                    TextField("Email or username", text: $username)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                }
+
+                fieldRow("Password") {
+                    HStack(spacing: 4) {
+                        if revealPassword {
+                            TextField("Password", text: Binding(
+                                get: { passwordEdited ? editedPassword : client.pendingPasswordForReveal() },
+                                set: { editedPassword = $0; passwordEdited = true }
+                            ))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                        } else {
+                            HStack {
+                                Text("••••••••••••")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+                            )
+                        }
+                        Button {
+                            revealPassword.toggle()
+                        } label: {
+                            Image(systemName: revealPassword ? "eye.slash" : "eye")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22, height: 22)
+                        }
+                        .buttonStyle(.plain)
+                        .help(revealPassword ? "Hide password" : "Show or edit password")
+                    }
+                }
+
+                fieldRow("Variable") {
+                    HStack(spacing: 4) {
+                        Text("$")
+                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                        TextField("SITE_LOGIN", text: Binding(
+                            get: { variable },
+                            set: { variable = $0.uppercased(); variableEdited = true }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                    }
+                }
+
+                fieldRow("Scope") {
+                    Picker("Scope", selection: $scope) {
+                        Text("All sessions").tag(ScopeChoice.everywhere)
+                        if !availableStudios.isEmpty {
+                            Divider()
+                            ForEach(availableStudios, id: \.id) { studio in
+                                Text("\(studio.name) Studio").tag(ScopeChoice.studio(studio.id))
+                            }
+                        }
+                        if !availableProjects.isEmpty {
+                            Divider()
+                            ForEach(availableProjects, id: \.folder) { project in
+                                Text(project.name).tag(ScopeChoice.project(project.folder))
+                            }
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            Toggle(isOn: $saveSite) {
+                Text("Link site for Agent Browser auto-login")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+            .toggleStyle(.checkbox)
+
+            if prompt.isUpdate {
+                Button {
+                    saveAsNew.toggle()
+                    if saveAsNew {
+                        variableEdited = false
+                        let used = Set(SecretVault.shared.entries.map(\.variable))
+                        variable = BrowserCredentialHelper.suggestedVariable(name: name, existingVariables: used)
+                    } else if let existingVar = prompt.existingSecretVariable {
+                        variable = existingVar
+                        variableEdited = true
+                    }
+                } label: {
+                    Text(saveAsNew
+                         ? "Update existing “\(prompt.existingSecretName ?? prompt.suggestedName)” instead"
+                         : "Save as a separate secret instead")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if saving && RuntimeClient.usesDaemon {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini)
+                    Text("macOS may ask to allow chatterboxd — choose Always Allow.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.orange)
+            }
+
+            HStack(spacing: 8) {
+                Button("Never") {
+                    client.dismissSecretPrompt(neverForSite: true)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .help("Never ask to save logins for \(prompt.host)")
+
+                Spacer()
+
+                Button("Not Now") {
+                    client.dismissSecretPrompt(neverForSite: false)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(saving)
+
+                Button {
+                    submitSave()
+                } label: {
+                    if saving {
+                        ProgressView().controlSize(.mini)
+                            .frame(minWidth: 44)
+                    } else {
+                        Text(updatingExisting ? "Update" : "Save")
+                            .frame(minWidth: 44)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(!canSave)
+                .accessibilityIdentifier("browser-save-secret-confirm")
+            }
+            .padding(.top, 2)
+        }
+        .padding(14)
+        .frame(width: 332)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.14), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.32), radius: 18, y: 8)
+        .onAppear {
+            name = prompt.suggestedName
+            variable = prompt.suggestedVariable
+            variableEdited = prompt.isUpdate
+            username = prompt.username
+            note = prompt.suggestedNote
+            saveAsNew = false
+            if let existingID = prompt.existingSecretID,
+               let existing = SecretVault.shared.entries.first(where: { $0.id == existingID }) {
+                if let studio = existing.studios.first {
+                    scope = .studio(studio)
+                } else if let project = existing.projects.first {
+                    scope = .project(project)
+                } else {
+                    scope = .everywhere
+                }
+            } else if let defaultStudioID, availableStudios.contains(where: { $0.id == defaultStudioID }) {
+                scope = .studio(defaultStudioID)
+            } else if let defaultProjectFolder, availableProjects.contains(where: { $0.folder == defaultProjectFolder }) {
+                scope = .project(defaultProjectFolder)
+            } else {
+                scope = .everywhere
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fieldRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .frame(width: 58, alignment: .trailing)
+            content()
+        }
+    }
+
+    private func submitSave() {
+        saving = true
+        errorMessage = nil
+        let projects: [String]
+        let studios: [UUID]
+        switch scope {
+        case .everywhere:
+            projects = []
+            studios = []
+        case .studio(let id):
+            projects = []
+            studios = [id]
+        case .project(let folder):
+            projects = [folder]
+            studios = []
+        }
+        let overridePw = passwordEdited ? editedPassword : nil
+        let updateID = updatingExisting ? prompt.existingSecretID : nil
+        Task {
+            do {
+                _ = try await client.savePendingSecret(
+                    name: name,
+                    variable: variable,
+                    username: username,
+                    note: note,
+                    projects: projects,
+                    studios: studios,
+                    updateExistingID: updateID,
+                    saveSite: saveSite,
+                    passwordOverride: overridePw
+                )
+            } catch {
+                errorMessage = error.localizedDescription
+                saving = false
+            }
+        }
     }
 }
 
@@ -427,6 +796,10 @@ struct AgentBrowserTabSidebar: View {
     var activeSessionID: UUID? = nil
     var activeSessionTitle: String? = nil
     var sessionTitleLookup: ((UUID) -> String?)? = nil
+    var defaultProjectFolder: String? = nil
+    var defaultStudioID: UUID? = nil
+    var availableProjects: [(name: String, folder: String)] = []
+    var availableStudios: [(name: String, id: UUID)] = []
     var compact: Bool = false
     var width: CGFloat = 232
 

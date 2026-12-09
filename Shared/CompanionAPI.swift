@@ -1795,6 +1795,39 @@ extension Companion {
         var isRestorable: Bool { tabIDs.isEmpty && !savedTabs.isEmpty }
     }
 
+    struct BrowserPendingLogin: Codable, Equatable, Identifiable, Sendable {
+        var id: UUID
+        var host: String
+        var originURL: String
+        var loginURL: String
+        var username: String
+        var suggestedName: String
+        var suggestedVariable: String
+        var suggestedNote: String
+        var existingSecretID: UUID? = nil
+        var existingSecretName: String? = nil
+        var existingSecretVariable: String? = nil
+
+        var isUpdate: Bool { existingSecretID != nil }
+    }
+
+    struct BrowserSaveSecretRequest: Codable, Sendable {
+        var captureID: UUID
+        var name: String
+        var variable: String
+        var username: String
+        var note: String
+        var projects: [String] = []
+        var studios: [UUID] = []
+        var updateSecretID: UUID? = nil
+        var saveSite: Bool = true
+    }
+
+    struct BrowserDismissSecretRequest: Codable, Sendable {
+        var captureID: UUID? = nil
+        var neverForSite: Bool = false
+    }
+
     struct BrowserStatus: Codable, Equatable, Sendable {
         var isRunning: Bool
         var mode: String
@@ -1810,6 +1843,7 @@ extension Companion {
         var savedSites: [BrowserSite]
         var frameSeq: Int
         var groups: [BrowserTabGroup]? = nil
+        var pendingLogin: BrowserPendingLogin? = nil
     }
 
     struct BrowserViewportRequest: Codable, Sendable {
@@ -2199,6 +2233,612 @@ struct BrowserTabGroupStore {
                 groups[i].activeTabID = groups[i].tabIDs.first
             }
         }
+    }
+}
+
+/// Shared login detection, naming, secret matching, and `sites.json` helpers for Agent Browser
+/// (used by both the Mac `AgentBrowserClient` and the daemon `DaemonBrowserBridge`).
+///
+/// Security invariants:
+/// - Captured passwords stay strictly in process memory until saved to Keychain or cleared.
+/// - Never logged, written to disk outside Keychain, or sent over HTTP/socket responses.
+enum BrowserCredentialHelper {
+    static let bindingName = "__chatterboxCredentialCapture"
+    static let neverSaveHostsDefaultsKey = "agentBrowserNeverSaveHosts"
+
+    struct CapturedEvent: Decodable {
+        var kind: String
+        var url: String?
+        var host: String?
+        var title: String?
+        var username: String?
+        var password: String?
+    }
+
+    struct StagedCapture: Equatable {
+        var id: UUID = UUID()
+        var host: String
+        var originURL: String
+        var loginURL: String
+        var pageTitle: String
+        var username: String
+        var password: String
+        var capturedAt: Date = Date()
+    }
+
+    struct SecretSummary: Equatable {
+        var id: UUID
+        var name: String
+        var variable: String
+        var username: String
+        var note: String
+    }
+
+    /// Idempotent JS injected via `Page.addScriptToEvaluateOnNewDocument` and `Runtime.evaluate`.
+    /// Observes `<form>` submits, Enter-key submits, login button clicks, and `pagehide` while
+    /// filtering out 2FA/OTP/CVV fields and mismatched password-confirmation pairs.
+    static let captureScript: String = #"""
+    (function() {
+      if (window.__chatterboxCredObserverInstalled) return;
+      window.__chatterboxCredObserverInstalled = true;
+
+      var OTP_RE = /\b(otp|totp|2fa|mfa|passcode|verif(y|ication)|auth.?code|security.?code|sms.?code|one.?time|pin|cvv|cvc|ssn)\b/i;
+      var USER_RE = /(user|email|e-mail|login|account|identifier|handle|member|phone|uid|uname)/i;
+      var SKIP_BTN_RE = /\b(show|hide|reveal|toggle|eye|forgot|reset|cancel|back|clear|close|privacy|terms|help)\b/i;
+      var lastUsername = "";
+
+      function send(payload) {
+        try {
+          if (typeof window.__chatterboxCredentialCapture === "function") {
+            window.__chatterboxCredentialCapture(JSON.stringify(payload));
+          }
+        } catch (_) {}
+      }
+
+      function isVisible(el) {
+        if (!el || el.disabled) return false;
+        var type = (el.type || "").toLowerCase();
+        if (type === "hidden") return false;
+        try {
+          var style = window.getComputedStyle(el);
+          if (!style || style.display === "none" || style.visibility === "hidden") return false;
+          var r = el.getBoundingClientRect();
+          return r.width > 0 || r.height > 0;
+        } catch (_) {
+          return true;
+        }
+      }
+
+      function fieldMeta(el) {
+        return [
+          el.name || "",
+          el.id || "",
+          el.placeholder || "",
+          el.getAttribute("aria-label") || "",
+          el.getAttribute("autocomplete") || ""
+        ].join(" ");
+      }
+
+      function isOTPOrCardField(el) {
+        var ac = (el.getAttribute("autocomplete") || "").toLowerCase();
+        if (ac === "one-time-code" || ac.indexOf("cc-") !== -1) return true;
+        var meta = fieldMeta(el);
+        if (OTP_RE.test(meta)) return true;
+        var maxLen = parseInt(el.getAttribute("maxlength") || "0", 10);
+        var im = (el.getAttribute("inputmode") || "").toLowerCase();
+        if (maxLen > 0 && maxLen <= 6 && (im === "numeric" || im === "decimal")) return true;
+        return false;
+      }
+
+      function collectInputs(root) {
+        var out = [];
+        function walk(node) {
+          if (!node || !node.querySelectorAll) return;
+          var list = node.querySelectorAll("input");
+          for (var i = 0; i < list.length; i++) out.push(list[i]);
+          var all = node.querySelectorAll("*");
+          for (var j = 0; j < all.length; j++) {
+            if (all[j].shadowRoot) walk(all[j].shadowRoot);
+          }
+        }
+        walk(root || document);
+        return out;
+      }
+
+      function isUsernameCandidate(el) {
+        if (!isVisible(el) || isOTPOrCardField(el)) return false;
+        var type = (el.type || "text").toLowerCase();
+        if (type === "password" || type === "checkbox" || type === "radio" || type === "submit" || type === "button" || type === "file" || type === "search" || type === "number") {
+          return false;
+        }
+        var ac = (el.getAttribute("autocomplete") || "").toLowerCase();
+        if (ac.indexOf("username") !== -1 || ac.indexOf("email") !== -1) return true;
+        if (type === "email") return true;
+        if (type === "text" || type === "tel" || type === "") {
+          return USER_RE.test(fieldMeta(el));
+        }
+        return false;
+      }
+
+      function findUsername(scope, passwordInput) {
+        var inputs = collectInputs(scope || document);
+        var preferred = "";
+        var fallbackBeforePw = "";
+        var seenPw = false;
+        for (var i = 0; i < inputs.length; i++) {
+          var el = inputs[i];
+          if (el === passwordInput) {
+            seenPw = true;
+            continue;
+          }
+          var val = (el.value || "").trim();
+          if (!val || val.length > 256) continue;
+          if (isUsernameCandidate(el)) {
+            preferred = val;
+            if (!seenPw) break;
+          } else if (!seenPw && isVisible(el) && !isOTPOrCardField(el)) {
+            var type = (el.type || "text").toLowerCase();
+            if (type === "text" || type === "email" || type === "tel") {
+              fallbackBeforePw = val;
+            }
+          }
+        }
+        return preferred || fallbackBeforePw || lastUsername || "";
+      }
+
+      function extractPassword(scope) {
+        var inputs = collectInputs(scope || document);
+        var pws = [];
+        for (var i = 0; i < inputs.length; i++) {
+          var el = inputs[i];
+          if ((el.type || "").toLowerCase() !== "password") continue;
+          if (!isVisible(el) || isOTPOrCardField(el)) continue;
+          var val = el.value || "";
+          if (val.length >= 4) pws.push({ el: el, val: val });
+        }
+        if (pws.length === 0) return null;
+        if (pws.length === 1) return pws[0];
+        if (pws.length === 2) {
+          // Signup or reset form with confirmation field: only capture when they match.
+          return pws[0].val === pws[1].val ? pws[0] : null;
+        }
+        // Change-password form (current + new + confirm): capture the new password when confirmed.
+        var last = pws[pws.length - 1];
+        var prev = pws[pws.length - 2];
+        if (last.val === prev.val) return last;
+        return null;
+      }
+
+      function pageInfo() {
+        var title = document.title || "";
+        try {
+          if (window.top && window.top.document && window.top.document.title) {
+            title = window.top.document.title;
+          }
+        } catch (_) {}
+        return {
+          url: window.location.href || "",
+          host: window.location.hostname || "",
+          title: title
+        };
+      }
+
+      function emitUsername(val) {
+        var trimmed = (val || "").trim();
+        if (!trimmed || trimmed.length > 256) return;
+        lastUsername = trimmed;
+        var info = pageInfo();
+        if (!info.host) return;
+        send({
+          kind: "username",
+          url: info.url,
+          host: info.host,
+          title: info.title,
+          username: trimmed
+        });
+      }
+
+      function emitSubmit(scope) {
+        var info = pageInfo();
+        if (!info.host) return;
+        var found = extractPassword(scope) || (scope ? extractPassword(document) : null);
+        if (!found) {
+          // Still capture username on step 1 of multi-step logins (email -> Next -> password).
+          var u = findUsername(scope || document, null);
+          if (u) emitUsername(u);
+          return;
+        }
+        var username = findUsername(scope || found.el.form || document, found.el);
+        if (username) lastUsername = username;
+        send({
+          kind: "submit",
+          url: info.url,
+          host: info.host,
+          title: info.title,
+          username: username,
+          password: found.val
+        });
+      }
+
+      document.addEventListener("change", function(e) {
+        var t = e.target;
+        if (t && t.tagName === "INPUT" && isUsernameCandidate(t) && t.value) {
+          emitUsername(t.value);
+        }
+      }, true);
+
+      document.addEventListener("submit", function(e) {
+        emitSubmit(e.target && e.target.tagName === "FORM" ? e.target : document);
+      }, true);
+
+      document.addEventListener("keydown", function(e) {
+        if (e.key !== "Enter") return;
+        var t = e.target;
+        if (!t) return;
+        if (t.tagName === "INPUT") {
+          if ((t.type || "").toLowerCase() === "password") {
+            emitSubmit(t.form || document);
+          } else if (isUsernameCandidate(t) && t.value) {
+            emitUsername(t.value);
+            if (t.form) emitSubmit(t.form);
+          } else if (t.form) {
+            emitSubmit(t.form);
+          }
+        }
+      }, true);
+
+      document.addEventListener("click", function(e) {
+        var el = e.target;
+        if (!el || !el.closest) return;
+        var btn = el.closest("button, input[type='submit'], input[type='button'], [role='button']");
+        if (!btn) return;
+        var label = [
+          btn.innerText || "",
+          btn.value || "",
+          btn.getAttribute("aria-label") || "",
+          btn.getAttribute("title") || ""
+        ].join(" ").trim();
+        if (SKIP_BTN_RE.test(label)) return;
+        emitSubmit(btn.form || btn.closest("form") || document);
+      }, true);
+
+      window.addEventListener("pagehide", function() { emitSubmit(document); }, true);
+      window.addEventListener("beforeunload", function() { emitSubmit(document); }, true);
+    })();
+    """#
+
+    private static let authSubdomains: Set<String> = [
+        "www", "app", "auth", "login", "signin", "sign-in", "sso", "id",
+        "account", "accounts", "my", "portal", "dashboard", "admin",
+        "console", "web", "m", "mobile", "secure", "oauth", "identity", "cloud",
+    ]
+
+    private static let secondLevelTLDs: Set<String> = [
+        "co", "com", "org", "net", "gov", "edu", "ac",
+    ]
+
+    private static let knownBrands: [String: String] = [
+        "stripe": "Stripe",
+        "clickup": "ClickUp",
+        "reviewstudio": "ReviewStudio",
+        "github": "GitHub",
+        "gitlab": "GitLab",
+        "microsoftonline": "Microsoft",
+        "microsoft": "Microsoft",
+        "live": "Microsoft",
+        "office": "Microsoft",
+        "google": "Google",
+        "apple": "Apple",
+        "icloud": "iCloud",
+        "usarchery": "USA Archery",
+        "wordpress": "WordPress",
+        "cloudflare": "Cloudflare",
+        "openai": "OpenAI",
+        "anthropic": "Anthropic",
+        "amazon": "Amazon",
+        "aws": "AWS",
+        "paypal": "PayPal",
+        "hubspot": "HubSpot",
+        "dropbox": "Dropbox",
+        "figma": "Figma",
+        "slack": "Slack",
+        "linear": "Linear",
+        "notion": "Notion",
+        "vercel": "Vercel",
+        "shopify": "Shopify",
+        "canva": "Canva",
+        "adobe": "Adobe",
+        "atlassian": "Atlassian",
+        "okta": "Okta",
+        "auth0": "Auth0",
+        "zoom": "Zoom",
+        "salesforce": "Salesforce",
+        "mailchimp": "Mailchimp",
+        "squarespace": "Squarespace",
+        "sport80": "Sport:80",
+    ]
+
+    static func normalizeHost(_ rawHost: String) -> String {
+        var h = rawHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if h.hasPrefix("www.") { h = String(h.dropFirst(4)) }
+        return h
+    }
+
+    static func originURL(from urlString: String) -> String {
+        guard let url = URL(string: urlString),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host, !host.isEmpty else {
+            return urlString
+        }
+        if let port = url.port,
+           !((scheme == "https" && port == 443) || (scheme == "http" && port == 80)) {
+            return "\(scheme)://\(host):\(port)"
+        }
+        return "\(scheme)://\(host)"
+    }
+
+    /// Extracts the primary brand slug from a hostname (e.g. `dashboard.stripe.com` -> `"stripe"`).
+    static func siteSlug(forHost rawHost: String) -> String {
+        let host = normalizeHost(rawHost)
+        guard !host.isEmpty else { return "" }
+        let parts = host.split(separator: ".").map(String.init)
+        guard parts.count >= 2 else { return host }
+        // Drop TLD (and second-level TLD like `.co.uk` when present).
+        var end = parts.count - 1
+        if end >= 2, parts[parts.count - 1].count == 2, secondLevelTLDs.contains(parts[end - 1]) {
+            end -= 1
+        }
+        let stem = Array(parts[0..<end])
+        let candidate = stem.last(where: { !authSubdomains.contains($0) }) ?? stem.last ?? parts[0]
+        return candidate.lowercased()
+    }
+
+    static func suggestedSiteName(host rawHost: String, pageTitle: String = "") -> String {
+        let slug = siteSlug(forHost: rawHost)
+        if let brand = knownBrands[slug] { return brand }
+        if !slug.isEmpty {
+            let words = slug.split(whereSeparator: { $0 == "-" || $0 == "_" }).map { part -> String in
+                let s = String(part)
+                return s.prefix(1).uppercased() + s.dropFirst()
+            }
+            let joined = words.joined(separator: " ")
+            if !joined.isEmpty { return joined }
+        }
+        let trimmedTitle = pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedTitle.isEmpty {
+            for sep in [" | ", " - ", " — ", " · "] {
+                if let piece = trimmedTitle.components(separatedBy: sep).first,
+                   !piece.trimmingCharacters(in: .whitespaces).isEmpty {
+                    return piece.trimmingCharacters(in: .whitespaces)
+                }
+            }
+            return trimmedTitle
+        }
+        return normalizeHost(rawHost)
+    }
+
+    /// Mirrors `SecretEntry.variableName(from:)` without coupling `CompanionAPI` to `Secrets.swift`.
+    static func variableName(from text: String) -> String {
+        let cleaned = text.uppercased()
+            .replacingOccurrences(of: "[^A-Z0-9]+", with: "_", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        return cleaned.first?.isLetter == true ? cleaned : (cleaned.isEmpty ? "" : "SECRET_" + cleaned)
+    }
+
+    static func suggestedVariable(name: String, existingVariables: Set<String>) -> String {
+        let base = variableName(from: name)
+        let root = base.isEmpty ? "SITE_LOGIN" : base
+        if !existingVariables.contains(root) { return root }
+        var n = 2
+        while existingVariables.contains("\(root)_\(n)") { n += 1 }
+        return "\(root)_\(n)"
+    }
+
+    static func siteSecretVariable(forHost rawHost: String, sitesFileURL: URL) -> String? {
+        let targetHost = normalizeHost(rawHost)
+        let targetSlug = siteSlug(forHost: targetHost)
+        guard !targetHost.isEmpty,
+              let data = try? Data(contentsOf: sitesFileURL),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] else {
+            return nil
+        }
+        // First pass: exact normalized host match on url or loginUrl.
+        for (_, rec) in dict {
+            guard let secret = (rec["secret"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !secret.isEmpty else { continue }
+            for key in ["loginUrl", "url"] {
+                if let urlStr = rec[key] as? String,
+                   let h = URL(string: urlStr)?.host,
+                   normalizeHost(h) == targetHost {
+                    return secret
+                }
+            }
+        }
+        // Second pass: same root domain slug (e.g. `auth.example.com` vs `app.example.com`).
+        if !targetSlug.isEmpty {
+            for (_, rec) in dict {
+                guard let secret = (rec["secret"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !secret.isEmpty else { continue }
+                for key in ["loginUrl", "url"] {
+                    if let urlStr = rec[key] as? String,
+                       let h = URL(string: urlStr)?.host,
+                       siteSlug(forHost: h) == targetSlug {
+                        return secret
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Finds an existing Chatterbox Secret that represents this site + account, if any.
+    static func findMatchingSecret(
+        host rawHost: String,
+        username rawUsername: String,
+        entries: [SecretSummary],
+        sitesFileURL: URL
+    ) -> SecretSummary? {
+        let host = normalizeHost(rawHost)
+        let slug = siteSlug(forHost: host)
+        let username = rawUsername.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // 1. Direct match via `sites.json` `secret` variable.
+        if let mappedVar = siteSecretVariable(forHost: host, sitesFileURL: sitesFileURL),
+           let entry = entries.first(where: { $0.variable.caseInsensitiveCompare(mappedVar) == .orderedSame }) {
+            let entryUser = entry.username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if username.isEmpty || entryUser.isEmpty || entryUser == username {
+                return entry
+            }
+        }
+
+        // 2. Match by username + host/brand hint in note, name, or variable.
+        func entryMatchesSite(_ e: SecretSummary) -> Bool {
+            let hay = [e.name, e.variable, e.note].joined(separator: " ").lowercased()
+            if !host.isEmpty && hay.contains(host) { return true }
+            if slug.count >= 3 && hay.contains(slug) { return true }
+            if let brand = knownBrands[slug]?.lowercased(), hay.contains(brand) { return true }
+            return false
+        }
+
+        if !username.isEmpty {
+            if let exact = entries.first(where: {
+                $0.username.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == username && entryMatchesSite($0)
+            }) {
+                return exact
+            }
+        }
+
+        // 3. Fallback when username wasn't captured: match an account whose note explicitly mentions this host.
+        if username.isEmpty, !host.isEmpty {
+            if let byHost = entries.first(where: { $0.note.lowercased().contains(host) }) {
+                return byHost
+            }
+        }
+        return nil
+    }
+
+    static func buildPendingLogin(
+        from capture: StagedCapture,
+        entries: [SecretSummary],
+        sitesFileURL: URL,
+        matchesSavedValue: (UUID, String) -> Bool
+    ) -> Companion.BrowserPendingLogin? {
+        let existing = findMatchingSecret(
+            host: capture.host,
+            username: capture.username,
+            entries: entries,
+            sitesFileURL: sitesFileURL
+        )
+        // Already saved with the exact same password — don't bother the user.
+        if let existing, matchesSavedValue(existing.id, capture.password) {
+            return nil
+        }
+
+        let siteName = suggestedSiteName(host: capture.host, pageTitle: capture.pageTitle)
+        let usedVars = Set(entries.map(\.variable))
+        let suggestedVar = existing?.variable ?? suggestedVariable(name: siteName, existingVariables: usedVars)
+        let origin = capture.originURL.isEmpty ? originURL(from: capture.loginURL) : capture.originURL
+        let note = existing?.note.isEmpty == false
+            ? (existing?.note ?? "")
+            : "Login for \(origin)"
+
+        return Companion.BrowserPendingLogin(
+            id: capture.id,
+            host: normalizeHost(capture.host),
+            originURL: origin,
+            loginURL: capture.loginURL,
+            username: capture.username.isEmpty ? (existing?.username ?? "") : capture.username,
+            suggestedName: existing?.name ?? siteName,
+            suggestedVariable: suggestedVar,
+            suggestedNote: note,
+            existingSecretID: existing?.id,
+            existingSecretName: existing?.name,
+            existingSecretVariable: existing?.variable
+        )
+    }
+
+    /// Saves or updates an entry in `AgentBrowser/sites.json` while preserving any custom fields
+    /// (such as `totpSecret` or CSS selectors) already configured for that site.
+    @discardableResult
+    static func upsertSavedSite(
+        name: String,
+        originURL: String,
+        loginURL: String,
+        secretVariable: String,
+        sitesFileURL: URL
+    ) throws -> String {
+        var root: [String: [String: Any]] = [:]
+        if let data = try? Data(contentsOf: sitesFileURL),
+           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]] {
+            root = existing
+        }
+
+        let targetHost = normalizeHost(URL(string: loginURL)?.host ?? URL(string: originURL)?.host ?? "")
+        let targetSlug = siteSlug(forHost: targetHost)
+
+        let matchedKey: String? = root.first(where: { _, rec in
+            for field in ["loginUrl", "url"] {
+                if let u = rec[field] as? String, let h = URL(string: u)?.host {
+                    let nh = normalizeHost(h)
+                    if !targetHost.isEmpty && (nh == targetHost || (!targetSlug.isEmpty && siteSlug(forHost: nh) == targetSlug)) {
+                        return true
+                    }
+                }
+            }
+            if let s = rec["secret"] as? String, s.caseInsensitiveCompare(secretVariable) == .orderedSame {
+                return true
+            }
+            return false
+        })?.key
+
+        let siteID: String = {
+            if let matchedKey { return matchedKey }
+            let raw = (targetSlug.isEmpty ? name : targetSlug)
+                .lowercased()
+                .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+            let base = raw.isEmpty ? "site" : raw
+            if root[base] == nil { return base }
+            var n = 2
+            while root["\(base)-\(n)"] != nil { n += 1 }
+            return "\(base)-\(n)"
+        }()
+
+        var record = root[siteID] ?? [:]
+        record["name"] = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (record["url"] as? String ?? "").isEmpty {
+            record["url"] = originURL.isEmpty ? loginURL : originURL
+        }
+        if !loginURL.isEmpty {
+            record["loginUrl"] = loginURL
+        }
+        record["secret"] = secretVariable
+        root[siteID] = record
+
+        try FileManager.default.createDirectory(at: sitesFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: sitesFileURL, options: .atomic)
+        return siteID
+    }
+
+    static func neverSaveHosts(defaults: UserDefaults = .standard) -> Set<String> {
+        let list = defaults.stringArray(forKey: neverSaveHostsDefaultsKey) ?? []
+        return Set(list.map(normalizeHost).filter { !$0.isEmpty })
+    }
+
+    static func isNeverSaveHost(_ rawHost: String, defaults: UserDefaults = .standard) -> Bool {
+        let host = normalizeHost(rawHost)
+        guard !host.isEmpty else { return false }
+        return neverSaveHosts(defaults: defaults).contains(host)
+    }
+
+    static func addNeverSaveHost(_ rawHost: String, defaults: UserDefaults = .standard) {
+        let host = normalizeHost(rawHost)
+        guard !host.isEmpty else { return }
+        var set = neverSaveHosts(defaults: defaults)
+        set.insert(host)
+        defaults.set(Array(set).sorted(), forKey: neverSaveHostsDefaultsKey)
     }
 }
 #endif

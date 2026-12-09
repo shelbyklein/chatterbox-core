@@ -1064,6 +1064,16 @@ final class MobileStore {
         try await call("/v1/browser/action", method: "POST", body: try Companion.encoder.encode(action))
     }
 
+    @discardableResult
+    func browserSaveSecret(_ request: Companion.BrowserSaveSecretRequest) async throws -> Companion.BrowserActionResponse {
+        try await call("/v1/browser/save-secret", method: "POST", body: try Companion.encoder.encode(request))
+    }
+
+    @discardableResult
+    func browserDismissSecret(_ request: Companion.BrowserDismissSecretRequest) async throws -> Companion.BrowserActionResponse {
+        try await call("/v1/browser/dismiss-secret", method: "POST", body: try Companion.encoder.encode(request))
+    }
+
     /// Long-polls `/v1/browser/frame`: returns the new JPEG frame + sequence/viewport on 200,
     /// or `image == nil` on 204 (static page unchanged). Uses the current Mac host with failover.
     func browserFrame(after seq: Int, tab: String?) async throws -> BrowserFrameResult {
