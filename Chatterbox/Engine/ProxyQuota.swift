@@ -79,7 +79,8 @@ struct ProxyQuotaAccount: Identifiable {
             let connection = try Self.connection()
             let response = try await request("auth-files", connection: connection)
             guard let files = response["files"] as? [[String: Any]] else { throw Failure("The proxy returned an unsupported account list.") }
-            let supported = files.filter { ["claude", "codex"].contains($0["provider"] as? String ?? "") }
+            // Antigravity is the proxy's Gemini (Google) account type (Shelby, 2026-12-09).
+            let supported = files.filter { ["claude", "codex", "antigravity"].contains($0["provider"] as? String ?? "") }
             accounts = supported.enumerated().map { i, file in
                 ProxyQuotaAccount(id: file["auth_index"] as? String ?? "missing-\(i)", provider: file["provider"] as? String ?? "", name: file["email"] as? String ?? file["label"] as? String ?? "Account \(i + 1)", disabled: file["disabled"] as? Bool ?? false)
             }
@@ -87,11 +88,25 @@ struct ProxyQuotaAccount: Identifiable {
                 if Task.isCancelled { return }
                 do {
                     guard !accounts[index].id.hasPrefix("missing-") else { throw Failure("This account has no quota lookup identifier.") }
-                    let claude = accounts[index].provider == "claude"
+                    let provider = accounts[index].provider
                     var header = ["Authorization": "Bearer $TOKEN$", "Content-Type": "application/json"]
-                    if claude { header["anthropic-beta"] = "oauth-2025-04-20" }
-                    else { header["User-Agent"] = "codex-tui/0.160.0" }
-                    let value = try await request("api-call", connection: connection, body: ["authIndex": accounts[index].id, "method": "GET", "url": claude ? "https://api.anthropic.com/api/oauth/usage" : "https://chatgpt.com/backend-api/wham/usage", "header": header])
+                    var call: [String: Any] = ["authIndex": accounts[index].id, "method": "GET"]
+                    switch provider {
+                    case "claude":
+                        header["anthropic-beta"] = "oauth-2025-04-20"
+                        call["url"] = "https://api.anthropic.com/api/oauth/usage"
+                    case "antigravity":
+                        // The model list carries each model's remaining quota and reset.
+                        header["User-Agent"] = "antigravity/1.11.5 darwin/arm64"
+                        call["method"] = "POST"
+                        call["url"] = "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"
+                        call["data"] = "{}"
+                    default:
+                        header["User-Agent"] = "codex-tui/0.160.0"
+                        call["url"] = "https://chatgpt.com/backend-api/wham/usage"
+                    }
+                    call["header"] = header
+                    let value = try await request("api-call", connection: connection, body: call)
                     let code = value["status_code"] as? Int ?? 0
                     guard (200..<300).contains(code) else { throw Failure("Provider quota check failed (HTTP \(code)).") }
                     let payload: [String: Any]
@@ -120,6 +135,20 @@ struct ProxyQuotaAccount: Identifiable {
             guard let s = raw as? String else { return nil }
             let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             return f.date(from: s) ?? ISO8601DateFormatter().date(from: s)
+        }
+        if provider == "antigravity" {
+            // One pool per model family: Gemini models share one quota, Claude models another.
+            // The tightest model in each family stands for it.
+            let models = payload["models"] as? [String: [String: Any]] ?? [:]
+            var rows: [ProxyQuotaWindow] = []
+            for (prefix, title) in [("gemini-", "Gemini models"), ("claude-", "Claude models")] {
+                let quotas = models.filter { $0.key.hasPrefix(prefix) }.compactMap { $0.value["quotaInfo"] as? [String: Any] }
+                let fractions = quotas.compactMap { ($0["remainingFraction"] as? NSNumber)?.doubleValue }
+                guard let low = fractions.min() else { continue }
+                let reset = quotas.first { ($0["remainingFraction"] as? NSNumber)?.doubleValue == low }.flatMap { date($0["resetTime"]) }
+                rows.append(ProxyQuotaWindow(title: title, remaining: max(0, min(100, low * 100)), reset: reset))
+            }
+            return rows
         }
         if provider == "claude" {
             let labels = [("five_hour", "5-hour window"), ("seven_day", "7-day window"), ("seven_day_opus", "7-day Opus"), ("seven_day_sonnet", "7-day Sonnet"), ("iguana_necktie", "7-day Fable")]

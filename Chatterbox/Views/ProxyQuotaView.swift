@@ -55,10 +55,11 @@ struct ProxyQuotaView: View {
                     if !store.accounts.isEmpty { Text("Showing the previous results.").font(.caption).foregroundStyle(.secondary) }
                 }
                 if store.accounts.isEmpty && !store.refreshing && store.problem == nil {
-                    ContentUnavailableView("No Claude or Codex accounts in EasyCLIProxy", systemImage: "person.crop.circle.badge.questionmark", description: Text("Add accounts in EasyCLIProxyAPI, then refresh."))
+                    ContentUnavailableView("No Claude, Codex or Gemini accounts in EasyCLIProxy", systemImage: "person.crop.circle.badge.questionmark", description: Text("Add accounts in EasyCLIProxyAPI, then refresh."))
                 }
                 forProvider("claude", title: "Claude Rollover Pool")
                 forProvider("codex", title: "Codex Rollover Pool")
+                forProvider("antigravity", title: "Gemini Rollover Pool")
             }
             geminiSection
             if proxyEnabled, let date = store.lastRefresh {

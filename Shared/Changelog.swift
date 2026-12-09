@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "The usage panel (Mac and phone) now lists your EasyCLIProxy Gemini accounts as a Gemini Rollover Pool, with how much Gemini and Claude model quota each has left and when it resets.",
             "Simplified the Desk on both Mac and phone into four columns (To do, Active, Waiting, Done) with unified single-box cards, removed Link and Sync buttons from To do cards (keeping just Start, with Link/Sync/Waiting tucked in the card menu), and excluded permanent Agents (like Archie and SKD) from showing up as Desk task cards.",
             "Hid the Open button on inline GIFs and media previews on Mac until you hover over them so it doesn't cover the image.",
             "Added per-Agent Watchers (configurable on each Agent on Mac and phone): Agents like Archie can watch Outlook Web or Gmail in Agent Browser (or Apple Mail) on your schedule and parameters, smart-filter out newsletters and automated alerts silently, and actively message you in chat with one-tap action buttons asking what you want to do.",
