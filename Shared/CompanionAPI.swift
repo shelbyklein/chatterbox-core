@@ -541,6 +541,8 @@ enum Companion {
         var isRunning: Bool? = nil
         var automationCount: Int? = nil
         var instructions: String? = nil
+        /// Timestamp of the Assistant's profile picture (`avatar.png`), nil when unset.
+        var avatarUpdatedAt: Date? = nil
     }
 
     struct DeskAssistantCreateRequest: Codable {
@@ -585,6 +587,10 @@ enum Companion {
     struct DeskAssistantMemoryWriteRequest: Codable {
         var path: String
         var content: String
+    }
+
+    struct DeskAssistantAvatarRequest: Codable {
+        var data: Data
     }
 
     struct DeskTaskUpdateRequest: Codable {

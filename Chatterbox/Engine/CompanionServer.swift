@@ -638,6 +638,23 @@ final class CompanionServer {
                 return .error(400, "Give path and content.")
             }
             do { return .json(try DeskStore.shared.writeAssistantMemory(id, path: body.path, content: body.content)) } catch { return failure(error) }
+        case ("GET", 5) where parts[1] == "desk" && parts[2] == "assistants" && parts[4] == "avatar":
+            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Assistant is gone.") }
+            do {
+                guard let data = try DeskStore.shared.assistantAvatar(id) else { return .error(404, "No profile picture.") }
+                return HTTPResponse(status: 200, contentType: "image/png", body: data)
+            } catch { return failure(error) }
+        case ("POST", 5) where parts[1] == "desk" && parts[2] == "assistants" && parts[4] == "avatar":
+            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Assistant is gone.") }
+            guard let body = try? Companion.decoder.decode(Companion.DeskAssistantAvatarRequest.self, from: request.body) else {
+                return .error(400, "Give image data.")
+            }
+            do { try DeskStore.shared.setAssistantAvatar(id, data: body.data) } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
+        case ("DELETE", 5) where parts[1] == "desk" && parts[2] == "assistants" && parts[4] == "avatar":
+            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Assistant is gone.") }
+            do { try DeskStore.shared.deleteAssistantAvatar(id) } catch { return failure(error) }
+            return .json(DeskStore.shared.snapshot())
         case ("POST", 4) where parts[1] == "desk" && (parts[3] == "update" || parts[3] == "suggest-done"):
             guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That task is gone.") }
             do {

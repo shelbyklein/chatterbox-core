@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 
 // The Desk on the phone and iPad: a board of what's to do, working, needing you, ready to mark
@@ -483,8 +484,7 @@ struct MobileDeskView: View {
         if let assistant = matched {
             let running = assistant.isRunning == true || runningAssistants.contains(assistant.id)
             HStack(spacing: 8) {
-                Image(systemName: "person.crop.circle.badge.checkmark")
-                    .foregroundStyle(Color.accentColor)
+                MobileAssistantAvatar(assistant: assistant, size: 30)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(assistant.name).font(.footnote.weight(.semibold)).lineLimit(1)
                     if let checked = assistant.lastCheckedAt {
@@ -3033,8 +3033,7 @@ private struct MobileDeskAssistantsSheet: View {
                         let running = assistant.isRunning == true || runningIDs.contains(assistant.id)
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Image(systemName: assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray")
-                                    .foregroundStyle(assistant.enabled ? Color.accentColor : .secondary)
+                                MobileAssistantAvatar(assistant: assistant, size: 32)
                                 Text(assistant.name).font(.headline)
                                 Spacer()
                                 Text(assistant.scopeLabel)
@@ -3104,6 +3103,10 @@ struct MobileDeskAssistantEditorSheet: View {
     @State private var instructions = ""
     @State private var enabled = true
     @State private var saving = false
+    @State private var avatarPick: PhotosPickerItem?
+    @State private var avatarImage: UIImage?
+    @State private var pendingAvatarData: Data?
+    @State private var pendingRemoveAvatar = false
 
     private var studioPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "studio" && $0.id != nil } }
     private var projectPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "project" } }
@@ -3111,6 +3114,44 @@ struct MobileDeskAssistantEditorSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Profile Picture") {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            if let avatarImage {
+                                Image(uiImage: avatarImage)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                            } else {
+                                Circle().fill(Color.accentColor.opacity(0.14))
+                                Image(systemName: "person.crop.circle")
+                                    .font(.system(size: 26))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .frame(width: 56, height: 56)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+
+                        HStack(spacing: 10) {
+                            PhotosPicker(selection: $avatarPick, matching: .images) {
+                                Text(avatarImage == nil ? "Choose Photo" : "Change Photo")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            if avatarImage != nil {
+                                Button("Remove", role: .destructive) {
+                                    avatarImage = nil
+                                    pendingAvatarData = nil
+                                    pendingRemoveAvatar = true
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
                 Section("Identity") {
                     TextField("Assistant name", text: $name)
                     Picker("Scope", selection: $scopeChoice) {
@@ -3173,6 +3214,22 @@ struct MobileDeskAssistantEditorSheet: View {
                     else if initialPlace.kind == "project" { scopeChoice = "projectName:\(initialPlace.name)" }
                 }
             }
+            .task(id: existing?.avatarUpdatedAt) {
+                guard let existing, avatarImage == nil, !pendingRemoveAvatar else { return }
+                avatarImage = await store.deskAssistantAvatar(existing.id, updatedAt: existing.avatarUpdatedAt)
+            }
+            .onChange(of: avatarPick) { _, item in
+                guard let item else { return }
+                Task { @MainActor in
+                    defer { avatarPick = nil }
+                    guard let raw = try? await item.loadTransferable(type: Data.self),
+                          let image = UIImage(data: raw),
+                          let png = image.pngData() ?? image.jpegData(compressionQuality: 0.9) else { return }
+                    avatarImage = image
+                    pendingAvatarData = png
+                    pendingRemoveAvatar = false
+                }
+            }
         }
     }
 
@@ -3192,17 +3249,28 @@ struct MobileDeskAssistantEditorSheet: View {
         Task { @MainActor in
             defer { saving = false }
             do {
+                let targetID: UUID?
                 if let existing {
                     _ = try await store.updateDeskAssistant(existing.id, .init(
                         name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                         backend: backend, enabled: enabled, instructions: instructions
                     ))
+                    targetID = existing.id
                 } else {
-                    _ = try await store.createDeskAssistant(.init(
+                    let beforeIDs = Set((store.latestDesk?.assistants ?? []).map(\.id))
+                    let updated = try await store.createDeskAssistant(.init(
                         name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                         backend: backend.isEmpty ? nil : backend,
                         instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions
                     ))
+                    targetID = (updated.assistants ?? []).first(where: { !beforeIDs.contains($0.id) })?.id
+                }
+                if let targetID {
+                    if let data = pendingAvatarData {
+                        _ = try await store.setDeskAssistantAvatar(targetID, data: data)
+                    } else if pendingRemoveAvatar {
+                        _ = try await store.deleteDeskAssistantAvatar(targetID)
+                    }
                 }
                 dismiss()
             } catch {
@@ -3212,6 +3280,52 @@ struct MobileDeskAssistantEditorSheet: View {
     }
 }
 
+
+/// Circular profile picture for a Desk Assistant on mobile, cached in MobileImageCache
+/// and falling back to its tinted scope icon when unset.
+struct MobileAssistantAvatar: View {
+    @Environment(MobileStore.self) private var store
+    let assistant: Companion.DeskAssistant
+    var size: CGFloat = 36
+
+    @State private var image: UIImage?
+
+    private var iconName: String {
+        assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray"
+    }
+
+    private var cacheKey: String {
+        MobileStore.assistantAvatarCacheKey(id: assistant.id, updatedAt: assistant.avatarUpdatedAt)
+    }
+
+    var body: some View {
+        let shown = image ?? (assistant.avatarUpdatedAt != nil ? MobileImageCache.shared.memoryImage(cacheKey) : nil)
+        ZStack {
+            if let shown {
+                Image(uiImage: shown)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Circle()
+                    .fill((assistant.enabled ? Color.accentColor : Color.secondary).opacity(0.14))
+                Image(systemName: iconName)
+                    .font(.system(size: size * 0.44, weight: .semibold))
+                    .foregroundStyle(assistant.enabled ? Color.accentColor : Color.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
+        .accessibilityHidden(true)
+        .task(id: cacheKey) {
+            guard assistant.avatarUpdatedAt != nil else {
+                image = nil
+                return
+            }
+            image = await store.deskAssistantAvatar(assistant.id, updatedAt: assistant.avatarUpdatedAt)
+        }
+    }
+}
 
 /// Top-level mobile Assistants list: scoped Assistants kept separate from Projects, Studios, and Chats.
 /// Tapping any Assistant opens its live conversation in the surrounding ChatListView detail pane.
@@ -3481,10 +3595,8 @@ struct MobileAssistantsList: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                Image(systemName: iconName)
-                    .font(.subheadline)
-                    .foregroundStyle(assistant.enabled ? Color.accentColor : .secondary)
+            HStack(spacing: 10) {
+                MobileAssistantAvatar(assistant: assistant, size: 40)
                 Text(assistant.name)
                     .font(.headline)
                     .foregroundStyle(.primary)

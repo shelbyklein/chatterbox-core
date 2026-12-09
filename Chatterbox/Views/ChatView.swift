@@ -1542,11 +1542,17 @@ struct ChatView: View {
 
     /// The thread's name, large, with its Studio or project and its agent's color.
     private var titleHeader: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Circle()
-                .fill(appearance.style.agentColor(for: session))
-                .frame(width: 10, height: 10)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
+        let headerAssistant = session.record.assistantID.flatMap { aid in
+            DeskModel.shared.assistants.first(where: { $0.id == aid })
+        }
+        return HStack(alignment: .center, spacing: 10) {
+            if let headerAssistant {
+                DeskAssistantAvatar(assistant: headerAssistant, size: 26)
+            } else {
+                Circle()
+                    .fill(appearance.style.agentColor(for: session))
+                    .frame(width: 10, height: 10)
+            }
             if editingTitle {
                 // Double-click the name to rename: Return saves, Esc cancels, clicking away saves.
                 TextField("Session name", text: $titleDraft)

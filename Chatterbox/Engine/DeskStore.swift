@@ -1,5 +1,7 @@
 import Foundation
 import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
 
 // The Desk: tasks (desk.json), place proposals, and what needs Shelby. plans/front-desk.md
 // The board's Review and Done: plans/desk-board.md
@@ -1448,6 +1450,19 @@ final class DeskStore {
                 throw Failure(status: 400, message: "Give path and content.")
             }
             return try .value(writeAssistantMemory(id, path: request.path, content: request.content))
+        case "setAssistantAvatar":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can update an Assistant profile picture.") }
+            let id = try Self.requestID(body)
+            guard let b64 = body["data"]?.string, let data = Data(base64Encoded: b64) else {
+                throw Failure(status: 400, message: "Give image data.")
+            }
+            try setAssistantAvatar(id, data: data)
+            return try .value(snapshot())
+        case "deleteAssistantAvatar":
+            guard !agent else { throw Failure(status: 403, message: "Only Shelby can remove an Assistant profile picture.") }
+            let id = try Self.requestID(body)
+            try deleteAssistantAvatar(id)
+            return try .value(snapshot())
         case "adoptAutomation":
             guard !agent else { throw Failure(status: 403, message: "Only Shelby can assign automations to an Assistant.") }
             guard let automationID = body["automationID"]?.string.flatMap(UUID.init(uuidString:)),
@@ -1992,6 +2007,7 @@ final class DeskStore {
             copy.isRunning = nil
             copy.automationCount = nil
             copy.instructions = nil
+            copy.avatarUpdatedAt = nil
             return copy
         }
         try Companion.encoder.encode(Saved(revision: revision, requests: requests, silences: silences, tasks: tasks, sourceChecks: sourceChecks,
@@ -2032,6 +2048,7 @@ final class DeskStore {
             let memory = DeskMemory.forAssistant(assistant.id)
             let text = memory.read("instructions.md").trimmingCharacters(in: .whitespacesAndNewlines)
             copy.instructions = text.isEmpty ? nil : text
+            copy.avatarUpdatedAt = memory.avatarUpdatedAt
             return copy
         }
     }
@@ -2369,6 +2386,54 @@ final class DeskStore {
         }
         let files = memory.listFiles(assistantName: assistant.name, scopeLabel: assistant.scopeLabel)
         return Companion.DeskAssistantMemory(assistantID: assistant.id, directory: memory.directory.path, files: files)
+    }
+
+    func assistantAvatar(_ id: UUID) throws -> Data? {
+        guard assistants.contains(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Assistant is gone.")
+        }
+        return DeskMemory.forAssistant(id).readAvatar()
+    }
+
+    func setAssistantAvatar(_ id: UUID, data: Data) throws {
+        guard assistants.contains(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Assistant is gone.")
+        }
+        guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else {
+            throw Failure(status: 400, message: "Profile picture must be under 16 MB.")
+        }
+        let normalized = Self.normalizeAvatarPNG(data) ?? data
+        do {
+            try DeskMemory.forAssistant(id).writeAvatar(normalized)
+        } catch {
+            throw Failure(status: 400, message: error.localizedDescription)
+        }
+        changed()
+    }
+
+    func deleteAssistantAvatar(_ id: UUID) throws {
+        guard assistants.contains(where: { $0.id == id }) else {
+            throw Failure(status: 404, message: "That Assistant is gone.")
+        }
+        DeskMemory.forAssistant(id).deleteAvatar()
+        changed()
+    }
+
+    /// Normalizes an uploaded profile picture to a compact ≤512×512 PNG while preserving alpha & orientation.
+    private static func normalizeAvatarPNG(_ data: Data) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: 512
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return out as Data
     }
 
     func adoptAutomation(_ automationID: UUID, assistantID: UUID) throws {

@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
 
 // The Desk on the Mac, a board: To do · Working · Needs you · Review · Done.
 // plans/front-desk.md, plans/desk-board.md
@@ -371,6 +372,38 @@ final class DeskModel {
         } catch {
             note(error, "save Assistant memory")
             return nil
+        }
+    }
+
+    func setAssistantAvatar(_ id: UUID, data: Data) async {
+        if canReachService {
+            do {
+                load(try await send(["action": "setAssistantAvatar", "id": .string(id.uuidString), "data": .string(data.base64EncodedString())]).decode(Companion.Desk.self))
+                problem = nil
+            } catch { note(error, "update profile picture") }
+            return
+        }
+        do {
+            try DeskStore.shared.setAssistantAvatar(id, data: data)
+            load(DeskStore.shared.snapshot())
+        } catch {
+            note(error, "update profile picture")
+        }
+    }
+
+    func deleteAssistantAvatar(_ id: UUID) async {
+        if canReachService {
+            do {
+                load(try await send(["action": "deleteAssistantAvatar", "id": .string(id.uuidString)]).decode(Companion.Desk.self))
+                problem = nil
+            } catch { note(error, "remove profile picture") }
+            return
+        }
+        do {
+            try DeskStore.shared.deleteAssistantAvatar(id)
+            load(DeskStore.shared.snapshot())
+        } catch {
+            note(error, "remove profile picture")
         }
     }
 
@@ -1492,8 +1525,7 @@ struct DeskView: View {
         if let assistant = matched {
             let running = assistant.isRunning == true || desk.runningAssistants.contains(assistant.id)
             HStack(spacing: 10) {
-                Image(systemName: "person.crop.circle.badge.checkmark")
-                    .foregroundStyle(Color.accentColor)
+                DeskAssistantAvatar(assistant: assistant, size: 28)
                 Text(assistant.name)
                     .font(.callout.weight(.semibold))
                 if let checked = assistant.lastCheckedAt {
@@ -3337,10 +3369,7 @@ private struct DeskAssistantsSheet: View {
                         ForEach(desk.assistants) { assistant in
                             let running = assistant.isRunning == true || desk.runningAssistants.contains(assistant.id)
                             HStack(alignment: .top, spacing: 12) {
-                                Image(systemName: assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray")
-                                    .font(.title3)
-                                    .foregroundStyle(assistant.enabled ? Color.accentColor : Color.secondary)
-                                    .frame(width: 24)
+                                DeskAssistantAvatar(assistant: assistant, size: 34)
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 8) {
                                         Text(assistant.name).font(.headline)
@@ -3415,6 +3444,9 @@ private struct DeskAssistantEditorSheet: View {
     @State private var instructions = ""
     @State private var enabled = true
     @State private var saving = false
+    @State private var avatarImage: NSImage?
+    @State private var pendingAvatarData: Data?
+    @State private var pendingRemoveAvatar = false
 
     private var studioPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "studio" && $0.id != nil } }
     private var projectFolders: [(name: String, folder: String)] {
@@ -3435,6 +3467,39 @@ private struct DeskAssistantEditorSheet: View {
             .padding(18)
             Divider()
             Form {
+                HStack(spacing: 14) {
+                    ZStack {
+                        if let avatarImage {
+                            Image(nsImage: avatarImage)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                        } else {
+                            Circle().fill(Color.accentColor.opacity(0.14))
+                            Image(systemName: "person.crop.circle")
+                                .font(.system(size: 24))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .frame(width: 52, height: 52)
+                    .clipShape(Circle())
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Profile picture").font(.subheadline.weight(.medium))
+                        HStack(spacing: 8) {
+                            Button("Choose Image…") { pickAvatarImage() }
+                                .controlSize(.small)
+                            if avatarImage != nil {
+                                Button("Remove", role: .destructive) {
+                                    avatarImage = nil
+                                    pendingAvatarData = nil
+                                    pendingRemoveAvatar = true
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                }
                 TextField("Name", text: $name, prompt: Text("e.g. USA Archery Assistant"))
                 Picker("Scope", selection: $scopeChoice) {
                     Text("General (all scopes)").tag("general")
@@ -3496,6 +3561,9 @@ private struct DeskAssistantEditorSheet: View {
                 backend = existing.backend ?? ""
                 instructions = existing.instructions ?? ""
                 enabled = existing.enabled
+                if let data = DeskMemory.forAssistant(existing.id).readAvatar() {
+                    avatarImage = NSImage(data: data)
+                }
             } else if let initialPlace {
                 name = "\(initialPlace.name) Assistant"
                 if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString {
@@ -3530,20 +3598,80 @@ private struct DeskAssistantEditorSheet: View {
         }
         Task {
             defer { saving = false }
+            let targetID: UUID?
             if let existing {
                 await desk.updateAssistant(existing.id, .init(
                     name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                     backend: backend.isEmpty ? "" : backend, enabled: enabled, instructions: instructions
                 ))
+                targetID = existing.id
             } else {
-                _ = await desk.createAssistant(.init(
+                let created = await desk.createAssistant(.init(
                     name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                     backend: backend.isEmpty ? nil : backend,
                     instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions
                 ))
+                targetID = created?.id
+            }
+            if let targetID {
+                if let data = pendingAvatarData {
+                    await desk.setAssistantAvatar(targetID, data: data)
+                } else if pendingRemoveAvatar {
+                    await desk.deleteAssistantAvatar(targetID)
+                }
             }
             dismiss()
         }
+    }
+
+    private func pickAvatarImage() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Choose"
+        guard panel.runModal() == .OK, let url = panel.url,
+              let data = try? Data(contentsOf: url),
+              let image = NSImage(data: data) else { return }
+        avatarImage = image
+        pendingAvatarData = data
+        pendingRemoveAvatar = false
+    }
+}
+
+/// Circular profile picture for a Desk Assistant on Mac, falling back to its scope icon.
+struct DeskAssistantAvatar: View {
+    let assistant: Companion.DeskAssistant
+    var size: CGFloat = 32
+
+    private var iconName: String {
+        assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray"
+    }
+
+    private var image: NSImage? {
+        guard assistant.avatarUpdatedAt != nil,
+              let data = DeskMemory.forAssistant(assistant.id).readAvatar() else { return nil }
+        return NSImage(data: data)
+    }
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Circle()
+                    .fill((assistant.enabled ? Color.accentColor : Color.secondary).opacity(0.14))
+                Image(systemName: iconName)
+                    .font(.system(size: size * 0.44, weight: .semibold))
+                    .foregroundStyle(assistant.enabled ? Color.accentColor : Color.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
+        .id("\(assistant.id.uuidString)-\(assistant.avatarUpdatedAt?.timeIntervalSince1970 ?? 0)")
     }
 }
 
@@ -3714,7 +3842,6 @@ struct AssistantsSidebar: View {
         let running = assistant.isRunning == true || desk.runningAssistants.contains(assistant.id) || session?.isRunning == true
         let waiting = session?.isWaitingOnYou == true
         let unread = Attention.shared.unread.contains(assistant.sessionID) && !running
-        let iconName = assistant.scopeKind == "studio" ? "paintpalette" : assistant.scopeKind == "project" ? "folder" : "tray"
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -3732,10 +3859,8 @@ struct AssistantsSidebar: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                Image(systemName: iconName)
-                    .font(.caption)
-                    .foregroundStyle(assistant.enabled ? Color.accentColor : Color.secondary)
+            HStack(spacing: 8) {
+                DeskAssistantAvatar(assistant: assistant, size: 32)
                 Text(assistant.name)
                     .font(.callout.weight(.semibold))
                     .lineLimit(2)

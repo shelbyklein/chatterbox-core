@@ -146,6 +146,31 @@ struct DeskMemory {
         DeskMemory(directory: root.appendingPathComponent("Desk/Assistants/\(id.uuidString)", isDirectory: true))
     }
 
+    /// The Assistant's profile picture file, beside its memory files (`Desk/Assistants/<id>/avatar.png`).
+    var avatarURL: URL { directory.appendingPathComponent("avatar.png") }
+
+    var avatarUpdatedAt: Date? {
+        guard let values = try? avatarURL.resourceValues(forKeys: [.contentModificationDateKey]),
+              let date = values.contentModificationDate else { return nil }
+        return Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded())
+    }
+
+    func readAvatar() -> Data? {
+        try? Data(contentsOf: avatarURL)
+    }
+
+    func writeAvatar(_ data: Data) throws {
+        guard !data.isEmpty, data.count <= 8 * 1024 * 1024 else {
+            throw NSError(domain: "DeskMemory", code: 400, userInfo: [NSLocalizedDescriptionKey: "Avatar image must be under 8 MB."])
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: avatarURL, options: .atomic)
+    }
+
+    func deleteAvatar() {
+        try? FileManager.default.removeItem(at: avatarURL)
+    }
+
     func ensure(assistantName: String? = nil, scopeLabel: String? = nil, initialInstructions: String? = nil) {
         let fm = FileManager.default
         for folder in ["notes", "progress"] { try? fm.createDirectory(at: directory.appendingPathComponent(folder), withIntermediateDirectories: true) }

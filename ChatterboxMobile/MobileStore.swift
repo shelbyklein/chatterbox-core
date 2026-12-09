@@ -1387,6 +1387,31 @@ final class MobileStore {
         return try await call("/v1/desk/assistants/\(id.uuidString)/memory", method: "POST", body: body)
     }
 
+    static func assistantAvatarCacheKey(id: UUID, updatedAt: Date?) -> String {
+        "assistant-avatar|\(id.uuidString)|\(Int((updatedAt?.timeIntervalSince1970 ?? 0).rounded()))"
+    }
+
+    func deskAssistantAvatar(_ id: UUID, updatedAt: Date?) async -> UIImage? {
+        guard updatedAt != nil else { return nil }
+        let key = Self.assistantAvatarCacheKey(id: id, updatedAt: updatedAt)
+        if let cached = await MobileImageCache.shared.loadImage(key, maxPixels: 256) {
+            return cached
+        }
+        guard let data = try? await raw("/v1/desk/assistants/\(id.uuidString)/avatar") else { return nil }
+        return await MobileImageCache.shared.store(data, as: key, maxPixels: 256)
+    }
+
+    @discardableResult
+    func setDeskAssistantAvatar(_ id: UUID, data: Data) async throws -> Companion.Desk {
+        let body = try Companion.encoder.encode(Companion.DeskAssistantAvatarRequest(data: data))
+        return try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)/avatar", method: "POST", body: body) }
+    }
+
+    @discardableResult
+    func deleteDeskAssistantAvatar(_ id: UUID) async throws -> Companion.Desk {
+        try await changeDesk { try await self.call("/v1/desk/assistants/\(id.uuidString)/avatar", method: "DELETE") }
+    }
+
     /// Every project's routines, the soonest to run first.
     func automations() async throws -> [Companion.AutomationRoutine] {
         try await call("/v1/automations")
