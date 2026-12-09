@@ -1729,7 +1729,7 @@ struct ChatDetailView: View {
 
                 if defaultsToQueue {
                     Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
-                        Image(systemName: "return.right")
+                        Image(systemName: "arrow.turn.down.right")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(canQueue ? Color.white : Color.secondary)
                             .frame(width: 30, height: 30)
@@ -1761,7 +1761,7 @@ struct ChatDetailView: View {
                         .disabled(!canSend)
                         if summary.isRunning {
                             Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
-                                Label("Send Next (after this reply)", systemImage: "return.right")
+                                Label("Send Next (after this reply)", systemImage: "arrow.turn.down.right")
                             }
                             .disabled(!canQueue)
                             Button { Task { await send(now: true, bypassQueuePrompt: true) } } label: {
@@ -2220,7 +2220,7 @@ private struct MobileQueuedMessagesTray: View {
             if isRunning && !autoResume {
                 inlineActionPill(
                     title: isNext ? "Next ✓" : "Next",
-                    systemImage: "return.right",
+                    systemImage: "arrow.turn.down.right",
                     style: isNext ? .filled(accent) : .neutral(emphasized: true),
                     label: isNext ? "Sending Next" : "Send Next",
                     hint: isNext

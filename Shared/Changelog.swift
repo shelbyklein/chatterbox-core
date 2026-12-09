@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "Swapped the Send Next arrow to arrow.turn.down.right (no top hook) on Mac and phone, and refined Mac queued rows so action buttons always anchor top-right and attached images sit below the prompt in a compact, gracefully scaled horizontal row.",
             "Touch and hold any reply action button on phone or Mac (or right-click on Mac) to copy its prompt into the main message box for editing without sending.",
             "In the Mac Activity sidebar, Assistants now appear in their own section at the top as circular profile pictures (up to three per row) with a model-colored ring outline and live status badge.",
             "On the phone and Duo, replaced the queued-prompt action overlay with an inline labeled pill strip below the row (Next, Send, reorder, Delete); tap any queued prompt's text to edit it in the composer, or touch and hold a row to lift and drag-reorder it.",

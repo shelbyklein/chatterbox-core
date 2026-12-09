@@ -1365,7 +1365,7 @@ struct ChatView: View {
                 tileContext?.activate()
                 submit(now: false, queue: true, sendNext: true, bypassQueuePrompt: true, requiresActiveTile: false)
             } label: {
-                Image(systemName: "return.right")
+                Image(systemName: "arrow.turn.down.right")
                     .font(.system(size: 12, weight: .bold))
                     .foregroundStyle(canQueue ? Color.white : Color.secondary)
                     .frame(width: 26, height: 26)
@@ -2176,7 +2176,7 @@ struct QueuedMessagesTray: View {
         HStack(spacing: 6) {
             if isRunning && !autoResume {
                 QueuedActionIconButton(
-                    systemImage: "return.right",
+                    systemImage: "arrow.turn.down.right",
                     label: isNext ? "Sending Next" : "Send Next",
                     help: isNext
                         ? "Will auto-send as soon as this turn finishes (click to cancel)"
@@ -2388,18 +2388,21 @@ struct QueuedMessagesTray: View {
                 if autoResume {
                     autoResumeSubbar(singleItem: singleItem)
                 }
-                HStack(alignment: .center, spacing: 10) {
-                    if let files = singleItem.attachments, !files.isEmpty { QueuedThumbnails(attachments: files) }
-                    if !singleItem.text.isEmpty {
-                        Text(singleItem.text)
-                            .font(.callout)
-                            .foregroundStyle(autoResume && singleItem.sendNext != true ? .secondary : .primary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    } else {
-                        Spacer(minLength: 0)
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !singleItem.text.isEmpty {
+                            Text(singleItem.text)
+                                .font(.callout)
+                                .foregroundStyle(autoResume && singleItem.sendNext != true ? .secondary : .primary)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .padding(.top, 2)
+                        }
+                        if let files = singleItem.attachments, !files.isEmpty {
+                            QueuedThumbnails(attachments: files)
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     rowActionButtons(for: singleItem)
                 }
             }
@@ -2415,36 +2418,41 @@ struct QueuedMessagesTray: View {
                 ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
                     let isSelected = item.sendNext == true
                     let isNext = isRunning && isSelected
-                    HStack(alignment: .center, spacing: 8) {
-                        reorderStepper(at: idx)
-                        if autoResume {
-                            Button { onSendNext(item.id) } label: {
-                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(isSelected ? accent : .secondary)
-                                    .frame(width: 20, height: 20)
-                                    .contentShape(Circle())
+                    HStack(alignment: .top, spacing: 8) {
+                        HStack(spacing: 8) {
+                            reorderStepper(at: idx)
+                            if autoResume {
+                                Button { onSendNext(item.id) } label: {
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(isSelected ? accent : .secondary)
+                                        .frame(width: 20, height: 20)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(isSelected ? "Included in Auto-resume (click to skip)" : "Click to include in Auto-resume")
+                                .accessibilityLabel(isSelected ? "Selected for Auto-resume" : "Not selected for Auto-resume")
+                                .accessibilityIdentifier("queued-auto-checkbox")
+                            } else {
+                                Text("\(idx + 1)")
+                                    .font(.caption2.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(isNext ? .white : .secondary)
+                                    .frame(width: 18, height: 18)
+                                    .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.08)))
                             }
-                            .buttonStyle(.plain)
-                            .help(isSelected ? "Included in Auto-resume (click to skip)" : "Click to include in Auto-resume")
-                            .accessibilityLabel(isSelected ? "Selected for Auto-resume" : "Not selected for Auto-resume")
-                            .accessibilityIdentifier("queued-auto-checkbox")
-                        } else {
-                            Text("\(idx + 1)")
-                                .font(.caption2.weight(.bold).monospacedDigit())
-                                .foregroundStyle(isNext ? .white : .secondary)
-                                .frame(width: 18, height: 18)
-                                .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.08)))
                         }
-                        // Its images in their own column, small (Shelby, 2026-12-08).
-                        if let files = item.attachments, !files.isEmpty { QueuedThumbnails(attachments: files) }
-                        VStack(alignment: .leading, spacing: 4) {
+                        .frame(height: 24)
+                        VStack(alignment: .leading, spacing: 6) {
                             if !item.text.isEmpty {
                                 Text(item.text)
                                     .font(.callout)
                                     .foregroundStyle(autoResume && !isSelected ? .secondary : .primary)
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, 2)
+                            }
+                            if let files = item.attachments, !files.isEmpty {
+                                QueuedThumbnails(attachments: files)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2530,8 +2538,8 @@ struct QueuedMessagesTray: View {
     }
 }
 
-/// A queued prompt's attachments as a small column beside its text: images as thumbnails a
-/// quarter the size they were (Shelby, 2026-12-08), other files as a count.
+/// A queued prompt's attachments in a compact horizontal row underneath the message text,
+/// scaling down gracefully without upscaling tiny images or cropping wide screenshots.
 private struct QueuedThumbnails: View {
     let attachments: [Attachment]
     @Environment(\.reviewImage) private var review
@@ -2539,21 +2547,70 @@ private struct QueuedThumbnails: View {
     var body: some View {
         let images = attachments.filter { $0.kind == .image }
         let others = attachments.count - images.count
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(images.prefix(3)) { image in
-                Button { review.open(image) } label: {
-                    AttachmentThumbnail(attachment: image, size: 120)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(images) { image in
+                    Button { review.open(image) } label: {
+                        QueuedImageTile(attachment: image)
+                    }
+                    .buttonStyle(.plain)
+                    .help("View \(image.name)")
                 }
-                .buttonStyle(.plain)
-                .help("View \(image.name)")
-            }
-            if images.count > 3 || others > 0 {
-                Label("\(images.count > 3 ? "+\(images.count - 3)" : "")\(images.count > 3 && others > 0 ? " · " : "")\(others > 0 ? "\(others) file\(others == 1 ? "" : "s")" : "")", systemImage: "paperclip")
-                    .font(.caption2).foregroundStyle(.secondary)
+                if others > 0 {
+                    Label("\(others) file\(others == 1 ? "" : "s")", systemImage: "paperclip")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.06)))
+                }
             }
         }
-        .frame(width: 120, alignment: .leading)
         .accessibilityIdentifier("queued-thumbnails")
+    }
+}
+
+private struct QueuedImageTile: View {
+    let attachment: Attachment
+    @State private var image: NSImage?
+    private static let maxWidth: CGFloat = 96
+    private static let maxHeight: CGFloat = 52
+
+    init(attachment: Attachment) {
+        self.attachment = attachment
+        _image = State(initialValue: TranscriptImages.cachedThumbnail(attachment.url, maxPixels: 240))
+    }
+
+    private func displaySize(for nsImage: NSImage) -> CGSize {
+        // Never upscale tiny screenshots/icons beyond their natural @2x logical size.
+        let naturalW = max(1, nsImage.size.width / 2)
+        let naturalH = max(1, nsImage.size.height / 2)
+        let scale = min(1, Self.maxWidth / naturalW, Self.maxHeight / naturalH)
+        return CGSize(width: max(28, (naturalW * scale).rounded()), height: max(28, (naturalH * scale).rounded()))
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        Group {
+            if let image {
+                let sz = displaySize(for: image)
+                Image(nsImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: sz.width, height: sz.height)
+                    .background(Color.primary.opacity(0.05))
+                    .clipShape(shape)
+                    .overlay(shape.strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
+            } else {
+                shape
+                    .fill(.quaternary.opacity(0.45))
+                    .frame(width: 56, height: Self.maxHeight)
+            }
+        }
+        .task(id: attachment.path) {
+            guard image == nil else { return }
+            image = await TranscriptImages.thumbnail(attachment.url, maxPixels: 240)
+        }
     }
 }
 
