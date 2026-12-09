@@ -3690,6 +3690,36 @@ struct MobileAgentsList: View {
         }
     }
 
+    private static func compactAge(since date: Date) -> String {
+        let s = max(0, Int(Date().timeIntervalSince(date)))
+        if s < 60 { return "Just now" }
+        if s < 3600 { return "\(s / 60)m ago" }
+        if s < 86_400 { return "\(s / 3600)h ago" }
+        return "\(s / 86_400)d ago"
+    }
+
+    private func latestCheckedAt(for agent: Companion.DeskAgent) -> Date? {
+        let watcherLatest = (agent.watchers ?? []).compactMap(\.lastCheckedAt).max()
+        switch (agent.lastCheckedAt, watcherLatest) {
+        case let (a?, b?): return max(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
+        }
+    }
+
+    private func inlineFinding(for agent: Companion.DeskAgent, waiting: Bool) -> String? {
+        if !agent.enabled { return "Paused" }
+        if let problem = (agent.watchers ?? []).first(where: { $0.enabled && !($0.lastProblem ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.lastProblem {
+            return problem.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if waiting, let waitingItem = store.latestDesk?.needsYou.first(where: { $0.chatID == agent.sessionID }) {
+            let trimmed = waitingItem.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
     private func agentCard(_ agent: Companion.DeskAgent) -> some View {
         let summary = agentChats.first(where: { $0.id == agent.sessionID })
         let isSelected = selectedID == agent.sessionID
@@ -3701,38 +3731,48 @@ struct MobileAgentsList: View {
         let deskTint = scopeCounts.needsYou > 0 ? Color.orange : scopeTint
         let showScopeSubtitle = !agent.scopeLabel.isEmpty
             && agent.scopeLabel.caseInsensitiveCompare(agent.name) != .orderedSame
+        let finding = inlineFinding(for: agent, waiting: waiting)
+        let lastChecked = latestCheckedAt(for: agent)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Button {
                     if let summary { open(summary) } else { openByID(agent.sessionID) }
                 } label: {
-                    HStack(spacing: 12) {
-                        MobileAgentAvatar(agent: agent, size: 44)
+                    HStack(spacing: 10) {
+                        ZStack(alignment: .bottomTrailing) {
+                            MobileAgentAvatar(agent: agent, size: 40)
+                            if waiting {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 11, height: 11)
+                                    .overlay(Circle().stroke(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 2))
+                                    .offset(x: 1, y: 1)
+                            }
+                        }
                         VStack(alignment: .leading, spacing: 2) {
                             Text(agent.name)
                                 .font(.headline)
                                 .foregroundStyle(.primary)
-                                .lineLimit(2)
-                            if showScopeSubtitle || !agent.enabled || waiting || running {
-                                HStack(spacing: 6) {
+                                .lineLimit(1)
+                            if showScopeSubtitle || finding != nil {
+                                HStack(spacing: 4) {
                                     if showScopeSubtitle {
                                         Text(agent.scopeLabel)
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(scopeTint)
                                             .lineLimit(1)
                                     }
-                                    if !agent.enabled {
-                                        Text("Paused")
-                                            .font(.caption2.weight(.medium))
-                                            .foregroundStyle(.orange)
-                                    }
-                                    if waiting {
-                                        Label("Needs you", systemImage: "exclamationmark.circle.fill")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.orange)
-                                    } else if running {
-                                        ProgressView().controlSize(.mini)
+                                    if let finding {
+                                        if showScopeSubtitle {
+                                            Text("\u{00B7}")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Text(finding)
+                                            .font(.caption.weight(agent.enabled ? .regular : .medium))
+                                            .foregroundStyle(!agent.enabled ? Color.orange : .secondary)
+                                            .lineLimit(1)
                                     }
                                 }
                             }
@@ -3742,6 +3782,52 @@ struct MobileAgentsList: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                // Interactive status chip: Needs you opens chat, Checking shows progress, resting chip runs Check now.
+                Button {
+                    if waiting {
+                        if let summary { open(summary) } else { openByID(agent.sessionID) }
+                    } else {
+                        runningIDs.insert(agent.id)
+                        Task { @MainActor in
+                            defer { runningIDs.remove(agent.id) }
+                            do { _ = try await store.runDeskAgent(agent.id) }
+                            catch { actionProblem = error.localizedDescription }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if waiting {
+                            Text("Needs you")
+                        } else if running {
+                            Text("Checking\u{2026}")
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Color.blue)
+                        } else {
+                            Text(lastChecked.map(Self.compactAge(since:)) ?? "Check")
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption2.weight(.semibold))
+                        }
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(waiting ? Color.orange : running ? Color.blue : .secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule().fill(
+                            waiting ? Color.orange.opacity(0.16)
+                                : running ? Color.blue.opacity(0.16)
+                                : Color.primary.opacity(0.07)
+                        )
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(running)
+                .fixedSize()
+                .accessibilityLabel(waiting ? "\(agent.name) needs you" : running ? "Checking \(agent.name)" : "Check \(agent.name) now")
+                .accessibilityIdentifier("agent-status-\(agent.id.uuidString)")
 
                 Menu {
                     Button { viewingMemoryFor = agent } label: {
@@ -3765,7 +3851,7 @@ struct MobileAgentsList: View {
                     Image(systemName: "ellipsis")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 28, height: 28)
                         .background(Circle().fill(Color.primary.opacity(0.06)))
                         .contentShape(Circle())
                 }
@@ -3789,7 +3875,7 @@ struct MobileAgentsList: View {
                             .foregroundStyle(.tertiary)
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -3802,7 +3888,7 @@ struct MobileAgentsList: View {
                 .accessibilityIdentifier("agent-desk-\(agent.id.uuidString)")
             }
         }
-        .padding(14)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)

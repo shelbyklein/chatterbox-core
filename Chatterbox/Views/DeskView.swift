@@ -4111,108 +4111,26 @@ struct AgentsSidebar: View {
         let waiting = session?.isWaitingOnYou == true
         let unread = Attention.shared.unread.contains(agent.sessionID) && !running
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                DeskScopeTag(name: agent.scopeLabel)
-                if !agent.enabled {
-                    Text("Paused")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.orange)
+        return DeskAgentCardRow(
+            agent: agent,
+            session: session,
+            desk: desk,
+            selected: selected,
+            running: running,
+            waiting: waiting,
+            unread: unread,
+            onOpen: {
+                if model.sessions.contains(where: { $0.id == agent.sessionID }) {
+                    model.selectedID = agent.sessionID
+                } else {
+                    Task { await desk.openWhenListed(agent.sessionID, in: model) }
                 }
-                Spacer(minLength: 4)
-                if running {
-                    ProgressView().controlSize(.mini)
-                } else if unread {
-                    Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-                }
-            }
-
-            HStack(spacing: 8) {
-                DeskAgentAvatar(agent: agent, size: 32)
-                Text(agent.name)
-                    .font(.callout.weight(.semibold))
-                    .lineLimit(2)
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 0)
-            }
-
-            let meta = [
-                agent.lastCheckedAt.map { "Checked \(DeskText.ago($0))" },
-                "\(agent.automationCount ?? 0) automation\((agent.automationCount ?? 0) == 1 ? "" : "s")"
-            ].compactMap { $0 }.joined(separator: " \u{00B7} ")
-            Text(meta)
-                .font(.caption2)
-                .foregroundStyle(Color.metadata)
-                .lineLimit(1)
-
-            if let summary = agent.lastSummary, !summary.isEmpty {
-                Text(summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            }
-
-            HStack(spacing: 6) {
-                Button {
-                    Task { await desk.runAgent(agent.id) }
-                } label: {
-                    if running {
-                        Label("Checking…", systemImage: "arrow.clockwise")
-                    } else {
-                        Label("Check now", systemImage: "arrow.clockwise")
-                    }
-                }
-                .controlSize(.mini)
-                .buttonStyle(.bordered)
-                .disabled(running)
-                .help("Run this Agent's check now")
-
-                Spacer(minLength: 0)
-
-                Button { viewingMemoryFor = agent } label: {
-                    Image(systemName: "brain")
-                }
-                .controlSize(.mini)
-                .buttonStyle(.borderless)
-                .help("View and edit \(agent.name) memory files")
-                .accessibilityLabel("Memory")
-                .accessibilityIdentifier("agent-memory-\(agent.id.uuidString)")
-
-                Button { managingAutomationsFor = agent } label: {
-                    Image(systemName: "clock.arrow.circlepath")
-                }
-                .controlSize(.mini)
-                .buttonStyle(.borderless)
-                .help("Manage automations for \(agent.name)")
-
-                Button { editing = agent } label: {
-                    Image(systemName: "slider.horizontal.3")
-                }
-                .controlSize(.mini)
-                .buttonStyle(.borderless)
-                .help("Edit \(agent.name) settings and instructions")
-            }
-            .padding(.top, 2)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(selected ? SessionMarks.selectedFill : Color.primary.opacity(0.045))
-                .needsYouBar(waiting)
+            },
+            onCheck: { Task { await desk.runAgent(agent.id) } },
+            onMemory: { viewingMemoryFor = agent },
+            onAutomations: { managingAutomationsFor = agent },
+            onEdit: { editing = agent }
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(selected ? Color.accentColor.opacity(0.45) : Color.primary.opacity(0.09), lineWidth: 1)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .onTapGesture {
-            if model.sessions.contains(where: { $0.id == agent.sessionID }) {
-                model.selectedID = agent.sessionID
-            } else {
-                Task { await desk.openWhenListed(agent.sessionID, in: model) }
-            }
-        }
         .contextMenu {
             Button("Check Now") { Task { await desk.runAgent(agent.id) } }
                 .disabled(running)
@@ -4244,6 +4162,218 @@ struct AgentsSidebar: View {
             .contentShape(Rectangle())
             .onTapGesture { model.selectedID = session.id }
             .contextMenu { menu(session) }
+    }
+}
+
+/// Compact one-row Agent card for the Mac Agents sidebar: avatar + name/scope on the left,
+/// hover-revealed tool icons (Memory, Automations, Settings) and an interactive status chip on the right.
+private struct DeskAgentCardRow: View {
+    @Environment(\.deskScopeColors) private var scopeColors
+    let agent: Companion.DeskAgent
+    let session: ChatSession?
+    let desk: DeskModel
+    let selected: Bool
+    let running: Bool
+    let waiting: Bool
+    let unread: Bool
+    let onOpen: () -> Void
+    let onCheck: () -> Void
+    let onMemory: () -> Void
+    let onAutomations: () -> Void
+    let onEdit: () -> Void
+
+    @State private var hovered = false
+
+    private var scopeTint: Color {
+        DeskScopeColor.color(agent.scopeLabel, in: scopeColors)
+    }
+
+    private var scopeSubtitle: String? {
+        let trimmed = agent.scopeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.caseInsensitiveCompare(agent.name) != .orderedSame { return trimmed }
+        return agent.scopeKind == "general" ? nil : agent.scopeKind.capitalized
+    }
+
+    private var lastCheckedAt: Date? {
+        let watcherLatest = (agent.watchers ?? []).compactMap(\.lastCheckedAt).max()
+        switch (agent.lastCheckedAt, watcherLatest) {
+        case let (a?, b?): return max(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
+        }
+    }
+
+    private var inlineFinding: String? {
+        if !agent.enabled { return "Paused" }
+        if let problem = (agent.watchers ?? []).first(where: { $0.enabled && !($0.lastProblem ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.lastProblem {
+            return problem.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if waiting {
+            if let waitingItem = desk.snapshot?.needsYou.first(where: { $0.chatID == agent.sessionID }) {
+                let text = waitingItem.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty { return text }
+            }
+            if let pending = session?.pendingRequests.last {
+                switch pending.kind {
+                case .questions: return "Question"
+                case .approval: return pending.approvalStyle == .plan ? "Plan ready" : "Permission"
+                default: break
+                }
+            }
+        }
+        return nil
+    }
+
+    var body: some View {
+        let finding = inlineFinding
+        HStack(spacing: 10) {
+            ZStack(alignment: .bottomTrailing) {
+                DeskAgentAvatar(agent: agent, size: 38)
+                if waiting || unread {
+                    Circle()
+                        .fill(waiting ? Color.attention : Color.accentColor)
+                        .frame(width: 10, height: 10)
+                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+                        .offset(x: 1, y: 1)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(agent.name)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if scopeSubtitle != nil || finding != nil {
+                    HStack(spacing: 4) {
+                        if let scope = scopeSubtitle {
+                            Text(scope)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(scopeTint)
+                                .lineLimit(1)
+                        }
+                        if let finding {
+                            if scopeSubtitle != nil {
+                                Text("\u{00B7}")
+                                    .font(.caption)
+                                    .foregroundStyle(Color.metadata)
+                            }
+                            Text(finding)
+                                .font(.caption.weight(agent.enabled ? .regular : .medium))
+                                .foregroundStyle(!agent.enabled ? Color.orange : Color.metadata)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                if hovered {
+                    HStack(spacing: 5) {
+                        Button(action: onMemory) {
+                            Image(systemName: "brain")
+                                .font(.caption)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(Color.metadata)
+                        .help("View and edit \(agent.name) memory files")
+                        .accessibilityLabel("Memory")
+                        .accessibilityIdentifier("agent-memory-\(agent.id.uuidString)")
+
+                        Button(action: onAutomations) {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .font(.caption)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(Color.metadata)
+                        .help("Manage automations for \(agent.name)")
+                        .accessibilityLabel("Automations")
+
+                        Button(action: onEdit) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.caption)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(Color.metadata)
+                        .help("Edit \(agent.name) settings and instructions")
+                        .accessibilityLabel("Edit \(agent.name)")
+                    }
+                    .transition(.opacity)
+                }
+
+                statusChip
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(selected ? SessionMarks.selectedFill : Color.primary.opacity(hovered ? 0.065 : 0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(
+                    waiting ? Color.attention.opacity(0.65)
+                        : selected ? Color.accentColor.opacity(0.45)
+                        : Color.primary.opacity(hovered ? 0.16 : 0.09),
+                    lineWidth: 1
+                )
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .onTapGesture(perform: onOpen)
+        .onHover { inside in
+            withAnimation(.easeOut(duration: 0.14)) { hovered = inside }
+        }
+    }
+
+    private var statusChip: some View {
+        Button {
+            if waiting { onOpen() } else { onCheck() }
+        } label: {
+            HStack(spacing: 4) {
+                if waiting {
+                    Text("Needs you")
+                } else if running {
+                    Text("Checking\u{2026}")
+                    ActivitySpinner(color: .blue).frame(width: 9, height: 9)
+                } else {
+                    Text(hovered ? "Check now" : (lastCheckedAt.map { DeskText.ago($0) } ?? "Check"))
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+            }
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(
+                waiting ? Color.attention
+                    : running ? Color.blue
+                    : hovered ? Color.primary : Color.metadata
+            )
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(
+                Capsule().fill(
+                    waiting ? Color.attention.opacity(0.16)
+                        : running ? Color.blue.opacity(0.16)
+                        : Color.primary.opacity(hovered ? 0.12 : 0.07)
+                )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(running)
+        .fixedSize()
+        .help(waiting ? "Open \(agent.name) — needs your attention" : running ? "\(agent.name) is checking now" : "Run \(agent.name)'s check now")
+        .accessibilityLabel(waiting ? "\(agent.name) needs you" : running ? "Checking \(agent.name)" : "Check \(agent.name) now")
+        .accessibilityIdentifier("agent-status-\(agent.id.uuidString)")
     }
 }
 
