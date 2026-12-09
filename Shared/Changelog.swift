@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-08", changes: [
+            "On the phone and Duo, sending a prompt while your Mac is unreachable now holds it safely on-device in a Waiting to connect card (with Edit, Remove, and Retry) and automatically adds it to the chat's Queue as soon as Chatterbox reconnects.",
             "Redesigned the message box (Mac and phone) into a full-width stacked card: your prompt spans the full width on top, with attach (+), status/model controls, and Send/Queue buttons tucked neatly into the bottom row inside the card.",
             "On the phone and Duo, Assistants is now the first tab (Assistants, Activity, Projects, Studios, Chats) and serves as the gateway to the Desk: tap the Desk summary card or top-bar Desk button for the full board, or tap Desk on any Assistant card to open the Desk filtered to that scope.",
             "Queued card (Mac and phone): a single queued prompt now shows directly with no header; when two or more are queued, Auto-resume sits on the far left of the header and clicking or tapping anywhere on the header bar expands or collapses it.",

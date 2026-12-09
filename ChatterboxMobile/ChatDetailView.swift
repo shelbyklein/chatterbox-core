@@ -319,6 +319,11 @@ struct ChatDetailView: View {
         // Swipe in from the right edge for the session's sidebar (About; Shelby, 2026-11-20).
         .modifier(RightEdgeOpens(enabled: !aboutShown) { toggleAbout() })
         // A review's Send filled the box: send it now, as the send button would.
+        .onChange(of: store.offlineFlushed?.seq) { _, _ in
+            guard let flushed = store.offlineFlushed, flushed.chatID == chat.id else { return }
+            history.apply(flushed.detail)
+            error = nil
+        }
         .onChange(of: composerState.sendPending) { _, pending in if pending { sendIfPending() } }
         // The Desk says which task this session carries (its menu's task items).
         .task(id: chat.id) { _ = try? await store.desk() }
@@ -618,6 +623,20 @@ struct ChatDetailView: View {
                             }
                         )
                         .id("delayed-\(delayed.id)")
+                    }
+                    let offlineItems = store.offlineQueued(for: chat.id)
+                    if !offlineItems.isEmpty {
+                        MobileOfflineQueueTray(
+                            items: offlineItems,
+                            isFlushing: store.flushingOfflineQueue,
+                            onRetry: { Task { await store.flushOfflineQueue() } },
+                            onEdit: { id in
+                                store.recallOfflineQueued(id)
+                                composing = true
+                            },
+                            onRemove: { store.removeOfflineQueued($0) }
+                        )
+                        .id("offline-queued-tray")
                     }
                     if let error = error ?? history.problem { MobileProblemCard(error) }
                     // Include the bottom margin in the target, so scrolling reaches the true end.
@@ -1499,8 +1518,18 @@ struct ChatDetailView: View {
 
         guard let submission = state.beginSend() else { return }
         let generation = scrollWork.generation
+        let trimmedSubmission = submission.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // If offline items are already waiting for this chat, append in FIFO order right away and try flushing.
+        if !trimmedSubmission.hasPrefix("!"), !store.offlineQueued(for: chat.id).isEmpty {
+            state.finish(submission)
+            store.enqueueOffline(text: trimmedSubmission, images: submission.images.map(\.upload), for: chat.id)
+            if scrollWork.generation == generation { pinRequests += 1 }
+            error = nil
+            Task { await store.flushOfflineQueue() }
+            return
+        }
         do {
-            let result = try await store.send(submission.text.trimmingCharacters(in: .whitespacesAndNewlines),
+            let result = try await store.send(trimmedSubmission,
                                               images: submission.images.map(\.upload), now: now, queue: queue, sendNext: sendNext, to: chat.id)
             state.finish(submission)
             history.apply(result)
@@ -1508,6 +1537,12 @@ struct ChatDetailView: View {
             // was in flight keeps their chosen position instead.
             if scrollWork.generation == generation { pinRequests += 1 }
             error = nil
+        } catch let mobileError as MobileError where mobileError.isUnreachable && !trimmedSubmission.hasPrefix("!") {
+            // Mac is unreachable: hold on-device so it's never forgotten, and push to the Mac's Queue on reconnect.
+            state.finish(submission)
+            store.enqueueOffline(text: trimmedSubmission, images: submission.images.map(\.upload), for: chat.id)
+            if scrollWork.generation == generation { pinRequests += 1 }
+            self.error = nil
         } catch {
             state.finish(submission, failed: true)
             self.error = error.localizedDescription
@@ -2074,6 +2109,117 @@ private struct MobileTranscriptRows: View {
             }
         }
         return ReplyActionContext(state: ReplyActions.state(following: turns), send: actions.send, tint: MobileConversationStyle.accent(for: backend))
+    }
+}
+
+private struct MobileOfflineQueueTray: View {
+    let items: [OfflineQueuedMessage]
+    let isFlushing: Bool
+    let onRetry: () -> Void
+    let onEdit: (UUID) -> Void
+    let onRemove: (UUID) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "wifi.slash")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Text(items.count == 1
+                     ? "Waiting to connect \u{00B7} will add to queue"
+                     : "\(items.count) waiting to connect \u{00B7} will add to queue")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Button(action: onRetry) {
+                    if isFlushing {
+                        ProgressView().controlSize(.mini)
+                            .frame(width: 26, height: 26)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .frame(width: 26, height: 26)
+                            .background(Circle().fill(Color.orange.opacity(0.16)))
+                            .contentShape(Circle())
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(isFlushing)
+                .accessibilityLabel("Retry sending to queue")
+                .accessibilityIdentifier("offline-queued-retry")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+
+            Divider().opacity(0.4)
+
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            if !item.text.isEmpty {
+                                Text(item.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            if !item.images.isEmpty {
+                                Label("\(item.images.count) attachment\(item.images.count == 1 ? "" : "s")", systemImage: "paperclip")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let err = item.lastError, !err.isEmpty {
+                                Text(err)
+                                    .font(.caption2)
+                                    .foregroundStyle(.red)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Button { onEdit(item.id) } label: {
+                            Image(systemName: "pencil")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(Color.primary.opacity(0.08)))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit offline prompt")
+                        .accessibilityIdentifier("offline-queued-edit")
+
+                        Button { onRemove(item.id) } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 28, height: 28)
+                                .background(Circle().fill(Color.primary.opacity(0.08)))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove offline prompt")
+                        .accessibilityIdentifier("offline-queued-remove")
+                    }
+                    if idx + 1 < items.count { Divider().opacity(0.35) }
+                }
+            }
+            .padding(12)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(uiColor: .secondarySystemBackground))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.orange.opacity(0.08)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                )
+        )
+        .padding(.top, 6)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("offline-queued-tray")
     }
 }
 

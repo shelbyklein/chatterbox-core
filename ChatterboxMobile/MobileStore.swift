@@ -9,7 +9,21 @@ struct MobileError: LocalizedError {
     /// The Mac's HTTP status when it answered with an error it didn't explain (a 404 then
     /// means a route this Mac doesn't have yet).
     var status: Int? = nil
+    /// True when the Mac couldn't be reached at all (offline, Tailscale off, timeout),
+    /// as opposed to an HTTP error answered by Chatterbox itself.
+    var isUnreachable: Bool = false
     var errorDescription: String? { message }
+}
+
+/// A prompt submitted on mobile while the Mac was unreachable, saved on-device and added
+/// to the session's real Queue (`queue: true`) automatically once the Mac answers again.
+struct OfflineQueuedMessage: Identifiable, Codable {
+    var id: UUID = UUID()
+    let chatID: UUID
+    var text: String
+    var images: [Companion.Upload]
+    var createdAt: Date = Date()
+    var lastError: String? = nil
 }
 
 /// The connection to Chatterbox on the Mac: where it is, the token from pairing, and the
@@ -49,6 +63,11 @@ final class MobileStore {
     @ObservationIgnored private(set) var drafts: [UUID: String] = [:]
     /// Images waiting to go with each chat's next message.
     @ObservationIgnored var pendingImages: [UUID: [PendingImage]] = [:]
+    /// Prompts submitted while disconnected, persisted on-device and pushed into the Mac's queue on reconnect.
+    private(set) var offlineQueue: [OfflineQueuedMessage] = []
+    private(set) var flushingOfflineQueue = false
+    /// Most recent chat detail returned when an offline item synced into the Mac's queue.
+    private(set) var offlineFlushed: (chatID: UUID, detail: Companion.ChatDetail, seq: Int)?
 
     @ObservationIgnored private var composers: [UUID: MobileComposerDraft<PendingImage>] = [:]
     /// Prompts waiting out the send-delay countdown, shown at 50% opacity in their chat.
@@ -182,6 +201,7 @@ final class MobileStore {
         }
         let saved = AppPreferences.defaults.dictionary(forKey: "drafts") as? [String: String] ?? [:]
         drafts = Dictionary(uniqueKeysWithValues: saved.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } })
+        offlineQueue = Self.loadOfflineQueue()
     }
 
     // MARK: - Pairing
@@ -328,6 +348,7 @@ final class MobileStore {
         hasRefreshedChats = false
         MobileTranscriptCache.clear()
         MobileImageCache.shared.clear()
+        clearOfflineQueue()
         prefetched = [:]
         // Capture the authenticated request before erasing pairing. Best effort; removing
         // the device on the Mac always revokes it, even when this phone is offline.
@@ -526,11 +547,111 @@ final class MobileStore {
             let result = try await send(prompt.text, images: prompt.images.map(\.upload), now: now, to: chatID)
             MobileTranscriptCache.save(result)
             delivered?(result)
+        } catch let error as MobileError where error.isUnreachable && !prompt.text.hasPrefix("!") {
+            enqueueOffline(text: prompt.text, images: prompt.images.map(\.upload), for: chatID)
         } catch {
             let state = composer(for: chatID)
             state.text = SendDelayPreference.combine(prompt.text, with: state.text)
             if !prompt.images.isEmpty { state.images.insert(contentsOf: prompt.images, at: 0) }
             failed?(error.localizedDescription)
+        }
+    }
+
+    // MARK: - Offline Queue
+
+    private static var offlineQueueFile: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("ChatterboxMobile", isDirectory: true)
+        #if DEBUG
+        if let suite = ProcessInfo.processInfo.environment["CHATTERBOX_PREFERENCES_SUITE"], !suite.isEmpty {
+            let safe = suite.replacingOccurrences(of: "/", with: "_")
+            return base.appendingPathComponent("OfflineQueue-\(safe).json")
+        }
+        #endif
+        return base.appendingPathComponent("OfflineQueue.json")
+    }
+
+    private static func loadOfflineQueue() -> [OfflineQueuedMessage] {
+        guard let data = try? Data(contentsOf: offlineQueueFile),
+              let items = try? Companion.decoder.decode([OfflineQueuedMessage].self, from: data) else { return [] }
+        return items
+    }
+
+    private func saveOfflineQueue() {
+        let url = Self.offlineQueueFile
+        if offlineQueue.isEmpty {
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
+        guard let data = try? Companion.encoder.encode(offlineQueue) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    private func clearOfflineQueue() {
+        offlineQueue = []
+        offlineFlushed = nil
+        try? FileManager.default.removeItem(at: Self.offlineQueueFile)
+    }
+
+    func offlineQueued(for chatID: UUID) -> [OfflineQueuedMessage] {
+        offlineQueue.filter { $0.chatID == chatID }
+    }
+
+    @discardableResult
+    func enqueueOffline(text: String, images: [Companion.Upload] = [], for chatID: UUID) -> OfflineQueuedMessage {
+        let item = OfflineQueuedMessage(chatID: chatID, text: text.trimmingCharacters(in: .whitespacesAndNewlines), images: images)
+        offlineQueue.append(item)
+        saveOfflineQueue()
+        return item
+    }
+
+    func removeOfflineQueued(_ id: UUID) {
+        offlineQueue.removeAll { $0.id == id }
+        saveOfflineQueue()
+    }
+
+    func recallOfflineQueued(_ id: UUID) {
+        guard let index = offlineQueue.firstIndex(where: { $0.id == id }) else { return }
+        let item = offlineQueue.remove(at: index)
+        saveOfflineQueue()
+        let state = composer(for: item.chatID)
+        state.text = SendDelayPreference.combine(item.text, with: state.text)
+        if !item.images.isEmpty {
+            let restored: [PendingImage] = item.images.compactMap { upload in
+                let preview = UIImage(data: upload.data) ?? UIImage(systemName: "doc.fill") ?? UIImage()
+                return PendingImage(preview: preview, upload: upload)
+            }
+            if !restored.isEmpty { state.images.insert(contentsOf: restored, at: 0) }
+        }
+    }
+
+    /// Pushes any locally held offline prompts into their chat's real queue on the Mac (`queue: true`).
+    func flushOfflineQueue() async {
+        guard isPaired, !flushingOfflineQueue, !offlineQueue.isEmpty else { return }
+        flushingOfflineQueue = true
+        defer { flushingOfflineQueue = false }
+        let snapshot = offlineQueue.map(\.id)
+        for id in snapshot {
+            guard isPaired, let item = offlineQueue.first(where: { $0.id == id }) else { continue }
+            do {
+                let detail = try await send(item.text, images: item.images, now: false, queue: true, sendNext: false, to: item.chatID)
+                offlineQueue.removeAll { $0.id == id }
+                saveOfflineQueue()
+                MobileTranscriptCache.save(detail)
+                let nextSeq = (offlineFlushed?.seq ?? 0) + 1
+                offlineFlushed = (item.chatID, detail, nextSeq)
+            } catch let error as MobileError where error.isUnreachable {
+                // Still offline: stop flushing for now and keep remaining items safely on-device.
+                break
+            } catch {
+                // The Mac answered with an error (e.g. chat deleted): keep the prompt with its error
+                // so the user can still copy, edit, or dismiss it, and continue flushing other items.
+                if let idx = offlineQueue.firstIndex(where: { $0.id == id }) {
+                    offlineQueue[idx].lastError = error.localizedDescription
+                    saveOfflineQueue()
+                }
+            }
         }
     }
 
@@ -1321,6 +1442,9 @@ final class MobileStore {
             lastAnswered = (result.host, Date())
             if result.host != connection.hosts.first { moveToFront(result.host) }
             if problem != nil { problem = nil }
+            if !offlineQueue.isEmpty, !flushingOfflineQueue, !path.hasSuffix("/messages") {
+                Task { @MainActor [weak self] in await self?.flushOfflineQueue() }
+            }
             return result.data
         } catch let error as MobileError {
             throw error
@@ -1331,7 +1455,7 @@ final class MobileStore {
             let away = connection.hosts.contains(where: Self.isTailscale)
                 ? "Away from home, turn on Tailscale."
                 : "Away from home, it needs Tailscale."
-            throw MobileError(message: "Can't reach \(connection.macName). Is it awake, with Chatterbox open? \(away)")
+            throw MobileError(message: "Can't reach \(connection.macName). Is it awake, with Chatterbox open? \(away)", isUnreachable: true)
         }
     }
 
