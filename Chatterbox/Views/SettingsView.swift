@@ -6,6 +6,7 @@ struct SettingsView: View {
     @State private var detectedAgy: String?
     @State private var switchingGemini = false
     @State private var geminiSwitchNote: String?
+    @State private var geminiSwitch: Task<Void, Never>?
     @State private var detectedAWS: String?
     @AppStorage("agyPath") private var agyPath = ""
     @AppStorage("geminiDefaultModel") private var geminiDefaultModel = ""
@@ -373,15 +374,15 @@ struct SettingsView: View {
                 TextField("agy path", text: $agyPath, prompt: Text(detectedAgy ?? "Auto-detect"))
                 if let agy = detectedAgy {
                     HStack(spacing: 8) {
-                        Button(switchingGemini ? "Waiting for Google…" : "Switch Google Account…") {
+                        Button(switchingGemini ? "Waiting for sign-in…" : "Switch Google Account…") {
                             switchingGemini = true
-                            geminiSwitchNote = "Pick the account in your browser. Close the tab to keep the current one."
-                            Task {
+                            geminiSwitchNote = "Terminal opened: choose Log in with Google, open the link, and paste the code Google gives you there. Cancel keeps the current account."
+                            geminiSwitch = Task {
                                 let outcome = await GeminiAccount.switchAccount(agy: agy)
                                 switchingGemini = false
                                 switch outcome {
                                 case .switched:
-                                    geminiSwitchNote = "Switched. Gemini chats use the new account from their next message."
+                                    geminiSwitchNote = "Switched. Gemini chats use the new account from their next message. You can close the Terminal window."
                                     GeminiUsage.shared.refresh()
                                 case .kept(let why), .failed(let why):
                                     geminiSwitchNote = why
@@ -390,7 +391,10 @@ struct SettingsView: View {
                         }
                         .disabled(switchingGemini)
                         .accessibilityIdentifier("gemini-switch-account")
-                        if switchingGemini { ProgressView().controlSize(.small) }
+                        if switchingGemini {
+                            ProgressView().controlSize(.small)
+                            Button("Cancel") { geminiSwitch?.cancel() }
+                        }
                     }
                     if let note = geminiSwitchNote {
                         Text(note).font(.caption).foregroundStyle(.secondary)
@@ -401,7 +405,7 @@ struct SettingsView: View {
             } footer: {
                 Text(detectedAgy == nil
                      ? "Couldn't find the `agy` command. Install Antigravity CLI (antigravity.google/cli), or enter its full path."
-                     : "Uses your installed Antigravity CLI (`agy`) and your Google sign-in. Switch Google Account opens Google's account chooser in your browser.")
+                     : "Uses your installed Antigravity CLI (`agy`) and your Google sign-in. Switch Google Account signs in again in Terminal, where you paste the code Google gives you.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
