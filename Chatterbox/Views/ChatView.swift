@@ -1237,6 +1237,7 @@ struct ChatView: View {
                     autoResume: session.autoResumeQueued,
                     autoResumePausedReason: session.autoResumePausedReason,
                     accent: appearance.style.queuedColor,
+                    sendColor: appearance.style.agentColor(for: session),
                     maxHeight: chatHeight > 0 ? max(180, chatHeight - 220) : 520,
                     onToggleAutoResume: { session.setAutoResumeQueued($0) },
                     onSelectAllAutoSend: { session.setAllQueuedAutoSend($0) },
@@ -2084,6 +2085,7 @@ struct QueuedMessagesTray: View {
     let autoResume: Bool
     let autoResumePausedReason: String?
     let accent: Color
+    var sendColor: Color? = nil
     let maxHeight: CGFloat
     let onToggleAutoResume: (Bool) -> Void
     let onSelectAllAutoSend: (Bool) -> Void
@@ -2103,6 +2105,7 @@ struct QueuedMessagesTray: View {
     @State private var draggingID: UUID?
 
     private var sendLabel: String { isRunning ? "Send Now" : "Send" }
+    private var resolvedSendColor: Color { sendColor ?? accent }
     private var armedItem: DisplayItem? { items.first { $0.sendNext == true } }
     private var selectedCount: Int { items.filter { $0.sendNext == true }.count }
     private var allSelected: Bool { !items.isEmpty && selectedCount == items.count }
@@ -2171,7 +2174,21 @@ struct QueuedMessagesTray: View {
     }
 
     @ViewBuilder
-    private func rowActionButtons(for item: DisplayItem, includeRemove: Bool = true) -> some View {
+    private func removeButton(for item: DisplayItem) -> some View {
+        QueuedActionIconButton(
+            systemImage: "trash",
+            glyphSize: 11.5,
+            label: "Remove from queue",
+            help: "Remove from queue",
+            style: .tinted(.red),
+            identifier: "queued-remove"
+        ) {
+            onRemove(item.id)
+        }
+    }
+
+    @ViewBuilder
+    private func rowActionButtons(for item: DisplayItem) -> some View {
         let isNext = isRunning && item.sendNext == true
         HStack(spacing: 6) {
             if isRunning && !autoResume {
@@ -2189,15 +2206,6 @@ struct QueuedMessagesTray: View {
                 }
             }
             QueuedActionIconButton(
-                systemImage: "arrow.up",
-                label: sendLabel,
-                help: isRunning ? "Stop the current turn and send immediately" : "Send message",
-                style: isRunning ? .neutral(emphasized: true) : .filled(accent),
-                identifier: "queued-send-now"
-            ) {
-                onSend(item.id)
-            }
-            QueuedActionIconButton(
                 systemImage: "pencil",
                 label: "Edit",
                 help: "Move back to message box",
@@ -2206,17 +2214,14 @@ struct QueuedMessagesTray: View {
             ) {
                 onEdit(item)
             }
-            if includeRemove {
-                QueuedActionIconButton(
-                    systemImage: "xmark",
-                    glyphSize: 11,
-                    label: "Remove from queue",
-                    help: "Remove from queue",
-                    style: .neutral(emphasized: false),
-                    identifier: "queued-remove"
-                ) {
-                    onRemove(item.id)
-                }
+            QueuedActionIconButton(
+                systemImage: "arrow.up",
+                label: sendLabel,
+                help: isRunning ? "Stop the current turn and send immediately" : "Send message",
+                style: .filled(resolvedSendColor),
+                identifier: "queued-send-now"
+            ) {
+                onSend(item.id)
             }
         }
     }
@@ -2389,6 +2394,7 @@ struct QueuedMessagesTray: View {
                     autoResumeSubbar(singleItem: singleItem)
                 }
                 HStack(alignment: .top, spacing: 10) {
+                    removeButton(for: singleItem)
                     VStack(alignment: .leading, spacing: 6) {
                         if !singleItem.text.isEmpty {
                             Text(singleItem.text)
@@ -2396,7 +2402,7 @@ struct QueuedMessagesTray: View {
                                 .foregroundStyle(autoResume && singleItem.sendNext != true ? .secondary : .primary)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
-                                .padding(.top, 2)
+                                .padding(.top, 5)
                         }
                         if let files = singleItem.attachments, !files.isEmpty {
                             QueuedThumbnails(attachments: files)
@@ -2419,6 +2425,7 @@ struct QueuedMessagesTray: View {
                     let isSelected = item.sendNext == true
                     let isNext = isRunning && isSelected
                     HStack(alignment: .top, spacing: 8) {
+                        removeButton(for: item)
                         HStack(spacing: 8) {
                             reorderStepper(at: idx)
                             if autoResume {
@@ -2441,7 +2448,7 @@ struct QueuedMessagesTray: View {
                                     .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.08)))
                             }
                         }
-                        .frame(height: 24)
+                        .frame(height: 26)
                         VStack(alignment: .leading, spacing: 6) {
                             if !item.text.isEmpty {
                                 Text(item.text)
@@ -2449,7 +2456,7 @@ struct QueuedMessagesTray: View {
                                     .foregroundStyle(autoResume && !isSelected ? .secondary : .primary)
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.top, 2)
+                                    .padding(.top, 5)
                             }
                             if let files = item.attachments, !files.isEmpty {
                                 QueuedThumbnails(attachments: files)

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "Refined Mac queued prompt rows: moved delete to a red trashcan on the far left, aligned the first line of prompt text with the icon center, swapped Edit and Send on the right, and matched the Send button color to the chat's model.",
             "Swapped the Send Next arrow to arrow.turn.down.right (no top hook) on Mac and phone, and refined Mac queued rows so action buttons always anchor top-right and attached images sit below the prompt in a compact, gracefully scaled horizontal row.",
             "Touch and hold any reply action button on phone or Mac (or right-click on Mac) to copy its prompt into the main message box for editing without sending.",
             "In the Mac Activity sidebar, Assistants now appear in their own section at the top as circular profile pictures (up to three per row) with a model-colored ring outline and live status badge.",
