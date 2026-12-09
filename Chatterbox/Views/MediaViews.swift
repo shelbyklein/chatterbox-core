@@ -8,6 +8,7 @@ import SwiftUI
 struct MediaPreview: View {
     let url: URL
     let kind: MediaKind
+    @State private var hovering = false
 
     var body: some View {
         Group {
@@ -20,7 +21,8 @@ struct MediaPreview: View {
             case .usdz: USDZPreview(url: url)
             }
         }
-        // Bottom corner: a page preview keeps its own buttons at the top.
+        // Bottom corner: a page preview keeps its own buttons at the top; hidden until hovered so
+        // it never covers small sprites, GIFs, or media previews.
         .overlay(alignment: .bottomTrailing) {
             Button { NSWorkspace.shared.open(url) } label: { Label("Open", systemImage: "arrow.up.forward.app") }
                 .labelStyle(.titleAndIcon)
@@ -30,7 +32,11 @@ struct MediaPreview: View {
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding(6)
                 .help("Open \(url.lastPathComponent)")
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
+                .animation(.easeOut(duration: 0.14), value: hovering)
         }
+        .onHover { hovering = $0 }
         .contextMenu {
             Button("Open") { NSWorkspace.shared.open(url) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
