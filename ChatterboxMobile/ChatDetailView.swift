@@ -1660,8 +1660,12 @@ struct ChatDetailView: View {
         let windowHeight = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow)?.bounds.height) ?? UIScreen.main.bounds.height
         let maxQuestionHeight = max(180, windowHeight - 170)
+        let hasBackgroundTasks = !(detail?.backgroundTasks ?? []).isEmpty
         return VStack(alignment: .leading, spacing: 8) {
-            if let detail, detail.turnStartedAt != nil || !(detail.backgroundTasks ?? []).isEmpty || detail.contextFraction != nil {
+            if let detail, pendingQuestion != nil,
+               detail.turnStartedAt != nil || hasBackgroundTasks || detail.contextFraction != nil {
+                ChatStatusBar(detail: detail).padding(.horizontal, 4)
+            } else if let detail, hasBackgroundTasks {
                 ChatStatusBar(detail: detail).padding(.horizontal, 4)
             }
             if let questionItem = pendingQuestion, let questions = questionItem.questions, !questions.isEmpty {
@@ -1808,21 +1812,54 @@ struct ChatDetailView: View {
         }
     }
 
-    private var composerRow: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            // The pickers open from the chat, not from inside the menu, where iOS doesn't
-            // reliably show them.
-            Menu {
-                Button { choosingPhotos = true } label: { Label("Photos & Videos", systemImage: "photo.on.rectangle") }
-                Button { choosingFiles = true } label: { Label("Files", systemImage: "folder") }
-                Button { pasteImages() } label: { Label("Paste Image", systemImage: "doc.on.clipboard") }
-                Button { sketch = SketchRequest(background: nil) } label: { Label("Sketch", systemImage: "pencil.tip.crop.circle") }
-            } label: {
-                Image(systemName: "plus.circle.fill").font(.system(size: 30))
+    /// Compact status tucked into the bottom row of the stacked composer card (context ring + turn timer).
+    @ViewBuilder
+    private func inlineComposerStatus(_ detail: Companion.ChatDetail) -> some View {
+        let hasTimer = detail.turnStartedAt != nil
+        let hasContext = detail.contextFraction != nil
+        if hasTimer || hasContext {
+            HStack(spacing: 5) {
+                if let fraction = detail.contextFraction {
+                    let ringColor: Color = fraction >= 0.9 ? .red : fraction >= 0.75 ? .orange : .secondary
+                    ZStack {
+                        Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 2)
+                        Circle().trim(from: 0, to: max(0.02, fraction))
+                            .stroke(ringColor, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 12, height: 12)
+                    .accessibilityHidden(true)
+                }
+                if let started = detail.turnStartedAt {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let elapsed = durationText(Int(context.date.timeIntervalSince(started)))
+                        if let fraction = detail.contextFraction {
+                            Text("Working \(elapsed) \u{00B7} \(Int((fraction * 100).rounded()))%")
+                                .monospacedDigit()
+                        } else {
+                            Text("Working \(elapsed)")
+                                .monospacedDigit()
+                        }
+                    }
+                } else if let fraction = detail.contextFraction {
+                    let pct = Int((fraction * 100).rounded())
+                    Text("\(pct)%")
+                        .monospacedDigit()
+                        .foregroundStyle(fraction >= 0.9 ? .red : fraction >= 0.75 ? .orange : .secondary)
+                }
             }
-            .tint(.secondary)
-            .accessibilityLabel("Add a photo, video, file, or sketch")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .accessibilityElement(children: .combine)
+        }
+    }
 
+    /// Full-width stacked composer card (Shelby, 2026-12-08): text spans 100% of the column on top,
+    /// with +, inline status (working timer + context %), and send/queue buttons tucked below.
+    private var composerRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
             TextField(store.delayedPrompts[chat.id] != nil
                         ? "Add to pending prompt\u{2026}"
                         : summary.isRunning ? "Queue a message while it works\u{2026}" : "Message",
@@ -1838,105 +1875,133 @@ struct ChatDetailView: View {
                     composing = true
                     store.pendingComposerFocus = nil
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 9)
-                .background(RoundedRectangle(cornerRadius: 20).fill(Color(uiColor: .secondarySystemBackground)))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(
-                    agentAccent.opacity(0.35), lineWidth: 1))
+                .padding(.top, 10)
 
-            if defaultsToQueue {
-                Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
-                    ZStack {
-                        Circle().fill(canQueue ? agentAccent : Color.secondary)
-                        Image(systemName: "return.right")
-                            .font(.system(size: 14, weight: .bold))
-                            .blendMode(.destinationOut)
-                    }
-                    .compositingGroup()
-                    .frame(width: 32, height: 32)
-                    .frame(width: 38, height: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!canQueue)
-                .accessibilityLabel("Send Next")
-                .accessibilityHint("Queues this message to send right after the current reply finishes")
-                .accessibilityIdentifier("sendNextComposerMessage")
-
-                Button { Task { await send(queue: true, bypassQueuePrompt: true) } } label: {
-                    Image(systemName: sending ? "ellipsis.circle.fill" : "clock.circle.fill")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 34, height: 34)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .tint(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : .secondary)
-                .disabled(!canQueue)
-                .contextMenu {
-                    Button { Task { await send(now: false, queue: false, bypassQueuePrompt: true) } } label: {
-                        Label("Send Instead (with timer)", systemImage: "arrow.up.circle")
-                    }
-                    .disabled(!canSend)
-                    if summary.isRunning {
-                        Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
-                            Label("Send Next (after this reply)", systemImage: "return.right")
-                        }
-                        .disabled(!canQueue)
-                        Button { Task { await send(now: true, bypassQueuePrompt: true) } } label: {
-                            Label("Send Now (stop and send)", systemImage: "bolt.fill")
-                        }
-                        .disabled(!canSend)
-                    }
-                }
-                .accessibilityLabel("Queue")
-                .accessibilityHint("Adds this message to the queue; hold to send instead")
-                .accessibilityIdentifier("queueComposerMessage")
-            } else {
-                Button { Task { await send(queue: true) } } label: {
-                    Image(systemName: "clock.circle.fill")
-                        .resizable()
-                        .scaledToFit()
+            HStack(alignment: .center, spacing: 8) {
+                // The pickers open from the chat, not from inside the menu, where iOS doesn't
+                // reliably show them.
+                Menu {
+                    Button { choosingPhotos = true } label: { Label("Photos & Videos", systemImage: "photo.on.rectangle") }
+                    Button { choosingFiles = true } label: { Label("Files", systemImage: "folder") }
+                    Button { pasteImages() } label: { Label("Paste Image", systemImage: "doc.on.clipboard") }
+                    Button { sketch = SketchRequest(background: nil) } label: { Label("Sketch", systemImage: "pencil.tip.crop.circle") }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color.primary.opacity(0.11)))
                         .frame(width: 32, height: 32)
-                        .frame(width: 38, height: 44)
                         .contentShape(Rectangle())
                 }
-                .tint(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : .secondary)
-                .disabled(!canQueue)
-                .contextMenu {
-                    if summary.isRunning {
-                        Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
-                            Label("Send Next (after this reply)", systemImage: "arrow.turn.down.right")
-                        }
-                        .disabled(!canQueue)
-                    }
-                }
-                .accessibilityLabel("Queue")
-                .accessibilityHint("Adds this message to the queue without sending it yet")
-                .accessibilityIdentifier("queueComposerMessage")
+                .accessibilityLabel("Add a photo, video, file, or sketch")
 
-                // While the agent works, the send button adds to the reply; hold it to Send Now.
-                Button { Task { await send() } } label: {
-                    Image(systemName: sending ? "ellipsis.circle.fill" : "arrow.up.circle.fill")
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 34, height: 34)
-                        .frame(width: 40, height: 44)
-                        .contentShape(Rectangle())
+                if let detail {
+                    inlineComposerStatus(detail)
                 }
-                .tint(agentAccent)
-                .disabled(!canSend)
-                .contextMenu {
-                    if summary.isRunning {
-                        Button { Task { await send(now: true) } } label: {
-                            Label("Send Now (stop and send)", systemImage: "bolt.fill")
+
+                Spacer(minLength: 4)
+
+                if defaultsToQueue {
+                    Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
+                        Image(systemName: "return.right")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(canQueue ? agentAccent : Color.primary.opacity(0.11)))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canQueue)
+                    .accessibilityLabel("Send Next")
+                    .accessibilityHint("Queues this message to send right after the current reply finishes")
+                    .accessibilityIdentifier("sendNextComposerMessage")
+
+                    Button { Task { await send(queue: true, bypassQueuePrompt: true) } } label: {
+                        Image(systemName: sending ? "ellipsis" : "clock.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : Color.primary.opacity(0.11)))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canQueue)
+                    .contextMenu {
+                        Button { Task { await send(now: false, queue: false, bypassQueuePrompt: true) } } label: {
+                            Label("Send Instead (with timer)", systemImage: "arrow.up.circle")
                         }
                         .disabled(!canSend)
+                        if summary.isRunning {
+                            Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
+                                Label("Send Next (after this reply)", systemImage: "return.right")
+                            }
+                            .disabled(!canQueue)
+                            Button { Task { await send(now: true, bypassQueuePrompt: true) } } label: {
+                                Label("Send Now (stop and send)", systemImage: "bolt.fill")
+                            }
+                            .disabled(!canSend)
+                        }
                     }
+                    .accessibilityLabel("Queue")
+                    .accessibilityHint("Adds this message to the queue; hold to send instead")
+                    .accessibilityIdentifier("queueComposerMessage")
+                } else {
+                    Button { Task { await send(queue: true) } } label: {
+                        Image(systemName: "clock.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : Color.primary.opacity(0.11)))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canQueue)
+                    .contextMenu {
+                        if summary.isRunning {
+                            Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
+                                Label("Send Next (after this reply)", systemImage: "arrow.turn.down.right")
+                            }
+                            .disabled(!canQueue)
+                        }
+                    }
+                    .accessibilityLabel("Queue")
+                    .accessibilityHint("Adds this message to the queue without sending it yet")
+                    .accessibilityIdentifier("queueComposerMessage")
+
+                    // While the agent works, the send button adds to the reply; hold it to Send Now.
+                    Button { Task { await send() } } label: {
+                        Image(systemName: sending ? "ellipsis" : "arrow.up")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(canSend ? Color.white : Color.secondary)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(canSend ? agentAccent : Color.primary.opacity(0.11)))
+                            .frame(width: 32, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canSend)
+                    .contextMenu {
+                        if summary.isRunning {
+                            Button { Task { await send(now: true) } } label: {
+                                Label("Send Now (stop and send)", systemImage: "bolt.fill")
+                            }
+                            .disabled(!canSend)
+                        }
+                    }
+                    .accessibilityLabel("Send")
                 }
-                .accessibilityLabel("Send")
             }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 7)
         }
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(uiColor: .secondarySystemBackground)))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(agentAccent.opacity(0.35), lineWidth: 1))
     }
 }
 
