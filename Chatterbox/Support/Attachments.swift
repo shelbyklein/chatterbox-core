@@ -2,6 +2,7 @@
 #if !CHATTERBOX_HEADLESS
 import AppKit
 #endif
+import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -128,6 +129,62 @@ enum Attachments {
         guard CGImageDestinationFinalize(out) else { throw AttachmentError("Couldn't convert \(name).") }
         return Attachment(id: id, name: filename, path: dest.path,
                           mediaType: outType.preferredMIMEType ?? "image/png", kind: .image)
+    }
+
+    // MARK: - Inline (Gemini)
+
+    /// Pictures that go inside a prompt as base64 (Gemini) rather than as a file the agent
+    /// reads. Imported screenshots stay PNG at up to 2576 px, often 8 MB each; twelve of them
+    /// once made a 120 MB prompt that froze the service. Inline copies are capped well below.
+    static let inlineImageEdge = 2048
+    static let inlineImageBytes = 1_500_000
+
+    /// The bytes to inline for an image attachment: the file as it is when it's already small
+    /// and a type the agent reads, otherwise a JPEG of at most `inlineImageEdge` px, flattened
+    /// onto white (transparency doesn't help the agent read a picture). Nil if it can't be read.
+    /// Decoding a large picture takes a while: call it off the main thread.
+    static func inlineImage(_ attachment: Attachment) -> (data: Data, mediaType: String)? {
+        let url = attachment.url
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return (try? Data(contentsOf: url)).map { ($0, attachment.mediaType) }
+        }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let width = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        let height = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? Int.max
+        let sourceType = (CGImageSourceGetType(src) as String?).flatMap(UTType.init) ?? .image
+        if [UTType.png, .jpeg, .gif, .webP].contains(sourceType), width > 0,
+           max(width, height) <= inlineImageEdge, size <= inlineImageBytes,
+           let data = try? Data(contentsOf: url) {
+            return (data, sourceType.preferredMIMEType ?? attachment.mediaType)
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: min(max(width, height, 1), inlineImageEdge),
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        var flat = image
+        if ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo),
+           let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+            let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(rect)
+            context.draw(image, in: rect)
+            if let drawn = context.makeImage() { flat = drawn }
+        }
+        // Step the quality down until it fits; a busy 2048 px screenshot rarely needs more than one step.
+        var best: Data?
+        for quality in [0.85, 0.7, 0.55] {
+            let data = NSMutableData()
+            guard let out = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+            CGImageDestinationAddImage(out, flat, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+            guard CGImageDestinationFinalize(out) else { return nil }
+            best = data as Data
+            if data.length <= inlineImageBytes { break }
+        }
+        return best.map { ($0, "image/jpeg") }
     }
 
     /// Keep an existing matching extension verbatim. Only replace a raster extension when

@@ -33,8 +33,12 @@ enum HostWire {
     }
 }
 
-/// Splits a socket's byte stream into frames. Scans with a cursor and compacts once per
-/// feed, so a chunk with thousands of lines stays linear.
+/// Splits a socket's byte stream into frames. Linear both ways: a chunk with thousands of
+/// lines (one cursor, one compaction per feed), and one huge line arriving in thousands of
+/// chunks (the search resumes where the last feed stopped, and an unfinished line is never
+/// copied). A 120 MB Gemini prompt full of pictures once took the host many minutes to read
+/// when every chunk rescanned and copied the whole line so far, and the service, blocked
+/// writing to it, stopped answering the app.
 struct HostFrameReader {
     struct Frame {
         var header: JSON
@@ -42,15 +46,29 @@ struct HostFrameReader {
     }
 
     private var buffer = Data()
+    /// Bytes at the front of `buffer` already searched and holding no newline.
+    private var searched = 0
     private var waitingHeader: JSON?
+
+    /// Offset of the first newline at or after `offset`, by memchr.
+    private static func newline(in data: Data, from offset: Int) -> Int? {
+        data.withUnsafeBytes { raw -> Int? in
+            guard let base = raw.baseAddress, offset < raw.count,
+                  let hit = memchr(base + offset, 0x0A, raw.count - offset) else { return nil }
+            return UnsafeRawPointer(hit) - base
+        }
+    }
 
     mutating func feed(_ data: Data) -> [Frame] {
         buffer.append(data)
         var frames: [Frame] = []
-        var start = buffer.startIndex
-        while let newline = buffer[start...].firstIndex(of: 0x0A) {
-            let line = buffer.subdata(in: start..<newline)
-            start = buffer.index(after: newline)
+        var start = 0
+        var from = searched
+        while let newline = Self.newline(in: buffer, from: from) {
+            let base = buffer.startIndex
+            let line = buffer.subdata(in: (base + start)..<(base + newline))
+            start = newline + 1
+            from = start
             if let header = waitingHeader {
                 waitingHeader = nil
                 frames.append(Frame(header: header, raw: line))
@@ -63,7 +81,12 @@ struct HostFrameReader {
                 frames.append(Frame(header: header))
             }
         }
-        buffer = start == buffer.endIndex ? Data() : buffer.subdata(in: start..<buffer.endIndex)
+        if start == buffer.count {
+            buffer = Data()
+        } else if start > 0 {
+            buffer = buffer.subdata(in: (buffer.startIndex + start)..<buffer.endIndex)
+        }
+        searched = buffer.count
         return frames
     }
 }

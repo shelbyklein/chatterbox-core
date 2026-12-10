@@ -28,9 +28,13 @@ extension ChatSession {
     private func geminiDeliver(_ message: UserMessage, earlierItems: Int) async {
         do {
             let (process, sessionID) = try await geminiEnsureSession(earlierItems: earlierItems)
+            let pictures = message.attachments.filter { $0.kind == .image }
+            let images = pictures.isEmpty ? [] : await Task.detached(priority: .userInitiated) {
+                pictures.compactMap(Attachments.inlineImage)
+            }.value
             geminiTurn += 1
             geminiLastActivity = Date()
-            geminiPromptRequestID = process.requestNow("session/prompt", ["sessionId": .string(sessionID), "prompt": .array(geminiContent(for: message))])
+            geminiPromptRequestID = process.requestNow("session/prompt", ["sessionId": .string(sessionID), "prompt": .array(geminiContent(for: message, images: images))])
             geminiWatchQuiet()
         } catch {
             isRunning = false
@@ -40,8 +44,10 @@ extension ChatSession {
     }
 
     /// The prompt's blocks: what the agent should know first (a handoff, changed
-    /// instructions), then the message and its pictures. Other files go as paths.
-    func geminiContent(for message: UserMessage) -> [JSON] {
+    /// instructions), then the message and its pictures. Other files go as paths. Pictures are
+    /// inlined as made small by `Attachments.inlineImage`; pass `images` already made off the
+    /// main thread, or they're made here.
+    func geminiContent(for message: UserMessage, images: [(data: Data, mediaType: String)]? = nil) -> [JSON] {
         var preamble: [String] = []
         if let shell = takeShellContext() { preamble.append(shell) }
         if let handoff = record.pendingHandoff {
@@ -75,9 +81,9 @@ extension ChatSession {
             text += (text.isEmpty ? "" : "\n\n") + "Attached files (read them from these paths):\n" + list
         }
         if !text.isEmpty { blocks.append(["type": "text", "text": .string(text)]) }
-        for image in message.attachments where image.kind == .image {
-            guard let data = try? Data(contentsOf: image.url) else { continue }
-            blocks.append(["type": "image", "mimeType": .string(image.mediaType), "data": .string(data.base64EncodedString())])
+        let inline = images ?? message.attachments.filter { $0.kind == .image }.compactMap(Attachments.inlineImage)
+        for image in inline {
+            blocks.append(["type": "image", "mimeType": .string(image.mediaType), "data": .string(image.data.base64EncodedString())])
         }
         return blocks
     }
