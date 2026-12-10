@@ -390,8 +390,6 @@ struct ChatDetailView: View {
                 // Right beside the agent it stops (Shelby, 2026-12-08).
                 if summary.isRunning { stopTurnButton }
                 modelButton(pill: true)
-                // The session's sidebar, right of the model (Shelby, 2026-11-20; was in the rail).
-                sidebarButton
             }
         })
         .alert("Restart Thread?", isPresented: $confirmingRestart) {
@@ -717,9 +715,8 @@ struct ChatDetailView: View {
                 // The same pill as the open Duo's (Shelby, 2026-11-20).
                 modelButton(pill: true)
             }
-            // As wide as the bar allows: iOS starts it at the bar's leading margin, so this leaves
-            // room for the sidebar's button on the right (measured on the closed Duo, 2026-11-20).
-            .frame(width: barWidth > 160 ? barWidth - 88 : nil)
+            // As wide as the bar allows on closed Duo: Back, Sidebar and ⋯ all sit in iOS's right rail.
+            .frame(width: barWidth > 160 ? barWidth - 32 : nil)
         } else {
             // A plain iPhone: Back and three buttons share the bar, so the name over the model,
             // centered between them.
@@ -760,14 +757,13 @@ struct ChatDetailView: View {
         .accessibilityIdentifier("header-browser")
     }
 
-    /// Opens or closes the session's sidebar (About).
+    /// Opens or closes the session's sidebar (About). Plain system toolbar item (no custom frame
+    /// or .plain style) so closed iPhone Duo places it in the right rail right below Back.
     private var sidebarButton: some View {
         Button { toggleAbout() } label: {
-            Image(systemName: "sidebar.right").font(.system(size: 18, weight: .medium))
+            Image(systemName: "sidebar.right")
                 .foregroundStyle(aboutShown ? Color.accentColor : Color.primary)
-                .frame(width: 36, height: 36).contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(aboutShown ? "Hide Session Sidebar" : "Session Sidebar")
         .accessibilityIdentifier("header-sidebar")
     }

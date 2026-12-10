@@ -92,9 +92,7 @@ struct MobileRailColumn: View {
             VStack(spacing: 6) {
                 if let session {
                     railButton("chevron.left", label: "Back", id: "rail-back", action: session.back)
-                    // No model button: the model line under the session's name opens Session
-                    // Settings (Shelby, 2026-11-20: "the model picker can go away here").
-                    // The sidebar's button is in the chat's bar now, right of the model pill.
+                    railButton("sidebar.right", label: "Session Sidebar", id: "header-sidebar", action: session.about)
                 }
                 // One ⋯: the session's items, then the page's (Settings, Archived, layout…).
                 Menu {

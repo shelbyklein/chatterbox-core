@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "On iPhone Duo, moved the chat sidebar button out of the top header bar and into the side rail directly below the Back button (above ⋯), freeing up the chat header bar.",
             "Agent chat cards and rows (such as Archie and SKD in Activity and Recent) now show each agent's circular avatar beside its model icon on both Mac and phone, matching how projects show their project icon.",
             "On the phone, each queued prompt's number and ⋯ button now sit at the top, beside its first line, instead of in the middle of a long prompt.",
             "EasyCLIProxy is gone: Claude, Codex and Gemini always use your own sign-ins, and the Proxy settings page and per-chat Connection choice are removed. Usage (Settings → Usage, the toolbar's chart button, and Usage on the phone) is reworked into one compact block per agent showing the signed-in account and how much of each limit is left and when it resets, with Switch buttons for Claude and Gemini.",
