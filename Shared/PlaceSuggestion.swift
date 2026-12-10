@@ -44,14 +44,15 @@ enum PlaceSuggestion {
             if !rest.isEmpty, (3...8).contains(abbreviation.count) { terms.insert(abbreviation) }
         }
         let text = place.instructions.lowercased()
-        let pattern = try? NSRegularExpression(pattern: #"(?:https?://)?(?:www\.)?([a-z0-9-]+)\.(?:org|com|net|io|co|app|dev|us)\b"#)
-        for match in pattern?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? [] {
+        for match in Self.domainRegex?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? [] {
             guard let range = Range(match.range(at: 1), in: text) else { continue }
             let stem = String(text[range])
             if stem.count >= 4, !genericNameWords.contains(stem) { terms.insert(stem) }
         }
         return terms
     }
+
+    private static let domainRegex = try? NSRegularExpression(pattern: #"(?:https?://)?(?:www\.)?([a-z0-9-]+)\.(?:org|com|net|io|co|app|dev|us)\b"#)
 
     /// Name words too common to point at one place on their own.
     private static let genericNameWords: Set<String> = [

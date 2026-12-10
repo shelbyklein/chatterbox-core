@@ -1015,32 +1015,39 @@ private struct A2UIDateTimeView: View {
             }
     }
 
-    private static func parseDate(_ raw: String) -> Date? {
+    @MainActor private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]; return f
+    }()
+    @MainActor private static let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f
+    }()
+    @MainActor private static let dateOnlyFormatter: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f
+    }()
+    @MainActor private static let dateTimeFormatter: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm"; return f
+    }()
+    @MainActor private static let timeOnlyFormatter: DateFormatter = {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "HH:mm"; return f
+    }()
+
+    @MainActor private static func parseDate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = iso.date(from: trimmed) { return d }
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: trimmed) { return d }
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
-        for fmt in ["yyyy-MM-dd", "yyyy-MM-dd HH:mm", "HH:mm"] {
-            df.dateFormat = fmt
+        if let d = isoFractionalFormatter.date(from: trimmed) { return d }
+        if let d = isoFormatter.date(from: trimmed) { return d }
+        for df in [dateOnlyFormatter, dateTimeFormatter, timeOnlyFormatter] {
             if let d = df.date(from: trimmed) { return d }
         }
         return nil
     }
 
-    private static func formatDate(_ date: Date, enableDate: Bool, enableTime: Bool) -> String {
-        let df = DateFormatter()
-        df.locale = Locale(identifier: "en_US_POSIX")
+    @MainActor private static func formatDate(_ date: Date, enableDate: Bool, enableTime: Bool) -> String {
         switch (enableDate, enableTime) {
-        case (true, true): df.dateFormat = "yyyy-MM-dd HH:mm"
-        case (false, true): df.dateFormat = "HH:mm"
-        default: df.dateFormat = "yyyy-MM-dd"
+        case (true, true): return dateTimeFormatter.string(from: date)
+        case (false, true): return timeOnlyFormatter.string(from: date)
+        default: return dateOnlyFormatter.string(from: date)
         }
-        return df.string(from: date)
     }
 }
 

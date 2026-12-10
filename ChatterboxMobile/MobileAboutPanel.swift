@@ -102,13 +102,14 @@ enum MobileAboutOutputs {
         return found
     }
 
+    private static let snippetLinkRegex = try? NSRegularExpression(pattern: #"https://snippets\.shelbyklein\.com[^\s)\]>"'`]*"#)
+    private static let trailingPunctuation = CharacterSet(charactersIn: ".,;:")
+
     /// Published snippet links.
     static func links(in text: String) -> [URL] {
-        guard text.contains("snippets.shelbyklein.com") else { return [] }
-        let pattern = #"https://snippets\.shelbyklein\.com[^\s)\]>"'`]*"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard text.contains("snippets.shelbyklein.com"), let regex = snippetLinkRegex else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
-            Range($0.range, in: text).flatMap { URL(string: String(text[$0]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:"))) }
+            Range($0.range, in: text).flatMap { URL(string: String(text[$0]).trimmingCharacters(in: trailingPunctuation)) }
         }
     }
 

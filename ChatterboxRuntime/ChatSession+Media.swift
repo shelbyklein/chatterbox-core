@@ -191,13 +191,16 @@ enum TurnOutputs {
 
     static let webExtensions: Set<String> = MediaKind.stillImageExtensions.union(MediaKind.videoExtensions).union(["gif", "pdf"])
 
+    private nonisolated static let markdownImageRegex = try? NSRegularExpression(pattern: #"!\[[^\]]*\]\((https?://[^)\s]+)\)"#)
+
     /// Web links in a reply that are pictures, videos or PDFs: by their file name, or written
     /// as a Markdown image. At most six.
     nonisolated static func webMedia(in text: String) -> [URL] {
+        guard text.range(of: "http", options: .caseInsensitive) != nil else { return [] }
         var urls: [URL] = []
         guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return [] }
         let source = text as NSString
-        let images = (try? NSRegularExpression(pattern: #"!\[[^\]]*\]\((https?://[^)\s]+)\)"#))?
+        let images = markdownImageRegex?
             .matches(in: text, range: NSRange(location: 0, length: source.length))
             .compactMap { URL(string: source.substring(with: $0.range(at: 1))) } ?? []
         for url in images where !urls.contains(url) { urls.append(url) }

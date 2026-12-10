@@ -876,8 +876,7 @@ struct ThreadSkillUse: Identifiable, Equatable {
         let text = (item.detail ?? "") + "\n" + item.text
         guard text.contains("SKILL.md") else { return [] }
         var found: [String] = []
-        let pattern = #"skills/(?:\.system/|[A-Za-z0-9_.-]+:)?([A-Za-z0-9_.-]+)/SKILL\.md"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = Self.skillPathRegex else { return [] }
         for match in regex.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             if let range = Range(match.range(at: 1), in: text) {
                 let name = String(text[range])
@@ -886,6 +885,8 @@ struct ThreadSkillUse: Identifiable, Equatable {
         }
         return found
     }
+
+    private static let skillPathRegex = try? NSRegularExpression(pattern: #"skills/(?:\.system/|[A-Za-z0-9_.-]+:)?([A-Za-z0-9_.-]+)/SKILL\.md"#)
 }
 
 enum ThreadOutputs {
@@ -921,13 +922,14 @@ enum ThreadOutputs {
         return Array(found.prefix(limit))
     }
 
+    private static let snippetLinkRegex = try? NSRegularExpression(pattern: #"https://snippets\.shelbyklein\.com/[^\s)\]>"'`]*"#)
+    private static let trailingPunctuation = CharacterSet(charactersIn: ".,;:")
+
     /// Published snippet links.
     static func links(in text: String) -> [URL] {
-        guard text.contains("snippets.shelbyklein.com") else { return [] }
-        let pattern = #"https://snippets\.shelbyklein\.com/[^\s)\]>"'`]*"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard text.contains("snippets.shelbyklein.com"), let regex = snippetLinkRegex else { return [] }
         return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
-            Range(match.range, in: text).flatMap { URL(string: String(text[$0]).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:"))) }
+            Range(match.range, in: text).flatMap { URL(string: String(text[$0]).trimmingCharacters(in: trailingPunctuation)) }
         }
     }
 

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-10", changes: [
+            "Smoother scrolling and streaming on Mac and phone: cached Mac agent profile pictures, relative date formatters, and hot message-scanning patterns.",
             "Added a Pinned section to the Mac Activity sidebar (between the active sections and Recent, deduplicated so pinned threads that are currently Working, New, or Queued stay in their active section instead of appearing twice).",
             "Cleaned up the Mac session context menu: removed \"Do on Shelby-PC…\" and added matching icons across every menu item (Pin/Unpin, Rename, Fork, Tags, Move to Studio, Show on the Desk, Make/Link Task, Archive, and Delete).",
             "Active subagents (from Claude, Codex, and Gemini) now appear as nested pills inside their parent session's card across Projects, Studios, Chats, Activity, and Pinned on both Mac and phone, matching sidequests and sidechats.",

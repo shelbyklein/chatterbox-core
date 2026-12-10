@@ -141,6 +141,11 @@ final class MobileActivityDismissals {
 /// Working sessions first, then three unread replies. Swipes affect this Activity list only
 /// unless the person explicitly chooses Archive or confirms Delete.
 struct MobileNewReplies: View {
+    @MainActor static let shortRelativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter
+    }()
     /// The open Duo's search field, at the top of what scrolls (ChatListView's ListSearch).
     @Environment(\.listSearchField) private var listSearchField
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -502,14 +507,9 @@ struct MobileNewReplies: View {
             : "Ready"
         let label = state + ": " + (entry.reply != nil ? entry.chat.title : entry.title)
         return TimelineView(.periodic(from: .now, by: 60)) { context in
-            let rowStatus = entry.reply.map { reply in
-                let formatter = RelativeDateTimeFormatter(); formatter.unitsStyle = .short
-                return formatter.localizedString(for: reply.endedAt, relativeTo: context.date)
-            } ?? state
-            let accessibilityStatus = entry.reply.map { reply in
-                let formatter = RelativeDateTimeFormatter(); formatter.unitsStyle = .short
-                return state + " · " + formatter.localizedString(for: reply.endedAt, relativeTo: context.date)
-            } ?? state
+            let relative = entry.reply.map { Self.shortRelativeFormatter.localizedString(for: $0.endedAt, relativeTo: context.date) }
+            let rowStatus = relative ?? state
+            let accessibilityStatus = relative.map { state + " · " + $0 } ?? state
             let cardStatus: String? = if let needs = entry.needsYouIn {
                 "Needs you in \(needs)"
             } else if needsYou {
@@ -906,8 +906,7 @@ private final class MobileActivityCell: UITableViewCell {
         if working && !stale { spinner.startAnimating() } else { spinner.stopAnimating() }
         if busy { time.text = "Updating…" }
         else if let reply = entry.reply {
-            let formatter = RelativeDateTimeFormatter(); formatter.unitsStyle = .short
-            time.text = formatter.localizedString(for: reply.endedAt, relativeTo: now)
+            time.text = MobileNewReplies.shortRelativeFormatter.localizedString(for: reply.endedAt, relativeTo: now)
         } else if needsYou { time.text = "Needs you" }
         else if working { time.text = stale ? "Last seen working" : "Working" }
         else if hasQueued { time.text = "Queued" }

@@ -1,0 +1,1148 @@
+import PhotosUI
+import SwiftUI
+
+struct MobileDeskAgentsSheet: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let agents: [Companion.DeskAgent]
+    let places: [Companion.DeskPlace]
+    let runningIDs: Set<UUID>
+    let onRun: (UUID) -> Void
+    let onOpenChat: (UUID) -> Void
+    let onError: (String) -> Void
+
+    @State private var adding = false
+    @State private var editing: Companion.DeskAgent?
+    @State private var migrating = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if agents.isEmpty {
+                    Section {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("No Desk Agents yet").font(.headline)
+                            Text("Create an Agent for a Studio (like USA Archery or PlayCase), a project, or General work. Each keeps its own chat, memory, and automations.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                        Button {
+                            migrating = true
+                            Task { @MainActor in
+                                defer { migrating = false }
+                                do { _ = try await store.migrateDeskUSAA() }
+                                catch { onError(error.localizedDescription) }
+                            }
+                        } label: {
+                            Label(migrating ? "Migrating USAA Updates…" : "Migrate USAA Updates", systemImage: "sparkles")
+                        }
+                        .disabled(migrating)
+                    }
+                } else {
+                    ForEach(agents) { agent in
+                        let running = agent.isRunning == true || runningIDs.contains(agent.id)
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                MobileAgentAvatar(agent: agent, size: 32)
+                                Text(agent.name).font(.headline)
+                                Spacer()
+                                Text(agent.scopeLabel)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 7).padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            }
+                            let status = [
+                                agent.lastCheckedAt.map { "Checked \(MobileDeskView.ago($0))" },
+                                agent.lastSummary,
+                                "\(agent.automationCount ?? 0) automation\((agent.automationCount ?? 0) == 1 ? "" : "s")"
+                            ].compactMap { $0 }.joined(separator: " \u{00B7} ")
+                            Text(status).font(.caption).foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button { onRun(agent.id) } label: {
+                                    if running { ProgressView().controlSize(.mini) }
+                                    else { Label("Check now", systemImage: "arrow.clockwise") }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .disabled(running)
+                                Button("Chat") { onOpenChat(agent.sessionID) }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                Spacer()
+                                Button { editing = agent } label: { Image(systemName: "slider.horizontal.3") }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            .navigationTitle("Desk Agents")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { adding = true } label: { Image(systemName: "plus") }
+                }
+            }
+            .sheet(isPresented: $adding) {
+                MobileDeskAgentEditorSheet(existing: nil, initialPlace: nil, places: places, onError: onError)
+                    .environment(store)
+            }
+            .sheet(item: $editing) { agent in
+                MobileDeskAgentEditorSheet(existing: agent, initialPlace: nil, places: places, onError: onError)
+                    .environment(store)
+            }
+        }
+    }
+}
+
+struct MobileDeskAgentEditorSheet: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let existing: Companion.DeskAgent?
+    let initialPlace: Companion.DeskPlace?
+    let places: [Companion.DeskPlace]
+    let onError: (String) -> Void
+
+    @State private var name = ""
+    @State private var scopeChoice = "general"
+    @State private var backend = ""
+    @State private var instructions = ""
+    @State private var enabled = true
+    @State private var watchers: [Companion.DeskAgentWatcher] = []
+    @State private var editingWatcher: Companion.DeskAgentWatcher?
+    @State private var saving = false
+    @State private var avatarPick: PhotosPickerItem?
+    @State private var avatarImage: UIImage?
+    @State private var pendingAvatarData: Data?
+    @State private var pendingRemoveAvatar = false
+
+    private var studioPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "studio" && $0.id != nil } }
+    private var projectPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "project" } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Profile Picture") {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            if let avatarImage {
+                                Image(uiImage: avatarImage)
+                                    .resizable()
+                                    .aspectRatio(contentMode: .fill)
+                            } else {
+                                Circle().fill(Color.accentColor.opacity(0.14))
+                                Image(systemName: "person.crop.circle")
+                                    .font(.system(size: 26))
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .frame(width: 56, height: 56)
+                        .clipShape(Circle())
+                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 1))
+
+                        HStack(spacing: 10) {
+                            PhotosPicker(selection: $avatarPick, matching: .images) {
+                                Text(avatarImage == nil ? "Choose Photo" : "Change Photo")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            if avatarImage != nil {
+                                Button("Remove", role: .destructive) {
+                                    avatarImage = nil
+                                    pendingAvatarData = nil
+                                    pendingRemoveAvatar = true
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                Section("Identity") {
+                    TextField("Agent name", text: $name)
+                    Picker("Scope", selection: $scopeChoice) {
+                        Text("General (all scopes)").tag("general")
+                        ForEach(studioPlaces) { place in
+                            if let id = place.id?.uuidString {
+                                Text("Studio: \(place.name)").tag("studio:\(id)")
+                            }
+                        }
+                        ForEach(projectPlaces) { place in
+                            Text("Project: \(place.name)").tag("projectName:\(place.name)")
+                        }
+                    }
+                    Picker("Model", selection: $backend) {
+                        Text("Default").tag("")
+                        Text("Claude").tag("claude")
+                        Text("Codex").tag("codex")
+                        Text("Gemini").tag("gemini")
+                    }
+                    if existing != nil {
+                        Toggle("Enabled", isOn: $enabled)
+                    }
+                }
+                Section("Watchers") {
+                    if watchers.isEmpty {
+                        Text("No watchers yet. Add one so this Agent watches for new emails and asks you what to do.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach($watchers) { $watcher in
+                            HStack(spacing: 10) {
+                                Toggle("", isOn: $watcher.enabled)
+                                    .labelsHidden()
+                                Button {
+                                    editingWatcher = watcher
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(watcher.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(.primary)
+                                        Text(watcher.summaryLine)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        if let problem = watcher.lastProblem, !problem.isEmpty {
+                                            Text(problem)
+                                                .font(.caption2)
+                                                .foregroundStyle(.orange)
+                                                .lineLimit(2)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+                                if let existing {
+                                    Button("Check") {
+                                        let wid = watcher.id
+                                        Task { @MainActor in
+                                            do { _ = try await store.checkDeskAgentWatchers(existing.id, watcherID: wid) }
+                                            catch { onError(error.localizedDescription) }
+                                        }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+                            }
+                            .swipeActions(edge: .trailing) {
+                                Button(role: .destructive) {
+                                    let wid = watcher.id
+                                    watchers.removeAll { $0.id == wid }
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        let fresh = Companion.DeskAgentWatcher.defaultOutlookEmail(
+                            name: watchers.isEmpty ? "Email Watcher" : "Email Watcher \(watchers.count + 1)"
+                        )
+                        watchers.append(fresh)
+                        editingWatcher = fresh
+                    } label: {
+                        Label("Add Watcher", systemImage: "plus")
+                    }
+                }
+                Section("Standing Instructions") {
+                    TextEditor(text: $instructions)
+                        .frame(minHeight: 120)
+                }
+                if let existing {
+                    Section {
+                        Button("Remove Agent", role: .destructive) {
+                            Task { @MainActor in
+                                do { _ = try await store.deleteDeskAgent(existing.id); dismiss() }
+                                catch { onError(error.localizedDescription) }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle(existing == nil ? "New Agent" : "Edit Agent")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(saving ? "Saving…" : "Save") { save() }
+                        .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                if let existing {
+                    name = existing.name
+                    if existing.scopeKind == "studio", let sid = existing.scopeID { scopeChoice = "studio:\(sid)" }
+                    else if existing.scopeKind == "project" { scopeChoice = "projectName:\(existing.scopeLabel)" }
+                    else { scopeChoice = "general" }
+                    backend = existing.backend ?? ""
+                    instructions = existing.instructions ?? ""
+                    enabled = existing.enabled
+                    watchers = existing.watchers ?? []
+                } else if let initialPlace {
+                    name = "\(initialPlace.name) Agent"
+                    if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString { scopeChoice = "studio:\(sid)" }
+                    else if initialPlace.kind == "project" { scopeChoice = "projectName:\(initialPlace.name)" }
+                }
+            }
+            .task(id: existing?.avatarUpdatedAt) {
+                guard let existing, avatarImage == nil, !pendingRemoveAvatar else { return }
+                avatarImage = await store.deskAgentAvatar(existing.id, updatedAt: existing.avatarUpdatedAt)
+            }
+            .onChange(of: avatarPick) { _, item in
+                guard let item else { return }
+                Task { @MainActor in
+                    defer { avatarPick = nil }
+                    guard let raw = try? await item.loadTransferable(type: Data.self),
+                          let image = UIImage(data: raw),
+                          let png = image.pngData() ?? image.jpegData(compressionQuality: 0.9) else { return }
+                    avatarImage = image
+                    pendingAvatarData = png
+                    pendingRemoveAvatar = false
+                }
+            }
+            .sheet(item: $editingWatcher) { draft in
+                MobileDeskAgentWatcherEditorSheet(watcher: draft) { updated in
+                    if let idx = watchers.firstIndex(where: { $0.id == updated.id }) {
+                        watchers[idx] = updated
+                    } else {
+                        watchers.append(updated)
+                    }
+                }
+            }
+        }
+    }
+
+    private func save() {
+        saving = true
+        let (kind, scopeID, label): (String, String?, String)
+        if scopeChoice.hasPrefix("studio:") {
+            let sid = String(scopeChoice.dropFirst("studio:".count))
+            kind = "studio"; scopeID = sid
+            label = studioPlaces.first { $0.id?.uuidString == sid }?.name ?? name
+        } else if scopeChoice.hasPrefix("projectName:") {
+            let pname = String(scopeChoice.dropFirst("projectName:".count))
+            kind = "project"; scopeID = nil; label = pname
+        } else {
+            kind = "general"; scopeID = nil; label = "General"
+        }
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                let targetID: UUID?
+                if let existing {
+                    _ = try await store.updateDeskAgent(existing.id, .init(
+                        name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
+                        backend: backend, enabled: enabled, instructions: instructions, watchers: watchers
+                    ))
+                    targetID = existing.id
+                } else {
+                    let beforeIDs = Set((store.latestDesk?.agents ?? []).map(\.id))
+                    let updated = try await store.createDeskAgent(.init(
+                        name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
+                        backend: backend.isEmpty ? nil : backend,
+                        instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions,
+                        watchers: watchers.isEmpty ? nil : watchers
+                    ))
+                    targetID = (updated.agents ?? []).first(where: { !beforeIDs.contains($0.id) })?.id
+                }
+                if let targetID {
+                    if let data = pendingAvatarData {
+                        _ = try await store.setDeskAgentAvatar(targetID, data: data)
+                    } else if pendingRemoveAvatar {
+                        _ = try await store.deleteDeskAgentAvatar(targetID)
+                    }
+                }
+                dismiss()
+            } catch {
+                onError(error.localizedDescription)
+            }
+        }
+    }
+}
+
+struct MobileDeskAgentWatcherEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var watcher: Companion.DeskAgentWatcher
+    let onSave: (Companion.DeskAgentWatcher) -> Void
+
+    @State private var useActiveHours = false
+    @State private var startHour = 8
+    @State private var endHour = 18
+    @State private var vipText = ""
+    @State private var ignoreText = ""
+    @State private var keywordsText = ""
+
+    private static let intervalChoices = [1, 3, 5, 10, 15, 30, 60]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Source") {
+                    TextField("Name", text: $watcher.name)
+                    Toggle("Enabled", isOn: $watcher.enabled)
+                    Picker("Source", selection: $watcher.kind) {
+                        Text("Agent Browser (Outlook / Gmail)").tag("agentBrowserEmail")
+                        Text("Apple Mail (local index)").tag("appleMail")
+                    }
+                    if watcher.kind == "agentBrowserEmail" {
+                        TextField("Inbox URL", text: $watcher.url)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        HStack(spacing: 8) {
+                            Button("Outlook Web") { watcher.url = "https://outlook.cloud.microsoft/mail/inbox" }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            Button("Gmail") { watcher.url = "https://mail.google.com/mail/u/0/#inbox" }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                    } else if watcher.kind == "appleMail" {
+                        TextField("Account domain", text: $watcher.account)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                    Picker("Delivery", selection: $watcher.mode) {
+                        Text("Ask me in chat").tag("askInChat")
+                        Text("Quiet triage to Desk").tag("quietTriage")
+                    }
+                }
+
+                Section("Schedule") {
+                    Picker("Check every", selection: $watcher.intervalMinutes) {
+                        ForEach(Self.intervalChoices, id: \.self) { mins in
+                            Text(mins == 1 ? "1 minute" : "\(mins) minutes").tag(mins)
+                        }
+                    }
+                    Toggle("Weekdays only", isOn: $watcher.weekdaysOnly)
+                    Toggle("Restrict active hours", isOn: $useActiveHours)
+                    if useActiveHours {
+                        Picker("From", selection: $startHour) {
+                            ForEach(0..<24, id: \.self) { h in Text(Self.hourLabel(h)).tag(h) }
+                        }
+                        Picker("To", selection: $endHour) {
+                            ForEach(0..<24, id: \.self) { h in Text(Self.hourLabel(h)).tag(h) }
+                        }
+                    }
+                }
+
+                Section {
+                    Toggle("Smart filter", isOn: $watcher.smartFilter)
+                    Toggle("Unread emails only", isOn: $watcher.unreadOnly)
+                    TextField("Always flag (VIP senders)", text: $vipText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Always ignore (senders / domains)", text: $ignoreText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("Only include keywords", text: $keywordsText)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextEditor(text: $watcher.filterPrompt)
+                        .frame(minHeight: 72)
+                } header: {
+                    Text("Smart Filtering")
+                } footer: {
+                    Text("Skips newsletters, receipts, calendar replies, and automated alerts before messaging you. Add plain-English instructions above.")
+                }
+            }
+            .navigationTitle("Configure Watcher")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { save() }
+                        .disabled(watcher.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .onAppear {
+                if let s = watcher.activeStartHour, let e = watcher.activeEndHour {
+                    useActiveHours = true; startHour = s; endHour = e
+                }
+                vipText = watcher.vipSenders.joined(separator: ", ")
+                ignoreText = watcher.ignoreSenders.joined(separator: ", ")
+                keywordsText = watcher.includeKeywords.joined(separator: ", ")
+            }
+        }
+    }
+
+    private func save() {
+        var out = watcher
+        if useActiveHours {
+            out.activeStartHour = startHour
+            out.activeEndHour = endHour
+        } else {
+            out.activeStartHour = nil
+            out.activeEndHour = nil
+        }
+        out.vipSenders = Self.parseCSV(vipText)
+        out.ignoreSenders = Self.parseCSV(ignoreText)
+        out.includeKeywords = Self.parseCSV(keywordsText)
+        onSave(out)
+        dismiss()
+    }
+
+    private static func parseCSV(_ raw: String) -> [String] {
+        raw.split(whereSeparator: { $0 == "," || $0 == "\n" })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func hourLabel(_ hour: Int) -> String {
+        if hour == 0 { return "12 AM" }
+        if hour < 12 { return "\(hour) AM" }
+        if hour == 12 { return "12 PM" }
+        return "\(hour - 12) PM"
+    }
+}
+
+
+/// Circular profile picture for a Desk Agent on mobile, cached in MobileImageCache
+/// and falling back to its tinted scope icon when unset.
+struct MobileAgentAvatar: View {
+    @Environment(MobileStore.self) private var store
+    let agent: Companion.DeskAgent
+    var size: CGFloat = 36
+
+    @State private var image: UIImage?
+
+    private var iconName: String {
+        agent.scopeKind == "studio" ? "paintpalette" : agent.scopeKind == "project" ? "folder" : "tray"
+    }
+
+    private var cacheKey: String {
+        MobileStore.agentAvatarCacheKey(id: agent.id, updatedAt: agent.avatarUpdatedAt)
+    }
+
+    var body: some View {
+        let shown = image ?? (agent.avatarUpdatedAt != nil ? MobileImageCache.shared.memoryImage(cacheKey) : nil)
+        ZStack {
+            if let shown {
+                Image(uiImage: shown)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                Circle()
+                    .fill((agent.enabled ? Color.accentColor : Color.secondary).opacity(0.14))
+                Image(systemName: iconName)
+                    .font(.system(size: size * 0.44, weight: .semibold))
+                    .foregroundStyle(agent.enabled ? Color.accentColor : Color.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+        .overlay(Circle().strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75))
+        .accessibilityHidden(true)
+        .task(id: cacheKey) {
+            guard agent.avatarUpdatedAt != nil else {
+                image = nil
+                return
+            }
+            image = await store.deskAgentAvatar(agent.id, updatedAt: agent.avatarUpdatedAt)
+        }
+    }
+}
+
+/// Top-level mobile Agents list: scoped Agents kept separate from Projects, Studios, and Chats.
+/// Tapping any Agent opens its live conversation in the surrounding ChatListView detail pane.
+struct MobileAgentsList: View {
+    @Environment(MobileStore.self) private var store
+    let query: String
+    let selectedID: UUID?
+    let listSearchField: AnyView?
+    let agentChats: [Companion.ChatSummary]
+    @Binding var adding: Bool
+    var onOpenDesk: ((Companion.DeskTagFilter) -> Void)? = nil
+    let open: (Companion.ChatSummary) -> Void
+    let openByID: (UUID) -> Void
+
+    private struct DeskCounts {
+        let needsYou: Int
+        let todo: Int
+        let working: Int
+        let onHold: Int
+        let ready: Int
+
+        var attention: Int { needsYou + todo }
+        var openTotal: Int { needsYou + todo + working + onHold + ready }
+
+        var summary: String {
+            let active = needsYou + working + ready
+            var parts: [String] = []
+            if needsYou > 0 { parts.append("\(needsYou) need\(needsYou == 1 ? "s" : "") you") }
+            if todo > 0 { parts.append("\(todo) to do") }
+            if active > 0 { parts.append("\(active) active") }
+            if onHold > 0 { parts.append("\(onHold) waiting") }
+            return parts.isEmpty ? "All clear" : parts.joined(separator: " \u{00B7} ")
+        }
+    }
+
+    private func deskFilter(for agent: Companion.DeskAgent) -> Companion.DeskTagFilter {
+        if agent.scopeKind == "studio" || agent.scopeKind == "project" {
+            return .place(agent.scopeLabel)
+        }
+        return .all
+    }
+
+    private func deskCounts(for filter: Companion.DeskTagFilter) -> DeskCounts {
+        guard let desk = store.latestDesk else {
+            return DeskCounts(needsYou: 0, todo: 0, working: 0, onHold: 0, ready: 0)
+        }
+        return DeskCounts(
+            needsYou: desk.needsYou.filter { filter.matches($0.place) }.count,
+            todo: desk.incoming.filter { filter.matches($0.proposed) }.count,
+            working: desk.working.filter { filter.matches($0.place) }.count,
+            onHold: (desk.onHold ?? []).filter { filter.matches($0.place) }.count,
+            ready: (desk.ready ?? []).filter { filter.matches($0.place) }.count
+        )
+    }
+
+    @State private var cachedPlaces: [Companion.DeskPlace] = []
+    @State private var editing: Companion.DeskAgent?
+    @State private var viewingMemoryFor: Companion.DeskAgent?
+    @State private var runningIDs: Set<UUID> = []
+    @State private var migrating = false
+    @State private var actionProblem: String?
+
+    private var agents: [Companion.DeskAgent] {
+        store.latestDesk?.agents ?? []
+    }
+
+    private var needle: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var filteredAgents: [Companion.DeskAgent] {
+        guard !needle.isEmpty else { return agents }
+        return agents.filter { agent in
+            let summaryTitle = agentChats.first(where: { $0.id == agent.sessionID })?.title ?? ""
+            return agent.name.localizedCaseInsensitiveContains(needle)
+                || agent.scopeLabel.localizedCaseInsensitiveContains(needle)
+                || (agent.lastSummary?.localizedCaseInsensitiveContains(needle) ?? false)
+                || summaryTitle.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    private var fallbackChats: [Companion.ChatSummary] {
+        let known = Set(agents.map(\.sessionID))
+        return agentChats.filter { chat in
+            guard !known.contains(chat.id) else { return false }
+            guard !needle.isEmpty else { return true }
+            return chat.title.localizedCaseInsensitiveContains(needle)
+        }
+    }
+
+    private var scopeColors: [String: Color] {
+        DeskScopeColor.assign(agents.map(\.scopeLabel))
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 12) {
+                if let listSearchField {
+                    listSearchField
+                }
+                if let problem = store.problem {
+                    MobileProblemCard(problem, updated: store.chatsUpdatedAt) {
+                        await store.loadChats(force: true)
+                        _ = try? await store.desk()
+                    }
+                }
+                if filteredAgents.isEmpty && fallbackChats.isEmpty {
+                    emptyView
+                } else {
+                    ForEach(filteredAgents) { agent in
+                        agentCard(agent)
+                    }
+                    ForEach(fallbackChats) { chat in
+                        fallbackChatCard(chat)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(uiColor: .systemGroupedBackground))
+        .environment(\.deskScopeColors, scopeColors)
+        .accessibilityIdentifier("agents-page")
+        .task {
+            _ = try? await store.desk()
+            if cachedPlaces.isEmpty, let places = try? await store.deskPlaces() {
+                cachedPlaces = places
+            }
+        }
+        .refreshable {
+            await store.loadChats(force: true)
+            _ = try? await store.desk()
+            if let places = try? await store.deskPlaces() { cachedPlaces = places }
+        }
+        .sheet(isPresented: $adding) {
+            MobileDeskAgentEditorSheet(existing: nil, initialPlace: nil, places: cachedPlaces) { actionProblem = $0 }
+                .environment(store)
+        }
+        .sheet(item: $editing) { agent in
+            MobileDeskAgentEditorSheet(existing: agent, initialPlace: nil, places: cachedPlaces) { actionProblem = $0 }
+                .environment(store)
+        }
+        .sheet(item: $viewingMemoryFor) { agent in
+            MobileAgentMemorySheet(agent: agent)
+                .environment(store)
+        }
+        .alert("Couldn't Update Agent", isPresented: Binding(get: { actionProblem != nil }, set: { if !$0 { actionProblem = nil } })) {
+            Button("OK", role: .cancel) { actionProblem = nil }
+        } message: { Text(actionProblem ?? "") }
+    }
+
+    @ViewBuilder
+    private var emptyView: some View {
+        if !needle.isEmpty {
+            ContentUnavailableView.search(text: query)
+                .padding(.top, 24)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                ContentUnavailableView {
+                    Label("No Agents yet", systemImage: "person.2")
+                } description: {
+                    Text("Create a scoped Agent for a Studio, a project, or General work. Each keeps its own chat, memory, and automations.")
+                } actions: {
+                    Button { adding = true } label: { Label("New Agent", systemImage: "plus") }
+                        .buttonStyle(.borderedProminent)
+                }
+                Button {
+                    migrating = true
+                    Task { @MainActor in
+                        defer { migrating = false }
+                        do { _ = try await store.migrateDeskUSAA() }
+                        catch { actionProblem = error.localizedDescription }
+                    }
+                } label: {
+                    Label(migrating ? "Migrating USAA Updates…" : "Migrate USAA Updates", systemImage: "sparkles")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(migrating)
+            }
+            .padding(.top, 16)
+        }
+    }
+
+    private static func compactAge(since date: Date) -> String {
+        let s = max(0, Int(Date().timeIntervalSince(date)))
+        if s < 60 { return "Just now" }
+        if s < 3600 { return "\(s / 60)m ago" }
+        if s < 86_400 { return "\(s / 3600)h ago" }
+        return "\(s / 86_400)d ago"
+    }
+
+    private func latestCheckedAt(for agent: Companion.DeskAgent) -> Date? {
+        let watcherLatest = (agent.watchers ?? []).compactMap(\.lastCheckedAt).max()
+        switch (agent.lastCheckedAt, watcherLatest) {
+        case let (a?, b?): return max(a, b)
+        case let (a?, nil): return a
+        case let (nil, b?): return b
+        case (nil, nil): return nil
+        }
+    }
+
+    private func inlineFinding(for agent: Companion.DeskAgent, waiting: Bool) -> String? {
+        if !agent.enabled { return "Paused" }
+        if let problem = (agent.watchers ?? []).first(where: { $0.enabled && !($0.lastProblem ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.lastProblem {
+            return problem.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if waiting, let waitingItem = store.latestDesk?.needsYou.first(where: { $0.chatID == agent.sessionID }) {
+            let trimmed = waitingItem.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
+    private func agentCard(_ agent: Companion.DeskAgent) -> some View {
+        let summary = agentChats.first(where: { $0.id == agent.sessionID })
+        let isSelected = selectedID == agent.sessionID
+        let running = agent.isRunning == true || runningIDs.contains(agent.id) || summary?.isRunning == true
+        let waiting = summary?.isWaitingOnYou == true
+        let scopeFilter = deskFilter(for: agent)
+        let scopeCounts = deskCounts(for: scopeFilter)
+        let scopeTint = scopeColors[agent.scopeLabel.lowercased()] ?? Color.accentColor
+        let deskTint = scopeCounts.needsYou > 0 ? Color.orange : scopeTint
+        let showScopeSubtitle = !agent.scopeLabel.isEmpty
+            && agent.scopeLabel.caseInsensitiveCompare(agent.name) != .orderedSame
+        let finding = inlineFinding(for: agent, waiting: waiting)
+        let lastChecked = latestCheckedAt(for: agent)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Button {
+                    if let summary { open(summary) } else { openByID(agent.sessionID) }
+                } label: {
+                    HStack(spacing: 10) {
+                        ZStack(alignment: .bottomTrailing) {
+                            MobileAgentAvatar(agent: agent, size: 40)
+                            if waiting {
+                                Circle()
+                                    .fill(Color.orange)
+                                    .frame(width: 11, height: 11)
+                                    .overlay(Circle().stroke(Color(uiColor: .secondarySystemGroupedBackground), lineWidth: 2))
+                                    .offset(x: 1, y: 1)
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(agent.name)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if showScopeSubtitle || finding != nil {
+                                HStack(spacing: 4) {
+                                    if showScopeSubtitle {
+                                        Text(agent.scopeLabel)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(scopeTint)
+                                            .lineLimit(1)
+                                    }
+                                    if let finding {
+                                        if showScopeSubtitle {
+                                            Text("\u{00B7}")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Text(finding)
+                                            .font(.caption.weight(agent.enabled ? .regular : .medium))
+                                            .foregroundStyle(!agent.enabled ? Color.orange : .secondary)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                // Interactive status chip: Needs you opens chat, Checking shows progress, resting chip runs Check now.
+                Button {
+                    if waiting {
+                        if let summary { open(summary) } else { openByID(agent.sessionID) }
+                    } else {
+                        runningIDs.insert(agent.id)
+                        Task { @MainActor in
+                            defer { runningIDs.remove(agent.id) }
+                            do { _ = try await store.runDeskAgent(agent.id) }
+                            catch { actionProblem = error.localizedDescription }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        if waiting {
+                            Text("Needs you")
+                        } else if running {
+                            Text("Checking\u{2026}")
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(Color.blue)
+                        } else {
+                            Text(lastChecked.map(Self.compactAge(since:)) ?? "Check")
+                            Image(systemName: "arrow.clockwise")
+                                .font(.caption2.weight(.semibold))
+                        }
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(waiting ? Color.orange : running ? Color.blue : .secondary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule().fill(
+                            waiting ? Color.orange.opacity(0.16)
+                                : running ? Color.blue.opacity(0.16)
+                                : Color.primary.opacity(0.07)
+                        )
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(running)
+                .fixedSize()
+                .accessibilityLabel(waiting ? "\(agent.name) needs you" : running ? "Checking \(agent.name)" : "Check \(agent.name) now")
+                .accessibilityIdentifier("agent-status-\(agent.id.uuidString)")
+
+                Menu {
+                    Button { viewingMemoryFor = agent } label: {
+                        Label("Memory", systemImage: "brain")
+                    }
+                    Button {
+                        runningIDs.insert(agent.id)
+                        Task { @MainActor in
+                            defer { runningIDs.remove(agent.id) }
+                            do { _ = try await store.runDeskAgent(agent.id) }
+                            catch { actionProblem = error.localizedDescription }
+                        }
+                    } label: {
+                        Label("Check now", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(running)
+                    Button { editing = agent } label: {
+                        Label("Edit", systemImage: "slider.horizontal.3")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Color.primary.opacity(0.06)))
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("More actions for \(agent.name)")
+                .accessibilityIdentifier("agent-menu-\(agent.id.uuidString)")
+            }
+
+            if let onOpenDesk {
+                Button { onOpenDesk(scopeFilter) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "lamp.desk")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(deskTint)
+                        Text(scopeCounts.openTotal > 0 ? scopeCounts.summary : "Desk")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(scopeCounts.needsYou > 0 ? Color.orange : .primary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(deskTint.opacity(0.12))
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(scopeCounts.openTotal > 0 ? "Open \(agent.scopeLabel) Desk, \(scopeCounts.summary)" : "Open \(agent.scopeLabel) Desk")
+                .accessibilityIdentifier("agent-desk-\(agent.id.uuidString)")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(isSelected ? Color.accentColor.opacity(0.14) : Color(uiColor: .secondarySystemGroupedBackground))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(waiting ? Color.orange.opacity(0.6) : isSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: waiting || isSelected ? 1.5 : 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("agent-card-\(agent.id.uuidString)")
+    }
+
+    private func fallbackChatCard(_ chat: Companion.ChatSummary) -> some View {
+        let isSelected = selectedID == chat.id
+        return Button { open(chat) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "person.2")
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(chat.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
+                    if let sub = chat.subtitle, !sub.isEmpty {
+                        Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                if chat.isRunning { ProgressView().controlSize(.mini) }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(isSelected ? Color.accentColor.opacity(0.14) : Color(uiColor: .secondarySystemGroupedBackground))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("agent-chat-\(chat.id.uuidString)")
+    }
+}
+
+/// Viewer and editor for an Agent's memory files on iPhone/iPad/Duo (`projects.md`, `instructions.md`, `index.md`, `reported.md`, and notes).
+struct MobileAgentMemorySheet: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let agent: Companion.DeskAgent
+
+    @State private var memory: Companion.DeskAgentMemory?
+    @State private var selectedPath: String?
+    @State private var editing = false
+    @State private var draft = ""
+    @State private var loading = false
+    @State private var saving = false
+    @State private var problem: String?
+
+    private var selectedFile: Companion.DeskAgentMemoryFile? {
+        guard let files = memory?.files else { return nil }
+        if let selectedPath, let match = files.first(where: { $0.path == selectedPath }) { return match }
+        return files.first
+    }
+
+    private func label(for path: String) -> String {
+        switch path {
+        case "projects.md": "Projects"
+        case "instructions.md": "Instructions"
+        case "index.md": "Index"
+        case "reported.md": "Reported"
+        default: path
+        }
+    }
+
+    @ViewBuilder
+    private var fileBar: some View {
+        if let files = memory?.files, !files.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    ForEach(files) { file in
+                        let isSelected = file.path == selectedFile?.path
+                        Button {
+                            selectedPath = file.path
+                            editing = false
+                            draft = file.content
+                        } label: {
+                            Text(label(for: file.path))
+                                .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Capsule().fill(isSelected ? Color.accentColor : Color(uiColor: .secondarySystemGroupedBackground)))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("agent-memory-tab-\(file.path)")
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let problem {
+                    VStack(spacing: 12) {
+                        Text(problem).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                        Button("Try Again") { Task { await reload() } }.buttonStyle(.bordered)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if loading && memory == nil {
+                    ProgressView("Loading memory…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if let file = selectedFile {
+                    if editing {
+                        VStack(spacing: 0) {
+                            fileBar
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                            Divider()
+                            TextEditor(text: $draft)
+                                .font(.system(.body, design: .monospaced))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                        }
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                fileBar
+                                HStack(spacing: 6) {
+                                    Text(file.path).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                    if let updated = file.updatedAt {
+                                        Text("\u{00B7} Updated \(MobileDeskView.ago(updated))")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                let trimmed = file.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if trimmed.isEmpty {
+                                    Text("Empty file").font(.body).foregroundStyle(.secondary)
+                                } else {
+                                    MarkdownText(text: file.content)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                        }
+                        .refreshable { await reload() }
+                    }
+                } else {
+                    ContentUnavailableView("No Memory Files", systemImage: "brain", description: Text("This Agent hasn't saved any memory files yet."))
+                }
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("Memory")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if editing {
+                        Button("Cancel") {
+                            if let file = selectedFile { draft = file.content }
+                            editing = false
+                        }
+                    } else {
+                        Button("Done") { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if let file = selectedFile {
+                        if editing {
+                            Button(saving ? "Saving…" : "Save") { save(file.path) }
+                                .disabled(saving)
+                        } else {
+                            Button("Edit") {
+                                draft = file.content
+                                editing = true
+                            }
+                        }
+                    }
+                }
+            }
+            .task { await reload() }
+        }
+    }
+
+    private func reload() async {
+        loading = true
+        defer { loading = false }
+        do {
+            let loaded = try await store.deskAgentMemory(agent.id)
+            memory = loaded
+            problem = nil
+            if selectedPath == nil || !loaded.files.contains(where: { $0.path == selectedPath }) {
+                selectedPath = loaded.files.first?.path
+            }
+            if !editing, let current = selectedFile { draft = current.content }
+        } catch {
+            problem = error.localizedDescription
+        }
+    }
+
+    private func save(_ path: String) {
+        saving = true
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                let updated = try await store.writeDeskAgentMemory(agent.id, path: path, content: draft)
+                memory = updated
+                problem = nil
+                editing = false
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
+    }
+}

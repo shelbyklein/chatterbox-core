@@ -2,9 +2,11 @@ import Foundation
 
 /// Only PDFs attached to or named by this chat become downloadable document IDs.
 enum CompanionDocuments {
+    private static let markdownLinkRegex = try? NSRegularExpression(pattern: #"\]\(<?([^)>]+)>?\)"#)
+
     static func referenced(in text: String, folder: String?) -> [URL] {
         var urls = PathLinks.referencedFiles(in: text, folder: folder).map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
-        if let regex = try? NSRegularExpression(pattern: #"\]\(<?([^)>]+)>?\)"#) {
+        if text.contains("]("), let regex = markdownLinkRegex {
             let source = text as NSString
             for match in regex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
                 if let url = resolve(source.substring(with: match.range(at: 1)), text: text, folder: folder), !urls.contains(url) { urls.append(url) }
@@ -23,8 +25,8 @@ enum CompanionDocuments {
 
     /// Portable IDs replace local Mac paths in Markdown links; the stored transcript is untouched.
     static func rewrite(_ text: String, folder: String?, documents: [(URL, UUID)]) -> String {
-        guard !documents.isEmpty,
-              let regex = try? NSRegularExpression(pattern: #"\]\(<?([^)>]+)>?\)"#) else { return text }
+        guard !documents.isEmpty, text.contains("]("),
+              let regex = markdownLinkRegex else { return text }
         let source = text as NSString
         var result = text
         for match in regex.matches(in: text, range: NSRange(location: 0, length: source.length)).reversed() {
