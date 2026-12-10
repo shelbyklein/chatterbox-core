@@ -824,10 +824,10 @@ struct ChatListView: View {
     private func familyCard(_ parent: Companion.ChatSummary, _ children: [Companion.ChatSummary]) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let selected = sizeClass == .regular && selection == parent.id
-        let waiting = parent.isWaitingOnYou || children.contains(where: \.isWaitingOnYou)
         // A child working counts as the whole family working (Shelby, 2026-11-23).
         var shown = parent
         if children.contains(where: \.isRunning) { shown.isRunning = true }
+        if !shown.isRunning, children.contains(where: \.isWaitingOnYou) { shown.isWaitingOnYou = true }
         return VStack(alignment: .leading, spacing: 0) {
             card(shown, embedded: true)
             MobileSidequestIcons(quests: children, fullWidth: true, open: open).padding(.horizontal, 9)
@@ -835,8 +835,8 @@ struct ChatListView: View {
         .padding(.bottom, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
-        .overlay(shape.strokeBorder(waiting ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
-                                    lineWidth: waiting || selected ? 1.5 : 1))
+        .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.06),
+                                    lineWidth: selected ? 1.5 : 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("family-\(parent.id.uuidString)")
     }
@@ -1479,7 +1479,9 @@ struct ChatRow: View {
                         MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
                     }
                     if chat.isWaitingOnYou {
-                        Circle().fill(Color.attention).frame(width: 8, height: 8)
+                        Image(systemName: "questionmark.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.orange)
                     } else if chat.isRunning {
                         MobileWorkingMark()
                     } else if isNew {
@@ -1548,7 +1550,10 @@ struct NestedChatRow: View {
                 }
                 Spacer(minLength: 0)
                 if chat.isWaitingOnYou {
-                    Circle().fill(Color.attention).frame(width: 8, height: 8).accessibilityLabel("Waiting on you")
+                    Image(systemName: "questionmark.circle.fill")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("Waiting on you")
                 } else if chat.isRunning {
                     MobileWorkingMark(size: .mini)
                 } else if isNew {
@@ -1656,7 +1661,10 @@ struct ChatCard: View {
                         MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
                     }
                     if chat.isWaitingOnYou {
-                        Circle().fill(Color.attention).frame(width: 8, height: 8).accessibilityLabel("Waiting on you")
+                        Image(systemName: "questionmark.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.orange)
+                            .accessibilityLabel("Waiting on you")
                     } else if chat.isRunning {
                         MobileWorkingMark(size: .mini).accessibilityLabel("Working")
                     } else if isNew {
@@ -1689,8 +1697,8 @@ struct ChatCard: View {
             .frame(maxWidth: .infinity, minHeight: embedded ? nil : cardHeight, maxHeight: embedded ? nil : .infinity, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(embedded ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground)))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(embedded ? Color.clear : chat.isWaitingOnYou ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
-                              lineWidth: chat.isWaitingOnYou || selected ? 1.5 : 1))
+                .strokeBorder(embedded ? Color.clear : selected ? Color.accentColor : Color.primary.opacity(0.06),
+                              lineWidth: selected ? 1.5 : 1))
             .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
         }
@@ -1760,7 +1768,9 @@ struct ChatCard: View {
                         MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
                     }
                     if chat.isWaitingOnYou {
-                        Circle().fill(.orange).frame(width: 7, height: 7)
+                        Image(systemName: "questionmark.circle.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.orange)
                     } else if chat.isRunning {
                         MobileWorkingMark(size: .mini, tint: MobileConversationStyle.accent(for: chat.displayBackend))
                     } else if isNew {
@@ -1779,7 +1789,7 @@ struct ChatCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? Color.accentColor : chat.isWaitingOnYou ? Color.orange.opacity(0.6) : Color.primary.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.08)))
         .contentShape(RoundedRectangle(cornerRadius: 16))
     }
 

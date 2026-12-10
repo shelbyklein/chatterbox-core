@@ -380,8 +380,6 @@ struct MobileNewReplies: View {
 
     private func familyCard(_ parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry]) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let waiting = (head.map { $0.needsYouIn != nil || ($0.reply == nil && $0.chat.isWaitingOnYou) } ?? false)
-            || children.contains { $0.reply == nil && $0.chat.isWaitingOnYou }
         return VStack(alignment: .leading, spacing: 0) {
             if let head { expandedEntry(head, card: true, embedded: true) }
             else { ChatCard(chat: Self.familyShown(parent, children, stale: store.isStale), embedded: true) { open(parent) } }
@@ -390,7 +388,7 @@ struct MobileNewReplies: View {
         .padding(.bottom, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
-        .overlay(shape.strokeBorder(waiting ? Color.yellow.opacity(0.6) : Color.primary.opacity(0.06), lineWidth: waiting ? 1.5 : 1))
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("activity-family-\(parent.id.uuidString)")
     }
@@ -883,7 +881,9 @@ private struct MobileQuestIcon: View {
                     .lineLimit(1)
                     .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
                 if entry.reply == nil && chat.isWaitingOnYou {
-                    Circle().fill(Color.attention).frame(width: 6, height: 6)
+                    Image(systemName: "questionmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.orange)
                 } else if entry.reply != nil {
                     Circle().fill(.blue).frame(width: 6, height: 6)
                 } else if chat.isRunning, !stale {

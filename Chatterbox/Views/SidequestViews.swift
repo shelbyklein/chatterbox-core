@@ -260,7 +260,9 @@ struct ChildChatCardRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Group {
                     if chat.isWaitingOnYou {
-                        Circle().fill(Color.attention).frame(width: 6 * scale, height: 6 * scale)
+                        Image(systemName: "questionmark.circle.fill")
+                            .font(.system(size: 10 * scale, weight: .semibold))
+                            .foregroundStyle(.orange)
                     } else if chat.isRunning || chat.hasBackgroundWork {
                         ActivitySpinner(color: appearance.style.color(for: chat))
                     } else if Attention.shared.unread.contains(chat.id) {

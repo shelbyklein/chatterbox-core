@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "Replaced the bright yellow outline on waiting cards with a quiet amber question-mark icon in the top-right status corner across Mac and phone.",
             "Changed the Mac chat header's stop/timer pill from red to white.",
             "Worktrees, work threads, sidequests, and sidechats now all nest consistently inside their parent card (with distinct icons for each kind) across Projects, Chats, and Activity on both Mac and phone.",
             "On iPhone Duo, moved the chat sidebar button out of the top header bar and into the side rail directly below the Back button (above ⋯), freeing up the chat header bar.",

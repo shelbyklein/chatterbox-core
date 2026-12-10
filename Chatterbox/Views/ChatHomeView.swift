@@ -471,13 +471,12 @@ struct ThreadCard: View {
             )
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
-                // Needs you: the border in the attention color. Studio's linked project: subtle accent border.
+                // Studio's linked project: subtle accent border; waiting-on-you uses the status corner's amber ? icon.
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(
-                        needsYou ? Color.attention
-                            : isStudioProject ? Color.accentColor.opacity(hovered || selected ? 0.65 : 0.38)
+                        isStudioProject ? Color.accentColor.opacity(hovered || selected ? 0.65 : 0.38)
                             : Color.primary.opacity(hovered ? 0.28 : 0.12),
-                        lineWidth: needsYou ? 2 : 1
+                        lineWidth: 1
                     )
             }
             .contentShape(RoundedRectangle(cornerRadius: 12))
@@ -767,8 +766,12 @@ struct SessionActivityIndicator: View {
             if session.isRunning || session.hasBackgroundWork || childActive {
                 ActivitySpinner(color: (session.isRunning || childActive) ? appearance.style.color(for: session) : .secondary)
                     .frame(width: 10, height: 10)
+            } else if session.isWaitingOnYou || childWaiting {
+                Image(systemName: "questionmark.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.orange)
             } else {
-                Circle().fill((session.isWaitingOnYou || childWaiting) ? .orange : (Attention.shared.unread.contains(session.id) || childUnread) ? .blue : .secondary.opacity(0.4))
+                Circle().fill((Attention.shared.unread.contains(session.id) || childUnread) ? .blue : .secondary.opacity(0.4))
                     .frame(width: 6, height: 6)
             }
         }

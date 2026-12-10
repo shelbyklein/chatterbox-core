@@ -130,7 +130,9 @@ struct MobileSidequestIcon: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if quest.isWaitingOnYou {
-                        Circle().fill(.yellow).frame(width: 6, height: 6)
+                        Image(systemName: "questionmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.orange)
                     } else if quest.isRunning {
                         ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: quest.displayBackend))
                             .scaleEffect(0.65)
