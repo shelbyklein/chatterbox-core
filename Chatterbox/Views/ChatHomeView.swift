@@ -69,7 +69,11 @@ struct ThreadCard: View {
     @Environment(\.inPinnedSection) private var inPinnedSection
     @Environment(\.inStudioList) private var inStudioList
     let session: ChatSession
-    private var needsYou: Bool { !iconOnly && session.isWaitingOnYou }
+    private var effectiveChildren: [ChatSession] { childOverride ?? model.childChats(of: session) }
+    private var childWaiting: Bool { effectiveChildren.contains(where: \.isWaitingOnYou) }
+    private var childRunning: Bool { effectiveChildren.contains { $0.isRunning || $0.hasBackgroundWork } }
+    private var childUnread: Bool { effectiveChildren.contains { Attention.shared.unread.contains($0.id) } }
+    private var needsYou: Bool { !iconOnly && (session.isWaitingOnYou || childWaiting) }
     private var isStudioProject: Bool { inStudioList && session.record.projectFolder != nil }
     private var compactStudioCard: Bool { inStudioList && !expanded }
     private var compactPinnedCard: Bool { inPinnedSection && !expanded }
@@ -100,6 +104,8 @@ struct ThreadCard: View {
     var iconOnly = false
     var selected = false
     var showsThumbnail = false
+    /// When set (e.g. Activity), renders only these child rows instead of all children in `model.childChats`.
+    var childOverride: [ChatSession]? = nil
     let open: () -> Void
     @State private var hovered = false
     @Environment(\.threadCardScale) private var scale
@@ -123,6 +129,7 @@ struct ThreadCard: View {
     }
     private var hasActiveStatus: Bool {
         session.isWaitingOnYou || session.isRunning || session.hasBackgroundWork || Attention.shared.unread.contains(session.id)
+            || childWaiting || childRunning || childUnread
     }
 
     private var title: String { session.record.projectFolder != nil ? session.projectName : session.title }
@@ -136,7 +143,10 @@ struct ThreadCard: View {
     }
     private var messageCount: Int { session.listSummary?.messageCount ?? session.items.filter { $0.kind == .user || $0.kind == .assistant }.count }
     private var tint: Color { appearance.style.color(for: session) }
-    private var activityIndicator: some View { SessionActivityIndicator(session: session, hideIdle: !expanded && !iconOnly) }
+    private var activityIndicator: some View {
+        SessionActivityIndicator(session: session, hideIdle: !expanded && !iconOnly,
+                                 childActive: childRunning, childWaiting: childWaiting, childUnread: childUnread)
+    }
     // Cards are also used outside List, where listRowBackground cannot highlight them.
     // Selection is a quiet accent tint; needs you is the leading bar (needsYouBar), never a fill.
     private var cardBackground: Color {
@@ -267,7 +277,7 @@ struct ThreadCard: View {
                     .contentShape(Rectangle())
             } else {
             let thumbnailImage = (showsThumbnail && !compactPinnedCard) ? ThreadThumbnails.shared.images[session.id] : nil
-            let children = model.childChats(of: session)
+            let children = effectiveChildren
             VStack(alignment: .leading, spacing: expanded ? 10 : showsStudioStage ? 5 : 6) {
                 // In Studios, every card keeps a uniform 16:9 stage (thumbnail or subtle icon placeholder)
                 // so cards with and without images stay aligned across the grid.
@@ -374,6 +384,17 @@ struct ThreadCard: View {
                             }
                         }
                         if !children.isEmpty {
+                            if childOverride != nil {
+                                // Activity: show only the active children directly, never hidden behind a collapse toggle.
+                                VStack(alignment: .leading, spacing: 3) {
+                                    ForEach(children) { child in
+                                        ChildChatCardRow(chat: child, scale: scale)
+                                            #if DEBUG
+                                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.childRows[child.id] = $0 }
+                                            #endif
+                                    }
+                                }
+                            } else {
                             // At most three until Show more (ThreadFamilyLimit); what needs you or works always shows.
                             let expansion = FamilyExpansion.shared
                             let visible = expansion.visible(children, of: session.id)
@@ -404,8 +425,9 @@ struct ThreadCard: View {
                                             .padding(.horizontal, 6 * scale).padding(.vertical, 2 * scale).contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
-                                    .help("Collapse this session's sidechats and sidequests")
+                                    .help("Collapse this session's child threads")
                                 }
+                            }
                             }
                             }
                         }
@@ -729,20 +751,24 @@ struct SessionProviderIcon: View {
 struct SessionActivityIndicator: View {
     let session: ChatSession
     var hideIdle = false
+    var childActive = false
+    var childWaiting = false
+    var childUnread = false
     private let appearance = ReaderStyleSettings()
 
     private var isActive: Bool {
         session.isRunning || session.hasBackgroundWork || session.isWaitingOnYou || Attention.shared.unread.contains(session.id)
+            || childActive || childWaiting || childUnread
     }
 
     var body: some View {
         if !hideIdle || isActive {
         Group {
-            if session.isRunning || session.hasBackgroundWork {
-                ActivitySpinner(color: session.isRunning ? appearance.style.color(for: session) : .secondary)
+            if session.isRunning || session.hasBackgroundWork || childActive {
+                ActivitySpinner(color: (session.isRunning || childActive) ? appearance.style.color(for: session) : .secondary)
                     .frame(width: 10, height: 10)
             } else {
-                Circle().fill(session.isWaitingOnYou ? .orange : Attention.shared.unread.contains(session.id) ? .blue : .secondary.opacity(0.4))
+                Circle().fill((session.isWaitingOnYou || childWaiting) ? .orange : (Attention.shared.unread.contains(session.id) || childUnread) ? .blue : .secondary.opacity(0.4))
                     .frame(width: 6, height: 6)
             }
         }
@@ -752,10 +778,10 @@ struct SessionActivityIndicator: View {
     }
 
     private var label: String {
-        if session.isRunning { return "\(session.record.provider.label) is working" }
+        if session.isRunning || childActive { return "\(session.record.provider.label) is working" }
         if session.hasBackgroundWork { return "Running in the background" }
-        if session.isWaitingOnYou { return "Needs you" }
-        if Attention.shared.unread.contains(session.id) { return "New reply" }
+        if session.isWaitingOnYou || childWaiting { return "Needs you" }
+        if Attention.shared.unread.contains(session.id) || childUnread { return "New reply" }
         return "Ready"
     }
 }

@@ -169,25 +169,24 @@ struct MobileNewReplies: View {
         var id: UUID { chat.id }
     }
 
-    // Work threads stay out of Activity: their front thread's Work strip and the Desk show
-    // them, and the front thread shows here when it replies or works.
+    // Worktrees, work threads, sidequests, and Sidechats all flow into Activity and nest inside
+    // their parent's card when the parent is present.
     private var replies: [Companion.TurnCompletion] {
         MobileSeenReplies.shared.newest(in: activity.filter {
-            summary($0.chatID).map { $0.workOf == nil && matches($0) } == true && !MobileActivityDismissals.shared.hides($0)
+            summary($0.chatID).map { matches($0) } == true && !MobileActivityDismissals.shared.hides($0)
         }, limit: dedicated ? .max : 3)
     }
     private var working: [Companion.ChatSummary] {
-        chats.filter { ($0.isRunning || (dedicated && $0.isWaitingOnYou)) && $0.workOf == nil && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity) }
+        chats.filter {
+            ($0.isRunning || (dedicated && $0.isWaitingOnYou) || ($0.workOf != nil && $0.isWaitingOnYou))
+                && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity)
+        }
     }
     /// Idle sessions that still have queued prompts waiting to be sent (dedicated Activity only;
     /// never counted as working/turning and never shown with a spinner).
     private var queuedReady: [Companion.ChatSummary] {
         guard dedicated else { return [] }
-        return chats.filter { !$0.isRunning && !$0.isWaitingOnYou && ($0.queuedCount ?? 0) > 0 && $0.workOf == nil && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity) }
-    }
-    /// Work threads waiting on you: one row each, under their front thread's name.
-    private var workNeedingYou: [Companion.ChatSummary] {
-        chats.filter { $0.workOf != nil && $0.isWaitingOnYou && matches($0) }
+        return chats.filter { !$0.isRunning && !$0.isWaitingOnYou && ($0.queuedCount ?? 0) > 0 && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity) }
     }
 
     private func matches(_ chat: Companion.ChatSummary) -> Bool {
@@ -203,17 +202,19 @@ struct MobileNewReplies: View {
         let replyEntries = replies.filter { !dedicated || !activeIDs.contains($0.chatID) }.compactMap { reply in summary(reply.chatID).map { entry($0, reply: reply) } }
         let shownIDs = activeIDs.union(replyEntries.map { $0.chat.id })
         let queuedEntries = queuedReady.filter { !shownIDs.contains($0.id) }.map { entry($0, reply: nil) }
-        let entries = workNeedingYou.map(needsYouEntry) + active.map { entry($0, reply: nil) } + replyEntries + queuedEntries
+        let entries = active.map { entry($0, reply: nil) } + replyEntries + queuedEntries
+        let activeFamilyIDs = Set(entries.map(\.chat.id))
+            .union(entries.compactMap { MobileActivityGroup.parent(of: $0, in: chats)?.id })
         // How hard the Mac is working, when it's under pressure (MobilePressure.swift).
         let pressure = store.chatList?.pressure.flatMap { $0.isOK ? nil : $0 }
         Group {
             if dedicated {
-                dedicatedContent(entries: entries, recent: MobileSeenReplies.shared.recent(in: chats.filter(matches), excluding: Set(entries.map { $0.chat.id })), workingCount: working.count + workNeedingYou.count, replyCount: replies.count, pressure: pressure)
+                dedicatedContent(entries: entries, recent: MobileSeenReplies.shared.recent(in: chats.filter(matches), excluding: activeFamilyIDs), workingCount: working.count, replyCount: replies.count, pressure: pressure)
             } else if !entries.isEmpty || pressure != nil {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {
                         if dedicated {
-                            Text("\(working.count + workNeedingYou.count) active · \(replies.count) new")
+                            Text("\(working.count) active · \(replies.count) new")
                                 .font(.subheadline).foregroundStyle(.secondary)
                             Spacer()
                         } else {
@@ -373,12 +374,14 @@ struct MobileNewReplies: View {
     fileprivate static func familyShown(_ parent: Companion.ChatSummary, _ children: [MobileActivityEntry], stale: Bool) -> Companion.ChatSummary {
         var shown = parent
         if !stale, children.contains(where: { $0.chat.isRunning }) { shown.isRunning = true }
+        if !shown.isRunning, children.contains(where: { $0.reply == nil && $0.chat.isWaitingOnYou }) { shown.isWaitingOnYou = true }
         return shown
     }
 
     private func familyCard(_ parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry]) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let waiting = head.map { $0.needsYouIn != nil || ($0.reply == nil && $0.chat.isWaitingOnYou) } ?? false
+        let waiting = (head.map { $0.needsYouIn != nil || ($0.reply == nil && $0.chat.isWaitingOnYou) } ?? false)
+            || children.contains { $0.reply == nil && $0.chat.isWaitingOnYou }
         return VStack(alignment: .leading, spacing: 0) {
             if let head { expandedEntry(head, card: true, embedded: true) }
             else { ChatCard(chat: Self.familyShown(parent, children, stale: store.isStale), embedded: true) { open(parent) } }
@@ -504,12 +507,6 @@ struct MobileNewReplies: View {
         return MobileActivityEntry(chat: chat, reply: reply, source: parent.map { $0.project ?? $0.title })
     }
 
-    /// "Chatterbox · Needs you in Phone tabs": the front thread's row; it opens the work thread.
-    private func needsYouEntry(_ work: Companion.ChatSummary) -> MobileActivityEntry {
-        let front = work.workOf.flatMap { id in chats.first { $0.id == id } }
-        return MobileActivityEntry(chat: work, reply: nil, source: front.map { $0.project ?? $0.title } ?? work.title, needsYouIn: work.title)
-    }
-
     private func dismiss(_ entry: MobileActivityEntry) {
         MobileActivityDismissals.shared.dismiss(entry.chat, reply: entry.reply, activity: activity)
     }
@@ -546,12 +543,17 @@ private enum MobileActivityGroup: Identifiable {
         }
     }
 
-    /// The session an entry sits under: a sidequest's or Sidechat's (not a worktree's, or a
-    /// work thread's, which shows as its front thread's row already).
+    /// The top-level session an entry sits under: worktrees, work threads, sidequests, and
+    /// Sidechats (walking up so a worktree's child also folds into the project card).
     static func parent(of entry: MobileActivityEntry, in chats: [Companion.ChatSummary]) -> Companion.ChatSummary? {
-        guard entry.needsYouIn == nil, entry.chat.worktreeBranch == nil, entry.chat.workOf == nil,
-              let id = entry.chat.sidequestOf ?? entry.chat.sidechatOf, id != entry.chat.id else { return nil }
-        return chats.first { $0.id == id }
+        guard entry.needsYouIn == nil else { return nil }
+        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard var id = entry.chat.nestedParentID, id != entry.chat.id, byID[id] != nil else { return nil }
+        var seen: Set<UUID> = [entry.chat.id, id]
+        while let next = byID[id]?.nestedParentID, byID[next] != nil, seen.insert(next).inserted {
+            id = next
+        }
+        return byID[id]
     }
 
     /// Families in the order their first entry comes, each the session (its own entry, if it
@@ -859,7 +861,7 @@ private struct MobileQuestIcon: View {
     private var chat: Companion.ChatSummary { entry.chat }
     private var title: String {
         if chat.isSidequest, let task = chat.sidequestTask { return task }
-        return chat.title.hasPrefix("Sidequest · ") ? String(chat.title.dropFirst("Sidequest · ".count)) : chat.title
+        return MobileSidequests.shortTitle(chat)
     }
     private var state: String {
         entry.reply == nil && chat.isWaitingOnYou ? "Needs you"
@@ -872,7 +874,7 @@ private struct MobileQuestIcon: View {
     var body: some View {
         Button { showing = true } label: {
             HStack(spacing: 6) {
-                Image(systemName: chat.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath" : "bubble.left.and.bubble.right")
+                Image(systemName: chat.nestedKindIcon)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(MobileConversationStyle.accent(for: entry.backend))
                 Text(MobileSidequests.shortTitle(chat))
@@ -899,7 +901,7 @@ private struct MobileQuestIcon: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("chat-\(chat.id.uuidString)")
-        .accessibilityLabel((chat.isSidequest ? "Sidequest " : "Sidechat ") + title)
+        .accessibilityLabel("\(chat.nestedShortKind) \(title)")
         .accessibilityValue(state)
         .accessibilityAction(named: "Open") { open() }
         .contextMenu {

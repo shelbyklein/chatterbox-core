@@ -224,19 +224,34 @@ struct SidequestWindows: View {
     }
 }
 
-/// A sidechat or sidequest inside its parent's card, with its relationship and live status.
+/// A worktree, work thread, sidequest, or Sidechat inside its parent's card, with its kind and live status.
 struct ChildChatCardRow: View {
     let chat: ChatSession
     var scale: CGFloat = 1
     @Environment(AppModel.self) private var model
     private let appearance = ReaderStyleSettings()
-    private var kind: String { chat.isSidequest ? "Sidequest" : chat.isWorkThread ? "Work thread" : "Sidechat" }
-    private var title: String { chat.record.sidequestTask ?? chat.title }
+    private var isWorktree: Bool { chat.record.worktreeOf != nil }
+    private var kind: String {
+        isWorktree ? "Worktree" : chat.isWorkThread ? "Work thread" : chat.isSidequest ? "Sidequest" : "Sidechat"
+    }
+    private var kindIcon: String {
+        isWorktree ? "arrow.triangle.branch"
+            : chat.isWorkThread ? "arrow.turn.down.right"
+            : chat.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath"
+            : "bubble.left.and.bubble.right"
+    }
+    private var title: String {
+        if let branch = chat.record.worktreeBranch, !branch.isEmpty { return branch }
+        return chat.record.sidequestTask ?? chat.title
+    }
 
     var body: some View {
-        Button { model.selectedID = chat.id } label: {
+        Button {
+            model.selectedID = chat.id
+            Attention.shared.markSeen(chat.id)
+        } label: {
             HStack(spacing: 5) {
-                Image(systemName: chat.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath" : chat.isWorkThread ? "arrow.turn.down.right" : "bubble.left.and.bubble.right")
+                Image(systemName: kindIcon)
                     .font(.system(size: 9 * scale)).foregroundStyle(.secondary)
                 Image(chat.record.provider.iconName).resizable().scaledToFit()
                     .foregroundStyle(appearance.style.color(for: chat))
@@ -245,9 +260,11 @@ struct ChildChatCardRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Group {
                     if chat.isWaitingOnYou {
-                        Circle().fill(.yellow).frame(width: 6 * scale, height: 6 * scale)
-                    } else if chat.isRunning {
+                        Circle().fill(Color.attention).frame(width: 6 * scale, height: 6 * scale)
+                    } else if chat.isRunning || chat.hasBackgroundWork {
                         ActivitySpinner(color: appearance.style.color(for: chat))
+                    } else if Attention.shared.unread.contains(chat.id) {
+                        Circle().fill(.blue).frame(width: 6 * scale, height: 6 * scale)
                     } else if chat.record.sidequestReturned != nil {
                         Image(systemName: "checkmark").font(.system(size: 8 * scale, weight: .bold)).foregroundStyle(.secondary)
                     }
@@ -260,11 +277,14 @@ struct ChildChatCardRow: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Open \(kind)") { model.selectedID = chat.id }
-            Button("End \(kind)") { model.archive(chat) }.disabled(chat.isRunning)
+            Button("Open \(kind)") {
+                model.selectedID = chat.id
+                Attention.shared.markSeen(chat.id)
+            }
+            Button(isWorktree ? "Archive Worktree" : "End \(kind)") { model.archive(chat) }.disabled(chat.isRunning)
         }
         .help("\(kind) · \(chat.record.backend.label): \(title)"
-              + (chat.isRunning ? " (working)" : chat.record.sidequestReturned != nil ? " (answer sent back)" : ""))
+              + (chat.isWaitingOnYou ? " (needs you)" : chat.isRunning ? " (working)" : Attention.shared.unread.contains(chat.id) ? " (new reply)" : chat.record.sidequestReturned != nil ? " (answer sent back)" : ""))
         .accessibilityLabel("Open \(kind.lowercased()): \(title)")
     }
 }

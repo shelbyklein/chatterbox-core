@@ -207,32 +207,18 @@ struct ActivitySidebar: View {
         return haystack.contains { $0.localizedCaseInsensitiveContains(needle) }
     }
 
-    private var workNeedsYouEntries: [Entry] {
-        Attention.shared.workNeedingYou(in: model)
-            .filter(matchesSearch)
-            .map { work in
-                let front = work.record.workOf.flatMap { id in model.sessions.first { $0.id == id } }
-                return Entry(session: work, kind: .workNeedsYou(front: front), quests: [])
-            }
-    }
-
-    private var sessionNeedsYouEntries: [Entry] {
+    private var needsYouEntries: [Entry] {
         let list = model.activeSessions.filter {
-            $0.record.workOf == nil && !isAgentSession($0) && $0.isWaitingOnYou && !dismissals.hidesWorking($0) && matchesSearch($0)
+            !isAgentSession($0) && $0.isWaitingOnYou && !dismissals.hidesWorking($0) && matchesSearch($0)
         }
         .sorted { $0.record.updatedAt > $1.record.updatedAt }
         return groupFamilies(list, kind: .needsYou)
     }
 
-    private var needsYouEntries: [Entry] {
-        workNeedsYouEntries + sessionNeedsYouEntries
-    }
-
     private var workingEntries: [Entry] {
-        let needsIDs = Set(needsYouEntries.map { $0.session.id })
+        let needsIDs = Set(needsYouEntries.flatMap { [$0.session.id] + $0.quests.map(\.id) })
         let list = model.activeSessions.filter {
-            $0.record.workOf == nil
-                && !isAgentSession($0)
+            !isAgentSession($0)
                 && ($0.isRunning || $0.hasBackgroundWork)
                 && !needsIDs.contains($0.id)
                 && !dismissals.hidesWorking($0)
@@ -244,7 +230,7 @@ struct ActivitySidebar: View {
 
     private var replyEntries: [Entry] {
         let activeIDs = Set((needsYouEntries + workingEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
-        let list = Attention.shared.activityFinished(in: model).filter {
+        let list = Attention.shared.finishedChats(in: model).filter {
             !isAgentSession($0) && !activeIDs.contains($0.id) && !dismissals.hidesReply(for: $0) && matchesSearch($0)
         }
         return groupFamilies(list, kind: .newReply)
@@ -252,36 +238,33 @@ struct ActivitySidebar: View {
 
     private var queuedEntries: [Entry] {
         let shownIDs = Set((needsYouEntries + workingEntries + replyEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
-        return Attention.shared.activityQueued(in: model)
-            .filter { !isAgentSession($0) && !shownIDs.contains($0.id) && !dismissals.hidesQueued($0) && matchesSearch($0) }
-            .map { Entry(session: $0, kind: .queued, quests: []) }
+        let list = model.activeSessions.filter {
+            !$0.isRunning && !$0.isWaitingOnYou && !$0.queuedItems.isEmpty
+                && !isAgentSession($0) && !shownIDs.contains($0.id) && !dismissals.hidesQueued($0) && matchesSearch($0)
+        }
+        .sorted { $0.record.updatedAt > $1.record.updatedAt }
+        return groupFamilies(list, kind: .queued)
     }
 
     private var recentEntries: [Entry] {
         let shownIDs = Set((needsYouEntries + workingEntries + replyEntries + queuedEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
         return Attention.shared.recentChats(in: model, hours: 12)
-            .filter { $0.record.workOf == nil && $0.record.sidequestOf == nil && !isAgentSession($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
+            .filter { !model.showsInsideParentCard($0) && !isAgentSession($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
             .prefix(12)
             .map { Entry(session: $0, kind: .recent, quests: []) }
     }
 
-    /// Groups sidequests and Sidechats under their parent session when the parent is active,
-    /// matching how desktop cards and iOS Activity fold families.
+    /// Groups worktrees, work threads, sidequests, and Sidechats under their parent session
+    /// when the parent is active, matching desktop Projects/Chats cards and iOS Activity.
     private func groupFamilies(_ list: [ChatSession], kind: Entry.Kind) -> [Entry] {
-        func parent(of session: ChatSession) -> ChatSession? {
-            guard session.record.worktreeBranch == nil, session.record.workOf == nil,
-                  let parentID = session.record.sidequestOf ?? session.record.sidechatOf,
-                  parentID != session.id else { return nil }
-            return model.activeSessions.first { $0.id == parentID }
-        }
         var children: [UUID: [ChatSession]] = [:]
         for session in list {
-            if let p = parent(of: session) { children[p.id, default: []].append(session) }
+            if let p = model.nestingRoot(of: session) { children[p.id, default: []].append(session) }
         }
         var entries: [Entry] = []
         var seen = Set<UUID>()
         for session in list {
-            let head = parent(of: session) ?? session
+            let head = model.nestingRoot(of: session) ?? session
             guard seen.insert(head.id).inserted else { continue }
             entries.append(Entry(session: head, kind: kind, quests: children[head.id] ?? []))
         }
@@ -667,7 +650,8 @@ struct ActivitySidebar: View {
             expanded: false,
             iconOnly: false,
             selected: model.selectedID == entry.session.id,
-            showsThumbnail: false
+            showsThumbnail: false,
+            childOverride: entry.quests
         ) {
             open(entry.session)
         }
@@ -676,18 +660,45 @@ struct ActivitySidebar: View {
 
     private func rowItem(_ entry: Entry) -> some View {
         let selected = model.selectedID == entry.session.id
-        return SidebarRow(session: entry.session, shortcut: nil)
-            .padding(.horizontal, 8)
-            .padding(.vertical, sidebarRowSpacing / 2 + 4)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(selected ? SessionMarks.selectedFill : Color.clear)
-                    .needsYouBar(entry.session.isWaitingOnYou)
-            )
-            .contentShape(Rectangle())
-            .onTapGesture { open(entry.session) }
-            .contextMenu { entryMenu(entry) }
+        let waiting = entry.session.isWaitingOnYou || entry.quests.contains(where: \.isWaitingOnYou)
+        return VStack(alignment: .leading, spacing: 2) {
+            SidebarRow(session: entry.session, shortcut: nil)
+                .padding(.horizontal, 8)
+                .padding(.vertical, sidebarRowSpacing / 2 + 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(selected ? SessionMarks.selectedFill : Color.clear)
+                        .needsYouBar(waiting)
+                )
+                .contentShape(Rectangle())
+                .onTapGesture { open(entry.session) }
+                .contextMenu { entryMenu(entry) }
+            ForEach(entry.quests) { child in
+                let childSelected = model.selectedID == child.id
+                SidebarRow(session: child, shortcut: nil, compact: true)
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 6)
+                    .padding(.leading, 20)
+                    .overlay(alignment: .leading) {
+                        Image(systemName: child.record.worktreeOf != nil ? "arrow.triangle.branch"
+                              : child.record.workOf != nil ? "arrow.turn.down.right"
+                              : child.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath"
+                              : "bubble.left.and.bubble.right")
+                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                            .padding(.leading, 7)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(childSelected ? SessionMarks.selectedFill : Color.clear)
+                            .needsYouBar(child.isWaitingOnYou)
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture { open(child) }
+                    .contextMenu { menu(child) }
+            }
+        }
     }
 
     // MARK: - Actions
@@ -751,6 +762,7 @@ struct ActivitySidebar: View {
             for quest in entry.quests { dismissals.dismissReply(quest) }
         case .queued:
             dismissals.dismissQueued(entry.session)
+            for quest in entry.quests { dismissals.dismissQueued(quest) }
         case .recent, .workNeedsYou, .pinned:
             break
         }

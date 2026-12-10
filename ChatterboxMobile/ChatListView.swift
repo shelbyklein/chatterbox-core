@@ -638,12 +638,12 @@ struct ChatListView: View {
     }
 
     /// All's one list: every page's sessions together, newest first, each project's or chat's
-    /// worktrees and sidechats still right after it.
+    /// worktrees, work threads, sidequests, and sidechats still right after it.
     static func mixed(_ groups: [Companion.ChatGroup]) -> [Companion.ChatGroup] {
         var families: [[Companion.ChatSummary]] = []
         for group in groups {
             for chat in group.chats {
-                if (chat.worktreeBranch != nil || chat.sidechatOf != nil || chat.workOf != nil), group.chats.first?.id != chat.id, !families.isEmpty { families[families.count - 1].append(chat) }
+                if (chat.worktreeBranch != nil || chat.nestedParentID != nil), group.chats.first?.id != chat.id, !families.isEmpty { families[families.count - 1].append(chat) }
                 else { families.append([chat]) }
             }
         }
@@ -663,7 +663,7 @@ struct ChatListView: View {
         func families(_ chats: [Companion.ChatSummary]) -> [[Companion.ChatSummary]] {
             var result: [[Companion.ChatSummary]] = []
             for chat in chats {
-                if (chat.worktreeBranch != nil || chat.sidechatOf != nil || chat.workOf != nil), !result.isEmpty { result[result.count - 1].append(chat) }
+                if (chat.worktreeBranch != nil || chat.nestedParentID != nil), !result.isEmpty { result[result.count - 1].append(chat) }
                 else { result.append([chat]) }
             }
             return result
@@ -819,11 +819,12 @@ struct ChatListView: View {
             .contextMenu { chatActions(chat) }
     }
 
-    /// A session with its Sidechats and work threads: one card the width of the page, the
-    /// session on top and each of them a row inside it.
+    /// A session with its worktrees, work threads, sidequests, and Sidechats: one card with
+    /// the session on top and each child as a compact row inside it.
     private func familyCard(_ parent: Companion.ChatSummary, _ children: [Companion.ChatSummary]) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let selected = sizeClass == .regular && selection == parent.id
+        let waiting = parent.isWaitingOnYou || children.contains(where: \.isWaitingOnYou)
         // A child working counts as the whole family working (Shelby, 2026-11-23).
         var shown = parent
         if children.contains(where: \.isRunning) { shown.isRunning = true }
@@ -834,8 +835,8 @@ struct ChatListView: View {
         .padding(.bottom, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
-        .overlay(shape.strokeBorder(parent.isWaitingOnYou ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
-                                    lineWidth: parent.isWaitingOnYou || selected ? 1.5 : 1))
+        .overlay(shape.strokeBorder(waiting ? Color.yellow.opacity(0.6) : selected ? Color.accentColor : Color.primary.opacity(0.06),
+                                    lineWidth: waiting || selected ? 1.5 : 1))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("family-\(parent.id.uuidString)")
     }
@@ -864,14 +865,15 @@ struct ChatListView: View {
         var id: UUID { parent.id }
     }
     static func families(_ chats: [Companion.ChatSummary]) -> [Family] {
-        let ids = Set(chats.map(\.id))
+        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var children: [UUID: [Companion.ChatSummary]] = [:]
-        for chat in chats { if let parent = nestingParent(chat, in: ids) { children[parent, default: []].append(chat) } }
-        return chats.filter { nestingParent($0, in: ids) == nil }.enumerated().map { Family(parent: $1, children: children[$1.id] ?? [], first: $0 == 0) }
+        for chat in chats { if let parent = nestingParent(chat, in: byID) { children[parent, default: []].append(chat) } }
+        return chats.filter { nestingParent($0, in: byID) == nil }.enumerated().map { Family(parent: $1, children: children[$1.id] ?? [], first: $0 == 0) }
     }
 
     /// Cards in a group's order: a run of plain cards goes two to a row; a session whose
-    /// Sidechats or work threads are listed in the group becomes one card holding them.
+    /// worktrees, work threads, sidequests, or Sidechats are listed in the group becomes one
+    /// card holding them.
     enum CardSegment: Identifiable {
         case grid([Companion.ChatSummary])
         case family(Companion.ChatSummary, [Companion.ChatSummary])
@@ -883,19 +885,24 @@ struct ChatListView: View {
         }
     }
 
-    /// The parent a chat sits inside, when that parent is in `chats`: Sidechats and work
-    /// threads (worktrees keep cards of their own).
-    static func nestingParent(_ chat: Companion.ChatSummary, in ids: Set<UUID>) -> UUID? {
-        guard chat.worktreeBranch == nil, let parent = chat.workOf ?? chat.sidequestOf ?? chat.sidechatOf, parent != chat.id, ids.contains(parent) else { return nil }
+    /// The top-level parent a chat sits inside, when that parent is in `byID`: worktrees,
+    /// work threads, sidequests, and Sidechats (walking up so a worktree's child also folds
+    /// into its project card).
+    static func nestingParent(_ chat: Companion.ChatSummary, in byID: [UUID: Companion.ChatSummary]) -> UUID? {
+        guard var parent = chat.nestedParentID, parent != chat.id, byID[parent] != nil else { return nil }
+        var seen: Set<UUID> = [chat.id, parent]
+        while let next = byID[parent]?.nestedParentID, byID[next] != nil, seen.insert(next).inserted {
+            parent = next
+        }
         return parent
     }
 
     static func cardSegments(_ chats: [Companion.ChatSummary]) -> [CardSegment] {
-        let ids = Set(chats.map(\.id))
+        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var children: [UUID: [Companion.ChatSummary]] = [:]
-        for chat in chats { if let parent = nestingParent(chat, in: ids) { children[parent, default: []].append(chat) } }
+        for chat in chats { if let parent = nestingParent(chat, in: byID) { children[parent, default: []].append(chat) } }
         var segments: [CardSegment] = [], run: [Companion.ChatSummary] = []
-        for chat in chats where nestingParent(chat, in: ids) == nil {
+        for chat in chats where nestingParent(chat, in: byID) == nil {
             if let nested = children[chat.id] {
                 if !run.isEmpty { segments.append(.grid(run)); run = [] }
                 segments.append(.family(chat, nested))
@@ -1513,7 +1520,7 @@ struct ChatRow: View {
     }
 }
 
-/// A Sidechat, sidequest or work thread as a row inside its session's card: its name, latest line and state.
+/// A worktree, work thread, sidequest, or Sidechat as a row inside its session's card: its name, latest line and state.
 struct NestedChatRow: View {
     let chat: Companion.ChatSummary
     let parent: Companion.ChatSummary
@@ -1528,12 +1535,11 @@ struct NestedChatRow: View {
     var body: some View {
         Button(action: open) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: chat.workOf != nil ? "arrow.turn.down.right"
-                      : chat.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath" : "bubble.left.and.bubble.right")
+                Image(systemName: chat.nestedKindIcon)
                     .font(.caption).foregroundStyle(.secondary).frame(width: 16)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(chat.title).font(.subheadline.weight(.medium)).lineLimit(1)
+                    Text(chat.worktreeBranch ?? chat.title).font(.subheadline.weight(.medium)).lineLimit(1)
                     if let subtitle = chat.subtitle {
                         Text(subtitle).font(.caption)
                             .foregroundStyle(chat.isWaitingOnYou ? Color.attention : Color.secondary).lineLimit(1)
@@ -1556,8 +1562,7 @@ struct NestedChatRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("chat-\(chat.id.uuidString)")
-        .accessibilityHint(chat.workOf != nil ? "Work thread of \(parent.project ?? parent.title)"
-                           : chat.isSidequest ? "Sidequest of \(parent.project ?? parent.title)" : "Sidechat of \(parent.project ?? parent.title)")
+        .accessibilityHint("\(chat.nestedShortKind) of \(parent.project ?? parent.title)")
     }
 }
 

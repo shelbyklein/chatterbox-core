@@ -1356,7 +1356,7 @@ enum CompanionMapper {
             .sorted { ($0.record.archivedAt ?? .distantPast) > ($1.record.archivedAt ?? .distantPast) }
         var found: [Companion.ChatSummary] = []
         for session in archived {
-            let summary = summary(session, revision: model.companionRevision(of: session.id))
+            let summary = summary(session, revision: model.companionRevision(of: session.id), worktreeOf: model.worktreeParent(of: session)?.id)
             let text = [summary.title, summary.project ?? "", summary.subtitle ?? ""].joined(separator: " ").lowercased()
             guard words.allSatisfy(text.contains) else { continue }
             found.append(summary)
@@ -1369,7 +1369,7 @@ enum CompanionMapper {
         var groups: [Companion.ChatGroup] = []
         let pinned = AppPreferences.defaults.stringArray(forKey: "macPinnedThreads") ?? []
         func summary(_ session: ChatSession) -> Companion.ChatSummary {
-            Self.summary(session, revision: model.companionRevision(of: session.id), pinned: pinned)
+            Self.summary(session, revision: model.companionRevision(of: session.id), pinned: pinned, worktreeOf: model.worktreeParent(of: session)?.id)
         }
         if summaries.count > model.sessions.count * 2 {
             let ids = Set(model.sessions.map(\.id))
@@ -1508,7 +1508,7 @@ enum CompanionMapper {
     private static var summaries: [UUID: (revision: Int, running: Bool, made: Date, summary: Companion.ChatSummary)] = [:]
 
     /// `revision` caches it; without one it's worked out afresh.
-    static func summary(_ session: ChatSession, revision: Int? = nil, pinned: [String]? = nil) -> Companion.ChatSummary {
+    static func summary(_ session: ChatSession, revision: Int? = nil, pinned: [String]? = nil, worktreeOf: UUID? = nil) -> Companion.ChatSummary {
         let running = session.isRunning || session.hasBackgroundWork
         var summary: Companion.ChatSummary
         if let revision, let cached = summaries[session.id], cached.revision == revision, cached.running == running,
@@ -1523,6 +1523,7 @@ enum CompanionMapper {
         let queued = session.queuedItems.count
         summary.queuedCount = queued > 0 ? queued : nil
         summary.agentID = session.record.agentID
+        summary.worktreeOf = worktreeOf
         return summary
     }
 
@@ -1652,7 +1653,7 @@ enum CompanionMapper {
         }
         let folder = session.workingFolder
         let revision = model.companionRevision(of: session.id)
-        return .init(revision: revision, summary: summary(session, revision: revision),
+        return .init(revision: revision, summary: summary(session, revision: revision, worktreeOf: model.worktreeParent(of: session)?.id),
                      settings: session.settingsDescription,
                      items: shown.map { item($0, folder: folder) }, earlierCount: total - shown.count,
                      options: options(session), isArchived: session.record.archivedAt != nil,

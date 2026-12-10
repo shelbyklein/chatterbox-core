@@ -1697,7 +1697,9 @@ extension ContentView {
             .overlay(alignment: .leading) {
                 if depth > 0 {
                     Image(systemName: session.record.worktreeOf != nil ? "arrow.triangle.branch"
-                          : session.record.workOf != nil ? "arrow.turn.down.right" : "bubble.left.and.bubble.right")
+                          : session.record.workOf != nil ? "arrow.turn.down.right"
+                          : session.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath"
+                          : "bubble.left.and.bubble.right")
                         .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
                         .padding(.leading, CGFloat(depth) * 20 - 13)
                 }

@@ -236,6 +236,8 @@ final class AppModel {
         var sidequestsOf: [UUID: [ChatSession]] = [:]
         /// Worktree chats by their project's folder (normalized).
         var worktreesOf: [String: [ChatSession]] = [:]
+        /// Top-level active project sessions by normalized folder, for resolving worktree parents.
+        var projectByFolder: [String: ChatSession] = [:]
         /// Archived sessions, newest first.
         var archived: [ChatSession] = []
         /// Every tag in use, each once (as first written), in alphabetical order.
@@ -263,6 +265,16 @@ final class AppModel {
             if let parent = session.record.sidechatOf { index.sidechatsOf[parent, default: []].append(session) }
             if let parent = session.record.sidequestOf { index.sidequestsOf[parent, default: []].append(session) }
             if let folder = session.record.worktreeOf { index.worktreesOf[Self.normalize(folder), default: []].append(session) }
+            else if session.record.sidechatOf == nil {
+                if let folder = session.record.projectFolder {
+                    let normalized = Self.normalize(folder)
+                    if index.projectByFolder[normalized] == nil { index.projectByFolder[normalized] = session }
+                }
+                if let folder = session.record.convertedProjectFolder {
+                    let normalized = Self.normalize(folder)
+                    if index.projectByFolder[normalized] == nil { index.projectByFolder[normalized] = session }
+                }
+            }
         }
         cachedIndex = (sessionIndexRevision, index)
         sessionIndexRebuilds += 1
@@ -461,19 +473,57 @@ final class AppModel {
         (sessionIndex.sidechatsOf[parent.id] ?? []).sorted { $0.lastActivity > $1.lastActivity }
     }
 
-    /// Sidechats and sidequests live inside the original parent's card. Once that parent
-    /// is archived they get cards of their own again.
-    func showsInsideParentCard(_ session: ChatSession) -> Bool {
-        guard let parent = session.record.sidechatOf ?? session.record.sidequestOf else { return false }
-        return sessionIndex.activeByID[parent] != nil
+    /// The active project session that owns this worktree, if any.
+    func worktreeParent(of session: ChatSession) -> ChatSession? {
+        guard let folder = session.record.worktreeOf else { return nil }
+        guard let parent = sessionIndex.projectByFolder[Self.normalize(folder)],
+              parent.id != session.id,
+              parent.record.studioID == session.record.studioID else { return nil }
+        return parent
     }
 
-    /// Every child shown inside this card, including sidequests, in creation order.
+    /// The active parent session this thread nests inside: work thread, sidequest, sidechat, or worktree.
+    func nestingParent(of session: ChatSession) -> ChatSession? {
+        if let id = session.record.workOf ?? session.record.sidequestOf ?? session.record.sidechatOf,
+           id != session.id, let parent = sessionIndex.activeByID[id] {
+            return parent
+        }
+        return worktreeParent(of: session)
+    }
+
+    /// The top-level active ancestor this thread nests under (e.g. a worktree's sidechat resolves
+    /// up to the project session so it isn't orphaned when the worktree nests inside the project).
+    func nestingRoot(of session: ChatSession) -> ChatSession? {
+        var current = nestingParent(of: session)
+        guard current != nil else { return nil }
+        var seen: Set<UUID> = [session.id]
+        while let parent = current, seen.insert(parent.id).inserted, let higher = nestingParent(of: parent) {
+            current = higher
+        }
+        return current
+    }
+
+    /// Worktrees, work threads, sidequests, and Sidechats live inside their parent's card.
+    /// Once that parent is archived they get cards of their own again.
+    func showsInsideParentCard(_ session: ChatSession) -> Bool {
+        nestingParent(of: session) != nil
+    }
+
+    /// Every child shown inside this card (worktrees, work threads, sidequests, and Sidechats),
+    /// in creation order.
     func childChats(of parent: ChatSession) -> [ChatSession] {
         let index = sessionIndex
         // A chat that is both (a sidequest under a Sidechat anchor) counts once, as a Sidechat.
         let sidequests = (index.sidequestsOf[parent.id] ?? []).filter { $0.record.sidechatOf == nil }
-        return ((index.sidechatsOf[parent.id] ?? []) + sidequests).sorted { $0.record.createdAt < $1.record.createdAt }
+        let branches = parent.record.worktreeOf == nil ? worktrees(of: parent) : []
+        let branchChildren = branches.flatMap { branch -> [ChatSession] in
+            let quests = (index.sidequestsOf[branch.id] ?? []).filter { $0.record.sidechatOf == nil }
+            return (index.sidechatsOf[branch.id] ?? []) + quests
+        }
+        var seen = Set<UUID>()
+        let all = (index.sidechatsOf[parent.id] ?? []) + sidequests + branches + branchChildren
+        return all.filter { $0.id != parent.id && seen.insert($0.id).inserted }
+            .sorted { $0.record.createdAt < $1.record.createdAt }
     }
 
     /// The sidequests a chat started, oldest first.

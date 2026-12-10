@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "Worktrees, work threads, sidequests, and sidechats now all nest consistently inside their parent card (with distinct icons for each kind) across Projects, Chats, and Activity on both Mac and phone.",
             "On iPhone Duo, moved the chat sidebar button out of the top header bar and into the side rail directly below the Back button (above ⋯), freeing up the chat header bar.",
             "Agent chat cards and rows (such as Archie and SKD in Activity and Recent) now show each agent's circular avatar beside its model icon on both Mac and phone, matching how projects show their project icon.",
             "On the phone, each queued prompt's number and ⋯ button now sit at the top, beside its first line, instead of in the middle of a long prompt.",

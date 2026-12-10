@@ -238,6 +238,8 @@ enum Companion {
         var pins: [Pin]? = nil
         /// A worktree of the project listed just before it: its branch, shown nested under it.
         var worktreeBranch: String? = nil
+        /// The parent project chat's ID when this session is a git worktree. Older Macs omit it.
+        var worktreeOf: UUID? = nil
         /// A temporary independent conversation, listed under this parent when available.
         var sidechatOf: UUID? = nil
         /// A sidequest: the chat it reports back to, its task, and whether it has. Older Macs omit them.

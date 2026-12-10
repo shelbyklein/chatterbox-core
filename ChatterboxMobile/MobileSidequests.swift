@@ -5,6 +5,31 @@ import SwiftUI
 /// listed with the chat that started them, never as chats of their own.
 extension Companion.ChatSummary {
     var isSidequest: Bool { sidequestOf != nil }
+    var isWorktree: Bool { worktreeBranch != nil || worktreeOf != nil }
+    var isWorkThread: Bool { workOf != nil }
+    /// The parent chat ID this session nests under (worktree, work thread, sidequest, or Sidechat).
+    var nestedParentID: UUID? { workOf ?? worktreeOf ?? sidequestOf ?? sidechatOf }
+    /// Kind-specific SF Symbol for nested child pills and rows.
+    var nestedKindIcon: String {
+        if isWorktree { return "arrow.triangle.branch" }
+        if isWorkThread { return "arrow.turn.down.right" }
+        if isSidequest { return "point.topleft.down.to.point.bottomright.curvepath" }
+        return "bubble.left.and.bubble.right"
+    }
+    /// Descriptive label for accessibility and popovers.
+    var nestedKindLabel: String {
+        if isWorktree { return "Worktree" }
+        if isWorkThread { return "Work thread" }
+        if isSidequest { return "Sidequest to \(Backend.label(backend))" }
+        return "Sidechat"
+    }
+    /// Short kind name for alerts and accessibility prefixes.
+    var nestedShortKind: String {
+        if isWorktree { return "Worktree" }
+        if isWorkThread { return "Work thread" }
+        if isSidequest { return "Sidequest" }
+        return "Sidechat"
+    }
     var otherAgentLabel: String { (Backend(rawValue: backend) ?? .claude).other.label }
 }
 
@@ -23,6 +48,7 @@ enum MobileSidequests {
     /// A sidequest in a few words, for its popover: its title without "Sidequest · ", else the
     /// first sentence of its task, never the whole brief (Shelby, 2026-11-20).
     static func shortTitle(_ quest: Companion.ChatSummary) -> String {
+        if let branch = quest.worktreeBranch, !branch.trimmingCharacters(in: .whitespaces).isEmpty { return branch }
         let title = quest.title.hasPrefix("Sidequest · ") ? String(quest.title.dropFirst("Sidequest · ".count)) : quest.title
         if !title.trimmingCharacters(in: .whitespaces).isEmpty, title != "New chat" { return title }
         let task = quest.sidequestTask ?? quest.title
@@ -80,19 +106,24 @@ struct MobileSidequestIcon: View {
     let open: () -> Void
     @State private var showing = false
 
-    private var task: String { quest.sidequestTask ?? quest.title }
+    private var task: String { quest.worktreeBranch ?? quest.sidequestTask ?? quest.title }
     private var agent: String { Backend.label(quest.backend) }
-    /// What it is: a sidequest goes to an agent; work threads and Sidechats are named so.
-    private var kind: String { quest.isSidequest ? "Sidequest to \(agent)" : quest.workOf != nil ? "Work thread" : "Sidechat" }
-    private var state: String { quest.isWaitingOnYou ? "Needs you" : quest.isRunning ? "Working" : "Finished" }
+    /// What it is: worktree, work thread, sidequest to an agent, or Sidechat.
+    private var kind: String { quest.nestedKindLabel }
+    private var state: String {
+        quest.isWaitingOnYou ? "Needs you"
+            : quest.isRunning ? "Working"
+            : (quest.isSidequest && quest.sidequestReturned == true) ? "Finished"
+            : "Ready"
+    }
 
     var body: some View {
         Button { showing = true } label: {
             if fullWidth {
                 HStack(spacing: 6) {
-                    Image(systemName: quest.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath" : "bubble.left.and.bubble.right")
+                    Image(systemName: quest.nestedKindIcon)
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(MobileConversationStyle.accent(for: quest.backend))
+                        .foregroundStyle(MobileConversationStyle.accent(for: quest.displayBackend))
                     Text(MobileSidequests.shortTitle(quest))
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.primary)
@@ -101,10 +132,10 @@ struct MobileSidequestIcon: View {
                     if quest.isWaitingOnYou {
                         Circle().fill(.yellow).frame(width: 6, height: 6)
                     } else if quest.isRunning {
-                        ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: quest.backend))
+                        ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: quest.displayBackend))
                             .scaleEffect(0.65)
                             .frame(width: 12, height: 12)
-                    } else {
+                    } else if quest.isSidequest && quest.sidequestReturned == true {
                         Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                 }
@@ -141,6 +172,7 @@ struct MobileSidequestIcon: View {
                 Text(MobileSidequests.shortTitle(quest)).font(.subheadline.weight(.semibold)).lineLimit(2)
                 Text("\(agent) · \(state)").font(.caption).foregroundStyle(.secondary)
                 QuestBubbleActions(openID: "sidequest-open", confirmsDelete: true,
+                    deleteSubject: quest.nestedShortKind.lowercased(),
                     open: { showing = false; open() },
                     archive: { showing = false; Task { _ = try? await store.setArchived(true, chat: quest.id); await store.loadChats() } },
                     delete: { showing = false; Task { try? await store.deleteChat(quest.id); await store.loadChats() } })
@@ -219,6 +251,7 @@ struct MobileSidequestStrip: View {
 struct QuestBubbleActions: View {
     let openID: String
     var confirmsDelete = true
+    var deleteSubject = "sidequest"
     let open: () -> Void
     let archive: () -> Void
     let delete: () -> Void
@@ -246,7 +279,7 @@ struct QuestBubbleActions: View {
             .accessibilityIdentifier("quest-delete")
         }
         .font(.body.weight(.semibold))
-        .confirmationDialog("Delete this sidequest?", isPresented: $confirming, titleVisibility: .visible) {
+        .confirmationDialog("Delete this \(deleteSubject)?", isPresented: $confirming, titleVisibility: .visible) {
             Button("Delete", role: .destructive, action: delete)
             Button("Cancel", role: .cancel) {}
         }
