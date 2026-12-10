@@ -246,7 +246,7 @@ struct ActivitySidebar: View {
     }
 
     private var recentEntries: [Entry] {
-        let shownRoots = Set((workingEntries + replyEntries + queuedEntries).map(\.session.id))
+        let shownRoots = Set((workingEntries + replyEntries + queuedEntries + pinnedEntries).map(\.session.id))
         return Attention.shared.recentChats(in: model, hours: 12)
             .filter { !model.showsInsideParentCard($0) && !isAgentSession($0) && !shownRoots.contains($0.id) && matchesSearch($0) }
             .prefix(12)
@@ -270,9 +270,10 @@ struct ActivitySidebar: View {
         return entries
     }
 
-    /// Pinned threads not already listed above (Agents sidebar only).
+    /// Pinned threads not already listed in the active sections above.
     private var pinnedEntries: [Entry] {
-        let shownIDs = Set((workingEntries + replyEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
+        let active = underAgents ? (workingEntries + replyEntries) : (workingEntries + replyEntries + queuedEntries)
+        let shownIDs = Set(active.flatMap { [$0.session.id] + $0.quests.map(\.id) })
         return model.pinnedThreads
             .filter { !isAgentSession($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
             .map { Entry(session: $0, kind: .pinned, quests: []) }
@@ -321,16 +322,18 @@ struct ActivitySidebar: View {
 
     private var fullBody: some View {
         let agents = agentItems
+        let pinned = pinnedEntries
+        let recent = recentEntries
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if !agents.isEmpty {
                     agentsSection(agents)
-                    if activeCount > 0 || !recentEntries.isEmpty {
+                    if activeCount > 0 || !pinned.isEmpty || !recent.isEmpty {
                         Divider().opacity(0.45).padding(.vertical, 2)
                     }
                 }
 
-                if activeCount == 0 && recentEntries.isEmpty {
+                if activeCount == 0 && pinned.isEmpty && recent.isEmpty {
                     if agents.isEmpty {
                         VStack(spacing: 8) {
                             Image(systemName: trimmedSearch.isEmpty ? "checkmark.circle" : "magnifyingglass")
@@ -406,15 +409,28 @@ struct ActivitySidebar: View {
                         )
                     }
 
-                    if !recentEntries.isEmpty {
+                    if !pinned.isEmpty {
                         if activeCount > 0 {
                             Divider().opacity(0.45).padding(.vertical, 2)
                         }
                         sectionView(
+                            title: "Pinned",
+                            count: pinned.count,
+                            icon: "pin.fill",
+                            iconColor: .orange,
+                            entries: pinned
+                        )
+                    }
+
+                    if !recent.isEmpty {
+                        if activeCount > 0 || !pinned.isEmpty {
+                            Divider().opacity(0.45).padding(.vertical, 2)
+                        }
+                        sectionView(
                             title: "Recent",
-                            count: recentEntries.count,
+                            count: recent.count,
                             dotColor: .secondary.opacity(0.45),
-                            entries: recentEntries
+                            entries: recent
                         )
                     }
                 }
