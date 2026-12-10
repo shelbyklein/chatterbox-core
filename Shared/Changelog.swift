@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-10", changes: [
+            "Background automation and watcher reports in chat transcripts now appear in a subtle, collapsible report card with properly rendered left-aligned Markdown and live one-tap action buttons (while short status pings stay as quiet divider lines) on both Mac and phone.",
             "On Mac and phone, the prompt box now highlights only the primary submit button for the action Enter will trigger (queue blue while working, model color while idle or holding ⌘ on Mac, and queue blue when holding ⇧⌘ while idle), while the secondary button stays neutral and the prompt box border stays the provider color."
         ]),
         Day(id: "2026-12-09", changes: [

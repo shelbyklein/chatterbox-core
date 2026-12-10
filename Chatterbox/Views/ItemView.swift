@@ -185,24 +185,147 @@ struct ItemView: View {
 
     @ViewBuilder
     private var noticeRow: some View {
-        if let quest = item.sidequest {
-            Button { openChat.open(quest) } label: {
-                Label(item.text, systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-                    .multilineTextAlignment(.center)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
+        if NoticeReport.isRich(item.text) {
+            NoticeReportCard(
+                text: item.text,
+                sidequest: item.sidequest,
+                replyActions: ReplyActions.containsInteractiveBlock(item.text) ? replyActionResolver?.context(for: item.id) : nil,
+                openSidequest: item.sidequest.map { id in { openChat.open(id) } }
+            )
             .padding(.vertical, 4)
-            .help("Open the sidequest")
-        } else {
-            Text(item.text)
+        } else if let quest = item.sidequest {
+            HStack(spacing: 10) {
+                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
+                Button { openChat.open(quest) } label: {
+                    Label(item.text, systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 4)
+                .layoutPriority(1)
+                .help("Open the sidequest")
+                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
+            }
+            .padding(.vertical, 4)
+        } else {
+            HStack(spacing: 10) {
+                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
+                Text(item.text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .layoutPriority(1)
+                Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
+            }
+            .padding(.vertical, 4)
+        }
+    }
+}
+
+/// Splits a rich `.notice` (e.g. "Automation · Check now: ...") into a quiet header label and Markdown body.
+private enum NoticeReport {
+    static func isRich(_ text: String) -> Bool {
+        text.contains("\n") || text.contains("**") || text.contains("```") || text.count > 160
+    }
+
+    static func split(_ text: String) -> (title: String, body: String, preview: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var title = "Update"
+        var body = trimmed
+        if let range = trimmed.range(of: ": ") {
+            let prefix = String(trimmed[..<range.lowerBound])
+            if !prefix.isEmpty, prefix.count <= 60, !prefix.contains("\n"), !prefix.contains("**"), !prefix.contains("```") {
+                title = prefix
+                body = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let firstLine = body
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .first
+            .map { String($0).replacingOccurrences(of: "**", with: "") } ?? body
+        return (title, body, firstLine)
+    }
+}
+
+/// Subtle, low-contrast report card for background automation/watcher updates inside a chat transcript.
+private struct NoticeReportCard: View {
+    let text: String
+    let sidequest: UUID?
+    let replyActions: ReplyActionContext?
+    let openSidequest: (() -> Void)?
+    @State private var collapsed = false
+
+    private var parsed: (title: String, body: String, preview: String) { NoticeReport.split(text) }
+    private var iconName: String {
+        let lower = parsed.title.lowercased()
+        if lower.contains("automation") || lower.contains("check now") { return "clock.arrow.circlepath" }
+        if sidequest != nil { return "point.topleft.down.to.point.bottomright.curvepath" }
+        return "sparkles"
+    }
+
+    var body: some View {
+        let parts = parsed
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: iconName)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text(parts.title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if let openSidequest {
+                    Button(action: openSidequest) {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                            .frame(width: 20, height: 20)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open background run")
+                }
+                Button {
+                    withAnimation(.easeOut(duration: 0.16)) { collapsed.toggle() }
+                } label: {
+                    Image(systemName: collapsed ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(collapsed ? "Expand report" : "Collapse report")
+                .accessibilityLabel(collapsed ? "Expand report" : "Collapse report")
+            }
+
+            if collapsed {
+                Text(parts.preview)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.16)) { collapsed = false } }
+            } else {
+                MarkdownText(text: parts.body, isStreaming: false)
+                    .opacity(0.92)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .environment(\.replyActions, replyActions)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.035)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        .contextMenu {
+            Button("Copy Report") { MessageClipboard.copy(parts.body) }
+            Button("Copy as Plain Text") { MessageClipboard.copy(MessageClipboard.plain(parts.body)) }
         }
     }
 }

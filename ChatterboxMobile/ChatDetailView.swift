@@ -1861,6 +1861,93 @@ struct ChatDetailView: View {
     }
 }
 
+/// Subtle, low-contrast report card for multi-line / formatted background updates in mobile transcripts.
+private enum MobileNoticeReport {
+    static func isRich(_ text: String) -> Bool {
+        text.contains("\n") || text.contains("**") || text.contains("```") || text.count > 160
+    }
+
+    static func split(_ text: String) -> (title: String, body: String, preview: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var title = "Update"
+        var body = trimmed
+        if let range = trimmed.range(of: ": ") {
+            let prefix = String(trimmed[..<range.lowerBound])
+            if !prefix.isEmpty, prefix.count <= 60, !prefix.contains("\n"), !prefix.contains("**"), !prefix.contains("```") {
+                title = prefix
+                body = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        let firstLine = body
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .first
+            .map { String($0).replacingOccurrences(of: "**", with: "") } ?? body
+        return (title, body, firstLine)
+    }
+}
+
+private struct MobileNoticeReportCard: View {
+    let text: String
+    let replyActions: ReplyActionContext?
+    @State private var collapsed = false
+
+    private var parsed: (title: String, body: String, preview: String) { MobileNoticeReport.split(text) }
+    private var iconName: String {
+        let lower = parsed.title.lowercased()
+        if lower.contains("automation") || lower.contains("check now") { return "clock.arrow.circlepath" }
+        return "sparkles"
+    }
+
+    var body: some View {
+        let parts = parsed
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) { collapsed.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: iconName)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(parts.title)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    Image(systemName: collapsed ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(parts.title), \(collapsed ? "collapsed" : "expanded")")
+
+            if collapsed {
+                Text(parts.preview)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.16)) { collapsed = false } }
+            } else {
+                MarkdownText(text: parts.body, isStreaming: false)
+                    .opacity(0.92)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .environment(\.replyActions, replyActions)
+            }
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.04)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+        .contextMenu {
+            Button { UIPasteboard.general.string = parts.body } label: { Label("Copy Report", systemImage: "doc.on.doc") }
+        }
+    }
+}
+
 private extension UIImage {
     func scaledDown(toEdge maxEdge: CGFloat) -> UIImage {
         let edge = max(size.width, size.height)
@@ -1884,7 +1971,7 @@ private struct MobileTranscriptRows: View {
         let recentCutoff = max(0, items.count - 4)
         ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
             ItemRow(item: item, chat: chat, backend: backend, actions: actions,
-                    replyActions: item.kind == .assistant && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
+                    replyActions: (item.kind == .assistant || item.kind == .notice) && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
                     isRecent: index >= recentCutoff)
                 .id(item.id)
         }
@@ -3047,11 +3134,21 @@ private struct ItemRow: View {
             }
 
         case .notice:
-            Text(item.text)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
+            if MobileNoticeReport.isRich(item.text) {
+                MobileNoticeReportCard(text: item.text, replyActions: replyActions)
+            } else {
+                HStack(spacing: 8) {
+                    Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
+                    Text(item.text)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
+                    Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5)
+                }
+                .padding(.vertical, 2)
+            }
         }
     }
 
