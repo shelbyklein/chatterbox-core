@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-09", changes: [
+            "Added left and right padding to the Mac floating browser chat panel (messages, prompt box, and header) so text has breathing room from the edges.",
             "Matched the floating browser chat panel and Peek column backgrounds on Mac to your active pure-black theme so the messages area and header match the prompt box.",
             "Replaced the bright yellow outline on waiting cards with a quiet amber question-mark icon in the top-right status corner across Mac and phone.",
             "Changed the Mac chat header's stop/timer pill from red to white.",

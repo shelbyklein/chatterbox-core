@@ -337,7 +337,7 @@ struct FloatingChat: View {
                     }
                 }
                 .buttonStyle(.borderless)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 16)
                 .padding(.vertical, 8)
                 .background(Theme.currentBackground.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.bar))
                 Divider()

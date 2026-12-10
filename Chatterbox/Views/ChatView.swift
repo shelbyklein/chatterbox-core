@@ -732,7 +732,7 @@ struct ChatView: View {
                         Color.clear.frame(height: compact ? 12 : 20).id("bottom")
                     }
                     }
-                    .padding(.horizontal, compact ? 14 : 24)
+                    .padding(.horizontal, compact ? 20 : 24)
                     .padding(.top, compact ? 12 : 20)
                     .frame(maxWidth: appearance.style.contentWidth)
                     .environment(\.readerStyle, appearance.style)
@@ -1177,7 +1177,7 @@ struct ChatView: View {
                 modelStatus
             }
         }
-        .padding(.horizontal, compact ? 12 : 20)
+        .padding(.horizontal, compact ? 16 : 20)
         .padding(.vertical, compact ? 10 : 12)
         .frame(maxWidth: appearance.style.contentWidth + 40)
         .frame(maxWidth: .infinity)
