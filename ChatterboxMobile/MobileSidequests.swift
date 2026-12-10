@@ -75,7 +75,11 @@ struct MobileSidequestRow: View {
         Button(action: open) {
             HStack(spacing: 8) {
                 Group {
-                    if quest.isWaitingOnYou { Circle().fill(.yellow).frame(width: 7, height: 7) }
+                    if quest.isWaitingOnYou {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.attention)
+                    }
                     else if quest.isRunning { ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: quest.backend)) }
                     else { Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(.secondary) }
                 }
@@ -130,9 +134,9 @@ struct MobileSidequestIcon: View {
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if quest.isWaitingOnYou {
-                        Image(systemName: "questionmark.circle.fill")
+                        Image(systemName: "exclamationmark.circle.fill")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.attention)
                     } else if quest.isRunning {
                         ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: quest.displayBackend))
                             .scaleEffect(0.65)
@@ -155,7 +159,11 @@ struct MobileSidequestIcon: View {
                     .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
                     .overlay(alignment: .topTrailing) {
                         Group {
-                            if quest.isWaitingOnYou { Circle().fill(.yellow).frame(width: 8, height: 8) }
+                            if quest.isWaitingOnYou {
+                                Image(systemName: "exclamationmark.circle.fill")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Color.attention)
+                            }
                             else if quest.isRunning { ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: quest.backend)).scaleEffect(0.7) }
                             else { Image(systemName: "checkmark.circle.fill").font(.system(size: 10)).foregroundStyle(.secondary) }
                         }

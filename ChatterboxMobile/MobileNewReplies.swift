@@ -179,7 +179,7 @@ struct MobileNewReplies: View {
     }
     private var working: [Companion.ChatSummary] {
         chats.filter {
-            ($0.isRunning || (dedicated && $0.isWaitingOnYou) || ($0.workOf != nil && $0.isWaitingOnYou))
+            ($0.isRunning || $0.isWaitingOnYou)
                 && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity)
         }
     }
@@ -198,7 +198,7 @@ struct MobileNewReplies: View {
     var body: some View {
         let replies = replies
         let working = working
-        let active = dedicated ? working.sorted { $0.isWaitingOnYou && !$1.isWaitingOnYou } : working
+        let active = working.sorted { $0.isWaitingOnYou && !$1.isWaitingOnYou }
         let activeIDs = Set(active.map(\.id))
         let replyEntries = replies.filter { !dedicated || !activeIDs.contains($0.chatID) }.compactMap { reply in summary(reply.chatID).map { entry($0, reply: reply) } }
         let shownIDs = activeIDs.union(replyEntries.map { $0.chat.id })
@@ -371,19 +371,28 @@ struct MobileNewReplies: View {
     /// A session with the sidequests and Sidechats in Activity: one card the width of the page,
     /// the session on top (its own activity, or just its name when only they have some) and
     /// each of them a small icon under it.
-    /// A child working counts as the whole family working (Shelby, 2026-11-23).
+    /// A child waiting or working counts for the family; waiting-on-you always wins over the spinner.
     fileprivate static func familyShown(_ parent: Companion.ChatSummary, _ children: [MobileActivityEntry], stale: Bool) -> Companion.ChatSummary {
         var shown = parent
+        if children.contains(where: { $0.reply == nil && $0.chat.isWaitingOnYou }) { shown.isWaitingOnYou = true }
         if !stale, children.contains(where: { $0.chat.isRunning }) { shown.isRunning = true }
-        if !shown.isRunning, children.contains(where: { $0.reply == nil && $0.chat.isWaitingOnYou }) { shown.isWaitingOnYou = true }
         return shown
     }
 
     private func familyCard(_ parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry]) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let childWaiting = children.contains(where: { $0.reply == nil && $0.chat.isWaitingOnYou })
+        let shownHead: MobileActivityEntry? = head.map { entry in
+            var copy = entry
+            if childWaiting { copy.chat.isWaitingOnYou = true }
+            return copy
+        }
         return VStack(alignment: .leading, spacing: 0) {
-            if let head { expandedEntry(head, card: true, embedded: true) }
-            else { ChatCard(chat: Self.familyShown(parent, children, stale: store.isStale), embedded: true) { open(parent) } }
+            if let shownHead {
+                expandedEntry(shownHead, card: true, embedded: true)
+            } else {
+                ChatCard(chat: Self.familyShown(parent, children, stale: store.isStale), embedded: true) { open(parent) }
+            }
             questIcons(children, fullWidth: true).padding(.horizontal, 9)
         }
         .padding(.bottom, 9)
@@ -466,7 +475,10 @@ struct MobileNewReplies: View {
     private func expandedEntry(_ entry: MobileActivityEntry, card: Bool, embedded: Bool = false) -> some View {
         var display = entry.chat
         if let source = entry.source { display.project = source }
-        if let needs = entry.needsYouIn { display.subtitle = "Needs you in " + needs + (entry.subtitle.map { " · " + $0 } ?? "") }
+        if let needs = entry.needsYouIn {
+            display.isWaitingOnYou = true
+            display.subtitle = "Needs you in " + needs + (entry.subtitle.map { " · " + $0 } ?? "")
+        }
         if store.isStale { display.isRunning = false }
         let needsYou = entry.needsYouIn != nil || (entry.reply == nil && entry.chat.isWaitingOnYou)
         let isWorking = entry.reply == nil && !needsYou && entry.chat.isRunning
@@ -652,7 +664,7 @@ private enum MobileActivityGroup: Identifiable {
 }
 
 private struct MobileActivityEntry: Identifiable, Equatable {
-    let chat: Companion.ChatSummary
+    var chat: Companion.ChatSummary
     let reply: Companion.TurnCompletion?
     let source: String?
     /// A work thread waiting on you, shown as its front thread's row (`source`).
@@ -798,6 +810,7 @@ private struct MobileActivityRows: UIViewRepresentable {
 private final class MobileActivityCell: UITableViewCell {
     private let status = UIView()
     private let dot = UIView()
+    private let needsIcon = UIImageView(image: UIImage(systemName: "exclamationmark.circle.fill"))
     private let spinner = UIActivityIndicatorView(style: .medium)
     /// In place of the spinner while the Mac can't be reached: last seen working.
     private let lastSeen = UIImageView(image: UIImage(systemName: "clock"))
@@ -820,10 +833,12 @@ private final class MobileActivityCell: UITableViewCell {
         isAccessibilityElement = true
         accessibilityTraits = .button
         dot.backgroundColor = .systemBlue; dot.layer.cornerRadius = 4
-        status.addSubview(dot); status.addSubview(spinner); status.addSubview(lastSeen)
+        needsIcon.tintColor = UIColor(Color.attention); needsIcon.isHidden = true
+        needsIcon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+        status.addSubview(dot); status.addSubview(needsIcon); status.addSubview(spinner); status.addSubview(lastSeen)
         lastSeen.tintColor = .secondaryLabel; lastSeen.isHidden = true
         lastSeen.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .caption1)
-        for view in [dot, spinner, lastSeen] {
+        for view in [dot, needsIcon, spinner, lastSeen] {
             view.translatesAutoresizingMaskIntoConstraints = false
             NSLayoutConstraint.activate([view.centerXAnchor.constraint(equalTo: status.centerXAnchor), view.centerYAnchor.constraint(equalTo: status.centerYAnchor)])
         }
@@ -847,7 +862,7 @@ private final class MobileActivityCell: UITableViewCell {
         let sidequestWidth = sidequest.widthAnchor.constraint(equalToConstant: 13)
         sidequestWidth.priority = .defaultHigh // A hidden arranged image collapses to zero.
         NSLayoutConstraint.activate([
-            status.widthAnchor.constraint(equalToConstant: 10), status.heightAnchor.constraint(equalToConstant: 20),
+            status.widthAnchor.constraint(equalToConstant: 14), status.heightAnchor.constraint(equalToConstant: 20),
             provider.widthAnchor.constraint(equalToConstant: 16), provider.heightAnchor.constraint(equalToConstant: 16),
             sidequestWidth, sidequest.heightAnchor.constraint(equalToConstant: 13),
             time.widthAnchor.constraint(lessThanOrEqualToConstant: 80),
@@ -869,9 +884,10 @@ private final class MobileActivityCell: UITableViewCell {
         let accent = UIColor(MobileConversationStyle.accent(for: entry.backend))
         provider.image = (entry.backend == "bedrock" ? UIImage(systemName: "cloud.fill") : UIImage(named: (Backend(rawValue: entry.backend) ?? .claude).iconName))?.withRenderingMode(.alwaysTemplate)
         provider.tintColor = accent; spinner.color = accent
-        // New reply: blue. A work thread waiting on you: the attention color.
-        dot.isHidden = entry.reply == nil && !needsYou
-        dot.backgroundColor = needsYou ? UIColor(Color.attention) : .systemBlue
+        // Waiting on you: yellow (!). New reply: blue dot. Working: spinner.
+        needsIcon.isHidden = !needsYou
+        dot.isHidden = needsYou || entry.reply == nil
+        dot.backgroundColor = .systemBlue
         let working = entry.reply == nil && !needsYou && chat.isRunning
         let hasQueued = (chat.queuedCount ?? 0) > 0
         lastSeen.isHidden = !(working && stale)
@@ -932,9 +948,9 @@ private struct MobileQuestIcon: View {
                     .lineLimit(1)
                     .frame(maxWidth: fullWidth ? .infinity : nil, alignment: .leading)
                 if entry.reply == nil && chat.isWaitingOnYou {
-                    Image(systemName: "questionmark.circle.fill")
+                    Image(systemName: "exclamationmark.circle.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.attention)
                 } else if entry.reply != nil {
                     Circle().fill(.blue).frame(width: 6, height: 6)
                 } else if chat.isRunning, !stale {

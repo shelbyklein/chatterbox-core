@@ -133,10 +133,10 @@ struct ThreadCard: View {
     private var title: String { session.record.projectFolder != nil ? session.projectName : session.title }
     private var status: String {
         if session.record.archivedAt != nil { return "Archived" }
-        if session.isWaitingOnYou { return "Needs you" }
-        if session.isRunning { return "Working" }
+        if session.isWaitingOnYou || childWaiting { return "Needs you" }
+        if session.isRunning || childRunning { return "Working" }
         if session.hasBackgroundWork { return "Background work" }
-        if Attention.shared.unread.contains(session.id) { return "New reply" }
+        if Attention.shared.unread.contains(session.id) || childUnread { return "New reply" }
         return "Ready"
     }
     private var messageCount: Int { session.listSummary?.messageCount ?? session.items.filter { $0.kind == .user || $0.kind == .assistant }.count }
@@ -468,7 +468,7 @@ struct ThreadCard: View {
             )
             .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
             .overlay {
-                // Studio's linked project: subtle accent border; waiting-on-you uses the status corner's amber ? icon.
+                // Studio's linked project: subtle accent border; waiting-on-you uses the status corner's yellow (!) icon.
                 RoundedRectangle(cornerRadius: 12)
                     .strokeBorder(
                         isStudioProject ? Color.accentColor.opacity(hovered || selected ? 0.65 : 0.38)
@@ -760,13 +760,13 @@ struct SessionActivityIndicator: View {
     var body: some View {
         if !hideIdle || isActive {
         Group {
-            if session.isRunning || session.hasBackgroundWork || childActive {
+            if session.isWaitingOnYou || childWaiting {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.attention)
+            } else if session.isRunning || session.hasBackgroundWork || childActive {
                 ActivitySpinner(color: (session.isRunning || childActive) ? appearance.style.color(for: session) : .secondary)
                     .frame(width: 10, height: 10)
-            } else if session.isWaitingOnYou || childWaiting {
-                Image(systemName: "questionmark.circle.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.orange)
             } else {
                 Circle().fill((Attention.shared.unread.contains(session.id) || childUnread) ? .blue : .secondary.opacity(0.4))
                     .frame(width: 6, height: 6)
@@ -778,9 +778,9 @@ struct SessionActivityIndicator: View {
     }
 
     private var label: String {
+        if session.isWaitingOnYou || childWaiting { return "Needs you" }
         if session.isRunning || childActive { return "\(session.record.provider.label) is working" }
         if session.hasBackgroundWork { return "Running in the background" }
-        if session.isWaitingOnYou || childWaiting { return "Needs you" }
         if Attention.shared.unread.contains(session.id) || childUnread { return "New reply" }
         return "Ready"
     }

@@ -416,13 +416,12 @@ private struct StudioPreviewCard: View {
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.primary.opacity(hovered ? 0.08 : 0.055)))
         .overlay {
-            // Needs you: the border in the attention color. Studio's linked project: subtle accent border.
+            // Studio's linked project: subtle accent border; waiting-on-you uses the status corner's yellow (!) icon.
             RoundedRectangle(cornerRadius: 14)
                 .strokeBorder(
-                    summary.status == .needsYou ? Color.attention
-                        : isProject ? Color.accentColor.opacity(hovered ? 0.65 : 0.38)
+                    isProject ? Color.accentColor.opacity(hovered ? 0.65 : 0.38)
                         : Color.primary.opacity(hovered ? 0.28 : 0.1),
-                    lineWidth: summary.status == .needsYou ? 2 : 1
+                    lineWidth: 1
                 )
         }
         .contentShape(RoundedRectangle(cornerRadius: 14)) }

@@ -215,7 +215,7 @@ struct CommandCenterTile: View {
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { CommandCenterDebug.switches[session.id] = $0 }
                     #endif
                 Spacer(minLength: 4)
-                if session.isWaitingOnYou { Image(systemName: "questionmark.circle.fill").foregroundStyle(.orange).help("Needs you") }
+                if session.isWaitingOnYou { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.attention).help("Needs you") }
                 else if session.isRunning { ActivitySpinner(color: session.record.backend == .codex ? .green : session.record.backend == .gemini ? .blue : .orange).frame(width: 12, height: 12) }
                 Button { move(-1) } label: { Image(systemName: "arrow.left") }
                     .disabled(!canMoveEarlier).help("Move this session one position earlier")

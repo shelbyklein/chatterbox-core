@@ -266,7 +266,18 @@ struct SidebarActivityStrip: View {
     @AppStorage("sidebarActivityExpanded") private var expanded = true
     private let appearance = ReaderStyleSettings()
     private var finished: [ChatSession] { Attention.shared.activityFinished(in: model) }
-    private var working: [ChatSession] { Attention.shared.activityWorking(in: model) }
+    private var working: [ChatSession] {
+        var seen = Set<UUID>()
+        let list = (model.activeSessions.filter { $0.record.workOf == nil && $0.isWaitingOnYou }
+                    + Attention.shared.activityWorking(in: model))
+            .filter { seen.insert($0.id).inserted }
+        return list.sorted { a, b in
+            if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
+            return a.record.updatedAt == b.record.updatedAt
+                ? a.id.uuidString < b.id.uuidString
+                : a.record.updatedAt > b.record.updatedAt
+        }
+    }
 
     var body: some View {
         let replies = finished
@@ -274,7 +285,8 @@ struct SidebarActivityStrip: View {
         let needsYou = Attention.shared.workNeedingYou(in: model)
         let replyEntries = families(replies)
         let runningEntries = families(running)
-        let count = replies.count + running.count + needsYou.count
+        let workingCount = running.count + needsYou.count
+        let count = replies.count + workingCount
         if showsEmptyState || count > 0 {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
@@ -284,7 +296,7 @@ struct SidebarActivityStrip: View {
                                 .rotationEffect(.degrees(expanded ? 90 : 0))
                             Text("Activity").font(.caption.weight(.semibold))
                             Spacer()
-                            if !running.isEmpty { Text("\(running.count) working") }
+                            if workingCount > 0 { Text("\(workingCount) working") }
                             if !replies.isEmpty {
                                 Text("\(replies.count) new").foregroundStyle(.blue)
                             }
@@ -292,7 +304,7 @@ struct SidebarActivityStrip: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Activity, \(running.count) working, \(replies.count) new replies")
+                    .accessibilityLabel("Activity, \(workingCount) working, \(replies.count) new replies")
                     Button { model.showActivity() } label: {
                         Image(systemName: "arrow.up.right.square")
                             .font(.caption2)
@@ -309,14 +321,12 @@ struct SidebarActivityStrip: View {
                         Text("All caught up").font(.caption).foregroundStyle(.secondary)
                             .padding(.leading, 18).padding(.vertical, 4)
                     } else {
+                        let hasWorkingSection = !needsYou.isEmpty || !runningEntries.isEmpty
                         ScrollView {
                             VStack(alignment: .leading, spacing: 0) {
-                                if !needsYou.isEmpty {
-                                    heading("Needs you")
-                                    ForEach(needsYou) { needsYouRow($0) }
-                                }
-                                if !running.isEmpty {
+                                if hasWorkingSection {
                                     heading("Working")
+                                    ForEach(needsYou) { needsYouRow($0) }
                                     ForEach(runningEntries) { entry($0, running: true) }
                                 }
                                 if !replies.isEmpty {
@@ -324,7 +334,7 @@ struct SidebarActivityStrip: View {
                                     ForEach(replyEntries) { entry($0, running: false) }
                                 }
                             }
-                        }.frame(height: min(160, CGFloat(needsYou.count + replyEntries.count + runningEntries.count) * 24 + CGFloat((replies.isEmpty ? 0 : 1) + (running.isEmpty ? 0 : 1) + (needsYou.isEmpty ? 0 : 1)) * 20))
+                        }.frame(height: min(160, CGFloat(needsYou.count + replyEntries.count + runningEntries.count) * 24 + CGFloat((replies.isEmpty ? 0 : 1) + (hasWorkingSection ? 1 : 0)) * 20))
                     }
                 }
                 // Below: the strip sits at the top, above the sessions.
@@ -341,7 +351,8 @@ struct SidebarActivityStrip: View {
     private func activityHelp(_ session: ChatSession, running: Bool) -> String {
         let source = session.record.sidequestOf.flatMap { id in model.sessions.first { $0.id == id } }
         let title = source.map { "\($0.record.projectFolder != nil ? $0.projectName : $0.title) · \(session.title)" } ?? session.title
-        return "\(title) · \(running ? session.record.provider.label + " is working" : "New reply")"
+        let state = session.isWaitingOnYou ? "Needs you" : running ? session.record.provider.label + " is working" : "New reply"
+        return "\(title) · \(state)"
     }
 
     /// A work thread waiting on you, as its front thread's row: "Chatterbox · Phone tabs".
@@ -351,7 +362,10 @@ struct SidebarActivityStrip: View {
         let name = front.map { $0.record.projectFolder != nil ? $0.projectName : $0.title } ?? work.title
         return Button { model.selectedID = work.id } label: {
             HStack(spacing: 7) {
-                Circle().fill(Color.attention).frame(width: 6, height: 6).frame(width: 11, height: 11)
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.attention)
+                    .frame(width: 11, height: 11)
                 Text(name).font(.caption).lineLimit(1).layoutPriority(1)
                 Text("needs you in \(work.title)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -410,11 +424,18 @@ struct SidebarActivityStrip: View {
                 if entry.listed { open(session, running: running) } else { model.selectedID = session.id }
             } label: {
                 HStack(spacing: 7) {
-                    // A child working counts as the whole family working (Shelby, 2026-11-23):
-                    // the session gets the spinner and full brightness.
+                    // A child waiting or working counts for the family; waiting-on-you replaces
+                    // the working spinner with a yellow (!).
+                    let childWaiting = entry.quests.contains { $0.isWaitingOnYou }
                     let childWorking = entry.quests.contains { $0.isRunning }
-                    if !entry.listed && !childWorking {
+                    let waiting = (entry.listed && session.isWaitingOnYou) || childWaiting
+                    if !entry.listed && !childWorking && !childWaiting {
                         Color.clear.frame(width: 11, height: 11)
+                    } else if waiting {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.attention)
+                            .frame(width: 11, height: 11)
                     } else if running || childWorking {
                         ActivitySpinner(color: appearance.style.color(for: session))
                             .frame(width: 11, height: 11)
@@ -423,11 +444,11 @@ struct SidebarActivityStrip: View {
                         Circle().fill(appearance.style.color(for: session)).frame(width: 6, height: 6).frame(width: 11, height: 11)
                     }
                     Text(name).font(.caption).lineLimit(1)
-                        .foregroundStyle(entry.listed || childWorking ? .primary : .secondary)
+                        .foregroundStyle(entry.listed || childWorking || childWaiting ? .primary : .secondary)
                 }.padding(.vertical, 4).padding(.horizontal, 2).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(entry.listed ? "Open \(running ? "working session" : "new reply") \(session.title)" : "Open \(session.title)")
+            .accessibilityLabel(entry.listed ? "Open \(session.isWaitingOnYou ? "session needing you" : running ? "working session" : "new reply") \(session.title)" : "Open \(session.title)")
             .help(entry.listed ? activityHelp(session, running: running) : "Open \(session.title)")
             // Its sidequests with news: an icon each, in the sidequest's model color. Hovering
             // shows the sidequest's title; clicking opens it.
@@ -436,21 +457,26 @@ struct SidebarActivityStrip: View {
                     Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(appearance.style.color(for: quest))
-                        .opacity(running ? 0.75 : 1)
+                        .opacity(running && !quest.isWaitingOnYou ? 0.75 : 1)
                         .frame(width: 18, height: 20)
-                        // Working: a small spinner on its top right, as on the phone (Shelby, 2026-11-23).
+                        // Waiting on you: yellow (!); working: small spinner on top right.
                         .overlay(alignment: .topTrailing) {
-                            if quest.isRunning {
+                            if quest.isWaitingOnYou {
+                                Image(systemName: "exclamationmark.circle.fill")
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundStyle(Color.attention)
+                                    .offset(x: 3, y: -2)
+                            } else if quest.isRunning {
                                 ActivitySpinner(color: appearance.style.color(for: quest))
                                     .frame(width: 7, height: 7).offset(x: 3, y: -1)
                             }
                         }
-                        .padding(.trailing, quest.isRunning ? 3 : 0)
+                        .padding(.trailing, (quest.isWaitingOnYou || quest.isRunning) ? 3 : 0)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Open sidequest \(questTitle(quest))\(quest.isRunning ? ", working" : "")")
-                .help("\(questTitle(quest)) · \(quest.isRunning ? quest.record.provider.label + " is working" : "New reply")")
+                .accessibilityLabel("Open sidequest \(questTitle(quest))\(quest.isWaitingOnYou ? ", needs you" : quest.isRunning ? ", working" : "")")
+                .help("\(questTitle(quest)) · \(quest.isWaitingOnYou ? "Needs you" : quest.isRunning ? quest.record.provider.label + " is working" : "New reply")")
             }
             Spacer(minLength: 0)
         }

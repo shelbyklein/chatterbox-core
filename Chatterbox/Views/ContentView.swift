@@ -928,7 +928,10 @@ private struct StudioRow: View {
             Spacer(minLength: 0)
             if collapsed {
                 if chats.contains(where: \.isWaitingOnYou) {
-                    Circle().fill(Color.attention).frame(width: 7, height: 7).help("A session here is waiting on you")
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.attention)
+                        .help("A session here is waiting on you")
                 } else if chats.contains(where: { $0.isRunning || $0.hasBackgroundWork }) {
                     ActivitySpinner(color: .secondary).frame(width: 10, height: 10).help("A session here is working")
                 } else if !chats.isEmpty {
@@ -999,13 +1002,18 @@ struct PinnedSidebarRow: View {
             // Always takes its slot, so titles line up with or without a status.
             ZStack {
                 Color.clear
-                if session.isRunning {
+                if session.isWaitingOnYou {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.attention)
+                        .help("Needs your attention")
+                } else if session.isRunning {
                     ActivitySpinner(color: appearance.style.color(for: session))
                         .help("\(session.record.provider.label) is working")
                 } else if session.hasBackgroundWork {
                     ActivitySpinner(color: .secondary).help("Running in the background")
-                } else if Attention.shared.unread.contains(session.id) || session.isWaitingOnYou {
-                    Circle().fill(Color.highlight).frame(width: 6, height: 6).help("Needs your attention")
+                } else if Attention.shared.unread.contains(session.id) {
+                    Circle().fill(Color.highlight).frame(width: 6, height: 6).help("New reply")
                 }
             }.frame(width: 11, height: 11)
             Text(session.record.projectFolder != nil ? session.projectName : session.title)
@@ -1173,12 +1181,11 @@ struct SidebarRow: View {
                 QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.queuedColor)
             }
             PendingSaveLabel(session: session, compact: true)
-            // Waiting on you, or a finished reply you haven't seen.
-            if Attention.shared.unread.contains(session.id)
-                || session.isWaitingOnYou {
+            // A finished reply you haven't seen (waiting-on-you uses the yellow (!) badge instead).
+            if Attention.shared.unread.contains(session.id) && !session.isWaitingOnYou {
                 Circle().fill(Color.highlight).frame(width: 7, height: 7)
                     .alignmentGuide(.firstTextBaseline, computeValue: Self.centerOnTextLine)
-                    .help("Needs your attention")
+                    .help("New reply")
             }
             if let shortcut {
                 Text("\u{2318}\(shortcut)")
@@ -1187,6 +1194,12 @@ struct SidebarRow: View {
                     .padding(.vertical, 1)
                     .background(RoundedRectangle(cornerRadius: 4).fill(.quaternary))
                     .foregroundStyle(.secondary)
+            } else if session.isWaitingOnYou {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.attention)
+                    .alignmentGuide(.firstTextBaseline, computeValue: Self.centerOnTextLine)
+                    .help("Needs your attention")
             } else if session.isRunning {
                 if let started = session.record.turnStartedAt {
                     TimelineView(.periodic(from: .now, by: 15)) { context in

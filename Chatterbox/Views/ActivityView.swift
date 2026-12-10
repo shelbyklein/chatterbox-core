@@ -95,8 +95,8 @@ final class MacActivityDismissals {
 }
 
 /// Activity sidebar for the desktop split layout: shows session cards (or list rows) on the left
-/// grouped by Needs You, Working, New Replies, Queued, and Recent, while the open session stays
-/// visible on the right.
+/// grouped by Working (waiting-on-you pushed to the top), New Replies, Queued, and Recent, while
+/// the open session stays visible on the right.
 struct ActivitySidebar: View {
     @Environment(AppModel.self) private var model
     @AppStorage("sidebarRowSpacing") private var sidebarRowSpacing = 0.0
@@ -207,33 +207,28 @@ struct ActivitySidebar: View {
         return haystack.contains { $0.localizedCaseInsensitiveContains(needle) }
     }
 
-    private var needsYouEntries: [Entry] {
-        let list = model.activeSessions.filter {
-            !isAgentSession($0) && $0.isWaitingOnYou && !dismissals.hidesWorking($0) && matchesSearch($0)
-        }
-        .sorted { $0.record.updatedAt > $1.record.updatedAt }
-        return groupFamilies(list, kind: .needsYou)
-    }
-
     private func familyRootID(of session: ChatSession) -> UUID {
         model.nestingRoot(of: session)?.id ?? session.id
     }
 
+    /// Waiting-on-you sessions sit at the top of Working (no separate "Needs you" category),
+    /// marked with a yellow (!) in place of the working spinner.
     private var workingEntries: [Entry] {
-        let needsRoots = Set(needsYouEntries.map(\.session.id))
         let list = model.activeSessions.filter {
             !isAgentSession($0)
-                && ($0.isRunning || $0.hasBackgroundWork)
-                && !needsRoots.contains(familyRootID(of: $0))
+                && ($0.isWaitingOnYou || $0.isRunning || $0.hasBackgroundWork)
                 && !dismissals.hidesWorking($0)
                 && matchesSearch($0)
         }
-        .sorted { $0.record.updatedAt > $1.record.updatedAt }
+        .sorted { a, b in
+            if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
+            return a.record.updatedAt > b.record.updatedAt
+        }
         return groupFamilies(list, kind: .working)
     }
 
     private var replyEntries: [Entry] {
-        let activeRoots = Set((needsYouEntries + workingEntries).map(\.session.id))
+        let activeRoots = Set(workingEntries.map(\.session.id))
         let list = Attention.shared.finishedChats(in: model).filter {
             !isAgentSession($0) && !activeRoots.contains(familyRootID(of: $0)) && !dismissals.hidesReply(for: $0) && matchesSearch($0)
         }
@@ -241,7 +236,7 @@ struct ActivitySidebar: View {
     }
 
     private var queuedEntries: [Entry] {
-        let shownRoots = Set((needsYouEntries + workingEntries + replyEntries).map(\.session.id))
+        let shownRoots = Set((workingEntries + replyEntries).map(\.session.id))
         let list = model.activeSessions.filter {
             !$0.isRunning && !$0.isWaitingOnYou && !$0.queuedItems.isEmpty
                 && !isAgentSession($0) && !shownRoots.contains(familyRootID(of: $0)) && !dismissals.hidesQueued($0) && matchesSearch($0)
@@ -251,7 +246,7 @@ struct ActivitySidebar: View {
     }
 
     private var recentEntries: [Entry] {
-        let shownRoots = Set((needsYouEntries + workingEntries + replyEntries + queuedEntries).map(\.session.id))
+        let shownRoots = Set((workingEntries + replyEntries + queuedEntries).map(\.session.id))
         return Attention.shared.recentChats(in: model, hours: 12)
             .filter { !model.showsInsideParentCard($0) && !isAgentSession($0) && !shownRoots.contains($0.id) && matchesSearch($0) }
             .prefix(12)
@@ -277,7 +272,7 @@ struct ActivitySidebar: View {
 
     /// Pinned threads not already listed above (Agents sidebar only).
     private var pinnedEntries: [Entry] {
-        let shownIDs = Set((needsYouEntries + workingEntries + replyEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
+        let shownIDs = Set((workingEntries + replyEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
         return model.pinnedThreads
             .filter { !isAgentSession($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
             .map { Entry(session: $0, kind: .pinned, quests: []) }
@@ -285,10 +280,7 @@ struct ActivitySidebar: View {
 
     /// The Agents sidebar's part: what's active and new, then pinned threads.
     @ViewBuilder var underAgentsSections: some View {
-        let needs = needsYouEntries, working = workingEntries, replies = replyEntries, pinned = pinnedEntries
-        if !needs.isEmpty {
-            sectionView(title: "Needs you", count: needs.count, dotColor: .attention, entries: needs)
-        }
+        let working = workingEntries, replies = replyEntries, pinned = pinnedEntries
         if !working.isEmpty {
             sectionView(title: "Working", count: working.count, spinning: true, entries: working)
         }
@@ -296,7 +288,7 @@ struct ActivitySidebar: View {
             sectionView(title: "New replies", count: replies.count, dotColor: .blue,
                         trailingAction: ("Mark read", { markAllRead() }), entries: replies)
         }
-        if needs.isEmpty && working.isEmpty && replies.isEmpty {
+        if working.isEmpty && replies.isEmpty {
             HStack(spacing: 7) {
                 Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
                 Text(trimmedSearch.isEmpty ? "All caught up" : "No active matches")
@@ -311,7 +303,7 @@ struct ActivitySidebar: View {
     }
 
     private var activeCount: Int {
-        needsYouEntries.count + workingEntries.count + replyEntries.count + queuedEntries.count
+        workingEntries.count + replyEntries.count + queuedEntries.count
     }
 
     var body: some View {
@@ -383,15 +375,6 @@ struct ActivitySidebar: View {
                         }
                         .padding(.horizontal, 4)
                         .padding(.top, 2)
-                    }
-
-                    if !needsYouEntries.isEmpty {
-                        sectionView(
-                            title: "Needs you",
-                            count: needsYouEntries.count,
-                            dotColor: .attention,
-                            entries: needsYouEntries
-                        )
                     }
 
                     if !workingEntries.isEmpty {
