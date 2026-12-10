@@ -99,6 +99,7 @@ final class AgentBrowserClient {
     @ObservationIgnored private var nextMessageID = 1
     @ObservationIgnored private var pendingCalls: [Int: CheckedContinuation<[String: Any], Error>] = [:]
     @ObservationIgnored private var lastFitSize: CGSize = .zero
+    @ObservationIgnored private var lastBackingScale: CGFloat = max(1, NSScreen.main?.backingScaleFactor ?? 2)
     @ObservationIgnored private var frameDecodeSeq = 0
     @ObservationIgnored private var pendingRestoreGroupID: String?
     @ObservationIgnored var sessionTitleLookup: ((UUID) -> String?)?
@@ -467,8 +468,8 @@ final class AgentBrowserClient {
                     pendingNavigationURL = nil
                     navigate(to: pending)
                 }
-                // Seed an immediate frame for static background tabs so switching tabs never stalls.
-                if let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "jpeg", "quality": 75]),
+                // Seed an immediate lossless frame for static background tabs so switching tabs never stalls.
+                if let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "png"]),
                    isAttached, connectedTabID == tab.id,
                    let b64 = res["data"] as? String,
                    let data = Data(base64Encoded: b64),
@@ -610,14 +611,18 @@ final class AgentBrowserClient {
 
     // MARK: - Viewport & Screencast
 
-    func updateFitContainerSize(_ size: CGSize) {
+    func updateFitContainerSize(_ size: CGSize, backingScale: CGFloat? = nil) {
         let clamped = CGSize(width: max(360, floor(size.width)), height: max(280, floor(size.height)))
-        guard abs(clamped.width - lastFitSize.width) >= 12 || abs(clamped.height - lastFitSize.height) >= 12 else { return }
+        let nextScale = max(1, backingScale ?? lastBackingScale)
+        let sizeChanged = abs(clamped.width - lastFitSize.width) >= 2 || abs(clamped.height - lastFitSize.height) >= 2
+        let scaleChanged = abs(nextScale - lastBackingScale) >= 0.1
+        guard sizeChanged || scaleChanged else { return }
         lastFitSize = clamped
+        lastBackingScale = nextScale
         guard fitWindow, isAttached, wsTask != nil else { return }
         fitDebounceTask?.cancel()
         fitDebounceTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(160))
+            try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled, let self else { return }
             try? await self.applyViewportMode()
         }
@@ -627,9 +632,9 @@ final class AgentBrowserClient {
         guard wsTask != nil else { return }
         let targetWidth: Int
         let targetHeight: Int
-        // Frames at the screen's own density (Shelby, 2026-12-08: "why is the resolution so bad?"):
-        // at 1x, a Retina window stretched every frame to twice its size.
-        let density = Double(max(1, NSScreen.main?.backingScaleFactor ?? 2))
+        // Frames at the window's own display density (Shelby, 2026-12-08 / 2026-12-10):
+        // match exact physical Retina pixels with lossless PNG so UI text never blurs.
+        let density = Double(max(1, lastBackingScale))
         if fitWindow, lastFitSize.width >= 360, lastFitSize.height >= 280 {
             targetWidth = Int(lastFitSize.width)
             targetHeight = Int(lastFitSize.height)
@@ -656,14 +661,28 @@ final class AgentBrowserClient {
         }
         viewportWidth = CGFloat(targetWidth)
         viewportHeight = CGFloat(targetHeight)
+        let seqBefore = frameDecodeSeq
+        let tabAtResize = connectedTabID
         _ = try? await sendCDP("Page.stopScreencast")
         _ = try await sendCDP("Page.startScreencast", params: [
-            "format": "jpeg",
-            "quality": 88,
-            "maxWidth": Int(Double(targetWidth) * density),
-            "maxHeight": Int(Double(targetHeight) * density),
+            "format": "png",
+            "maxWidth": Int((Double(targetWidth) * density).rounded()),
+            "maxHeight": Int((Double(targetHeight) * density).rounded()),
             "everyNthFrame": 1,
         ])
+        // Static pages may not emit a screencast frame after a resize; capture one lossless PNG
+        // so the pane snaps to exact-pixel sharpness immediately.
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self, self.isAttached, self.connectedTabID == tabAtResize, self.frameDecodeSeq == seqBefore else { return }
+            if let res = try? await self.sendCDP("Page.captureScreenshot", params: ["format": "png"]),
+               self.isAttached, self.connectedTabID == tabAtResize,
+               let b64 = res["data"] as? String,
+               let data = Data(base64Encoded: b64),
+               let img = NSImage(data: data) {
+                self.currentFrame = img
+            }
+        }
     }
 
     // MARK: - Navigation & Tabs

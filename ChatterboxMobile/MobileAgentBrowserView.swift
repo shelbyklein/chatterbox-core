@@ -15,6 +15,7 @@ struct MobileAgentBrowserView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.displayScale) private var displayScale
 
     @State private var status: Companion.BrowserStatus?
     @State private var frameImage: UIImage?
@@ -948,11 +949,12 @@ struct MobileAgentBrowserView: View {
             let maxMobileWidth: CGFloat = container.height >= container.width ? 480 : 560
             let cssW = Int(min(container.width, maxMobileWidth).rounded())
             let cssH = max(240, Int((CGFloat(cssW) * ratio).rounded()))
+            let dpr = Double(min(3.0, max(2.0, displayScale)))
             return Companion.BrowserViewportRequest(
                 width: max(280, cssW),
                 height: min(2200, cssH),
                 mobile: true,
-                deviceScaleFactor: 2.0,
+                deviceScaleFactor: dpr,
                 reloadIfModeChanged: true
             )
         } else {
@@ -962,7 +964,7 @@ struct MobileAgentBrowserView: View {
                 width: cssW,
                 height: min(2200, cssH),
                 mobile: false,
-                deviceScaleFactor: 1.0,
+                deviceScaleFactor: 2.0,
                 reloadIfModeChanged: true
             )
         }
@@ -970,7 +972,8 @@ struct MobileAgentBrowserView: View {
 
     private func scheduleViewportSync(immediate: Bool = false) {
         guard isRunning, let spec = targetViewportSpec(for: viewportContainerSize, mobile: mobileSiteMode) else { return }
-        let key = "\(spec.width)x\(spec.height)@\(spec.mobile ? "m" : "d")"
+        let dprKey = Int(((spec.deviceScaleFactor ?? 2.0) * 10).rounded())
+        let key = "\(spec.width)x\(spec.height)@\(dprKey)\(spec.mobile ? "m" : "d")"
         guard key != lastSentViewport else { return }
         viewportSyncTask?.cancel()
         viewportSyncTask = Task { @MainActor in

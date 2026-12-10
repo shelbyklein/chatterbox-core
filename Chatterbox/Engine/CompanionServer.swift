@@ -2243,7 +2243,9 @@ final class DaemonBrowserBridge {
     private var appliedModeByTab: [String: Bool] = [:]
     private static let mobileUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1"
     private var latestFrame: Data?
+    private var latestFrameContentType = "image/jpeg"
     private var frameSeq = 0
+    private var settleCaptureTask: Task<Void, Never>?
     private var lastActivity = Date.distantPast
     private var nextMessageID = 1
     private var pendingCalls: [Int: CheckedContinuation<[String: Any], Error>] = [:]
@@ -2559,9 +2561,9 @@ final class DaemonBrowserBridge {
             } else {
                 _ = try await sendCDP("Page.startScreencast", params: [
                     "format": "jpeg",
-                    "quality": 70,
-                    "maxWidth": 1440,
-                    "maxHeight": 960,
+                    "quality": 90,
+                    "maxWidth": 2560,
+                    "maxHeight": 2560,
                     "everyNthFrame": 1,
                 ])
             }
@@ -2582,7 +2584,7 @@ final class DaemonBrowserBridge {
         touchActivity()
         let w = min(1920, max(280, req.width))
         let h = min(2200, max(240, req.height))
-        let dpr = min(3.0, max(1.0, req.deviceScaleFactor ?? (req.mobile ? 2.0 : 1.0)))
+        let dpr = min(3.0, max(1.0, req.deviceScaleFactor ?? 2.0))
         let next = ViewportEmulation(width: w, height: h, mobile: req.mobile, dpr: dpr)
         let changed = desiredViewport != next
         desiredViewport = next
@@ -2634,12 +2636,12 @@ final class DaemonBrowserBridge {
         }
         appliedModeByTab[tabID] = vp.mobile
 
-        let maxW = min(1600, max(vp.width, Int((Double(vp.width) * vp.dpr).rounded())))
-        let maxH = min(1600, max(vp.height, Int((Double(vp.height) * vp.dpr).rounded())))
+        let maxW = min(2560, max(vp.width, Int((Double(vp.width) * vp.dpr).rounded())))
+        let maxH = min(2560, max(vp.height, Int((Double(vp.height) * vp.dpr).rounded())))
         _ = try? await sendCDP("Page.stopScreencast")
         _ = try? await sendCDP("Page.startScreencast", params: [
             "format": "jpeg",
-            "quality": 75,
+            "quality": 90,
             "maxWidth": maxW,
             "maxHeight": maxH,
             "everyNthFrame": 1,
@@ -2662,13 +2664,25 @@ final class DaemonBrowserBridge {
 
     private func captureInitialFrame(forTabID tabID: String) async {
         guard connectedTabID == tabID,
-              let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "jpeg", "quality": 70]),
+              let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "png"]),
               connectedTabID == tabID,
               let b64 = res["data"] as? String,
-              let jpeg = Data(base64Encoded: b64) else { return }
-        latestFrame = jpeg
+              let png = Data(base64Encoded: b64) else { return }
+        latestFrame = png
+        latestFrameContentType = "image/png"
         frameSeq += 1
         notifyFrameWaiters()
+    }
+
+    /// Captures a lossless PNG frame shortly after motion settles so text stays razor-sharp while reading on phone.
+    private func scheduleSettlePNG(forTabID tabID: String) {
+        settleCaptureTask?.cancel()
+        let seqAtSchedule = frameSeq
+        settleCaptureTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(350))
+            guard !Task.isCancelled, let self, self.connectedTabID == tabID, self.frameSeq == seqAtSchedule else { return }
+            await self.captureInitialFrame(forTabID: tabID)
+        }
     }
 
     private func serveFrame(after: Int, wantedTab: String?) async -> HTTPResponse {
@@ -2701,7 +2715,7 @@ final class DaemonBrowserBridge {
             "Cache-Control": "no-store",
         ]
         if let connectedTabID { headers["X-Tab-ID"] = connectedTabID }
-        return HTTPResponse(status: 200, contentType: "image/jpeg", body: data, headers: headers)
+        return HTTPResponse(status: 200, contentType: latestFrameContentType, body: data, headers: headers)
     }
 
     private func waitForFrame(after: Int, timeoutSeconds: Double) async -> Bool {
@@ -2773,6 +2787,8 @@ final class DaemonBrowserBridge {
         let waiters = frameWaiters
         frameWaiters.removeAll()
         for w in waiters { w.cont.resume(returning: false) }
+        settleCaptureTask?.cancel()
+        settleCaptureTask = nil
         if clearFrame { latestFrame = nil }
     }
 
@@ -2823,8 +2839,10 @@ final class DaemonBrowserBridge {
             }
             if let jpeg = Data(base64Encoded: b64) {
                 latestFrame = jpeg
+                latestFrameContentType = "image/jpeg"
                 frameSeq += 1
                 notifyFrameWaiters()
+                scheduleSettlePNG(forTabID: tabID)
             }
         case "Page.frameNavigated":
             if let frame = params["frame"] as? [String: Any], frame["parentId"] == nil,

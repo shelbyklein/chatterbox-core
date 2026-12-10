@@ -1746,12 +1746,27 @@ private final class AgentBrowserNSView: NSView {
         tracking = area
     }
 
+    private func syncContainerMetrics() {
+        let size = bounds.size
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+        Task { @MainActor [weak client] in
+            client?.updateFitContainerSize(size, backingScale: scale)
+        }
+    }
+
     override func layout() {
         super.layout()
-        let size = bounds.size
-        Task { @MainActor [weak client] in
-            client?.updateFitContainerSize(size)
-        }
+        syncContainerMetrics()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        syncContainerMetrics()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        syncContainerMetrics()
     }
 
     private func renderedRect() -> NSRect {
@@ -1760,7 +1775,9 @@ private final class AgentBrowserNSView: NSView {
         let scale = min(bounds.width / imgSize.width, bounds.height / imgSize.height)
         let w = imgSize.width * scale
         let h = imgSize.height * scale
-        return NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+        // Snap exact-fit frames to bounds so 1 physical image pixel maps 1:1 to 1 Retina pixel.
+        if abs(w - bounds.width) <= 1.5, abs(h - bounds.height) <= 1.5 { return bounds }
+        return NSRect(x: floor((bounds.width - w) / 2), y: floor((bounds.height - h) / 2), width: round(w), height: round(h))
     }
 
     override func draw(_ dirtyRect: NSRect) {
