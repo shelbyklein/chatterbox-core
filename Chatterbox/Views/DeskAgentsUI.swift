@@ -152,6 +152,8 @@ struct DeskAgentEditorSheet: View {
     @State private var avatarImage: NSImage?
     @State private var pendingAvatarData: Data?
     @State private var pendingRemoveAvatar = false
+    @State private var editingTools = false
+    @State private var toolSummaryText = ""
 
     private var studioPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "studio" && $0.id != nil } }
     private var projectFolders: [(name: String, folder: String)] {
@@ -231,8 +233,19 @@ struct DeskAgentEditorSheet: View {
                         Text(item.label).tag(item.rawValue)
                     }
                 }
-                if existing != nil {
+                if let existing {
                     Toggle("Enabled", isOn: $enabled)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Tools & Skills").font(.subheadline)
+                            Text(toolSummaryText.isEmpty ? "Inherits from \(existing.scopeLabel)" : toolSummaryText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Configure…") { editingTools = true }
+                            .controlSize(.small)
+                    }
                 }
                 Section {
                     if watchers.isEmpty {
@@ -323,6 +336,12 @@ struct DeskAgentEditorSheet: View {
             .formStyle(.grouped)
         }
         .frame(width: 560, height: 640)
+        .sheet(isPresented: $editingTools, onDismiss: { refreshToolSummary() }) {
+            if let existing {
+                ToolsSheet.agent(existing, folder: agentFolder(for: existing))
+                    .environment(model)
+            }
+        }
         .sheet(item: $editingWatcher) { draft in
             DeskAgentWatcherEditorSheet(watcher: draft) { updated in
                 if let idx = watchers.firstIndex(where: { $0.id == updated.id }) {
@@ -345,6 +364,7 @@ struct DeskAgentEditorSheet: View {
                 if let data = DeskMemory.forAgent(existing.id).readAvatar() {
                     avatarImage = NSImage(data: data)
                 }
+                refreshToolSummary()
             } else if let initialPlace {
                 name = "\(initialPlace.name) Agent"
                 if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString {
@@ -405,6 +425,29 @@ struct DeskAgentEditorSheet: View {
             }
             dismiss()
         }
+    }
+
+    private func agentFolder(for agent: Companion.DeskAgent) -> String? {
+        if agent.scopeKind == "studio", let sid = agent.scopeID, let id = UUID(uuidString: sid) {
+            return model.studio(id)?.folder
+        }
+        if agent.scopeKind == "project", let path = agent.scopeID, !path.isEmpty {
+            return path
+        }
+        return nil
+    }
+
+    private func refreshToolSummary() {
+        guard let existing else { toolSummaryText = ""; return }
+        let set = ToolScopes.load()[ToolScope.agent(existing.id).key]
+        guard let set, !set.isEmpty else { toolSummaryText = ""; return }
+        var parts: [String] = []
+        let enabledServers = set.servers.filter(\.enabled).count
+        if enabledServers > 0 { parts.append("\(enabledServers) server\(enabledServers == 1 ? "" : "s")") }
+        if !set.skillFolders.isEmpty { parts.append("\(set.skillFolders.count) skill folder\(set.skillFolders.count == 1 ? "" : "s")") }
+        let overrides = set.off.count + set.on.count
+        if overrides > 0 { parts.append("\(overrides) override\(overrides == 1 ? "" : "s")") }
+        toolSummaryText = parts.isEmpty ? "" : parts.joined(separator: " \u{00B7} ")
     }
 
     private func pickAvatarImage() {

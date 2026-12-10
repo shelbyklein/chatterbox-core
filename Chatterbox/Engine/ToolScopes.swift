@@ -1,11 +1,11 @@
 import CryptoKit
 import Foundation
 
-/// What agents can use, set at three levels: Chatterbox-wide, each Studio and each project.
-/// A chat gets Chatterbox-wide plus its Studio's or project's
-/// set; a Studio or project can turn off what it inherits, including what the agents load
-/// from their own config (see ToolDiscovery). Stored in ToolScopes.json; the app writes it,
-/// the app and the background service read it when an agent starts.
+/// What agents can use, set at four levels: Chatterbox-wide, each Studio or project, and each
+/// Desk Agent. A chat gets Chatterbox-wide plus its Studio's or project's set, plus its Agent's
+/// set; narrower levels can turn off what they inherit (or turn an inherited item back on),
+/// including what the agents load from their own config (see ToolDiscovery). Stored in
+/// ToolScopes.json; the app writes it, the app and the background service read it when an agent starts.
 struct ToolServer: Codable, Identifiable, Equatable, Hashable {
     enum Kind: String, Codable { case command, url }
     var id = UUID()
@@ -41,21 +41,24 @@ struct ToolSet: Codable, Equatable {
     /// What this level turns off, from levels above or the agents' own config: keys from
     /// `ToolKey` ("server:inspo", "connector:Gmail", "skill:impeccable", "apps:codex").
     var off: [String] = []
+    /// What this level turns back on when a broader level turned it off: same keys as `off`.
+    var on: [String] = []
     /// Skill folders this level adds (each holds <name>/SKILL.md).
     var skillFolders: [String] = []
-    /// A folder only some agents get ("Share with Codex" on a Claude-only skill); missing: both.
+    /// A folder only some agents get ("Share with Codex" on a Claude-only skill); missing: all.
     var skillFolderAgents: [String: [Backend]] = [:]
 
-    var isEmpty: Bool { servers.isEmpty && off.isEmpty && skillFolders.isEmpty }
+    var isEmpty: Bool { servers.isEmpty && off.isEmpty && on.isEmpty && skillFolders.isEmpty }
 
-    init(servers: [ToolServer] = [], off: [String] = [], skillFolders: [String] = [], skillFolderAgents: [String: [Backend]] = [:]) {
-        self.servers = servers; self.off = off; self.skillFolders = skillFolders; self.skillFolderAgents = skillFolderAgents
+    init(servers: [ToolServer] = [], off: [String] = [], on: [String] = [], skillFolders: [String] = [], skillFolderAgents: [String: [Backend]] = [:]) {
+        self.servers = servers; self.off = off; self.on = on; self.skillFolders = skillFolders; self.skillFolderAgents = skillFolderAgents
     }
-    // Older files have no skillFolderAgents.
+    // Older files have no `on` or `skillFolderAgents`.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         servers = try c.decodeIfPresent([ToolServer].self, forKey: .servers) ?? []
         off = try c.decodeIfPresent([String].self, forKey: .off) ?? []
+        on = try c.decodeIfPresent([String].self, forKey: .on) ?? []
         skillFolders = try c.decodeIfPresent([String].self, forKey: .skillFolders) ?? []
         skillFolderAgents = try c.decodeIfPresent([String: [Backend]].self, forKey: .skillFolderAgents) ?? [:]
     }
@@ -72,13 +75,14 @@ enum ToolKey {
 enum ToolScope: Hashable, Identifiable {
     /// `studios` is the one set every Studio shared before each had its own: a Studio without
     /// a set of its own still gets it until `ToolScopes.migrateStudios` copies it into each.
-    case chatterbox, studios, studio(UUID), project(String)
+    case chatterbox, studios, studio(UUID), project(String), agent(UUID)
     var key: String {
         switch self {
         case .chatterbox: "chatterbox"
         case .studios: "studios"
         case .studio(let id): "studio:" + id.uuidString
         case .project(let folder): "project:" + RuntimePaths.normalize(folder)
+        case .agent(let id): "agent:" + id.uuidString
         }
     }
     var id: String { key }
@@ -113,11 +117,24 @@ enum ToolScopes {
         try encoder.encode(kept).write(to: file, options: .atomic)
     }
 
-    /// The levels a chat draws from, Chatterbox-wide first.
+    /// The levels a chat draws from, Chatterbox-wide first, then Studio or project, then Agent.
     @MainActor static func scopes(for session: ChatSession) -> [ToolScope] {
-        if let studio = session.record.studioID { return [.chatterbox, .studio(studio)] }
-        if let folder = projectFolder(of: session) { return [.chatterbox, .project(folder)] }
-        return [.chatterbox]
+        var list: [ToolScope] = [.chatterbox]
+        if let studio = session.record.studioID { list.append(.studio(studio)) }
+        else if let folder = projectFolder(of: session) { list.append(.project(folder)) }
+        if let agent = session.record.agentID { list.append(.agent(agent)) }
+        return list
+    }
+
+    /// The broader levels an Agent inherits from before its own `.agent(id)` set applies.
+    static func agentParentScopes(scopeKind: String, scopeID: String?) -> [ToolScope] {
+        var list: [ToolScope] = [.chatterbox]
+        if scopeKind == "studio", let raw = scopeID, let id = UUID(uuidString: raw) {
+            list.append(.studio(id))
+        } else if scopeKind == "project", let folder = scopeID, !folder.isEmpty {
+            list.append(.project(folder))
+        }
+        return list
     }
 
     /// The project a chat belongs to: its own, or its worktree's, Sidechat's or sidequest's.
@@ -125,16 +142,19 @@ enum ToolScopes {
         (session.record.sidechatProjectFolder ?? session.convertedProjectScope ?? session.record.worktreeOf ?? session.record.projectFolder)
     }
 
-    /// Every level's servers that are on, minus what any of the chat's levels turned off.
+    /// Every level's servers that are on, applying each level's `on` overrides, added servers,
+    /// and `off` blocks in order from broadest to narrowest.
     static func effective(_ scopes: [ToolScope], sets: [String: ToolSet]) -> EffectiveTools {
         var result = EffectiveTools()
         for scope in scopes {
             guard let set = set(scope, in: sets) else { continue }
-            result.off.formUnion(set.off)
+            result.off.subtract(set.on)
             for server in set.servers where server.enabled {
+                result.off.remove(ToolKey.server(server.name))
                 result.servers.removeAll { $0.name == server.name }
                 result.servers.append(server)
             }
+            result.off.formUnion(set.off)
             result.skillFolders += set.skillFolders.filter { !result.skillFolders.contains($0) }
             result.skillFolderAgents.merge(set.skillFolderAgents) { $1 }
         }

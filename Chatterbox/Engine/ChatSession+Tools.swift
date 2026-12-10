@@ -62,9 +62,9 @@ extension ChatSession {
 
     /// Added skill folders, as a plugin Claude Code loads: its skills/ links to each skill.
     func claudeToolsPluginDir(_ tools: EffectiveTools) -> String? {
-        let skills = Self.skillPaths(tools.skillFolders(for: .claude))
+        let skills = Self.activeSkillPaths(tools, for: .claude)
         guard !skills.isEmpty else { return nil }
-        let key = SHA256.hash(data: Data(skills.map(\.1).joined(separator: "\n").utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        let key = SHA256.hash(data: Data(skills.map { "\($0.0)=\($0.1)" }.joined(separator: "\n").utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
         let root = Self.toolFilesFolder.appendingPathComponent("skills-\(key)", isDirectory: true)
         let fm = FileManager.default
         if !fm.fileExists(atPath: root.appendingPathComponent(".claude-plugin/plugin.json").path) {
@@ -79,6 +79,17 @@ extension ChatSession {
             } catch { return nil }
         }
         return root.path
+    }
+
+    /// Active skills from added skill folders for `backend`, deduplicated by name (narrower
+    /// scopes win) and excluding skills turned off at an effective level.
+    static func activeSkillPaths(_ tools: EffectiveTools, for backend: Backend) -> [(String, String)] {
+        var result: [(String, String)] = []
+        for (name, path) in skillPaths(tools.skillFolders(for: backend)) where !tools.isOff(ToolKey.skill(name)) {
+            result.removeAll { $0.0 == name }
+            result.append((name, path))
+        }
+        return result
     }
 
     /// Each skill in the added folders: a folder holding SKILL.md, or a folder of them.
@@ -137,12 +148,48 @@ extension ChatSession {
                 config["features.apps"] = false
             }
         }
-        for (_, path) in Self.skillPaths(tools.skillFolders(for: .codex)) { skills.append(["path": .string(path + "/SKILL.md"), "enabled": true]) }
+        for (_, path) in Self.activeSkillPaths(tools, for: .codex) { skills.append(["path": .string(path + "/SKILL.md"), "enabled": true]) }
         if !skills.isEmpty { config["skills.config"] = .array(skills) }
         return config
     }
 
     // MARK: Gemini
+
+    /// Added skill folders staged as a workspace directory (`<root>/.agents/skills/<name>/`)
+    /// passed to `agy acp --add-dir`. `agy --add-dir` ignores symlinked skill folders and
+    /// `skills.json`, so each skill directory is cloned/copied as real files (instant on APFS).
+    func geminiToolsSkillDir(_ tools: EffectiveTools) -> String? {
+        let skills = Self.activeSkillPaths(tools, for: .gemini)
+        guard !skills.isEmpty else { return nil }
+        let fm = FileManager.default
+        var sigParts: [String] = []
+        var resolvedSkills: [(String, String)] = []
+        for (name, path) in skills {
+            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            let mtime = (try? fm.attributesOfItem(atPath: resolved + "/SKILL.md")[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+            sigParts.append("\(name)=\(resolved)@\(Int64(mtime))")
+            resolvedSkills.append((name, resolved))
+        }
+        let key = SHA256.hash(data: Data(sigParts.joined(separator: "\n").utf8)).prefix(6).map { String(format: "%02x", $0) }.joined()
+        let root = Self.toolFilesFolder.appendingPathComponent("gemini-skills-\(key)", isDirectory: true)
+        let marker = root.appendingPathComponent(".ready")
+        if !fm.fileExists(atPath: marker.path) {
+            do {
+                if fm.fileExists(atPath: root.path) { try? fm.removeItem(at: root) }
+                let skillsDir = root.appendingPathComponent(".agents/skills", isDirectory: true)
+                try fm.createDirectory(at: skillsDir, withIntermediateDirectories: true)
+                for (name, resolved) in resolvedSkills {
+                    let dest = skillsDir.appendingPathComponent(name, isDirectory: true)
+                    try fm.copyItem(atPath: resolved, toPath: dest.path)
+                }
+                try Data("ok".utf8).write(to: marker, options: .atomic)
+            } catch {
+                try? fm.removeItem(at: root)
+                return nil
+            }
+        }
+        return root.path
+    }
 
     /// The servers this chat adds for Gemini, in ACP `session/new` / `resume` / `load` format.
     func geminiToolsMCPServers(_ tools: EffectiveTools) -> [JSON] {

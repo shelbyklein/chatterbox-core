@@ -30,12 +30,14 @@ final class GeminiACPProcess {
 
     static func locateBinary() -> String? { BinaryLocator.find("agy", customPathKey: "agyPath") }
 
-    /// Starts `agy acp` in the host under `id`.
-    func start(cwd: String, environment: [String: String], id: String) throws {
+    /// Starts `agy acp` in the host under `id`. Extra `addDirs` are passed as `--add-dir`
+    /// so Gemini discovers scoped skills staged for this session.
+    func start(cwd: String, environment: [String: String], id: String, addDirs: [String] = []) throws {
         guard let binary = Self.locateBinary() else {
             throw GeminiError(message: "Couldn't find the `agy` command (Antigravity CLI). Install it from antigravity.google/cli, or set its path in Settings.")
         }
-        try HostClient.shared.spawn(id: id, executable: binary, arguments: ["acp"], cwd: cwd,
+        let arguments = ["acp"] + addDirs.flatMap { ["--add-dir", $0] }
+        try HostClient.shared.spawn(id: id, executable: binary, arguments: arguments, cwd: cwd,
                                     environment: BinaryLocator.environment.merging(environment) { $1 }, kind: "gemini")
         try attach(id: id, from: 0)
     }

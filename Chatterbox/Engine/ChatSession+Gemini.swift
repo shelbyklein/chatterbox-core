@@ -132,8 +132,10 @@ extension ChatSession {
             process = running
         } else {
             process = makeGeminiProcess()
+            let addDirs = geminiToolsSkillDir(tools).map { [$0] } ?? []
             try process.start(cwd: geminiWorkingFolder, environment: geminiLaunchEnvironment,
-                              id: "gemini-\(id.uuidString)-\(UUID().uuidString.prefix(8))")
+                              id: "gemini-\(id.uuidString)-\(UUID().uuidString.prefix(8))",
+                              addDirs: addDirs)
             geminiProcess = process
             geminiSessionReady = false
             _ = try await process.request("initialize", [

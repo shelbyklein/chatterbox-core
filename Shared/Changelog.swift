@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-10", changes: [
+            "Each Desk Agent (Archie, SKD, Playbot, etc.) can now have its own scoped MCP servers and skill folders layered over its Studio or project (Settings → Tools, the Agent editor, and the chat toolbar's Tools popover), narrower scopes can turn an inherited off tool back on for themselves, and Gemini now receives the same Chatterbox-scoped skill folders as Claude and Codex when switching models.",
             "Fixed Mac chat transcripts wiping the previous response off-screen when a new prompt is sent — the visible turn now stays anchored on screen above your new message.",
             "Smoother scrolling and streaming on Mac and phone: cached Mac agent profile pictures, relative date formatters, and hot message-scanning patterns.",
             "Added a Pinned section to the Mac Activity sidebar (between the active sections and Recent, deduplicated so pinned threads that are currently Working, New, or Queued stay in their active section instead of appearing twice).",
