@@ -1395,20 +1395,9 @@ struct ChatView: View {
         .background(.background)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(composerEnterColor.opacity(composerFocused ? 0.8 : 0.45),
+            .strokeBorder(appearance.style.agentColor(for: session).opacity(composerFocused ? 0.8 : 0.45),
                           lineWidth: composerFocused ? 1.5 : 1))
         .animation(.easeOut(duration: 0.15), value: session.record.backend)
-        .animation(.easeOut(duration: 0.15), value: enterWillQueue)
-    }
-
-    /// True when pressing Return right now will queue the message instead of sending it.
-    private var enterWillQueue: Bool {
-        defaultsToQueue ? !commandHeld : shiftCommandHeld
-    }
-
-    /// Color of whichever action pressing Return will perform right now (queue blue vs model color).
-    private var composerEnterColor: Color {
-        enterWillQueue ? appearance.style.queuedColor : appearance.style.agentColor(for: session)
     }
 
     @ViewBuilder

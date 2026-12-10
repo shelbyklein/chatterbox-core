@@ -22,7 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-10", changes: [
-            "The Mac prompt box outline and primary action button now dynamically match what pressing Enter will do: queue blue while the agent is working (flipping to the model's color when holding ⌘ to send), and model color while idle (flipping to queue blue when holding ⇧⌘ to queue)."
+            "On Mac and phone, the prompt box now highlights only the primary submit button for the action Enter will trigger (queue blue while working, model color while idle or holding ⌘ on Mac, and queue blue when holding ⇧⌘ while idle), while the secondary button stays neutral and the prompt box border stays the provider color."
         ]),
         Day(id: "2026-12-09", changes: [
             "Nested subchats, worktrees, work threads, and sidequests are now shown inside every card across Chatterbox — including Activity, Recent, Pinned, and Studios on both Mac and phone (even when those child threads are idle).",

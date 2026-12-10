@@ -1762,9 +1762,9 @@ struct ChatDetailView: View {
                     Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
                         Image(systemName: "arrow.turn.down.right")
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                            .foregroundStyle(canQueue ? Color.primary.opacity(0.85) : Color.secondary)
                             .frame(width: 30, height: 30)
-                            .background(Circle().fill(canQueue ? agentAccent : Color.primary.opacity(0.11)))
+                            .background(Circle().fill(Color.primary.opacity(canQueue ? 0.15 : 0.11)))
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
@@ -1808,9 +1808,9 @@ struct ChatDetailView: View {
                     Button { Task { await send(queue: true) } } label: {
                         Image(systemName: "clock.fill")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                            .foregroundStyle(canQueue ? Color.primary.opacity(0.85) : Color.secondary)
                             .frame(width: 30, height: 30)
-                            .background(Circle().fill(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : Color.primary.opacity(0.11)))
+                            .background(Circle().fill(Color.primary.opacity(canQueue ? 0.15 : 0.11)))
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
