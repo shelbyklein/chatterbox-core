@@ -258,6 +258,9 @@ struct MobileNewReplies: View {
             }
         }
         .onChange(of: chats, initial: true) { _, chats in MobileActivityDismissals.shared.reconcile(chats) }
+        .task {
+            if store.latestDesk == nil { _ = try? await store.desk() }
+        }
         .sheet(isPresented: $showingPressure) {
             if let pressure = store.chatList?.pressure { MobilePressureSheet(pressure: pressure) }
         }

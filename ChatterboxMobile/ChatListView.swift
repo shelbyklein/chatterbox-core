@@ -1394,12 +1394,33 @@ struct ChatRow: View {
         guard let rev = chat.projectIcon else { return nil }
         return MobileImageCache.shared.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
     }
+    private var resolvedAgent: Companion.DeskAgent? {
+        guard chat.worktreeBranch == nil, let agents = store.latestDesk?.agents else { return nil }
+        if let aid = chat.agentID, let match = agents.first(where: { $0.id == aid }) { return match }
+        return agents.first(where: { $0.sessionID == chat.id })
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Button(action: open) {
                 HStack(alignment: .center, spacing: 10) {
-                    if let icon = resolvedProjectIcon, chat.worktreeBranch == nil {
+                    if let agent = resolvedAgent {
+                        HStack(spacing: 6) {
+                            MobileAgentAvatar(agent: agent, size: 24)
+                            Group {
+                                if chat.bedrockModel != nil {
+                                    Image(systemName: "cloud.fill")
+                                        .resizable().scaledToFit().frame(width: 13, height: 13)
+                                        .foregroundStyle(MobileConversationStyle.accent(for: "bedrock"))
+                                } else {
+                                    Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
+                                        .resizable().scaledToFit().frame(width: 13, height: 13)
+                                        .foregroundStyle(MobileConversationStyle.accent(for: chat.backend))
+                                }
+                            }
+                            .accessibilityLabel(chat.bedrockModel != nil ? "Bedrock" : Backend.label(chat.backend))
+                        }
+                    } else if let icon = resolvedProjectIcon, chat.worktreeBranch == nil {
                         HStack(spacing: 6) {
                             Image(uiImage: icon).resizable().scaledToFit()
                                 .frame(width: 24, height: 24)
@@ -1553,6 +1574,11 @@ struct ChatCard: View {
         guard let rev = chat.projectIcon, chat.worktreeBranch == nil else { return nil }
         return MobileImageCache.shared.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
     }
+    private var resolvedAgent: Companion.DeskAgent? {
+        guard chat.worktreeBranch == nil, let agents = store.latestDesk?.agents else { return nil }
+        if let aid = chat.agentID, let match = agents.first(where: { $0.id == aid }) { return match }
+        return agents.first(where: { $0.sessionID == chat.id })
+    }
     let chat: Companion.ChatSummary
     var showsThumbnail = false
     var selected = false
@@ -1603,7 +1629,12 @@ struct ChatCard: View {
             let cardHeight: CGFloat = activity != nil ? 90 : 72
             VStack(alignment: .leading, spacing: hasBottomMeta ? 5 : 8) {
                 HStack(alignment: .center, spacing: 6) {
-                    if let icon = resolvedProjectIcon {
+                    if let agent = resolvedAgent {
+                        HStack(spacing: 6) {
+                            MobileAgentAvatar(agent: agent, size: 22)
+                            agentGlyph(size: 14)
+                        }
+                    } else if let icon = resolvedProjectIcon {
                         HStack(spacing: 6) {
                             Image(uiImage: icon).resizable().scaledToFit()
                                 .frame(width: 22, height: 22)
@@ -1687,6 +1718,9 @@ struct ChatCard: View {
                 if let thumbnail {
                     Image(uiImage: thumbnail).resizable().scaledToFit()
                         .accessibilityLabel("Latest image in " + chat.title)
+                } else if let agent = resolvedAgent {
+                    MobileAgentAvatar(agent: agent, size: 42)
+                        .accessibilityHidden(true)
                 } else if let icon = resolvedProjectIcon {
                     Image(uiImage: icon).resizable().scaledToFit()
                         .frame(width: 36, height: 36)
@@ -1704,7 +1738,10 @@ struct ChatCard: View {
             .clipped()
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 5) {
-                    if let icon = resolvedProjectIcon {
+                    if let agent = resolvedAgent {
+                        MobileAgentAvatar(agent: agent, size: 16)
+                        agentGlyph(size: 11)
+                    } else if let icon = resolvedProjectIcon {
                         Image(uiImage: icon).resizable().scaledToFit()
                             .frame(width: 16, height: 16)
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))

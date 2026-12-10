@@ -1080,7 +1080,10 @@ struct SidebarRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            if let folder = session.record.projectFolder, let icon = ProjectIcons.shared.icons[folder] {
+            if let agent = DeskModel.shared.agents.first(where: { $0.id == session.record.agentID || $0.sessionID == session.id }) {
+                DeskAgentAvatar(agent: agent, size: 17)
+                    .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 4 }
+            } else if let folder = session.record.projectFolder, let icon = ProjectIcons.shared.icons[folder] {
                 Image(nsImage: icon).resizable().scaledToFit().frame(width: 15, height: 15)
                     .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
                     .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 4 }

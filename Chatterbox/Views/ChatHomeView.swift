@@ -83,6 +83,11 @@ struct ThreadCard: View {
         return 0
     }
     private var projectIcon: NSImage? { session.record.projectFolder.flatMap { ProjectIcons.shared.icons[$0] } }
+    private var deskAgent: Companion.DeskAgent? {
+        let agents = DeskModel.shared.agents
+        if let aid = session.record.agentID, let match = agents.first(where: { $0.id == aid }) { return match }
+        return agents.first(where: { $0.sessionID == session.id })
+    }
     private var gitDrift: (text: String, behind: Int)? {
         guard let status = GitStatusStore.shared.status(for: session.record.projectFolder),
               let drift = status.mainDriftText else { return nil }
@@ -152,7 +157,12 @@ struct ThreadCard: View {
         let iconSide: CGFloat = (expanded ? 32 : 22) * scale
         let radius: CGFloat = (expanded ? 8 : 5.5) * scale
         return HStack(alignment: .center, spacing: 6) {
-            if let icon = projectIcon {
+            if let agent = deskAgent {
+                HStack(spacing: 6 * scale) {
+                    DeskAgentAvatar(agent: agent, size: iconSide)
+                    SessionProviderIcon(session: session, size: (expanded ? 16 : 14) * scale)
+                }
+            } else if let icon = projectIcon {
                 HStack(spacing: 6 * scale) {
                     Image(nsImage: icon).resizable().scaledToFit()
                         .frame(width: iconSide, height: iconSide)
@@ -195,7 +205,9 @@ struct ThreadCard: View {
 
     private var backendIcon: some View {
         HStack(spacing: 5) {
-            if let folder = session.record.projectFolder, let icon = ProjectIcons.shared.icons[folder] {
+            if let agent = deskAgent {
+                DeskAgentAvatar(agent: agent, size: (expanded ? 24 : 16) * scale)
+            } else if let folder = session.record.projectFolder, let icon = ProjectIcons.shared.icons[folder] {
                 Image(nsImage: icon).resizable().scaledToFit()
                     .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
                     .clipShape(RoundedRectangle(cornerRadius: expanded ? 5 : 3.5, style: .continuous))
@@ -267,6 +279,8 @@ struct ThreadCard: View {
                             .overlay {
                                 if let thumbnail = thumbnailImage {
                                     Image(nsImage: thumbnail).resizable().scaledToFill()
+                                } else if let agent = deskAgent {
+                                    DeskAgentAvatar(agent: agent, size: 32 * scale)
                                 } else if let icon = projectIcon {
                                     Image(nsImage: icon).resizable().scaledToFit()
                                         .frame(width: 30 * scale, height: 30 * scale)
@@ -292,7 +306,10 @@ struct ThreadCard: View {
                             .accessibilityLabel(thumbnailImage != nil ? "Latest image in " + title : title)
                         HStack(spacing: 5) {
                             HStack(spacing: 5 * scale) {
-                                if let icon = projectIcon {
+                                if let agent = deskAgent {
+                                    DeskAgentAvatar(agent: agent, size: (expanded ? 24 : 16) * scale)
+                                    SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
+                                } else if let icon = projectIcon {
                                     Image(nsImage: icon).resizable().scaledToFit()
                                         .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
                                         .clipShape(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous))
