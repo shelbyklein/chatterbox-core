@@ -102,6 +102,19 @@ struct TranscriptPaging {
         }
         // If there is already a full turn inside `raw`, snap forward to its prompt so no partial turn sits at the top.
         if let firstPromptInRaw = items[raw.start...].firstIndex(where: Self.isTurnPrompt) {
+            // Never snap forward to a brand-new prompt that has no final reply yet — keep the
+            // preceding turn (or at least its response) visible on-screen above the new prompt.
+            let hasFinalReplyAfter = items[(firstPromptInRaw + 1)...].contains {
+                $0.kind == .assistant && $0.phase == .final
+            }
+            if !hasFinalReplyAfter {
+                if let prevPrompt = Self.previousTurnStart(in: items, before: firstPromptInRaw) {
+                    return page(items, from: prevPrompt)
+                }
+                if let prevReply = items[raw.start..<firstPromptInRaw].lastIndex(where: { $0.kind == .assistant }) {
+                    return page(items, from: prevReply)
+                }
+            }
             return page(items, from: firstPromptInRaw)
         }
         // Otherwise the latest turn itself spans more than `limit` rows; include its prompt if already loaded.

@@ -747,7 +747,10 @@ struct ChatView: View {
                     .environment(\.reviewImage, ImageReviewAction { reviewing = $0 })
                     .environment(\.replyActionResolver, ReplyActionResolver(
                         items: session.items,
-                        send: { [weak session] in session?.send($0) },
+                        send: { [weak session] in
+                            pinVisibleStartIfNeeded()
+                            session?.send($0)
+                        },
                         tint: appearance.style.agentColor(for: session),
                         copyToPrompt: { text in
                             draft = SendDelayPreference.combine(draft, with: text)
@@ -783,13 +786,18 @@ struct ChatView: View {
                 }
             }
             .task(id: session.id) {
+                pinVisibleStartIfNeeded()
                 // The eager stack needs its first layout before ScrollViewReader can
                 // find the bottom. Do this only on entry, not when loading older rows.
                 await Task.yield()
                 guard !Task.isCancelled else { return }
+                pinVisibleStartIfNeeded()
                 proxy.scrollTo("bottom", anchor: .bottom)
                 Diagnostics.signposts.emitEvent("Chat shown")
                 keepBottom(proxy)
+            }
+            .onChange(of: session.transcriptLoaded) { _, loaded in
+                if loaded { pinVisibleStartIfNeeded() }
             }
             .onChange(of: session.isRunning) { _, running in
                 if !running { stopStatus = nil; requestingStop = false }
@@ -797,6 +805,7 @@ struct ChatView: View {
                 else if !find.isOpen { keepBottom(proxy) }
             }
             .onChange(of: session.items.count) {
+                pinVisibleStartIfNeeded()
                 if find.isOpen { find.recompute() }
             }
             .onChange(of: session.items.last?.id) { oldID, newID in
@@ -1019,6 +1028,16 @@ struct ChatView: View {
     private var paging: TranscriptPaging {
         TranscriptPaging(showThinking: appearance.showThinking, groupSteps: groupSteps, isRunning: session.isRunning,
                          liveNotes: groupSteps ? session.liveCommentaryIDs : [])
+    }
+
+    /// Locks the top of the currently visible transcript once the session has loaded so sending a
+    /// new prompt never snaps the initial page forward and wipes the previous response off-screen.
+    private func pinVisibleStartIfNeeded() {
+        guard shownStartID == nil, session.transcriptLoaded, !session.items.isEmpty else { return }
+        let initial = paging.turnAlignedInitialPage(session.items, limit: shownRowCount, hasEarlierHistory: session.hasEarlierTranscript)
+        if initial.start < session.items.count {
+            shownStartID = session.items[initial.start].id
+        }
     }
 
     private func currentPagingSlice() -> (rows: [TranscriptRow], start: Int, hasEarlier: Bool) {
@@ -1573,6 +1592,7 @@ struct ChatView: View {
     private func submit(now: Bool, queue: Bool = false, sendNext: Bool = false, bypassQueuePrompt: Bool = false, requiresActiveTile: Bool = true) {
         guard (!requiresActiveTile || tileActive), !isMainChat || (!switchingChats && model.selectedID == session.id) else { return }
         ActiveDraftEditors.commitAll()
+        pinVisibleStartIfNeeded()
         if !canSend {
             if now, model.delayedPrompts[session.id] != nil {
                 model.flushDelayedPrompt(for: session, now: session.isRunning)
