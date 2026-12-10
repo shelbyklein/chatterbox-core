@@ -2491,7 +2491,7 @@ private struct MobileQueuedMessagesTray: View {
                     autoResumeSubbar(singleItem: singleItem)
                         .padding(.bottom, 8)
                 }
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
                     Button {
                         expandedActionsItemID = nil
                         onEdit(singleItem)
@@ -2510,6 +2510,7 @@ private struct MobileQueuedMessagesTray: View {
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 6)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -2537,13 +2538,17 @@ private struct MobileQueuedMessagesTray: View {
                     let isNext = isRunning && isSelected
                     let isDragging = draggingID == item.id
                     VStack(alignment: .leading, spacing: 0) {
-                        HStack(alignment: .center, spacing: 8) {
+                        // Top-aligned (Shelby, 2026-12-09): the number and ⋯ sit on the first
+                        // line of the prompt, however many lines it runs.
+                        HStack(alignment: .top, spacing: 8) {
                             rowLeadingBadge(idx: idx, item: item, isSelected: isSelected, isNext: isNext)
+                                .frame(height: 32)
                             Button {
                                 expandedActionsItemID = nil
                                 onEdit(item)
                             } label: {
                                 rowTextBody(item: item, isSelected: isSelected)
+                                    .padding(.top, 6)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
