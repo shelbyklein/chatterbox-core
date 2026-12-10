@@ -220,6 +220,7 @@ struct ChatView: View {
     @State private var pasteMonitor: Any?
     @State private var flagsMonitor: Any?
     @State private var commandHeld = false
+    @State private var shiftCommandHeld = false
     @State private var windowNumber: Int?
     @State private var projectConflict: ChatSession?
     @State private var reviewing: Attachment?
@@ -436,6 +437,7 @@ struct ChatView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
             if commandHeld { commandHeld = false }
+            if shiftCommandHeld { shiftCommandHeld = false }
         }
         .onDisappear {
             if tileContext != nil { session.draft = draft; session.draftAttachments = attachments }
@@ -444,6 +446,7 @@ struct ChatView: View {
             if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
             flagsMonitor = nil
             commandHeld = false
+            shiftCommandHeld = false
         }
         .onDrop(of: [.fileURL, .image, .data], isTargeted: $isDropTargeted, perform: handleDrop)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeight = $0 }
@@ -514,12 +517,16 @@ struct ChatView: View {
         }
     }
 
-    /// Tracks whether ⌘ is held so the queued-mode submit button flips live between Queue and Send.
+    /// Tracks whether ⌘ (and ⇧⌘) are held so the composer border and primary submit button
+    /// always reflect whichever action pressing Return will trigger.
     private func installFlagsMonitor() {
         guard flagsMonitor == nil else { return }
         flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
-            let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.command)
-            if commandHeld != held { commandHeld = held }
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let cmd = flags.contains(.command)
+            let shiftCmd = cmd && flags.contains(.shift)
+            if commandHeld != cmd { commandHeld = cmd }
+            if shiftCommandHeld != shiftCmd { shiftCommandHeld = shiftCmd }
             return event
         }
     }
@@ -1388,14 +1395,26 @@ struct ChatView: View {
         .background(.background)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(appearance.style.agentColor(for: session).opacity(composerFocused ? 0.8 : 0.45),
+            .strokeBorder(composerEnterColor.opacity(composerFocused ? 0.8 : 0.45),
                           lineWidth: composerFocused ? 1.5 : 1))
         .animation(.easeOut(duration: 0.15), value: session.record.backend)
+        .animation(.easeOut(duration: 0.15), value: enterWillQueue)
+    }
+
+    /// True when pressing Return right now will queue the message instead of sending it.
+    private var enterWillQueue: Bool {
+        defaultsToQueue ? !commandHeld : shiftCommandHeld
+    }
+
+    /// Color of whichever action pressing Return will perform right now (queue blue vs model color).
+    private var composerEnterColor: Color {
+        enterWillQueue ? appearance.style.queuedColor : appearance.style.agentColor(for: session)
     }
 
     @ViewBuilder
     private var composerActionButtons: some View {
         let accent = appearance.style.agentColor(for: session)
+        let queueColor = appearance.style.queuedColor
         if defaultsToQueue {
             let sendOnClick = commandHeld
             Button {
@@ -1404,9 +1423,9 @@ struct ChatView: View {
             } label: {
                 Image(systemName: "arrow.turn.down.right")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                    .foregroundStyle(canQueue ? Color.primary.opacity(0.85) : Color.secondary)
                     .frame(width: 26, height: 26)
-                    .background(Circle().fill(canQueue ? accent : Color.primary.opacity(0.09)))
+                    .background(Circle().fill(Color.primary.opacity(canQueue ? 0.14 : 0.09)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -1425,7 +1444,7 @@ struct ChatView: View {
                 }
             } label: {
                 let active = sendOnClick ? canSend : canQueue
-                let fill = sendOnClick ? accent : appearance.style.queuedColor
+                let fill = sendOnClick ? accent : queueColor
                 Image(systemName: sendOnClick ? "arrow.up" : "clock.fill")
                     .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle(active ? Color.white : Color.secondary)
@@ -1441,15 +1460,17 @@ struct ChatView: View {
                   ? "Send now with timer (\u{2318}\u{21A9})"
                   : "Queue message (\u{21A9}) — hold \u{2318} or press \u{2318}\u{21A9} to send instead (with timer)")
         } else {
+            let queueIsPrimary = shiftCommandHeld
             Button {
                 tileContext?.activate()
                 submit(now: false, queue: true, requiresActiveTile: false)
             } label: {
+                let highlight = queueIsPrimary && canQueue
                 Image(systemName: "clock.fill")
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                    .foregroundStyle(highlight ? Color.white : canQueue ? Color.primary.opacity(0.85) : Color.secondary)
                     .frame(width: 26, height: 26)
-                    .background(Circle().fill(canQueue ? appearance.style.queuedColor : Color.primary.opacity(0.09)))
+                    .background(Circle().fill(highlight ? queueColor : Color.primary.opacity(canQueue ? 0.14 : 0.09)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -1462,11 +1483,12 @@ struct ChatView: View {
                 tileContext?.activate()
                 submit(now: false, requiresActiveTile: false)
             } label: {
+                let highlight = !queueIsPrimary && canSend
                 Image(systemName: "arrow.up")
                     .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(canSend ? Color.white : Color.secondary)
+                    .foregroundStyle(highlight ? Color.white : canSend ? Color.primary.opacity(0.85) : Color.secondary)
                     .frame(width: 26, height: 26)
-                    .background(Circle().fill(canSend ? accent : Color.primary.opacity(0.09)))
+                    .background(Circle().fill(highlight ? accent : Color.primary.opacity(canSend ? 0.14 : 0.09)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)

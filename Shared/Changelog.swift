@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-10", changes: [
+            "The Mac prompt box outline and primary action button now dynamically match what pressing Enter will do: queue blue while the agent is working (flipping to the model's color when holding ⌘ to send), and model color while idle (flipping to queue blue when holding ⇧⌘ to queue)."
+        ]),
         Day(id: "2026-12-09", changes: [
             "Nested subchats, worktrees, work threads, and sidequests are now shown inside every card across Chatterbox — including Activity, Recent, Pinned, and Studios on both Mac and phone (even when those child threads are idle).",
             "Added left and right padding to the Mac floating browser chat panel (messages, prompt box, and header) so text has breathing room from the edges.",
