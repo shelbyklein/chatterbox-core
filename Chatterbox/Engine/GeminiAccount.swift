@@ -26,6 +26,7 @@ enum GeminiAccount {
 
     static var isSignedIn: Bool { read() != nil }
 
+
     /// Sets the current sign-in aside, starts agy's sign-in with `launch` (Terminal by default),
     /// and waits for a new one. Cancelling the task puts the old sign-in back.
     static func switchAccount(agy: String, launch: (String) -> Bool = openInTerminal) async -> Outcome {

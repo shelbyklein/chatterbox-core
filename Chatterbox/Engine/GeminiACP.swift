@@ -266,3 +266,25 @@ final class GeminiUsage {
         }
     }
 }
+
+/// Which Google account agy is signed in as, for Usage (Mac and phone).
+enum GeminiSignIn {
+    /// The Google account agy last signed in as, from its own log ("authenticated successfully
+    /// as …"); nil when it hasn't said. Only the address is read.
+    nonisolated static var email: String? {
+        let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity-cli/log")
+        let logs = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix("cli-") }
+            .sorted { (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) ?? .distantPast
+                    > (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) ?? .distantPast }
+        let marker = "authenticated successfully as "
+        for log in logs.prefix(8) {
+            guard let text = try? String(contentsOf: log, encoding: .utf8) else { continue }
+            if let range = text.range(of: marker, options: .backwards) {
+                let rest = text[range.upperBound...].prefix { !$0.isWhitespace }
+                if rest.contains("@") { return String(rest) }
+            }
+        }
+        return nil
+    }
+}

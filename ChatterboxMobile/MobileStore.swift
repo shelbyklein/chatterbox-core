@@ -754,29 +754,13 @@ final class MobileStore {
 
     func usage(refresh: Bool = false) async throws -> Companion.Usage {
         let pairing = pairingID
-        var result: Companion.Usage = try await call("/v1/usage" + (refresh ? "?refresh=1" : ""))
-        if MobileWidgetSync.proxyCheckPending(result) {
-            // The first response can precede the service's quota check. One bounded read
-            // picks up a quick result without starting a refresh loop or another check.
-            try await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, pairingID == pairing, isPaired else { throw CancellationError() }
-            let checked: Companion.Usage? = try? await call("/v1/usage")
-            if let checked { result = checked }
-        }
+        let result: Companion.Usage = try await call("/v1/usage" + (refresh ? "?refresh=1" : ""))
         guard !Task.isCancelled, pairingID == pairing, isPaired else { throw CancellationError() }
         widgetUsageChecked = Date()
         MobileWidgetSync.updateUsage(result, at: widgetUsageChecked)
         return result
     }
 
-    /// Toggles EasyCLIProxy multi-account rollover on the Mac and returns the refreshed usage snapshot.
-    func setProxySettings(enabled: Bool, claude: Bool? = nil, codex: Bool? = nil) async throws -> Companion.Usage {
-        let body = try JSONEncoder().encode(Companion.ProxySettingsRequest(enabled: enabled, claude: claude, codex: codex))
-        let result: Companion.Usage = try await call("/v1/usage/proxy", method: "POST", body: body)
-        widgetUsageChecked = Date()
-        MobileWidgetSync.updateUsage(result, at: widgetUsageChecked)
-        return result
-    }
 
     /// Saved secrets metadata from the Mac (values stay in Keychain and are never returned).
     func secrets() async throws -> Companion.SecretsResponse {

@@ -808,22 +808,6 @@ final class CompanionServer {
             return .json(CompanionMapper.displays())
         case ("GET", 2) where parts[1] == "usage":
             return usageResponse(refresh: request.query["refresh"] == "1")
-        case ("POST", 3) where parts[1] == "usage" && parts[2] == "proxy":
-            guard let body = try? Companion.decoder.decode(Companion.ProxySettingsRequest.self, from: request.body) else {
-                return .error(400, "Bad proxy settings.")
-            }
-            let previousClaude = EasyCLIProxy.shared.claudeOn
-            var updates: [String: JSON] = [EasyCLIProxy.enabledKey: .bool(body.enabled)]
-            if let c = body.claude { updates[EasyCLIProxy.claudeKey] = .bool(c) }
-            if let x = body.codex { updates[EasyCLIProxy.codexKey] = .bool(x) }
-            do { try RuntimePreferences.update(updates) } catch { return failure(error) }
-            if previousClaude != EasyCLIProxy.shared.claudeOn {
-                for session in model.sessions where session.record.backend == .claude {
-                    session.restartClaudeForNewTools()
-                }
-            }
-            Task { await EasyCLIProxy.shared.refresh() }
-            return usageResponse(refresh: body.enabled)
         case ("GET", 2) where parts[1] == "pressure":
             // How hard the Mac is working, and what's held back (PressureMonitor); 404 where nothing monitors.
             guard let pressure = PressureHooks.snapshot() else { return .error(404, "Nothing is watching the Mac's load here.") }
@@ -1037,8 +1021,8 @@ final class CompanionServer {
         return files[id]
     }
 
-    /// The usage the phone shows: the limits the agents last reported here, the active direct
-    /// Claude account, and EasyCLIProxy's rollover account quotas only when EasyCLIProxy is on.
+    /// The usage the phone shows: the limits the agents last reported here and the accounts
+    /// they're signed in to.
     private func usageResponse(refresh: Bool) -> HTTPResponse {
         func windows(_ list: [UsageWindow]) -> [Companion.Usage.Window] {
             list.map { .init(label: $0.label, fraction: $0.utilization, resetsAt: $0.resetsAt,
@@ -1047,28 +1031,11 @@ final class CompanionServer {
         if refresh || ClaudeModels.shared.accountEmail == nil {
             Task { _ = await ClaudeModels.shared.refreshAccount(force: refresh) }
         }
-        let primaryEmail = ClaudeModels.shared.accountEmail
-        let proxyOn = EasyCLIProxy.shared.isEnabled
-        let proxy = ProxyQuotaStore.shared
-        let configured = proxyOn && (try? ProxyQuotaStore.connection()) != nil
-        if configured, refresh || proxy.lastRefresh.map({ Date().timeIntervalSince($0) > 300 }) ?? true, !proxy.refreshing {
-            Task { await proxy.refresh() }
-        }
-        let accounts: [Companion.Usage.Account]? = configured ? proxy.accounts.map { account in
-            let primary = account.provider == "claude" && primaryEmail.map { account.name.caseInsensitiveCompare($0) == .orderedSame } == true
-            return .init(provider: account.provider, name: account.name, status: account.status,
-                         windows: account.windows.map { .quota(label: $0.title, remainingPercent: $0.remaining, resetsAt: $0.reset) },
-                         problem: account.problem, isPrimary: primary ? true : nil)
-        }.sorted { a, b in
-            if (a.isPrimary == true) != (b.isPrimary == true) { return a.isPrimary == true }
-            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-        } : nil
         GeminiUsage.shared.refreshIfStale()
         return .json(Companion.Usage(claude: windows(UsageLimits.shared.claude), codex: windows(UsageLimits.shared.codex),
                                      gemini: UsageLimits.shared.gemini.isEmpty ? nil : windows(UsageLimits.shared.gemini),
-                                     claudeAccount: primaryEmail, claudePlan: ClaudeModels.shared.plan,
-                                     proxyEnabled: proxyOn, proxyClaude: EasyCLIProxy.shared.claudeOn, proxyCodex: EasyCLIProxy.shared.codexOn,
-                                     proxyAccounts: accounts, proxyProblem: configured ? proxy.problem : nil, proxyChecked: configured ? proxy.lastRefresh : nil))
+                                     claudeAccount: ClaudeModels.shared.accountEmail, claudePlan: ClaudeModels.shared.plan,
+                                     geminiAccount: GeminiSignIn.email, codexSignedIn: ChatSession.codexHasChatGPTSignIn))
     }
 
     /// Secrets metadata for the phone: names, variables, scopes, and whether the service can read
@@ -1761,7 +1728,7 @@ enum CompanionMapper {
             + CodexModelCatalog.entries(CodexAppServer.shared.models, chosen: session.record.codex?.model)
                 .filter { $0.isCurrent || $0.model.model == session.record.codex?.model }.map { entry in
                 Companion.ModelOption(id: entry.model.model, name: entry.name,
-                                      detail: entry.isClaude ? "Claude, through the proxy" : (entry.model.isDefault ? "Codex's default" : ""),
+                                      detail: entry.model.isDefault ? "Codex's default" : "",
                                       efforts: entry.model.efforts, defaultEffort: entry.model.defaultEffort)
             }
         // The PC's list, as the Mac's picker loads it (at most once a minute).

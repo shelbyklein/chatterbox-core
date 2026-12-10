@@ -309,7 +309,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         case ID.remote:
             item = hosted(id, "Remote Control", RemoteSlot(bridge: bridge))
         case ID.usage:
-            item = hosted(id, "Account Usage", ProxyQuotaToolbarButton(bridge: bridge))
+            item = hosted(id, "Account Usage", AccountUsageToolbarButton())
         case ID.images:
             item = button(id, "photo.on.rectangle.angled", "Images", "Every image made in this session", #selector(showImages))
         case ID.terminal:

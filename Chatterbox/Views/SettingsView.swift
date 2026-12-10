@@ -4,9 +4,6 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var detectedCodex: String?
     @State private var detectedAgy: String?
-    @State private var switchingGemini = false
-    @State private var geminiSwitchNote: String?
-    @State private var geminiSwitch: Task<Void, Never>?
     @State private var detectedAWS: String?
     @AppStorage("agyPath") private var agyPath = ""
     @AppStorage("geminiDefaultModel") private var geminiDefaultModel = ""
@@ -42,7 +39,7 @@ struct SettingsView: View {
 
     /// Settings' pages, listed down the left of the window.
     enum Page: String, CaseIterable, Identifiable {
-        case notifications, pins, models, newChats, behavior, appearance, instructions, secrets, tools, plugins, iPhone, proxy, diagnostics, agents, whatsNew
+        case notifications, pins, models, newChats, behavior, appearance, instructions, secrets, tools, plugins, iPhone, usage, diagnostics, agents, whatsNew
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -57,7 +54,7 @@ struct SettingsView: View {
             case .tools: "Tools"
             case .plugins: "Plugins"
             case .iPhone: "iPhone"
-            case .proxy: "Proxy"
+            case .usage: "Usage"
             case .diagnostics: "Diagnostics"
             case .agents: "Claude Code & Codex"
             case .whatsNew: "What's New"
@@ -76,7 +73,7 @@ struct SettingsView: View {
             case .tools: "wrench.and.screwdriver"
             case .plugins: "puzzlepiece.extension"
             case .iPhone: "iphone"
-            case .proxy: "network"
+            case .usage: "chart.bar.xaxis"
             case .diagnostics: "stethoscope"
             case .agents: "terminal"
             case .whatsNew: "sparkles"
@@ -85,7 +82,7 @@ struct SettingsView: View {
         /// Grouped in the list: everyday settings, then integrations, then the technical ones.
         static var groups: [(String?, [Page])] {
             let everyday: [Page] = [.notifications, .models, .newChats, .behavior, .appearance, .instructions]
-            return [(nil, everyday), ("Connections", [.secrets, .tools, .plugins, .iPhone]), ("Advanced", [.proxy, .agents, .diagnostics]), (nil, [.whatsNew])]
+            return [(nil, everyday), ("Connections", [.secrets, .tools, .plugins, .iPhone]), ("Advanced", [.usage, .agents, .diagnostics]), (nil, [.whatsNew])]
         }
     }
     @AppStorage("settingsPage") private var pageName = Page.notifications.rawValue
@@ -146,7 +143,7 @@ struct SettingsView: View {
         case .secrets: SecretsSettingsView()
         case .plugins: PluginsSettingsView()
         case .iPhone: CompanionSettingsView()
-        case .proxy: proxyPane
+        case .usage: usagePane
         case .diagnostics: diagnosticsPane
         case .agents: agentsPane
         }
@@ -287,10 +284,9 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var proxyPane: some View {
+    private var usagePane: some View {
         Form {
-            ProxySection()
-            Section { ProxyQuotaView() }
+            Section { AccountUsageView() }
         }
         .formStyle(WideFormStyle())
         .frame(maxWidth: .infinity)
@@ -372,40 +368,12 @@ struct SettingsView: View {
 
             Section {
                 TextField("agy path", text: $agyPath, prompt: Text(detectedAgy ?? "Auto-detect"))
-                if let agy = detectedAgy {
-                    HStack(spacing: 8) {
-                        Button(switchingGemini ? "Waiting for sign-in…" : "Switch Google Account…") {
-                            switchingGemini = true
-                            geminiSwitchNote = "Terminal opened: choose Log in with Google, open the link, and paste the code Google gives you there. Cancel keeps the current account."
-                            geminiSwitch = Task {
-                                let outcome = await GeminiAccount.switchAccount(agy: agy)
-                                switchingGemini = false
-                                switch outcome {
-                                case .switched:
-                                    geminiSwitchNote = "Switched. Gemini chats use the new account from their next message. You can close the Terminal window."
-                                    GeminiUsage.shared.refresh()
-                                case .kept(let why), .failed(let why):
-                                    geminiSwitchNote = why
-                                }
-                            }
-                        }
-                        .disabled(switchingGemini)
-                        .accessibilityIdentifier("gemini-switch-account")
-                        if switchingGemini {
-                            ProgressView().controlSize(.small)
-                            Button("Cancel") { geminiSwitch?.cancel() }
-                        }
-                    }
-                    if let note = geminiSwitchNote {
-                        Text(note).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
             } header: {
                 Text("Gemini")
             } footer: {
                 Text(detectedAgy == nil
                      ? "Couldn't find the `agy` command. Install Antigravity CLI (antigravity.google/cli), or enter its full path."
-                     : "Uses your installed Antigravity CLI (`agy`) and your Google sign-in. Switch Google Account signs in again in Terminal, where you paste the code Google gives you.")
+                     : "Uses your installed Antigravity CLI (`agy`) and your Google sign-in. To switch accounts, use Switch beside Gemini in Settings → Usage.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -453,19 +421,8 @@ struct SettingsView: View {
         }
     }
 
-    /// Tells the background service (or local sessions) that the signed-in Claude account changed:
-    /// clears stale usage numbers and restarts idle Claude processes so they pick up the new login.
-    private func applyClaudeAccountChange() async {
-        UsageLimits.shared.clearClaude()
-        if RuntimeClient.usesDaemon {
-            _ = try? await RuntimeClient.shared.request("restartClaudeAccount", timeout: .seconds(15))
-            await UsageMeter.fetchFromService()
-        } else {
-            for session in model.sessions where session.record.backend == .claude {
-                session.restartClaudeForNewTools()
-            }
-        }
-    }
+    /// The signed-in Claude account changed (AccountSwitching, shared with Usage).
+    private func applyClaudeAccountChange() async { await AccountSwitching.claudeChanged(model) }
 
 
 
@@ -518,8 +475,8 @@ struct SettingsView: View {
         var choices = [ModelChoice(id: "", name: "Codex's default", detail: fallback.map { "Currently \($0); follows Codex if that changes" } ?? "Whatever Codex picks")]
         choices += entries.map { entry in
             ModelChoice(id: entry.model.model, name: entry.name,
-                        detail: entry.isClaude ? "Claude model, through EasyCLIProxy" : (entry.model.isDefault ? "Codex's default right now" : ""),
-                        group: entry.isClaude ? "Claude via proxy" : "GPT")
+                        detail: entry.model.isDefault ? "Codex's default right now" : "",
+                        group: entry.isClaude ? "Claude" : "GPT")
         }
         if !codexDefaultModel.isEmpty, !models.contains(where: { $0.model == codexDefaultModel }) {
             choices.append(ModelChoice(id: codexDefaultModel, name: codexDefaultModel, detail: "Not in Codex's list right now"))
@@ -1114,79 +1071,6 @@ private struct DiagnosticsSection: View {
     }
 }
 
-/// EasyCLIProxyAPI: master switch plus per-agent routing for multi-account rollover.
-private struct ProxySection: View {
-    @AppStorage(EasyCLIProxy.enabledKey) private var enabledPref = false
-    @AppStorage(EasyCLIProxy.claudeKey) private var claude = false
-    @AppStorage(EasyCLIProxy.codexKey) private var codex = false
-    @Environment(AppModel.self) private var model
-    private let proxy = EasyCLIProxy.shared
-
-    private var enabledBinding: Binding<Bool> {
-        Binding(
-            get: {
-                if let explicit = AppPreferences.defaults.object(forKey: EasyCLIProxy.enabledKey) as? Bool { return explicit }
-                return enabledPref || claude || codex
-            },
-            set: { next in
-                enabledPref = next
-                AppPreferences.defaults.set(next, forKey: EasyCLIProxy.enabledKey)
-                if next && !claude && !codex {
-                    claude = true
-                }
-            }
-        )
-    }
-
-    private var isEnabled: Bool { enabledBinding.wrappedValue }
-
-    var body: some View {
-        Section {
-            Toggle("Enable EasyCLIProxy", isOn: enabledBinding)
-            if isEnabled {
-                LabeledContent("Status") {
-                    HStack(spacing: 6) {
-                        Circle().fill(proxy.isRunning ? Color.green : Color.secondary.opacity(0.5)).frame(width: 7, height: 7)
-                        if proxy.isRunning, let endpoint = proxy.endpoint {
-                            Text("Running at \(endpoint.host):\(endpoint.port) \u{00B7} \(proxy.modelCount) models").foregroundStyle(.secondary)
-                        } else if proxy.endpoint == nil {
-                            Text("Not installed (no CLIProxyAPI config found)").foregroundStyle(.secondary)
-                        } else {
-                            Text("Not running. Open EasyCLIProxyAPI.").foregroundStyle(.secondary)
-                        }
-                        Button("Check") { Task { await proxy.refresh() } }.controlSize(.small)
-                    }
-                }
-                Toggle("Send Claude sessions through it", isOn: $claude)
-                Toggle("Send Codex sessions through it", isOn: $codex)
-            }
-        } header: {
-            Text("EasyCLIProxyAPI")
-        } footer: {
-            Text(isEnabled
-                 ? "Spreads sessions across the accounts you've signed in to EasyCLIProxyAPI for multi-account rollover. Through it, Claude can't use your claude.ai connectors and Codex can't use ChatGPT apps like Gmail. Takes effect with each session's next message; if the proxy stops answering, sessions connect directly."
-                 : "Direct mode: Claude and Codex use your primary signed-in accounts directly, and EasyCLIProxy accounts are hidden from Account Usage. Turn this on if you want multi-account rollover.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .task { if isEnabled { await proxy.refresh() } }
-        .onChange(of: enabledPref) {
-            if !RuntimeClient.usesDaemon { restartClaudeChats() }
-            else { Task { await proxy.refresh() } }
-        }
-        .onChange(of: claude) { if !RuntimeClient.usesDaemon { restartClaudeChats() } }
-        .onChange(of: codex) { if isEnabled { Task { await proxy.refresh() } } }
-    }
-
-    /// Claude Code reads its address at launch: idle chats restart into the new route.
-    private func restartClaudeChats() {
-        Task {
-            await proxy.refresh()
-            for session in model.sessions where session.record.backend == .claude {
-                session.restartClaudeForNewTools()
-            }
-        }
-    }
-}
 
 /// Dedicated Settings tab; the existing editor, storage and scope controls are reused.
 struct SecretsSettingsView: View {

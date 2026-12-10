@@ -69,7 +69,7 @@ enum RemoteLaunch {
     }
 
     /// A port on the machine that leads back to one on this Mac (`ssh -R`), for as long as
-    /// the connection it rides on: how a PC agent reaches EasyCLIProxy here.
+    /// the connection it rides on.
     struct Forward: Equatable, Sendable {
         var remotePort: Int
         var host: String

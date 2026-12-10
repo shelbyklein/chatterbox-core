@@ -206,7 +206,7 @@ extension ChatSession {
             strictMCPConfig: record.openModel != nil || nonClaudeBedrock,
             environment: claudeLaunchEnvironment,
             fastMode: record.openModel == nil && record.bedrockModel == nil && record.claudeFastMode == true && supportsClaudeFastMode
-        ), id: "claude-\(id.uuidString)-\(UUID().uuidString.prefix(8))", on: machine, forwards: claudeProxyForwards)
+        ), id: "claude-\(id.uuidString)-\(UUID().uuidString.prefix(8))", on: machine)
         // A fresh session gets the current tone and instructions in its system prompt.
         if !resuming {
             record.sentPersonality = record.personality
@@ -706,24 +706,6 @@ extension ChatSession {
 }
 
 extension ChatSession {
-    /// EasyCLIProxyAPI for this chat's Claude Code, when it's on.
-    /// Claude Code turns tool search off for a non-Anthropic base URL, which loads every MCP
-    /// tool schema up front (Studio chats started at ~160k tokens instead of ~33k), so it's
-    /// switched back on; the proxy passes deferred tool loading through.
-    /// On the PC it's reached through a tunnel on the agent's own SSH connection.
-    var claudeProxyEnvironment: [String: String] {
-        guard record.bedrockModel == nil, let mac = EasyCLIProxy.shared.active(for: .claude) else { return [:] }
-        let proxy = runMachine == nil ? mac : mac.onPC(port: EasyCLIProxy.pcClaudePort(for: id))
-        return ["ANTHROPIC_BASE_URL": proxy.base, "ANTHROPIC_AUTH_TOKEN": proxy.key, "ANTHROPIC_API_KEY": "",
-                "ENABLE_TOOL_SEARCH": "true"]
-    }
-
-    /// The tunnel a PC launch needs for `claudeProxyEnvironment`.
-    var claudeProxyForwards: [RemoteLaunch.Forward] {
-        guard runMachine != nil, record.openModel == nil, record.bedrockModel == nil, let mac = EasyCLIProxy.shared.active(for: .claude) else { return [] }
-        return [mac.forward(fromPC: EasyCLIProxy.pcClaudePort(for: id))]
-    }
-
     /// What this chat's Claude Code gets on top of the app's environment: the proxy (on the
     /// PC too, through a tunnel), Secrets in scope, and the chat's id. An open or Bedrock
     /// model replaces the proxy.
@@ -733,7 +715,7 @@ extension ChatSession {
             sessionEnv["CHATTERBOX_AGENT_ID"] = agentID.uuidString
             sessionEnv["CHATTERBOX_ASSISTANT_ID"] = agentID.uuidString
         }
-        return claudeProxyEnvironment.merging(SecretVault.shared.environment(for: self)) { $1 }
+        return SecretVault.shared.environment(for: self)
             .merging(sessionEnv) { $1 }
             .merging(openModelClaudeEnvironment) { $1 }
             .merging(bedrockClaudeEnvironment) { $1 }

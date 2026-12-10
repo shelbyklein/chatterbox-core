@@ -75,7 +75,7 @@ final class ClaudeCodeProcess {
         var pluginDirs: [String] = []
         /// Only the servers named here: none of the user's own (an open model's small context).
         var strictMCPConfig = false
-        /// Added to the environment (EasyCLIProxyAPI's address and key).
+        /// Added to the environment (Secrets in scope, the chat's id).
         var environment: [String: String] = [:]
         var fastMode = false
     }

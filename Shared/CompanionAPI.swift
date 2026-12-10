@@ -1484,32 +1484,18 @@ enum Companion {
     }
 
     /// The accounts' usage, as the Mac sees it: each agent's limit windows (from its latest
-    /// report) and, with EasyCLIProxy, each proxy account's remaining quota.
+    /// report) and the account each is signed in to.
     struct Usage: Codable {
         struct Window: Codable, Hashable {
             var label: String
-            /// 0 to 1: used for a limit window, remaining for a proxy quota.
+            /// 0 to 1: how much of the limit is used.
             var fraction: Double?
             var resetsAt: Date?
             /// A limit's burn rate (share per hour), when it would run out at that pace, and
-            /// whether that's before it resets. Absent from older Macs and for proxy quotas.
+            /// whether that's before it resets. Absent from older Macs.
             var perHour: Double? = nil
             var runsOutAt: Date? = nil
             var runsOutBeforeReset: Bool? = nil
-
-            /// Proxy quota is measured in percent; the wire contract always uses 0–1.
-            static func quota(label: String, remainingPercent: Double?, resetsAt: Date?) -> Self {
-                .init(label: label, fraction: remainingPercent.map { $0 / 100 }, resetsAt: resetsAt)
-            }
-        }
-        struct Account: Codable, Hashable {
-            var provider: String
-            var name: String
-            var status: String
-            var windows: [Window]
-            var problem: String?
-            /// True when this proxy account matches the active direct primary sign-in.
-            var isPrimary: Bool? = nil
         }
         var claude: [Window]
         var codex: [Window]
@@ -1518,20 +1504,10 @@ enum Companion {
         /// Active signed-in direct Claude account email and plan (e.g. "Max 20x").
         var claudeAccount: String? = nil
         var claudePlan: String? = nil
-        /// EasyCLIProxy master switch and per-agent rollover toggles (nil from older Macs).
-        var proxyEnabled: Bool? = nil
-        var proxyClaude: Bool? = nil
-        var proxyCodex: Bool? = nil
-        var proxyAccounts: [Account]?
-        var proxyProblem: String?
-        var proxyChecked: Date?
-    }
-
-    /// Toggles EasyCLIProxy multi-account rollover from the phone Usage screen.
-    struct ProxySettingsRequest: Codable {
-        var enabled: Bool
-        var claude: Bool? = nil
-        var codex: Bool? = nil
+        /// The Google account Gemini (agy) is signed in to; nil when unknown or from older Macs.
+        var geminiAccount: String? = nil
+        /// Whether Codex is signed in to ChatGPT; nil from older Macs.
+        var codexSignedIn: Bool? = nil
     }
 
     /// Saved secret metadata (values stay in the Mac's Keychain and are never sent to the phone).

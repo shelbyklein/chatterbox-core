@@ -160,8 +160,6 @@ struct ModelPopover: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if active == .codex, session.record.openModel == nil, session.record.bedrockModel == nil,
-               EasyCLIProxy.shared.isEnabled || session.codexRoute != nil { connectionSection }
             Divider()
             HStack {
                 Text("Applies from your next message.").font(.caption).foregroundStyle(.secondary)
@@ -236,7 +234,7 @@ struct ModelPopover: View {
         if !more.isEmpty {
             DisclosureGroup("More Codex models", isExpanded: $showHidden) {
                 ForEach(more) { entry in
-                    row(ModelChoice(backend: .codex, model: entry.model.model), detail: entry.isClaude ? "Claude, through the proxy" : nil)
+                    row(ModelChoice(backend: .codex, model: entry.model.model), detail: nil)
                 }
             }
             .font(.callout).padding(.horizontal, 8).padding(.top, 4)
@@ -409,33 +407,6 @@ struct ModelPopover: View {
                 Text("Works in its own folder on the PC; new files are copied to ~/Chatterbox/PC.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-        }
-    }
-
-    // MARK: - Connection
-
-    /// Direct through ChatGPT (hosted tools like image generation) or through EasyCLIProxy,
-    /// for this chat only.
-    @ViewBuilder
-    private var connectionSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Connection").font(.callout.weight(.medium))
-                Spacer()
-                Picker("Connection", selection: Binding(get: { session.codexRoute?.rawValue ?? "" },
-                                                        set: { session.setCodexRoute(CodexRoute(rawValue: $0)) })) {
-                    Text("Default").tag("")
-                    Text(CodexRoute.direct.title).tag(CodexRoute.direct.rawValue)
-                        .disabled(session.runMachine == nil && !EasyCLIProxy.codexHasChatGPTSignIn)
-                    Text(CodexRoute.proxy.title).tag(CodexRoute.proxy.rawValue)
-                }
-                .labelsHidden()
-                .fixedSize()
-                .disabled(session.isRunning)
-            }
-            Text(session.codexConnection.summary + (session.codexRoute != nil ? " Switching keeps this conversation." : ""))
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

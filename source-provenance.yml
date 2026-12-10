@@ -30,7 +30,6 @@ paths:
 - Chatterbox/Engine/CompanionMutationLedger.swift
 - Chatterbox/Engine/CompanionServer.swift
 - Chatterbox/Engine/Diagnostics.swift
-- Chatterbox/Engine/EasyCLIProxy.swift
 - Chatterbox/Engine/EmailWatch.swift
 - Chatterbox/Engine/GitHub.swift
 - Chatterbox/Engine/GitHubIssues.swift

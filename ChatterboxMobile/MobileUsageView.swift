@@ -1,72 +1,26 @@
 import SwiftUI
 
-/// The accounts' usage from the Mac: Claude's and Codex's limit windows (how much is used,
-/// and when each resets), and each EasyCLIProxy account's remaining quota.
+/// The accounts' usage from the Mac (Shelby, 2026-12-09, replacing the EasyCLIProxy rollover
+/// screen): one compact section per agent — the account it's signed in to, then a slim bar per
+/// limit with how much is left and when it resets. Switching accounts happens on the Mac.
 struct MobileUsageView: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var usage: Companion.Usage?
     @State private var problem: String?
-    @State private var updatingProxy = false
 
     var body: some View {
         NavigationStack {
             List {
                 if let problem { Section { Label(problem, systemImage: "wifi.exclamationmark").foregroundStyle(.orange) } }
                 if let usage {
-                    claudeSection(usage)
-                    limits("Codex", usage.codex)
-                    if let gemini = usage.gemini, !gemini.isEmpty { limits("Gemini", gemini) }
-                    if usage.proxyEnabled != false, let accounts = usage.proxyAccounts {
-                        Section {
-                            if let note = usage.proxyProblem { Text(note).font(.footnote).foregroundStyle(.orange) }
-                            if accounts.isEmpty { Text("No accounts yet").foregroundStyle(.secondary) }
-                            ForEach(accounts, id: \.self) { account in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(spacing: 6) {
-                                        Text(account.name).font(.subheadline.weight(.semibold)).lineLimit(1)
-                                        Text(account.isPrimary == true ? "Primary" : "Rollover")
-                                            .font(.caption2.weight(.semibold))
-                                            .padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(account.isPrimary == true ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.08), in: Capsule())
-                                            .foregroundStyle(account.isPrimary == true ? Color.accentColor : .secondary)
-                                        Spacer()
-                                        Text(account.status).font(.caption).foregroundStyle(account.status == "Available" ? Color.secondary : Color.orange)
-                                    }
-                                    ForEach(account.windows, id: \.self) { window in meter(window, remaining: true) }
-                                    if let note = account.problem { Text(note).font(.caption).foregroundStyle(.secondary) }
-                                }
-                                .padding(.vertical, 4)
-                            }
-                        } header: { Text("EasyCLIProxy rollover pool") } footer: {
-                            if let checked = usage.proxyChecked { Text("Checked \(checked.formatted(.relative(presentation: .named)))") }
-                        }
-                    }
-                    if let proxyEnabled = usage.proxyEnabled {
-                        Section {
-                            Toggle("Enable EasyCLIProxy", isOn: Binding(
-                                get: { proxyEnabled },
-                                set: { next in updateProxy(enabled: next, claude: next ? (usage.proxyClaude ?? true) : nil, codex: nil) }
-                            ))
-                            .disabled(updatingProxy)
-                            if proxyEnabled {
-                                Toggle("Send Claude through proxy", isOn: Binding(
-                                    get: { usage.proxyClaude ?? false },
-                                    set: { next in updateProxy(enabled: true, claude: next, codex: nil) }
-                                ))
-                                .disabled(updatingProxy)
-                                Toggle("Send Codex through proxy", isOn: Binding(
-                                    get: { usage.proxyCodex ?? false },
-                                    set: { next in updateProxy(enabled: true, claude: nil, codex: next) }
-                                ))
-                                .disabled(updatingProxy)
-                            }
-                        } header: { Text("Multi-account rollover") } footer: {
-                            Text(proxyEnabled
-                                 ? "Pools multiple subscriptions through EasyCLIProxyAPI on your Mac. Turn off to connect directly using your primary account only."
-                                 : "Direct mode: using your primary signed-in accounts only. Turn on EasyCLIProxy if you want multi-account rollover.")
-                        }
-                    }
+                    agent("Claude", icon: Backend.claude.iconName,
+                          account: [usage.claudeAccount, usage.claudePlan].compactMap { $0 }.joined(separator: " \u{00B7} "),
+                          usage.claude)
+                    agent("Codex", icon: Backend.codex.iconName,
+                          account: usage.codexSignedIn == false ? "ChatGPT \u{00B7} not signed in" : "ChatGPT", usage.codex)
+                    agent("Gemini", icon: Backend.gemini.iconName,
+                          account: usage.geminiAccount ?? "Google (Antigravity)", usage.gemini ?? [])
                 } else if problem == nil {
                     ProgressView().frame(maxWidth: .infinity)
                 }
@@ -78,79 +32,55 @@ struct MobileUsageView: View {
         }
     }
 
-    @ViewBuilder
-    private func claudeSection(_ usage: Companion.Usage) -> some View {
-        Section("Claude") {
-            if let email = usage.claudeAccount, !email.isEmpty {
-                HStack(spacing: 6) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(email).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        let detail = [usage.claudePlan, usage.proxyClaude == true ? "Proxy rollover" : "Direct"].compactMap { $0 }.joined(separator: " \u{00B7} ")
-                        if !detail.isEmpty {
-                            Text(detail).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    Spacer()
-                    Text("Primary")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 7).padding(.vertical, 3)
-                        .background(Color.accentColor.opacity(0.16), in: Capsule())
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-            if usage.claude.isEmpty {
-                Text("No limits reported yet. They show after Claude answers on the Mac.").font(.footnote).foregroundStyle(.secondary)
-            }
-            ForEach(usage.claude, id: \.self) { meter($0, remaining: false) }
-        }
-    }
-
-    private func updateProxy(enabled: Bool, claude: Bool?, codex: Bool?) {
-        guard !updatingProxy else { return }
-        updatingProxy = true
-        Task {
-            defer { updatingProxy = false }
-            do {
-                usage = try await store.setProxySettings(enabled: enabled, claude: claude, codex: codex)
-                problem = nil
-            } catch {
-                problem = error.localizedDescription
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func limits(_ agent: String, _ windows: [Companion.Usage.Window]) -> some View {
-        Section(agent) {
+    private func agent(_ name: String, icon: String, account: String, _ windows: [Companion.Usage.Window]) -> some View {
+        Section {
             if windows.isEmpty {
-                Text("No limits reported yet. They show after \(agent) answers on the Mac.").font(.footnote).foregroundStyle(.secondary)
+                Text("No limits yet. They show after \(name) answers on the Mac.").font(.footnote).foregroundStyle(.secondary)
             }
-            ForEach(windows, id: \.self) { meter($0, remaining: false) }
+            ForEach(windows, id: \.self) { meter($0) }
+        } header: {
+            HStack(spacing: 6) {
+                Image(icon).resizable().scaledToFit().frame(width: 14, height: 14)
+                Text(name)
+                Spacer(minLength: 6)
+                Text(account).textCase(nil).lineLimit(1).truncationMode(.middle)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("usage-\(name.lowercased())")
         }
     }
 
-    /// A labelled bar: how much of a limit is used, or how much of a quota is left.
-    private func meter(_ window: Companion.Usage.Window, remaining: Bool) -> some View {
-        let fraction = min(1, max(0, window.fraction ?? 0))
-        let used = remaining ? 1 - fraction : fraction
-        let tint: Color = used >= 0.9 ? .red : used >= 0.75 ? .orange : .accentColor
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
+    /// "5-hour ▓▓▓▓▓░░ 82% left · resets in 2h", then the pace when it's worth a line.
+    private func meter(_ window: Companion.Usage.Window) -> some View {
+        let used = min(1, max(0, window.fraction ?? 0))
+        let left = 1 - used
+        let tint: Color = left <= 0.1 ? .red : left <= 0.25 ? .orange : .accentColor
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
                 Text(window.label).font(.subheadline)
                 Spacer()
-                Text(window.fraction == nil ? "Unknown" : "\(Int((fraction * 100).rounded()))% \(remaining ? "left" : "used")")
-                    .font(.subheadline.monospacedDigit()).foregroundStyle(used >= 0.75 ? tint : .secondary)
+                Text(Self.leftLine(window)).font(.subheadline.monospacedDigit())
+                    .foregroundStyle(left <= 0.25 ? tint : .secondary)
             }
-            ProgressView(value: used).tint(tint)
-            if let reset = window.resetsAt, reset > Date() {
-                Text("Resets \(reset.formatted(.relative(presentation: .named)))").font(.caption).foregroundStyle(.secondary)
-            }
-            if !remaining, let line = Self.burnLine(window) {
-                Text(line.text).font(.caption).foregroundStyle(line.warn ? Color.orange : .secondary)
+            ProgressView(value: left).tint(tint)
+            if let line = Self.burnLine(window), line.warn {
+                Text(line.text).font(.caption).foregroundStyle(.orange)
                     .accessibilityIdentifier("usage-burn")
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// "82% left · resets in 2h" ("resets Fri" past a day).
+    static func leftLine(_ window: Companion.Usage.Window, now: Date = Date()) -> String {
+        guard let used = window.fraction else { return "Unknown" }
+        var text = "\(Int(((1 - min(1, max(0, used))) * 100).rounded()))% left"
+        if let reset = window.resetsAt, reset > now {
+            let seconds = reset.timeIntervalSince(now)
+            text += " \u{00B7} resets " + (seconds < 3600 ? "in \(max(1, Int(seconds / 60)))m"
+                : seconds < 86_400 ? "in \(Int((seconds / 3600).rounded()))h" : reset.formatted(.dateTime.weekday(.abbreviated)))
+        }
+        return text
     }
 
     /// "Using 12% an hour · runs out around 3:40 PM, before it resets": the pace lately.
@@ -170,11 +100,6 @@ struct MobileUsageView: View {
         do {
             usage = try await store.usage(refresh: refresh)
             problem = nil
-            // A refreshed proxy check lands a moment later.
-            if refresh {
-                try? await Task.sleep(for: .seconds(3))
-                usage = try await store.usage()
-            }
         } catch {
             problem = error.localizedDescription
         }
