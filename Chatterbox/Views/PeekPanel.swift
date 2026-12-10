@@ -232,7 +232,7 @@ private struct PeekColumn: View {
             }
             .buttonStyle(.borderless)
             .padding(.horizontal, 10).padding(.vertical, 7)
-            .background(.bar)
+            .background(Theme.currentBackground.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.bar))
             Divider()
             PeekStatus(session: shown)
             Divider()
@@ -241,7 +241,7 @@ private struct PeekColumn: View {
                 .environment(\.compactChat, true)
                 .environment(\.commandCenterTile, CommandCenterTileContext(isActive: focused, activate: focus))
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Theme.currentBackground ?? Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .top) {
             // Which one has the keyboard: a line in the thread's colour while it's the peek.
             if focused { Rectangle().fill(appearance.style.agentColor(for: shown)).frame(height: 2) }

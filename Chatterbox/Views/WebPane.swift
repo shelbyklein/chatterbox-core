@@ -339,7 +339,7 @@ struct FloatingChat: View {
                 .buttonStyle(.borderless)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(.bar)
+                .background(Theme.currentBackground.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.bar))
                 Divider()
                 ChatView(session: session)
                     .id(session.id)
@@ -347,7 +347,7 @@ struct FloatingChat: View {
                     .transformEnvironment(\.commandCenterTile) { if let tile { $0 = tile } }
             }
             .frame(width: 400, height: height)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(Theme.currentBackground ?? Color(nsColor: .windowBackgroundColor))
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.quaternary))
             .shadow(color: .black.opacity(0.3), radius: 18, y: 6)
