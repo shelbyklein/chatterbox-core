@@ -1662,10 +1662,10 @@ struct ChatView: View {
                         .font(.caption2.weight(.semibold))
                 }
             }
-            .foregroundStyle(Color.red)
+            .foregroundStyle(Color.primary)
             .padding(.horizontal, 8)
             .padding(.vertical, 3.5)
-            .background(Capsule().fill(Color.red.opacity(0.14)))
+            .background(Capsule().fill(Color.primary.opacity(0.12)))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
