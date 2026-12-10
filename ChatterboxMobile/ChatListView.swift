@@ -959,11 +959,12 @@ struct ChatListView: View {
                     }
                     emptyPage
                     ForEach(visibleStudios) { group in
+                        let studioFamilies = Self.families(group.chats)
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(group.title).font(.title3.weight(.bold))
-                                    Text("\(group.chats.count { !MobileSidequests.listedWithParent($0, in: group.chats) }) session\(group.chats.count { !MobileSidequests.listedWithParent($0, in: group.chats) } == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                                    Text("\(studioFamilies.count) session\(studioFamilies.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 // A new session in this Studio (its instructions are under ⋯).
@@ -976,32 +977,24 @@ struct ChatListView: View {
                                 }
                             }
                             if search.isEmpty, let pins = group.pins, !pins.isEmpty { MobilePinPills(pins: pins) }
-                            // A session's sidequests are icons under it, not sessions of their own.
-                            let sessions = group.chats.filter { !MobileSidequests.listedWithParent($0, in: group.chats) }
+                            // Worktrees, work threads, sidequests, and Sidechats all nest inside their parent card/row.
                             if studioListMode {
                                 LazyVStack(spacing: 0) {
-                                    ForEach(sessions) { chat in
-                                        let quests = MobileSidequests.of(chat.id, in: group.chats)
+                                    ForEach(studioFamilies) { family in
                                         VStack(alignment: .leading, spacing: 8) {
-                                            ChatRow(chat: chat) { open(chat) }
-                                                .contextMenu { chatActions(chat) }
-                                            if !quests.isEmpty { MobileSidequestIcons(quests: quests, open: open).padding(.leading, 26) }
+                                            ChatRow(chat: family.parent) { open(family.parent) }
+                                                .contextMenu { chatActions(family.parent) }
+                                            if !family.children.isEmpty { MobileSidequestIcons(quests: family.children, open: open).padding(.leading, 26) }
                                         }
                                         .padding(12)
-                                        if chat.id != sessions.last?.id { Divider().padding(.leading, 38) }
+                                        if family.id != studioFamilies.last?.id { Divider().padding(.leading, 38) }
                                     }
                                 }
                                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                             } else {
                                 LazyVGrid(columns: cardColumns, spacing: 10) {
-                                    ForEach(sessions) { chat in
-                                        let quests = MobileSidequests.of(chat.id, in: group.chats)
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            ChatCard(chat: chat, showsThumbnail: true, selected: sizeClass == .regular && selection == chat.id,
-                                                     isNew: isNewReply(chat)) { open(chat) }
-                                                .contextMenu { chatActions(chat) }
-                                            if !quests.isEmpty { MobileSidequestIcons(quests: quests, fullWidth: true, open: open) }
-                                        }
+                                    ForEach(studioFamilies) { family in
+                                        studioFamilyCard(family)
                                     }
                                 }
                             }
@@ -1012,6 +1005,39 @@ struct ChatListView: View {
             .padding(16)
         }
         .background(Color(uiColor: .systemGroupedBackground))
+    }
+
+    @ViewBuilder
+    private func studioFamilyCard(_ family: Family) -> some View {
+        let chat = family.parent
+        let selected = sizeClass == .regular && selection == chat.id
+        if family.children.isEmpty {
+            ChatCard(chat: chat, showsThumbnail: true, selected: selected,
+                     isNew: isNewReply(chat)) { open(chat) }
+                .contextMenu { chatActions(chat) }
+        } else {
+            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            let shown = {
+                var copy = chat
+                if family.children.contains(where: \.isRunning) { copy.isRunning = true }
+                if !copy.isRunning, family.children.contains(where: \.isWaitingOnYou) { copy.isWaitingOnYou = true }
+                return copy
+            }()
+            VStack(alignment: .leading, spacing: 0) {
+                ChatCard(chat: shown, showsThumbnail: true, selected: selected,
+                         isNew: isNewReply(chat), embedded: true) { open(chat) }
+                    .contextMenu { chatActions(chat) }
+                MobileSidequestIcons(quests: family.children, fullWidth: true, open: open).padding(.horizontal, 9)
+            }
+            .padding(.bottom, 9)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.08),
+                                        lineWidth: selected ? 1.5 : 1))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("family-\(chat.id.uuidString)")
+        }
     }
 
     private func isNewReply(_ chat: Companion.ChatSummary) -> Bool {
@@ -1787,10 +1813,10 @@ struct ChatCard: View {
             }.padding(9)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.08)))
-        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .background(embedded ? Color.clear : Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: embedded ? 0 : 16))
+        .overlay(RoundedRectangle(cornerRadius: embedded ? 0 : 16).strokeBorder(embedded ? Color.clear : selected ? Color.accentColor : Color.primary.opacity(0.08)))
+        .contentShape(RoundedRectangle(cornerRadius: embedded ? 0 : 16))
     }
 
 }

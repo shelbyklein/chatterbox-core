@@ -69,7 +69,7 @@ struct ThreadCard: View {
     @Environment(\.inPinnedSection) private var inPinnedSection
     @Environment(\.inStudioList) private var inStudioList
     let session: ChatSession
-    private var effectiveChildren: [ChatSession] { childOverride ?? model.childChats(of: session) }
+    private var effectiveChildren: [ChatSession] { model.childChats(of: session) }
     private var childWaiting: Bool { effectiveChildren.contains(where: \.isWaitingOnYou) }
     private var childRunning: Bool { effectiveChildren.contains { $0.isRunning || $0.hasBackgroundWork } }
     private var childUnread: Bool { effectiveChildren.contains { Attention.shared.unread.contains($0.id) } }
@@ -104,8 +104,6 @@ struct ThreadCard: View {
     var iconOnly = false
     var selected = false
     var showsThumbnail = false
-    /// When set (e.g. Activity), renders only these child rows instead of all children in `model.childChats`.
-    var childOverride: [ChatSession]? = nil
     let open: () -> Void
     @State private var hovered = false
     @Environment(\.threadCardScale) private var scale
@@ -207,6 +205,45 @@ struct ThreadCard: View {
             .font(.caption2.monospacedDigit())
             .foregroundStyle(Color.metadata)
             .fixedSize()
+    }
+
+    /// Child threads (worktrees, work threads, sidequests, sidechats) rendered inside every card,
+    /// capped at three until Show more (active/waiting children always show first).
+    @ViewBuilder
+    private func childrenSection(_ children: [ChatSession]) -> some View {
+        let expansion = FamilyExpansion.shared
+        let visible = expansion.visible(children, of: session.id)
+        if expansion.collapsed.contains(session.id) {
+            FamilyCollapsedLine(parent: session.id, children: children, scale: scale, leading: 2)
+        } else {
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(visible.shown) { child in
+                    ChildChatCardRow(chat: child, scale: scale)
+                        #if DEBUG
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.childRows[child.id] = $0 }
+                        #endif
+                }
+                HStack(spacing: 8 * scale) {
+                    if visible.hidden > 0 || expansion.ids.contains(session.id) {
+                        Button { withAnimation(.smooth(duration: 0.2)) { expansion.toggle(session.id) } } label: {
+                            Text(expansion.ids.contains(session.id) ? "Show less" : "Show \(visible.hidden) more")
+                                .font(.system(size: 10 * scale, weight: .medium)).foregroundStyle(Color.accentColor)
+                                .padding(.horizontal, 6 * scale).padding(.vertical, 2 * scale).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        #if DEBUG
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.familyToggles[session.id] = $0 }
+                        #endif
+                    }
+                    Button { withAnimation(.smooth(duration: 0.2)) { expansion.toggleCollapsed(session.id) } } label: {
+                        Text("Hide").font(.system(size: 10 * scale, weight: .medium)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 6 * scale).padding(.vertical, 2 * scale).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Collapse this session's child threads")
+                }
+            }
+        }
     }
 
     private var ageLabel: some View {
@@ -349,16 +386,21 @@ struct ThreadCard: View {
                     heroHeader
                 }
                 if showsStudioStage {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
-                        // Up to two lines (Shelby, 2026-12-08).
-                        Text(title).font(.system(size: 12 * scale, weight: .semibold))
-                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
+                            // Up to two lines (Shelby, 2026-12-08).
+                            Text(title).font(.system(size: 12 * scale, weight: .semibold))
+                                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.trailing, hasBrowserTabsShortcut ? 22 * scale : 0)
+                        .frame(minHeight: 16 * scale)
+                        .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
+                        if !children.isEmpty {
+                            childrenSection(children)
+                        }
                     }
-                    .padding(.trailing, hasBrowserTabsShortcut ? 22 * scale : 0)
-                    .frame(minHeight: 16 * scale)
-                    .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
                 } else {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -384,52 +426,7 @@ struct ThreadCard: View {
                             }
                         }
                         if !children.isEmpty {
-                            if childOverride != nil {
-                                // Activity: show only the active children directly, never hidden behind a collapse toggle.
-                                VStack(alignment: .leading, spacing: 3) {
-                                    ForEach(children) { child in
-                                        ChildChatCardRow(chat: child, scale: scale)
-                                            #if DEBUG
-                                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.childRows[child.id] = $0 }
-                                            #endif
-                                    }
-                                }
-                            } else {
-                            // At most three until Show more (ThreadFamilyLimit); what needs you or works always shows.
-                            let expansion = FamilyExpansion.shared
-                            let visible = expansion.visible(children, of: session.id)
-                            if expansion.collapsed.contains(session.id) {
-                                FamilyCollapsedLine(parent: session.id, children: children, scale: scale, leading: 2)
-                            } else {
-                            VStack(alignment: .leading, spacing: 3) {
-                                ForEach(visible.shown) { child in
-                                    ChildChatCardRow(chat: child, scale: scale)
-                                        #if DEBUG
-                                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.childRows[child.id] = $0 }
-                                        #endif
-                                }
-                                HStack(spacing: 8 * scale) {
-                                    if visible.hidden > 0 || expansion.ids.contains(session.id) {
-                                        Button { withAnimation(.smooth(duration: 0.2)) { expansion.toggle(session.id) } } label: {
-                                            Text(expansion.ids.contains(session.id) ? "Show less" : "Show \(visible.hidden) more")
-                                                .font(.system(size: 10 * scale, weight: .medium)).foregroundStyle(Color.accentColor)
-                                                .padding(.horizontal, 6 * scale).padding(.vertical, 2 * scale).contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                        #if DEBUG
-                                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { MacHomeDebug.familyToggles[session.id] = $0 }
-                                        #endif
-                                    }
-                                    Button { withAnimation(.smooth(duration: 0.2)) { expansion.toggleCollapsed(session.id) } } label: {
-                                        Text("Hide").font(.system(size: 10 * scale, weight: .medium)).foregroundStyle(.secondary)
-                                            .padding(.horizontal, 6 * scale).padding(.vertical, 2 * scale).contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Collapse this session's child threads")
-                                }
-                            }
-                            }
-                            }
+                            childrenSection(children)
                         }
                         if expanded || hasCompactFooter {
                             if expanded { Spacer(minLength: 0) }

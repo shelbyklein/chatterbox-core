@@ -215,12 +215,16 @@ struct ActivitySidebar: View {
         return groupFamilies(list, kind: .needsYou)
     }
 
+    private func familyRootID(of session: ChatSession) -> UUID {
+        model.nestingRoot(of: session)?.id ?? session.id
+    }
+
     private var workingEntries: [Entry] {
-        let needsIDs = Set(needsYouEntries.flatMap { [$0.session.id] + $0.quests.map(\.id) })
+        let needsRoots = Set(needsYouEntries.map(\.session.id))
         let list = model.activeSessions.filter {
             !isAgentSession($0)
                 && ($0.isRunning || $0.hasBackgroundWork)
-                && !needsIDs.contains($0.id)
+                && !needsRoots.contains(familyRootID(of: $0))
                 && !dismissals.hidesWorking($0)
                 && matchesSearch($0)
         }
@@ -229,27 +233,27 @@ struct ActivitySidebar: View {
     }
 
     private var replyEntries: [Entry] {
-        let activeIDs = Set((needsYouEntries + workingEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
+        let activeRoots = Set((needsYouEntries + workingEntries).map(\.session.id))
         let list = Attention.shared.finishedChats(in: model).filter {
-            !isAgentSession($0) && !activeIDs.contains($0.id) && !dismissals.hidesReply(for: $0) && matchesSearch($0)
+            !isAgentSession($0) && !activeRoots.contains(familyRootID(of: $0)) && !dismissals.hidesReply(for: $0) && matchesSearch($0)
         }
         return groupFamilies(list, kind: .newReply)
     }
 
     private var queuedEntries: [Entry] {
-        let shownIDs = Set((needsYouEntries + workingEntries + replyEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
+        let shownRoots = Set((needsYouEntries + workingEntries + replyEntries).map(\.session.id))
         let list = model.activeSessions.filter {
             !$0.isRunning && !$0.isWaitingOnYou && !$0.queuedItems.isEmpty
-                && !isAgentSession($0) && !shownIDs.contains($0.id) && !dismissals.hidesQueued($0) && matchesSearch($0)
+                && !isAgentSession($0) && !shownRoots.contains(familyRootID(of: $0)) && !dismissals.hidesQueued($0) && matchesSearch($0)
         }
         .sorted { $0.record.updatedAt > $1.record.updatedAt }
         return groupFamilies(list, kind: .queued)
     }
 
     private var recentEntries: [Entry] {
-        let shownIDs = Set((needsYouEntries + workingEntries + replyEntries + queuedEntries).flatMap { [$0.session.id] + $0.quests.map(\.id) })
+        let shownRoots = Set((needsYouEntries + workingEntries + replyEntries + queuedEntries).map(\.session.id))
         return Attention.shared.recentChats(in: model, hours: 12)
-            .filter { !model.showsInsideParentCard($0) && !isAgentSession($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
+            .filter { !model.showsInsideParentCard($0) && !isAgentSession($0) && !shownRoots.contains($0.id) && matchesSearch($0) }
             .prefix(12)
             .map { Entry(session: $0, kind: .recent, quests: []) }
     }
@@ -650,8 +654,7 @@ struct ActivitySidebar: View {
             expanded: false,
             iconOnly: false,
             selected: model.selectedID == entry.session.id,
-            showsThumbnail: false,
-            childOverride: entry.quests
+            showsThumbnail: false
         ) {
             open(entry.session)
         }
@@ -660,7 +663,8 @@ struct ActivitySidebar: View {
 
     private func rowItem(_ entry: Entry) -> some View {
         let selected = model.selectedID == entry.session.id
-        let waiting = entry.session.isWaitingOnYou || entry.quests.contains(where: \.isWaitingOnYou)
+        let children = model.childChats(of: entry.session)
+        let waiting = entry.session.isWaitingOnYou || children.contains(where: \.isWaitingOnYou)
         return VStack(alignment: .leading, spacing: 2) {
             SidebarRow(session: entry.session, shortcut: nil)
                 .padding(.horizontal, 8)
@@ -674,7 +678,7 @@ struct ActivitySidebar: View {
                 .contentShape(Rectangle())
                 .onTapGesture { open(entry.session) }
                 .contextMenu { entryMenu(entry) }
-            ForEach(entry.quests) { child in
+            ForEach(children) { child in
                 let childSelected = model.selectedID == child.id
                 SidebarRow(session: child, shortcut: nil, compact: true)
                     .padding(.vertical, 3)

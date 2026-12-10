@@ -58,7 +58,8 @@ final class MobileSeenReplies {
     /// Threads opened on this phone remain easy to return to after reading a reply.
     /// Use opening time, rather than background replies from threads you have not visited.
     func recent(in chats: [Companion.ChatSummary], excluding activityIDs: Set<UUID>, limit: Int = 10) -> [Companion.ChatSummary] {
-        chats.filter { $0.workOf == nil && !activityIDs.contains($0.id) && seen[$0.id.uuidString] != nil }
+        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return chats.filter { $0.workOf == nil && ChatListView.nestingParent($0, in: byID) == nil && !activityIDs.contains($0.id) && seen[$0.id.uuidString] != nil }
             .sorted {
                 let a = seen[$0.id.uuidString] ?? .distantPast
                 let b = seen[$1.id.uuidString] ?? .distantPast
@@ -410,9 +411,29 @@ struct MobileNewReplies: View {
     private func recentThread(_ chat: Companion.ChatSummary, card: Bool) -> some View {
         var display = chat
         if store.isStale { display.isRunning = false }
+        let children = MobileActivityGroup.allChildren(of: chat.id, in: chats)
         return Group {
-            if card { ChatCard(chat: display) { open(chat) } }
-            else { ChatRow(chat: display) { open(chat) } }
+            if card {
+                if children.isEmpty {
+                    ChatCard(chat: display) { open(chat) }
+                } else {
+                    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ChatCard(chat: display, embedded: true) { open(chat) }
+                        MobileSidequestIcons(quests: children, fullWidth: true, open: open).padding(.horizontal, 9)
+                    }
+                    .padding(.bottom, 9)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
+                    .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+                    .accessibilityElement(children: .contain)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ChatRow(chat: display) { open(chat) }
+                    if !children.isEmpty { MobileSidequestIcons(quests: children, open: open).padding(.leading, 26) }
+                }
+            }
         }
         .accessibilityIdentifier("activity-recent-" + chat.id.uuidString)
         .contextMenu {
@@ -554,24 +575,54 @@ private enum MobileActivityGroup: Identifiable {
         return byID[id]
     }
 
+    /// All nested children (worktrees, work threads, sidequests, Sidechats) belonging to `parentID`
+    /// in `chats`, whether currently active or idle, so subchats are available on every card.
+    static func allChildren(of parentID: UUID, in chats: [Companion.ChatSummary]) -> [Companion.ChatSummary] {
+        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return chats.filter { ChatListView.nestingParent($0, in: byID) == parentID }
+    }
+
     /// Families in the order their first entry comes, each the session (its own entry, if it
-    /// has one) and its children; the rest in runs that share rows.
+    /// has one) and its children (active ones first, followed by any idle subchats/worktrees/etc.
+    /// so nested threads are always reachable from the card); the rest in runs that share rows.
     static func segments(_ entries: [MobileActivityEntry], chats: [Companion.ChatSummary]) -> [MobileActivityGroup] {
-        var children: [UUID: [MobileActivityEntry]] = [:]
+        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var childrenByParent: [UUID: [Companion.ChatSummary]] = [:]
+        for chat in chats {
+            if let parentID = ChatListView.nestingParent(chat, in: byID) {
+                childrenByParent[parentID, default: []].append(chat)
+            }
+        }
+        var activeChildren: [UUID: [MobileActivityEntry]] = [:]
         var parents: [UUID: Companion.ChatSummary] = [:]
-        for entry in entries { if let parent = parent(of: entry, in: chats) { children[parent.id, default: []].append(entry); parents[parent.id] = parent } }
+        for entry in entries {
+            if let parent = parent(of: entry, in: chats) {
+                activeChildren[parent.id, default: []].append(entry)
+                parents[parent.id] = parent
+            } else if childrenByParent[entry.chat.id] != nil {
+                parents[entry.chat.id] = entry.chat
+            }
+        }
         var heads: [UUID: MobileActivityEntry] = [:]
-        for entry in entries where parent(of: entry, in: chats) == nil && children[entry.chat.id] != nil {
+        for entry in entries where parent(of: entry, in: chats) == nil && parents[entry.chat.id] != nil {
             if heads[entry.chat.id] == nil { heads[entry.chat.id] = entry }
+        }
+        func mergedChildren(for parentID: UUID) -> [MobileActivityEntry] {
+            let active = activeChildren[parentID] ?? []
+            let activeIDs = Set(active.map(\.chat.id))
+            let idle = (childrenByParent[parentID] ?? [])
+                .filter { !activeIDs.contains($0.id) }
+                .map { MobileActivityEntry(chat: $0, reply: nil, source: nil) }
+            return active + idle
         }
         var result: [MobileActivityGroup] = [], run: [MobileActivityEntry] = [], placed = Set<UUID>()
         func flush() { if !run.isEmpty { result.append(.grid(run)); run = [] } }
         for entry in entries {
-            let family = parent(of: entry, in: chats)?.id ?? (children[entry.chat.id] != nil ? entry.chat.id : nil)
+            let family = parent(of: entry, in: chats)?.id ?? (parents[entry.chat.id] != nil ? entry.chat.id : nil)
             if let family {
                 guard placed.insert(family).inserted, let parent = parents[family] else { continue }
                 flush()
-                result.append(.family(parent, head: heads[family], children: children[family] ?? []))
+                result.append(.family(parent, head: heads[family], children: mergedChildren(for: family)))
             } else { run.append(entry) }
         }
         flush()
