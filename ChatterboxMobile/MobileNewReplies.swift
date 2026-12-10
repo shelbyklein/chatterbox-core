@@ -387,11 +387,18 @@ struct MobileNewReplies: View {
             if childWaiting { copy.chat.isWaitingOnYou = true }
             return copy
         }
+        let subagents = (shownHead?.chat.activeSubagents ?? parent.activeSubagents) ?? []
+        let subagentBackend = shownHead?.chat.displayBackend ?? parent.displayBackend
         return VStack(alignment: .leading, spacing: 0) {
             if let shownHead {
                 expandedEntry(shownHead, card: true, embedded: true)
             } else {
                 ChatCard(chat: Self.familyShown(parent, children, stale: store.isStale), embedded: true) { open(parent) }
+            }
+            if !subagents.isEmpty {
+                MobileSubagentPills(tasks: subagents, backend: subagentBackend, stale: store.isStale)
+                    .padding(.horizontal, 9)
+                    .padding(.bottom, 5)
             }
             questIcons(children, fullWidth: true).padding(.horizontal, 9)
         }
@@ -429,6 +436,11 @@ struct MobileNewReplies: View {
                     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
                     VStack(alignment: .leading, spacing: 0) {
                         ChatCard(chat: display, embedded: true) { open(chat) }
+                        if let subagents = display.activeSubagents, !subagents.isEmpty {
+                            MobileSubagentPills(tasks: subagents, backend: display.displayBackend, stale: store.isStale)
+                                .padding(.horizontal, 9)
+                                .padding(.bottom, 5)
+                        }
                         MobileSidequestIcons(quests: children, fullWidth: true, open: open).padding(.horizontal, 9)
                     }
                     .padding(.bottom, 9)

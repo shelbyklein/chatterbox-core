@@ -69,6 +69,7 @@ struct ThreadCard: View {
     @Environment(\.inPinnedSection) private var inPinnedSection
     @Environment(\.inStudioList) private var inStudioList
     let session: ChatSession
+    private var activeSubagents: [BackgroundTask] { session.backgroundTasks.filter { $0.kind == .agent } }
     private var effectiveChildren: [ChatSession] { model.childChats(of: session) }
     private var childWaiting: Bool { effectiveChildren.contains(where: \.isWaitingOnYou) }
     private var childRunning: Bool { effectiveChildren.contains { $0.isRunning || $0.hasBackgroundWork } }
@@ -207,6 +208,16 @@ struct ThreadCard: View {
             .fixedSize()
     }
 
+    /// Active subagents running inside this session, always shown while running.
+    @ViewBuilder
+    private func subagentsSection(_ tasks: [BackgroundTask]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(tasks) { task in
+                ActiveSubagentCardRow(task: task, session: session, scale: scale)
+            }
+        }
+    }
+
     /// Child threads (worktrees, work threads, sidequests, sidechats) rendered inside every card,
     /// capped at three until Show more (active/waiting children always show first).
     @ViewBuilder
@@ -314,6 +325,7 @@ struct ThreadCard: View {
                     .contentShape(Rectangle())
             } else {
             let thumbnailImage = (showsThumbnail && !compactPinnedCard) ? ThreadThumbnails.shared.images[session.id] : nil
+            let subagents = activeSubagents
             let children = effectiveChildren
             VStack(alignment: .leading, spacing: expanded ? 10 : showsStudioStage ? 5 : 6) {
                 // In Studios, every card keeps a uniform 16:9 stage (thumbnail or subtle icon placeholder)
@@ -397,6 +409,9 @@ struct ThreadCard: View {
                         .padding(.trailing, hasBrowserTabsShortcut ? 22 * scale : 0)
                         .frame(minHeight: 16 * scale)
                         .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
+                        if !subagents.isEmpty {
+                            subagentsSection(subagents)
+                        }
                         if !children.isEmpty {
                             childrenSection(children)
                         }
@@ -424,6 +439,9 @@ struct ThreadCard: View {
                                     .frame(height: 17 * scale, alignment: .topLeading)
                                     .clipped()
                             }
+                        }
+                        if !subagents.isEmpty {
+                            subagentsSection(subagents)
                         }
                         if !children.isEmpty {
                             childrenSection(children)

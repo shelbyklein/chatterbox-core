@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-10", changes: [
+            "Active subagents (from Claude, Codex, and Gemini) now appear as nested pills inside their parent session's card across Projects, Studios, Chats, Activity, and Pinned on both Mac and phone, matching sidequests and sidechats.",
             "Unified waiting-on-you indicators across all cards, rows, and Activity on Mac and phone: sessions with a pending question or approval now always replace the working spinner with a yellow (!), and Activity no longer splits out a separate \"Needs you\" section—it pushes waiting threads to the top of Working instead.",
             "Sharpened the Agent Browser on both Mac and phone: Mac now streams lossless PNG frames snapped to your pane's exact Retina pixel dimensions (following display changes), and phone raises resolution up to 3× in Mobile mode and 2× in Desktop mode with a 2560px cap, quality-90 streaming, and lossless PNG settle frames.",
             "Background automation and watcher reports in chat transcripts now appear in a subtle, collapsible report card with properly rendered left-aligned Markdown and live one-tap action buttons (while short status pings stay as quiet divider lines) on both Mac and phone.",

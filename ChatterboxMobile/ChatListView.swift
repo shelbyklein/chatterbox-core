@@ -830,6 +830,11 @@ struct ChatListView: View {
         if children.contains(where: \.isRunning) { shown.isRunning = true }
         return VStack(alignment: .leading, spacing: 0) {
             card(shown, embedded: true)
+            if let subagents = shown.activeSubagents, !subagents.isEmpty {
+                MobileSubagentPills(tasks: subagents, backend: shown.displayBackend, stale: store.isStale)
+                    .padding(.horizontal, 9)
+                    .padding(.bottom, 5)
+            }
             MobileSidequestIcons(quests: children, fullWidth: true, open: open).padding(.horizontal, 9)
         }
         .padding(.bottom, 9)
@@ -1705,6 +1710,9 @@ struct ChatCard: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if !embedded, let subagents = chat.activeSubagents, !subagents.isEmpty {
+                    MobileSubagentPills(tasks: subagents, backend: chat.displayBackend, stale: store.isStale)
+                }
                 if hasBottomMeta {
                     Spacer(minLength: 0)
                     if let activity {
@@ -1810,6 +1818,9 @@ struct ChatCard: View {
                 .frame(height: 16)
                 Text(chat.project ?? chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if !embedded, let subagents = chat.activeSubagents, !subagents.isEmpty {
+                    MobileSubagentPills(tasks: subagents, backend: chat.displayBackend, stale: store.isStale)
+                }
             }.padding(9)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

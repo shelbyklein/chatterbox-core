@@ -295,3 +295,39 @@ struct QuestBubbleActions: View {
         }
     }
 }
+
+/// Active subagents running inside a session, shown as compact full-width nested pills on cards
+/// matching MobileSidequestIcon(fullWidth: true).
+struct MobileSubagentPills: View {
+    let tasks: [Companion.BackgroundTask]
+    let backend: String
+    var stale = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ForEach(tasks) { task in
+                HStack(spacing: 6) {
+                    Image(systemName: "person.2")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(MobileConversationStyle.accent(for: backend))
+                    Text(task.title)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !stale {
+                        ProgressView().controlSize(.mini).tint(MobileConversationStyle.accent(for: backend))
+                            .scaleEffect(0.65)
+                            .frame(width: 12, height: 12)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Active subagent: \(task.title)")
+            }
+        }
+    }
+}

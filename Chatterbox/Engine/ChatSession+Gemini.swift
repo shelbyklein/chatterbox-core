@@ -425,11 +425,28 @@ extension ChatSession {
                 Self.applyGeminiTool(update, to: &row)
                 geminiToolItems[callID] = appendItem(row)
             }
+            if let subagent = Self.geminiSubagentTask(from: update, callID: callID) {
+                addBackgroundTask(subagent)
+            }
             return true
         case "tool_call_update":
             guard let callID = update["toolCallId"]?.string, let item = geminiToolItems[callID] else { return false }
             updateItem(item) { Self.applyGeminiTool(update, to: &$0) }
-            if update["status"]?.string == "completed", update["kind"]?.string == "edit",
+            let status = update["status"]?.string
+            if status == "completed" || status == "failed" {
+                if backgroundTasks.contains(where: { $0.id == callID }) {
+                    finishBackgroundTask(callID, failed: status == "failed")
+                }
+            } else if let subagent = Self.geminiSubagentTask(from: update, callID: callID) {
+                if backgroundTasks.contains(where: { $0.id == callID }) {
+                    updateBackgroundTask(callID) {
+                        if let detail = subagent.detail { $0.detail = detail }
+                    }
+                } else {
+                    addBackgroundTask(subagent)
+                }
+            }
+            if status == "completed", update["kind"]?.string == "edit",
                let path = update["locations"]?.array?.first?["path"]?.string {
                 showWrittenFile(path)
             }
@@ -477,6 +494,27 @@ extension ChatSession {
         }
     }
 
+    /// Recognizes agy's `invoke_subagent` tool calls so active Gemini subagents surface as
+    /// background tasks (and nested pills on cards) alongside Claude and Codex subagents.
+    private static func geminiSubagentTask(from call: JSON, callID: String) -> BackgroundTask? {
+        let name = (call["name"]?.string ?? "").lowercased()
+        let rawTitle = call["title"]?.string ?? ""
+        let lowerTitle = rawTitle.lowercased()
+        guard name == "invoke_subagent" || lowerTitle.contains("invoke_subagent") || lowerTitle.hasPrefix("subagent") else {
+            return nil
+        }
+        let input = call["rawInput"] ?? call["args"]
+        let role = input?["Role"]?.string ?? input?["role"]?.string
+        let typeName = input?["TypeName"]?.string ?? input?["typeName"]?.string
+        let title = (role?.isEmpty == false ? role : nil)
+            ?? (typeName?.isEmpty == false ? typeName : nil)
+            ?? (rawTitle.isEmpty || lowerTitle == "run invoke_subagent" ? "Subagent" : rawTitle)
+        let prompt = (input?["Prompt"]?.string ?? input?["prompt"]?.string)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let detail = prompt.flatMap { $0.isEmpty ? nil : String($0.prefix(120)) }
+        return BackgroundTask(id: callID, kind: .agent, title: title, detail: detail, detached: false)
+    }
+
     private func markGeminiTextAsCommentary() {
         for id in geminiTextItems {
             updateItem(id) { if $0.phase == .streaming { $0.phase = .commentary } }
@@ -511,6 +549,7 @@ extension ChatSession {
             notice("Gemini stopped at its limit for one reply. Send a message to continue.")
         }
         markRunningToolsFailed()
+        clearBackgroundTasks { !$0.detached }
         expirePendingApprovals()
         geminiResetTurn()
         isRunning = false
@@ -531,6 +570,7 @@ extension ChatSession {
             notice("Gemini stopped unexpectedly (exit \(status))\(detail.isEmpty ? "." : ": \(detail)")")
         }
         markRunningToolsFailed()
+        clearBackgroundTasks { _ in true }
         expirePendingApprovals()
         if geminiStopRequested { skipFinishedAlert = true }
         pendingSendNowIDs = []

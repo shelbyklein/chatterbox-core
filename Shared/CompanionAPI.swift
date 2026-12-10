@@ -276,6 +276,9 @@ enum Companion {
         /// Newest final reply's display images/GIFs for active chats, so the mobile app can
         /// prefetch them into its shared cache before the user even taps into the chat.
         var latestMedia: [File]? = nil
+        /// Active subagents currently running inside this session, shown as nested pills on cards.
+        /// Nil when none are running (or from older Macs).
+        var activeSubagents: [BackgroundTask]? = nil
 
         /// Effective provider identity for colors and icons ("bedrock" when on Bedrock).
         var displayBackend: String { bedrockModel != nil ? "bedrock" : backend }

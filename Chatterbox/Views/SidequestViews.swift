@@ -290,3 +290,37 @@ struct ChildChatCardRow: View {
         .accessibilityLabel("Open \(kind.lowercased()): \(title)")
     }
 }
+
+/// An active subagent running inside its parent session, shown as a nested pill matching ChildChatCardRow.
+struct ActiveSubagentCardRow: View {
+    let task: BackgroundTask
+    let session: ChatSession
+    var scale: CGFloat = 1
+    @Environment(AppModel.self) private var model
+    private let appearance = ReaderStyleSettings()
+
+    var body: some View {
+        Button {
+            model.selectedID = session.id
+            Attention.shared.markSeen(session.id)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "person.2")
+                    .font(.system(size: 9 * scale)).foregroundStyle(.secondary)
+                Image(session.record.provider.iconName).resizable().scaledToFit()
+                    .foregroundStyle(appearance.style.color(for: session))
+                    .frame(width: 10 * scale, height: 10 * scale)
+                Text(task.title).font(.system(size: 10 * scale)).lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                ActivitySpinner(color: appearance.style.color(for: session))
+                    .frame(width: 10 * scale, height: 10 * scale)
+            }
+            .padding(.horizontal, 6 * scale).padding(.vertical, 3 * scale)
+            .background(Color.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .help("Subagent · \(task.title)" + (task.detail.map { " — \($0)" } ?? ""))
+        .accessibilityLabel("Active subagent: \(task.title)")
+    }
+}

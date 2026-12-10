@@ -1524,6 +1524,10 @@ enum CompanionMapper {
         summary.queuedCount = queued > 0 ? queued : nil
         summary.agentID = session.record.agentID
         summary.worktreeOf = worktreeOf
+        let subagents = session.backgroundTasks
+            .filter { $0.kind == .agent }
+            .map { Companion.BackgroundTask(id: $0.id, kind: $0.kind.rawValue, title: $0.title, detail: $0.detail, startedAt: $0.startedAt) }
+        summary.activeSubagents = subagents.isEmpty ? nil : subagents
         return summary
     }
 
