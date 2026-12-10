@@ -773,8 +773,9 @@ struct MobileDeskStartSheet: View {
     let start: (Companion.DeskStartRequest, String) -> Void
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    /// Sessions in the place like this work; nil while they load.
+    /// Sessions in the place (best matches first, then every other open session); nil while they load.
     @State private var threads: [Companion.DeskThread]?
+    @State private var threadSearch = ""
     /// The session to continue; nil: a new one.
     @State private var continuing: UUID?
     /// The model shown: the choice's own, or with the picks made here.
@@ -844,7 +845,27 @@ struct MobileDeskStartSheet: View {
         .presentationDetents([.large])
     }
 
-    /// "Continue in" each session like this one, then a new session; nothing when there are none.
+    /// Sessions shown in the Start sheet: when searching, every matching open session in the place;
+    /// otherwise the top 5 suggested matches (plus any non-top-5 session picked from search).
+    private var visibleThreads: [Companion.DeskThread] {
+        guard let all = threads, !all.isEmpty else { return [] }
+        let query = threadSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            return all.filter { thread in
+                thread.title.localizedCaseInsensitiveContains(query)
+                    || (thread.detail?.localizedCaseInsensitiveContains(query) == true)
+                    || (thread.task?.localizedCaseInsensitiveContains(query) == true)
+            }
+        }
+        var list = Array(all.filter { $0.match != "other" }.prefix(5))
+        if let continuing, !list.contains(where: { $0.id == continuing }),
+           let picked = all.first(where: { $0.id == continuing }) {
+            list.insert(picked, at: 0)
+        }
+        return list
+    }
+
+    /// "Continue in" each session in this place (searchable across all open sessions), then a new session.
     @ViewBuilder private var threadSection: some View {
         if threads == nil {
             Section {
@@ -854,11 +875,33 @@ struct MobileDeskStartSheet: View {
                 }
             }
         } else if let threads, !threads.isEmpty {
+            let shown = visibleThreads
+            let searching = !threadSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let showSearch = searching || threads.count > 3 || threads.contains(where: { $0.match == "other" })
             Section {
-                ForEach(threads) { thread in
-                    choice("Continue in \(thread.title)", detail: [thread.task.map { "Its task \u{201C}\($0)\u{201D} goes back to To do" },
-                                                                    thread.isRunning ? "Working now; it goes next" : nil, thread.detail].compactMap { $0 }.joined(separator: " \u{00B7} "),
-                           isOn: continuing == thread.id, id: "desk-thread-\(thread.id.uuidString)") { continuing = thread.id }
+                if showSearch {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Search \(threads.count) session\(threads.count == 1 ? "" : "s")\u{2026}", text: $threadSearch)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .accessibilityIdentifier("desk-start-thread-search")
+                        if !threadSearch.isEmpty {
+                            Button { threadSearch = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                if shown.isEmpty, searching {
+                    Text("No matching sessions in \(place.name).")
+                        .font(.footnote).foregroundStyle(.secondary)
+                } else {
+                    ForEach(shown) { thread in
+                        choice("Continue in \(thread.title)", detail: [thread.task.map { "Its task \u{201C}\($0)\u{201D} goes back to To do" },
+                                                                        thread.isRunning ? "Working now; it goes next" : nil, thread.detail].compactMap { $0 }.joined(separator: " \u{00B7} "),
+                               isOn: continuing == thread.id, id: "desk-thread-\(thread.id.uuidString)") { continuing = thread.id }
+                    }
                 }
                 choice(newTitle, detail: newDetail, isOn: continuing == nil, id: "desk-thread-new") { continuing = nil }
             } header: {
@@ -947,13 +990,14 @@ struct MobileDeskStartSheet: View {
         .accessibilityIdentifier(id)
     }
 
-    /// The place's sessions like this work, and the model; picks start over.
+    /// The place's sessions (best matches first, then every other open session), and the model; picks start over.
     private func load() async {
-        picks = .init(); browsing = nil; options = nil; base = nil; threads = nil; continuing = nil
+        picks = .init(); browsing = nil; options = nil; base = nil; threads = nil; threadSearch = ""; continuing = nil
         // A new session's model while the sessions load; choosing a session follows it.
         async let models: Void = follow()
         // An older Mac offers none: a new session, as before.
-        let found = (try? await store.deskThreads(request.id, place: place)) ?? []
+        let all = (try? await store.deskAllThreads(request.id, place: place)) ?? []
+        let found = all.isEmpty ? ((try? await store.deskThreads(request.id, place: place)) ?? []) : all
         threads = found
         continuing = found.first { $0.match == "clear" }?.id
         await models

@@ -349,6 +349,8 @@ final class DeskStartStep {
 
     /// The task's name, editable before it starts.
     var title: String
+    /// Filter across every open session in the place (including ones beyond the top 5 matches).
+    var threadSearch = ""
 
     init(request: Companion.DeskRequest, desk: DeskModel) {
         self.request = request
@@ -396,15 +398,37 @@ final class DeskStartStep {
         return "\(model.name) \u{00B7} \(level)"
     }
 
-    /// The place's sessions like this work, and the model; picks start over.
+    /// The place's sessions (best matches first, then every other open session), and the model; picks start over.
     func load() async {
         guard let place else { return }
         picks = .init()
-        let found = await desk.threads(for: request, in: place)
+        threadSearch = ""
+        let all = await desk.allThreads(for: request, in: place)
+        let found = all.isEmpty ? await desk.threads(for: request, in: place) : all
         threads = found
         continuing = found.first { $0.match == "clear" }?.id
         await follow()
         loaded = true
+    }
+
+    /// Sessions shown in the Start list: when searching, every matching open session in the place;
+    /// otherwise the top 5 suggested matches (plus any non-top-5 session the user picked from search).
+    var visibleThreads: [Companion.DeskThread] {
+        guard let all = threads, !all.isEmpty else { return [] }
+        let query = threadSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !query.isEmpty {
+            return all.filter { thread in
+                thread.title.localizedCaseInsensitiveContains(query)
+                    || (thread.detail?.localizedCaseInsensitiveContains(query) == true)
+                    || (thread.task?.localizedCaseInsensitiveContains(query) == true)
+            }
+        }
+        var list = Array(all.filter { $0.match != "other" }.prefix(5))
+        if let continuing, !list.contains(where: { $0.id == continuing }),
+           let picked = all.first(where: { $0.id == continuing }) {
+            list.insert(picked, at: 0)
+        }
+        return list
     }
 
     /// Continue in a session already there, or (nil) start a new one; the model follows the
@@ -529,22 +553,58 @@ struct DeskStartPopover: View {
         .padding(14)
     }
 
-    /// Continue in each session like this work, or a new session; nothing when there are none.
+    /// Continue in each session in this place (with search across all open sessions), or a new session.
     @ViewBuilder private var threadChoices: some View {
         if let threads = step.threads, !threads.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
+            let shown = step.visibleThreads
+            let searching = !step.threadSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Already in \(step.place?.name ?? "this place")").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                ForEach(threads) { thread in
-                    DeskStartChoice(title: "Continue in \(thread.title)",
-                                    detail: [thread.task.map { "Its task \u{201C}\($0)\u{201D} goes back to To do" },
-                                             thread.isRunning ? "Working now; it goes next" : nil, thread.settings].compactMap { $0 }.joined(separator: " \u{00B7} "),
-                                    selected: step.continuing == thread.id) { Task { await step.choose(thread.id) } }
-                        .deskFrame("thread:\(thread.id)")
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+                    TextField("Search \(threads.count) session\(threads.count == 1 ? "" : "s")\u{2026}",
+                              text: Binding(get: { step.threadSearch }, set: { step.threadSearch = $0 }))
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                        .accessibilityIdentifier("desk-start-thread-search")
+                    if !step.threadSearch.isEmpty {
+                        Button { step.threadSearch = "" } label: {
+                            Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary)
+                        }.buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+                .deskFrame("startThreadSearch")
+
+                if shown.isEmpty, searching {
+                    Text("No matching sessions in \(step.place?.name ?? "this place").")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 4)
+                } else if shown.count > 5 {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(shown) { threadRow($0) }
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(shown) { threadRow($0) }
+                    }
                 }
                 DeskStartChoice(title: step.newTitle, detail: step.newDetail, selected: step.continuing == nil) { Task { await step.choose(nil) } }
                     .deskFrame("thread:new")
             }
         }
+    }
+
+    private func threadRow(_ thread: Companion.DeskThread) -> some View {
+        DeskStartChoice(title: "Continue in \(thread.title)",
+                        detail: [thread.task.map { "Its task \u{201C}\($0)\u{201D} goes back to To do" },
+                                 thread.isRunning ? "Working now; it goes next" : nil, thread.settings].compactMap { $0 }.joined(separator: " \u{00B7} "),
+                        selected: step.continuing == thread.id) { Task { await step.choose(thread.id) } }
+            .deskFrame("thread:\(thread.id)")
     }
 
     /// The provider, then its models in a menu, as the phone has them.
