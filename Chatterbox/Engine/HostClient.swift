@@ -19,6 +19,72 @@ struct HostSurvey {
     var complete: Bool
 }
 
+/// Writes to one host connection on its own queue, so a host that's slow to read, or stuck,
+/// never holds up the main thread. The service once froze for every chat (the app's and the
+/// phone's requests unanswered) while it sat in a blocking write of a 120 MB Gemini prompt
+/// to a host that read it slowly. Requests still reach the host in the order they're sent.
+/// It writes through its own duplicate of the socket, closed only by its queue, so a socket
+/// number closed and reused elsewhere never receives the rest of an old connection's bytes.
+private final class HostOutbox: @unchecked Sendable {
+    private let fd: Int32
+    private let queue = DispatchQueue(label: "chatterbox.host-writer", qos: .userInitiated)
+    private let lock = NSLock()
+    private var pending = 0
+    private var lastProgress = Date()
+    private var closed = false
+
+    init?(socket: Int32) {
+        let copy = dup(socket)
+        guard copy >= 0 else { return nil }
+        fd = copy
+    }
+
+    /// Bytes queued and not yet taken by the host, and when it last took any.
+    var backlog: (bytes: Int, since: Date) {
+        lock.lock(); defer { lock.unlock() }
+        return (pending, lastProgress)
+    }
+
+    private var isClosed: Bool { lock.lock(); defer { lock.unlock() }; return closed }
+
+    /// Queues `data`. `failed` runs (on this queue) if the host stops taking it; not after `close`.
+    func send(_ data: Data, failed: @escaping @Sendable () -> Void) {
+        lock.lock()
+        if closed { lock.unlock(); return }
+        if pending == 0 { lastProgress = Date() }
+        pending += data.count
+        lock.unlock()
+        queue.async { [self] in
+            var written = 0
+            let ok = data.withUnsafeBytes { raw -> Bool in
+                while written < raw.count {
+                    if isClosed { return false }
+                    let n = Darwin.write(fd, raw.baseAddress! + written, min(raw.count - written, 1 << 20))
+                    if n < 0, errno == EINTR { continue }
+                    guard n > 0 else { return false }
+                    written += n
+                    lock.lock(); pending -= n; lastProgress = Date(); lock.unlock()
+                }
+                return true
+            }
+            if !ok {
+                lock.lock(); pending -= data.count - written; let wasClosed = closed; lock.unlock()
+                if !wasClosed { failed() }
+            }
+        }
+    }
+
+    /// Ends the connection (a write in progress returns at once) and drops what's queued.
+    func close() {
+        lock.lock()
+        if closed { lock.unlock(); return }
+        closed = true
+        lock.unlock()
+        shutdown(fd, SHUT_RDWR)
+        queue.async { [fd] in Darwin.close(fd) }
+    }
+}
+
 /// The app's connection to ChatterboxHost, which runs the agent processes so they outlive
 /// the app (see ChatterboxHost/Host.swift). The first use launches the host if it isn't
 /// running. Requests are written in order on one socket, so a `write` sent right after a
@@ -40,6 +106,14 @@ final class HostClient {
     /// Bumped per connection, so frames read from a closed socket are dropped.
     private var generation = 0
     private var generations: [Int32: Int] = [:]
+    /// Each connection's writer (HostOutbox).
+    private var outboxes: [Int32: HostOutbox] = [:]
+    private var watchingBacklog = false
+    /// A host that takes none of what's queued for this long is taken as stuck, and its
+    /// connection let go: its chats say the host stopped, and everything else carries on.
+    nonisolated static let writeStallLimit: TimeInterval = ProcessInfo.processInfo.environment["CHATTERBOX_HOST_WRITE_STALL"].flatMap(Double.init) ?? 30
+    /// Or once this much is waiting for it.
+    nonisolated static let writeBacklogLimit = ProcessInfo.processInfo.environment["CHATTERBOX_HOST_WRITE_BACKLOG"].flatMap(Int.init) ?? 512 * 1024 * 1024
     /// Which connection each known process is on (absent: the current host).
     private var owners: [String: Int32] = [:]
     private var subscribers: [String: Subscriber] = [:]
@@ -219,6 +293,8 @@ final class HostClient {
         generation += 1
         let generation = generation
         generations[socket] = generation
+        outboxes.removeValue(forKey: socket)?.close()
+        outboxes[socket] = HostOutbox(socket: socket)
         let thread = Thread { [weak self] in
             var reader = HostFrameReader()
             var buffer = [UInt8](repeating: 0, count: 65536)
@@ -259,6 +335,7 @@ final class HostClient {
             waiter.done.resume(throwing: ClaudeCodeError(message: "Chatterbox's background host stopped."))
         }
         generations.removeValue(forKey: socket)
+        outboxes.removeValue(forKey: socket)?.close()
         if socket == fd { fd = -1 }
         draining.removeAll { $0 == socket }
         owners = owners.filter { $0.value != socket }
@@ -326,20 +403,48 @@ final class HostClient {
         sendRaw(request, to: target)
     }
 
+    /// Queues the request on the connection's writer and returns at once (HostOutbox). A
+    /// write that fails ends the connection, as reading its end does.
     private func sendRaw(_ request: JSON, to fd: Int32) {
-        guard fd >= 0, var data = try? request.encoded() else { return }
+        guard fd >= 0, let generation = generations[fd], let outbox = outboxes[fd],
+              var data = try? request.encoded() else { return }
         data.append(0x0A)
-        let ok = data.withUnsafeBytes { raw -> Bool in
-            var offset = 0
-            while offset < raw.count {
-                let n = Darwin.write(fd, raw.baseAddress! + offset, raw.count - offset)
-                if n < 0, errno == EINTR { continue }
-                guard n > 0 else { return false }
-                offset += n
-            }
-            return true
+        outbox.send(data) { [weak self] in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.connectionLost(fd, generation: generation) } }
         }
-        if !ok, let generation = generations[fd] { connectionLost(fd, generation: generation) }
+        if outbox.backlog.bytes > Self.writeBacklogLimit {
+            RuntimeHooks.note("The background host has \(outbox.backlog.bytes / 1_048_576) MB waiting that it hasn't taken; letting its connection go")
+            abandon(fd)
+            return
+        }
+        watchBacklog()
+    }
+
+    /// While anything waits for a host, checks every few seconds that the host is taking it;
+    /// one that has taken nothing for `writeStallLimit` is let go (`abandon`).
+    private func watchBacklog() {
+        guard !watchingBacklog else { return }
+        watchingBacklog = true
+        let interval = min(5, max(Self.writeStallLimit / 4, 0.25))
+        DispatchQueue.main.asyncAfter(deadline: .now() + interval) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.watchingBacklog = false
+                var waiting = false
+                for (socket, outbox) in self.outboxes {
+                    let backlog = outbox.backlog
+                    guard backlog.bytes > 0 else { continue }
+                    let stalled = Date().timeIntervalSince(backlog.since)
+                    if stalled >= Self.writeStallLimit {
+                        RuntimeHooks.note("The background host took none of \(backlog.bytes / 1024) KB in \(Int(stalled))s; letting its connection go so other chats carry on")
+                        self.abandon(socket)
+                    } else {
+                        waiting = true
+                    }
+                }
+                if waiting { self.watchBacklog() }
+            }
+        }
     }
 
     // MARK: - Requests

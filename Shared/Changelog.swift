@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-10", changes: [
+            "A stuck background host can no longer make every chat go blank: Chatterbox keeps answering the Mac app and the phone, and if the host takes nothing for 30 seconds, the replies running on it stop with a note saying so instead of everything freezing.",
             "Fixed every chat going blank after a batch of big screenshots was sent to a Gemini chat: pictures for Gemini are now shrunk to a small JPEG before sending, and a very large message no longer stalls the background service.",
             "Rebuilt Settings → Tools into a full all-segments confirmation browser (All Sessions, Agents, Studios, Projects, and Chats — including a shared All Standalone Chats baseline and per-chat overrides) with a live inheritance trail, effective MCP/skill counts, expanded per-skill toggles inside every Skill Library pack, and one-click Skill Library pack adding.",
             "Each Desk Agent (Archie, SKD, Playbot, etc.) can now have its own scoped MCP servers and skill folders layered over its Studio or project (Settings → Tools, the Agent editor, and the chat toolbar's Tools popover), narrower scopes can turn an inherited off tool back on for themselves, and Gemini now receives the same Chatterbox-scoped skill folders as Claude and Codex when switching models.",
