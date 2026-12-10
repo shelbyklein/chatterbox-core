@@ -344,6 +344,10 @@ struct DeskView: View {
                     filterChip(title: tag.name, icon: icon, count: tag.openCount, filter: .place(tag.name), key: tag.name.lowercased(),
                                tint: DeskScopeColor.color(tag.name, in: colors))
                 }
+                if case .places(let label, let names) = tagFilter {
+                    let count = info.tags.filter { t in names.contains { t.name.caseInsensitiveCompare($0) == .orderedSame } }.reduce(0) { $0 + $1.openCount }
+                    filterChip(title: label, icon: "square.stack", count: count, filter: tagFilter, key: "agent:" + label.lowercased())
+                }
                 if case .place(let activeName) = tagFilter,
                    !info.tags.contains(where: { $0.name.caseInsensitiveCompare(activeName) == .orderedSame }) {
                     filterChip(title: activeName, icon: "tag", count: 0, filter: .place(activeName), key: activeName.lowercased())
@@ -397,9 +401,7 @@ struct DeskView: View {
     private func filteredAgentStrip(for placeName: String) -> some View {
         let matchedPlace = knownPlaces.first { $0.kind != "loose" && $0.name.caseInsensitiveCompare(placeName) == .orderedSame }
         let matched = desk.agents.first { agent in
-            if agent.scopeLabel.caseInsensitiveCompare(placeName) == .orderedSame { return true }
-            if let matchedPlace, let id = matchedPlace.id?.uuidString, agent.scopeKind == "studio", agent.scopeID == id { return true }
-            return false
+            agent.matchesPlaceName(placeName, placeID: matchedPlace?.id)
         }
         if let agent = matched {
             let running = agent.isRunning == true || desk.runningAgents.contains(agent.id)

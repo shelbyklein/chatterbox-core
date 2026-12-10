@@ -46,7 +46,7 @@ struct MobileDeskAgentsSheet: View {
                                 MobileAgentAvatar(agent: agent, size: 32)
                                 Text(agent.name).font(.headline)
                                 Spacer()
-                                Text(agent.scopeLabel)
+                                Text(agent.displayScopeLabel)
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(.secondary)
                                     .padding(.horizontal, 7).padding(.vertical, 2)
@@ -108,7 +108,8 @@ struct MobileDeskAgentEditorSheet: View {
     let onError: (String) -> Void
 
     @State private var name = ""
-    @State private var scopeChoice = "general"
+    @State private var isGeneral = true
+    @State private var selectedScopes: [Companion.DeskAgentScope] = []
     @State private var backend = ""
     @State private var instructions = ""
     @State private var enabled = true
@@ -166,17 +167,6 @@ struct MobileDeskAgentEditorSheet: View {
                 }
                 Section("Identity") {
                     TextField("Agent name", text: $name)
-                    Picker("Scope", selection: $scopeChoice) {
-                        Text("General (all scopes)").tag("general")
-                        ForEach(studioPlaces) { place in
-                            if let id = place.id?.uuidString {
-                                Text("Studio: \(place.name)").tag("studio:\(id)")
-                            }
-                        }
-                        ForEach(projectPlaces) { place in
-                            Text("Project: \(place.name)").tag("projectName:\(place.name)")
-                        }
-                    }
                     Picker("Model", selection: $backend) {
                         Text("Default").tag("")
                         Text("Claude").tag("claude")
@@ -187,9 +177,41 @@ struct MobileDeskAgentEditorSheet: View {
                         Toggle("Enabled", isOn: $enabled)
                     }
                 }
+                Section {
+                    Toggle("General (all studios & projects)", isOn: $isGeneral)
+                    if !isGeneral {
+                        if !studioPlaces.isEmpty {
+                            ForEach(studioPlaces) { place in
+                                if let sid = place.id?.uuidString {
+                                    let scope = Companion.DeskAgentScope(kind: "studio", scopeID: sid, label: place.name)
+                                    mobileScopeRow(scope: scope, icon: "paintpalette")
+                                }
+                            }
+                        }
+                        if !projectPlaces.isEmpty {
+                            ForEach(projectPlaces) { place in
+                                let scope = Companion.DeskAgentScope(kind: "project", scopeID: nil, label: place.name)
+                                mobileScopeRow(scope: scope, icon: "folder")
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Scopes")
+                } footer: {
+                    if !isGeneral {
+                        if selectedScopes.isEmpty {
+                            Text("Select at least one Studio or Project, or turn on General.")
+                                .foregroundStyle(.orange)
+                        } else if selectedScopes.count == 1 {
+                            Text("Covers threads, Desk cards, watchers, and tools for \(selectedScopes[0].label).")
+                        } else {
+                            Text("\(selectedScopes.count) scopes selected · Primary: \(selectedScopes[0].label). Tap the star to change primary.")
+                        }
+                    }
+                }
                 Section("Watchers") {
                     if watchers.isEmpty {
-                        Text("No watchers yet. Add one so this Agent watches for new emails and asks you what to do.")
+                        Text("No watchers yet. Add an Email or Assigned Threads watcher so this Agent stays in sync and asks you when something needs your call.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     } else {
@@ -239,12 +261,25 @@ struct MobileDeskAgentEditorSheet: View {
                             }
                         }
                     }
-                    Button {
-                        let fresh = Companion.DeskAgentWatcher.defaultOutlookEmail(
-                            name: watchers.isEmpty ? "Email Watcher" : "Email Watcher \(watchers.count + 1)"
-                        )
-                        watchers.append(fresh)
-                        editingWatcher = fresh
+                    Menu {
+                        Button {
+                            let fresh = Companion.DeskAgentWatcher.defaultOutlookEmail(
+                                name: watchers.contains { $0.kind != "assignedThreads" } ? "Email Watcher \(watchers.count + 1)" : "Email Watcher"
+                            )
+                            watchers.append(fresh)
+                            editingWatcher = fresh
+                        } label: {
+                            Label("Email Watcher", systemImage: "envelope")
+                        }
+                        Button {
+                            let fresh = Companion.DeskAgentWatcher.defaultAssignedThreads(
+                                name: watchers.contains { $0.kind == "assignedThreads" } ? "Assigned Threads \(watchers.count + 1)" : "Assigned Threads"
+                            )
+                            watchers.append(fresh)
+                            editingWatcher = fresh
+                        } label: {
+                            Label("Assigned Threads Watcher", systemImage: "bubble.left.and.text.bubble.right")
+                        }
                     } label: {
                         Label("Add Watcher", systemImage: "plus")
                     }
@@ -270,23 +305,31 @@ struct MobileDeskAgentEditorSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(saving ? "Saving…" : "Save") { save() }
-                        .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!isGeneral && selectedScopes.isEmpty))
                 }
             }
             .onAppear {
                 if let existing {
                     name = existing.name
-                    if existing.scopeKind == "studio", let sid = existing.scopeID { scopeChoice = "studio:\(sid)" }
-                    else if existing.scopeKind == "project" { scopeChoice = "projectName:\(existing.scopeLabel)" }
-                    else { scopeChoice = "general" }
+                    let existingScopes = existing.effectiveScopes
+                    isGeneral = existingScopes.isEmpty
+                    selectedScopes = existingScopes
                     backend = existing.backend ?? ""
                     instructions = existing.instructions ?? ""
                     enabled = existing.enabled
                     watchers = existing.watchers ?? []
                 } else if let initialPlace {
                     name = "\(initialPlace.name) Agent"
-                    if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString { scopeChoice = "studio:\(sid)" }
-                    else if initialPlace.kind == "project" { scopeChoice = "projectName:\(initialPlace.name)" }
+                    if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString {
+                        isGeneral = false
+                        selectedScopes = [Companion.DeskAgentScope(kind: "studio", scopeID: sid, label: initialPlace.name)]
+                    } else if initialPlace.kind == "project" {
+                        isGeneral = false
+                        selectedScopes = [Companion.DeskAgentScope(kind: "project", scopeID: nil, label: initialPlace.name)]
+                    } else {
+                        isGeneral = true
+                        selectedScopes = []
+                    }
                 }
             }
             .task(id: existing?.avatarUpdatedAt) {
@@ -317,18 +360,87 @@ struct MobileDeskAgentEditorSheet: View {
         }
     }
 
+    private func matchesScope(_ a: Companion.DeskAgentScope, _ b: Companion.DeskAgentScope) -> Bool {
+        guard a.kind == b.kind else { return false }
+        if let aid = a.scopeID, let bid = b.scopeID {
+            return aid.caseInsensitiveCompare(bid) == .orderedSame
+        }
+        return a.label.caseInsensitiveCompare(b.label) == .orderedSame
+    }
+
+    private func isScopeSelected(_ scope: Companion.DeskAgentScope) -> Bool {
+        selectedScopes.contains { matchesScope($0, scope) }
+    }
+
+    private func toggleScope(_ scope: Companion.DeskAgentScope) {
+        if isScopeSelected(scope) {
+            selectedScopes.removeAll { matchesScope($0, scope) }
+        } else {
+            selectedScopes.append(scope)
+        }
+    }
+
+    private func makePrimary(_ scope: Companion.DeskAgentScope) {
+        guard let idx = selectedScopes.firstIndex(where: { matchesScope($0, scope) }), idx > 0 else { return }
+        let item = selectedScopes.remove(at: idx)
+        selectedScopes.insert(item, at: 0)
+    }
+
+    @ViewBuilder
+    private func mobileScopeRow(scope: Companion.DeskAgentScope, icon: String) -> some View {
+        let checked = isScopeSelected(scope)
+        let isPrimary = checked && selectedScopes.count > 1 && selectedScopes.first.map { matchesScope($0, scope) } == true
+        HStack(spacing: 10) {
+            Button {
+                toggleScope(scope)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: checked ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(checked ? Color.accentColor : Color.secondary)
+                    Image(systemName: icon)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(scope.label)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if isPrimary {
+                Text("Primary")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+            } else if checked && selectedScopes.count > 1 {
+                Button {
+                    makePrimary(scope)
+                } label: {
+                    Image(systemName: "star")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Make \(scope.label) primary")
+            }
+        }
+    }
+
     private func save() {
         saving = true
-        let (kind, scopeID, label): (String, String?, String)
-        if scopeChoice.hasPrefix("studio:") {
-            let sid = String(scopeChoice.dropFirst("studio:".count))
-            kind = "studio"; scopeID = sid
-            label = studioPlaces.first { $0.id?.uuidString == sid }?.name ?? name
-        } else if scopeChoice.hasPrefix("projectName:") {
-            let pname = String(scopeChoice.dropFirst("projectName:".count))
-            kind = "project"; scopeID = nil; label = pname
+        let scopesToSave: [Companion.DeskAgentScope] = isGeneral ? [] : selectedScopes
+        let primary = scopesToSave.first
+        let kind = primary?.kind ?? "general"
+        let scopeID = primary?.scopeID
+        let label: String
+        if scopesToSave.isEmpty {
+            label = "General"
+        } else if scopesToSave.count == 1 {
+            label = scopesToSave[0].label
         } else {
-            kind = "general"; scopeID = nil; label = "General"
+            label = scopesToSave.map(\.label).joined(separator: ", ")
         }
         Task { @MainActor in
             defer { saving = false }
@@ -337,6 +449,7 @@ struct MobileDeskAgentEditorSheet: View {
                 if let existing {
                     _ = try await store.updateDeskAgent(existing.id, .init(
                         name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
+                        scopes: scopesToSave,
                         backend: backend, enabled: enabled, instructions: instructions, watchers: watchers
                     ))
                     targetID = existing.id
@@ -344,6 +457,7 @@ struct MobileDeskAgentEditorSheet: View {
                     let beforeIDs = Set((store.latestDesk?.agents ?? []).map(\.id))
                     let updated = try await store.createDeskAgent(.init(
                         name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
+                        scopes: scopesToSave,
                         backend: backend.isEmpty ? nil : backend,
                         instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions,
                         watchers: watchers.isEmpty ? nil : watchers
@@ -377,7 +491,9 @@ struct MobileDeskAgentWatcherEditorSheet: View {
     @State private var ignoreText = ""
     @State private var keywordsText = ""
 
-    private static let intervalChoices = [1, 3, 5, 10, 15, 30, 60]
+    private static let intervalChoices = [1, 3, 5, 10, 15, 30, 60, 120]
+
+    private var isThreadsWatcher: Bool { watcher.kind == "assignedThreads" }
 
     var body: some View {
         NavigationStack {
@@ -388,6 +504,16 @@ struct MobileDeskAgentWatcherEditorSheet: View {
                     Picker("Source", selection: $watcher.kind) {
                         Text("Agent Browser (Outlook / Gmail)").tag("agentBrowserEmail")
                         Text("Apple Mail (local index)").tag("appleMail")
+                        Text("Assigned Threads (in Agent's scope)").tag("assignedThreads")
+                    }
+                    .onChange(of: watcher.kind) { oldKind, newKind in
+                        if newKind == "assignedThreads", oldKind != "assignedThreads" {
+                            if watcher.name.hasPrefix("Email Watcher") { watcher.name = "Assigned Threads" }
+                            if watcher.intervalMinutes <= 5 { watcher.intervalMinutes = 30 }
+                        } else if newKind != "assignedThreads", oldKind == "assignedThreads" {
+                            if watcher.name.hasPrefix("Assigned Threads") { watcher.name = "Email Watcher" }
+                            if watcher.intervalMinutes == 30 { watcher.intervalMinutes = 5 }
+                        }
                     }
                     if watcher.kind == "agentBrowserEmail" {
                         TextField("Inbox URL", text: $watcher.url)
@@ -406,17 +532,26 @@ struct MobileDeskAgentWatcherEditorSheet: View {
                         TextField("Account domain", text: $watcher.account)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                    } else if isThreadsWatcher {
+                        Text("Batches compact diffs from settled or archived threads in this Agent's scope, ignoring turns triggered by this Agent itself.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
-                    Picker("Delivery", selection: $watcher.mode) {
-                        Text("Ask me in chat").tag("askInChat")
-                        Text("Quiet triage to Desk").tag("quietTriage")
+                    Picker(isThreadsWatcher ? "When threads change" : "Delivery", selection: $watcher.mode) {
+                        if isThreadsWatcher {
+                            Text("Quiet sync · ask on follow-ups").tag("askInChat")
+                            Text("Sync memory & Desk silently only").tag("quietTriage")
+                        } else {
+                            Text("Ask me in chat").tag("askInChat")
+                            Text("Quiet triage to Desk").tag("quietTriage")
+                        }
                     }
                 }
 
                 Section("Schedule") {
                     Picker("Check every", selection: $watcher.intervalMinutes) {
                         ForEach(Self.intervalChoices, id: \.self) { mins in
-                            Text(mins == 1 ? "1 minute" : "\(mins) minutes").tag(mins)
+                            Text(mins == 1 ? "1 minute" : mins >= 60 && mins % 60 == 0 ? "\(mins / 60) hour\(mins == 60 ? "" : "s")" : "\(mins) minutes").tag(mins)
                         }
                     }
                     Toggle("Weekdays only", isOn: $watcher.weekdaysOnly)
@@ -432,23 +567,35 @@ struct MobileDeskAgentWatcherEditorSheet: View {
                 }
 
                 Section {
-                    Toggle("Smart filter", isOn: $watcher.smartFilter)
-                    Toggle("Unread emails only", isOn: $watcher.unreadOnly)
-                    TextField("Always flag (VIP senders)", text: $vipText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Always ignore (senders / domains)", text: $ignoreText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Only include keywords", text: $keywordsText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    if isThreadsWatcher {
+                        Toggle("Stay silent when nothing needs you", isOn: $watcher.smartFilter)
+                        TextField("Ignore threads (titles)", text: $ignoreText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Only watch keywords", text: $keywordsText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    } else {
+                        Toggle("Smart filter", isOn: $watcher.smartFilter)
+                        Toggle("Unread emails only", isOn: $watcher.unreadOnly)
+                        TextField("Always flag (VIP senders)", text: $vipText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Always ignore (senders / domains)", text: $ignoreText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        TextField("Only include keywords", text: $keywordsText)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
                     TextEditor(text: $watcher.filterPrompt)
                         .frame(minHeight: 72)
                 } header: {
-                    Text("Smart Filtering")
+                    Text(isThreadsWatcher ? "Filtering & Guidance" : "Smart Filtering")
                 } footer: {
-                    Text("Skips newsletters, receipts, calendar replies, and automated alerts before messaging you. Add plain-English instructions above.")
+                    Text(isThreadsWatcher
+                         ? "Silently keeps memory and Desk cards synced without pinging you unless an external follow-up or cross-thread handoff comes up."
+                         : "Skips newsletters, receipts, calendar replies, and automated alerts before messaging you. Add plain-English instructions above.")
                 }
             }
             .navigationTitle("Configure Watcher")
@@ -512,7 +659,8 @@ struct MobileAgentAvatar: View {
     @State private var image: UIImage?
 
     private var iconName: String {
-        agent.scopeKind == "studio" ? "paintpalette" : agent.scopeKind == "project" ? "folder" : "tray"
+        if agent.effectiveScopes.count > 1 { return "square.stack" }
+        return agent.scopeKind == "studio" ? "paintpalette" : agent.scopeKind == "project" ? "folder" : "tray"
     }
 
     private var cacheKey: String {
@@ -583,10 +731,7 @@ struct MobileAgentsList: View {
     }
 
     private func deskFilter(for agent: Companion.DeskAgent) -> Companion.DeskTagFilter {
-        if agent.scopeKind == "studio" || agent.scopeKind == "project" {
-            return .place(agent.scopeLabel)
-        }
-        return .all
+        Companion.DeskTagFilter.forAgent(agent)
     }
 
     private func deskCounts(for filter: Companion.DeskTagFilter) -> DeskCounts {
@@ -622,7 +767,7 @@ struct MobileAgentsList: View {
         return agents.filter { agent in
             let summaryTitle = agentChats.first(where: { $0.id == agent.sessionID })?.title ?? ""
             return agent.name.localizedCaseInsensitiveContains(needle)
-                || agent.scopeLabel.localizedCaseInsensitiveContains(needle)
+                || agent.allScopesLabel.localizedCaseInsensitiveContains(needle)
                 || (agent.lastSummary?.localizedCaseInsensitiveContains(needle) ?? false)
                 || summaryTitle.localizedCaseInsensitiveContains(needle)
         }
@@ -638,7 +783,7 @@ struct MobileAgentsList: View {
     }
 
     private var scopeColors: [String: Color] {
-        DeskScopeColor.assign(agents.map(\.scopeLabel))
+        DeskScopeColor.assign(agents.map(\.primaryScopeColorKey))
     }
 
     var body: some View {
@@ -769,10 +914,11 @@ struct MobileAgentsList: View {
         let waiting = summary?.isWaitingOnYou == true
         let scopeFilter = deskFilter(for: agent)
         let scopeCounts = deskCounts(for: scopeFilter)
-        let scopeTint = scopeColors[agent.scopeLabel.lowercased()] ?? Color.accentColor
+        let scopeTint = scopeColors[agent.primaryScopeColorKey.lowercased()] ?? Color.accentColor
         let deskTint = scopeCounts.needsYou > 0 ? Color.orange : scopeTint
-        let showScopeSubtitle = !agent.scopeLabel.isEmpty
-            && agent.scopeLabel.caseInsensitiveCompare(agent.name) != .orderedSame
+        let displayScope = agent.displayScopeLabel
+        let showScopeSubtitle = !displayScope.isEmpty
+            && displayScope.caseInsensitiveCompare(agent.name) != .orderedSame
         let finding = inlineFinding(for: agent, waiting: waiting)
         let lastChecked = latestCheckedAt(for: agent)
 
@@ -800,7 +946,7 @@ struct MobileAgentsList: View {
                             if showScopeSubtitle || finding != nil {
                                 HStack(spacing: 4) {
                                     if showScopeSubtitle {
-                                        Text(agent.scopeLabel)
+                                        Text(displayScope)
                                             .font(.caption.weight(.medium))
                                             .foregroundStyle(scopeTint)
                                             .lineLimit(1)
@@ -926,7 +1072,7 @@ struct MobileAgentsList: View {
                     .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(scopeCounts.openTotal > 0 ? "Open \(agent.scopeLabel) Desk, \(scopeCounts.summary)" : "Open \(agent.scopeLabel) Desk")
+                .accessibilityLabel(scopeCounts.openTotal > 0 ? "Open \(agent.allScopesLabel) Desk, \(scopeCounts.summary)" : "Open \(agent.allScopesLabel) Desk")
                 .accessibilityIdentifier("agent-desk-\(agent.id.uuidString)")
             }
         }

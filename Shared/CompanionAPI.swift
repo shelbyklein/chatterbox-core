@@ -637,15 +637,28 @@ enum Companion {
         }
     }
 
-    /// A scoped Desk Agent: owns a Studio, a project, or General work on the shared Desk.
+    /// One assigned Studio or Project belonging to a Desk Agent.
+    struct DeskAgentScope: Codable, Identifiable, Equatable, Hashable, Sendable {
+        /// "studio" or "project".
+        var kind: String
+        /// Studio UUID string, project folder path, or nil (fallback match by label).
+        var scopeID: String? = nil
+        var label: String
+
+        var id: String { "\(kind):\(scopeID ?? label.lowercased())" }
+    }
+
+    /// A scoped Desk Agent: owns one or more Studios/Projects, or General work on the shared Desk.
     struct DeskAgent: Codable, Identifiable, Equatable, Hashable {
         var id: UUID
         var name: String
-        /// "studio", "project", or "general".
+        /// Primary scope kind: "studio", "project", or "general" (kept for backwards compatibility).
         var scopeKind: String
-        /// Studio UUID string, project folder path, or nil for general.
+        /// Primary Studio UUID string, project folder path, or nil for general.
         var scopeID: String? = nil
         var scopeLabel: String
+        /// All assigned Studios and Projects. Empty/nil with `scopeKind == "general"` means General (all).
+        var scopes: [DeskAgentScope]? = nil
         var sessionID: UUID
         /// Default model backend for this agent & its runs ("claude", "codex", "gemini").
         var backend: String? = nil
@@ -661,16 +674,60 @@ enum Companion {
         var instructions: String? = nil
         /// Timestamp of the Agent's profile picture (`avatar.png`), nil when unset.
         var avatarUpdatedAt: Date? = nil
-        /// Per-Agent background watchers (email, ClickUp, etc.) with custom parameters.
+        /// Per-Agent background watchers (email, Assigned Threads, etc.) with custom parameters.
         var watchers: [DeskAgentWatcher]? = nil
+
+        /// Resolved assigned scopes (falls back to legacy single `scopeKind`/`scopeID`/`scopeLabel`).
+        var effectiveScopes: [DeskAgentScope] {
+            if let scopes, !scopes.isEmpty { return scopes }
+            if scopeKind == "studio" || scopeKind == "project" {
+                let lbl = scopeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                return [DeskAgentScope(kind: scopeKind, scopeID: scopeID, label: lbl.isEmpty ? name : lbl)]
+            }
+            return []
+        }
+
+        var isGeneralScope: Bool { effectiveScopes.isEmpty }
+        var primaryScope: DeskAgentScope? { effectiveScopes.first }
+
+        /// Compact subtitle for Agent cards (e.g. "USA Archery" or "USA Archery · +2").
+        var displayScopeLabel: String {
+            let list = effectiveScopes
+            if list.isEmpty { return "General" }
+            if list.count == 1 { return list[0].label }
+            return "\(list[0].label) · +\(list.count - 1)"
+        }
+
+        /// Full comma-separated scope list for tooltips, prompts, and search.
+        var allScopesLabel: String {
+            let list = effectiveScopes
+            if list.isEmpty { return "General" }
+            return list.map(\.label).joined(separator: ", ")
+        }
+
+        /// Primary scope key for consistent tint assignment across cards.
+        var primaryScopeColorKey: String {
+            primaryScope?.label ?? scopeLabel
+        }
+
+        /// Whether any of this Agent's assigned scopes matches a place by name or Studio UUID.
+        func matchesPlaceName(_ placeName: String, placeID: UUID? = nil) -> Bool {
+            for scope in effectiveScopes {
+                if scope.label.caseInsensitiveCompare(placeName) == .orderedSame { return true }
+                if let placeID, scope.kind == "studio", scope.scopeID == placeID.uuidString { return true }
+            }
+            return false
+        }
     }
 
     struct DeskAgentCreateRequest: Codable {
         var name: String
         /// "studio", "project", or "general".
-        var scopeKind: String
+        var scopeKind: String = "general"
         var scopeID: String? = nil
         var scopeLabel: String? = nil
+        /// Optional multi-scope list (Studios and Projects). When non-empty, supersedes single scope fields.
+        var scopes: [DeskAgentScope]? = nil
         var backend: String? = nil
         var model: String? = nil
         var effort: String? = nil
@@ -685,6 +742,8 @@ enum Companion {
         var scopeKind: String? = nil
         var scopeID: String? = nil
         var scopeLabel: String? = nil
+        /// When set: empty array sets General; non-empty sets the exact assigned Studios/Projects.
+        var scopes: [DeskAgentScope]? = nil
         var backend: String? = nil
         var model: String? = nil
         var effort: String? = nil
@@ -1003,11 +1062,19 @@ enum Companion {
         var detail: String? = nil
     }
 
-    /// Filtering the Desk board by a Studio or project tag (or Untagged).
+    /// Filtering the Desk board by a Studio/project tag, a multi-scope Agent group, or Untagged.
     enum DeskTagFilter: Hashable {
         case all
         case place(String)
+        case places(label: String, names: [String])
         case untagged
+
+        static func forAgent(_ agent: DeskAgent) -> DeskTagFilter {
+            let scopes = agent.effectiveScopes
+            if scopes.isEmpty { return .all }
+            if scopes.count == 1 { return .place(scopes[0].label) }
+            return .places(label: agent.name, names: scopes.map(\.label))
+        }
 
         static func tag(for place: DeskPlace?) -> String? {
             guard let place, place.kind != "loose" else { return nil }
@@ -1027,6 +1094,9 @@ enum Companion {
             switch self {
             case .all: return true
             case .place(let target): return normalized?.caseInsensitiveCompare(target) == .orderedSame
+            case .places(_, let names):
+                guard let normalized else { return false }
+                return names.contains { normalized.caseInsensitiveCompare($0) == .orderedSame }
             case .untagged: return normalized == nil
             }
         }
@@ -1039,6 +1109,7 @@ enum Companion {
             switch self {
             case .all: "All"
             case .place(let name): name
+            case .places(let label, _): label
             case .untagged: "Untagged"
             }
         }

@@ -119,13 +119,27 @@ enum ToolScopes {
         try encoder.encode(kept).write(to: file, options: .atomic)
     }
 
+    /// Optional lookup injected by the daemon/app so multi-scope Agent sessions inherit tools
+    /// from ALL of their assigned Studios and Projects.
+    @MainActor static var agentParentScopesLookup: ((UUID) -> [ToolScope])? = nil
+
     /// The levels a chat draws from: Chatterbox-wide, then its Studio / project / standalone Chats
-    /// baseline, then its Agent (if any), then any per-chat overrides.
+    /// baseline (or all assigned Studios/Projects for a Desk Agent), then its Agent (if any),
+    /// then any per-chat overrides.
     @MainActor static func scopes(for session: ChatSession) -> [ToolScope] {
         var list: [ToolScope] = [.chatterbox]
-        if let studio = session.record.studioID { list.append(.studio(studio)) }
-        else if let folder = projectFolder(of: session) { list.append(.project(folder)) }
-        else if session.record.agentID == nil { list.append(.chats) }
+        if let agent = session.record.agentID, let parents = agentParentScopesLookup?(agent) {
+            for parent in parents where parent != .chatterbox && !list.contains(parent) {
+                list.append(parent)
+            }
+        }
+        if let studio = session.record.studioID {
+            if !list.contains(.studio(studio)) { list.append(.studio(studio)) }
+        } else if let folder = projectFolder(of: session) {
+            if !list.contains(.project(folder)) { list.append(.project(folder)) }
+        } else if session.record.agentID == nil {
+            list.append(.chats)
+        }
         if let agent = session.record.agentID { list.append(.agent(agent)) }
         list.append(.chat(session.id))
         return list
@@ -153,6 +167,21 @@ enum ToolScopes {
     }
 
     /// The broader levels an Agent inherits from before its own `.agent(id)` set applies.
+    static func agentParentScopes(for agent: Companion.DeskAgent) -> [ToolScope] {
+        var list: [ToolScope] = [.chatterbox]
+        for scope in agent.effectiveScopes {
+            if scope.kind == "studio", let raw = scope.scopeID, let id = UUID(uuidString: raw) {
+                let s = ToolScope.studio(id)
+                if !list.contains(s) { list.append(s) }
+            } else if scope.kind == "project", let folder = scope.scopeID, !folder.isEmpty {
+                let s = ToolScope.project(folder)
+                if !list.contains(s) { list.append(s) }
+            }
+        }
+        return list
+    }
+
+    /// Legacy single-scope overload kept for compatibility.
     static func agentParentScopes(scopeKind: String, scopeID: String?) -> [ToolScope] {
         var list: [ToolScope] = [.chatterbox]
         if scopeKind == "studio", let raw = scopeID, let id = UUID(uuidString: raw) {

@@ -392,6 +392,11 @@ final class DeskModel {
     /// The service's Desk as it is now (a reply, an event, or a test's stand-in).
     func load(_ desk: Companion.Desk) {
         snapshot = desk
+        if transport == nil {
+            ToolScopes.agentParentScopesLookup = { [weak self] id in
+                self?.agents.first { $0.id == id }.map { ToolScopes.agentParentScopes(for: $0) } ?? []
+            }
+        }
         let ids = Set(desk.incoming.map(\.id))
         if chosen.keys.contains(where: { !ids.contains($0) }) { chosen = chosen.filter { ids.contains($0.key) } }
     }

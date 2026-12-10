@@ -76,11 +76,12 @@ struct DeskAgentsSheet: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 8) {
                                         Text(agent.name).font(.headline)
-                                        Text(agent.scopeLabel)
+                                        Text(agent.displayScopeLabel)
                                             .font(.caption2.weight(.medium))
                                             .foregroundStyle(.secondary)
                                             .padding(.horizontal, 7).padding(.vertical, 2)
                                             .background(Capsule().fill(Color.primary.opacity(0.07)))
+                                            .help(agent.allScopesLabel)
                                         if !agent.enabled {
                                             Text("Paused").font(.caption2).foregroundStyle(.orange)
                                         }
@@ -142,7 +143,8 @@ struct DeskAgentEditorSheet: View {
     let desk: DeskModel
 
     @State private var name = ""
-    @State private var scopeChoice = "general"
+    @State private var isGeneral = true
+    @State private var selectedScopes: [Companion.DeskAgentScope] = []
     @State private var backend = ""
     @State private var instructions = ""
     @State private var enabled = true
@@ -169,7 +171,7 @@ struct DeskAgentEditorSheet: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(saving ? "Saving…" : "Save") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (!isGeneral && selectedScopes.isEmpty))
             }
             .padding(18)
             Divider()
@@ -208,22 +210,45 @@ struct DeskAgentEditorSheet: View {
                     }
                 }
                 TextField("Name", text: $name, prompt: Text("e.g. USA Archery Agent"))
-                Picker("Scope", selection: $scopeChoice) {
-                    Text("General (all scopes)").tag("general")
-                    if !studioPlaces.isEmpty {
-                        Section("Studios") {
-                            ForEach(studioPlaces) { place in
-                                if let id = place.id?.uuidString {
-                                    Text(place.name).tag("studio:\(id)")
+                Section("Scopes") {
+                    Toggle("General (all studios & projects)", isOn: $isGeneral)
+                    if !isGeneral {
+                        if !studioPlaces.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Studios")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                ForEach(studioPlaces) { place in
+                                    if let sid = place.id?.uuidString {
+                                        let scope = Companion.DeskAgentScope(kind: "studio", scopeID: sid, label: place.name)
+                                        scopeCheckboxRow(scope: scope, icon: "paintpalette")
+                                    }
                                 }
                             }
                         }
-                    }
-                    if !projectFolders.isEmpty {
-                        Section("Projects") {
-                            ForEach(projectFolders, id: \.folder) { item in
-                                Text(item.name).tag("project:\(item.folder)")
+                        if !projectFolders.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Projects")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                ForEach(projectFolders, id: \.folder) { item in
+                                    let scope = Companion.DeskAgentScope(kind: "project", scopeID: item.folder, label: item.name)
+                                    scopeCheckboxRow(scope: scope, icon: "folder")
+                                }
                             }
+                        }
+                        if selectedScopes.isEmpty {
+                            Text("Select at least one Studio or Project, or turn on General.")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                        } else if selectedScopes.count == 1 {
+                            Text("Covers threads, Desk cards, watchers, and tools for \(selectedScopes[0].label).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("\(selectedScopes.count) scopes selected · Primary (default folder & Desk place): \(selectedScopes[0].label).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -238,7 +263,7 @@ struct DeskAgentEditorSheet: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Tools & Skills").font(.subheadline)
-                            Text(toolSummaryText.isEmpty ? "Inherits from \(existing.scopeLabel)" : toolSummaryText)
+                            Text(toolSummaryText.isEmpty ? "Inherits from \(existing.allScopesLabel)" : toolSummaryText)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -369,9 +394,9 @@ struct DeskAgentEditorSheet: View {
         .onAppear {
             if let existing {
                 name = existing.name
-                if existing.scopeKind == "studio", let sid = existing.scopeID { scopeChoice = "studio:\(sid)" }
-                else if existing.scopeKind == "project", let fid = existing.scopeID { scopeChoice = "project:\(fid)" }
-                else { scopeChoice = "general" }
+                let existingScopes = existing.effectiveScopes
+                isGeneral = existingScopes.isEmpty
+                selectedScopes = existingScopes
                 backend = existing.backend ?? ""
                 instructions = existing.instructions ?? ""
                 enabled = existing.enabled
@@ -383,34 +408,94 @@ struct DeskAgentEditorSheet: View {
             } else if let initialPlace {
                 name = "\(initialPlace.name) Agent"
                 if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString {
-                    scopeChoice = "studio:\(sid)"
+                    isGeneral = false
+                    selectedScopes = [Companion.DeskAgentScope(kind: "studio", scopeID: sid, label: initialPlace.name)]
                 } else if initialPlace.kind == "project",
                           let folder = model.sidebarProjects.first(where: { $0.id == initialPlace.id || $0.projectName.caseInsensitiveCompare(initialPlace.name) == .orderedSame })?.record.projectFolder {
-                    scopeChoice = "project:\(folder)"
+                    isGeneral = false
+                    selectedScopes = [Companion.DeskAgentScope(kind: "project", scopeID: folder, label: initialPlace.name)]
                 } else {
-                    scopeChoice = "general"
+                    isGeneral = true
+                    selectedScopes = []
                 }
+            }
+        }
+    }
+
+    private func isScopeSelected(_ scope: Companion.DeskAgentScope) -> Bool {
+        selectedScopes.contains { matchesScope($0, scope) }
+    }
+
+    private func matchesScope(_ a: Companion.DeskAgentScope, _ b: Companion.DeskAgentScope) -> Bool {
+        guard a.kind == b.kind else { return false }
+        if let aid = a.scopeID, let bid = b.scopeID {
+            return aid.caseInsensitiveCompare(bid) == .orderedSame
+        }
+        return a.label.caseInsensitiveCompare(b.label) == .orderedSame
+    }
+
+    private func toggleScope(_ scope: Companion.DeskAgentScope, selected: Bool) {
+        if selected {
+            if !isScopeSelected(scope) { selectedScopes.append(scope) }
+        } else {
+            selectedScopes.removeAll { matchesScope($0, scope) }
+        }
+    }
+
+    private func makePrimary(_ scope: Companion.DeskAgentScope) {
+        guard let idx = selectedScopes.firstIndex(where: { matchesScope($0, scope) }), idx > 0 else { return }
+        let item = selectedScopes.remove(at: idx)
+        selectedScopes.insert(item, at: 0)
+    }
+
+    @ViewBuilder
+    private func scopeCheckboxRow(scope: Companion.DeskAgentScope, icon: String) -> some View {
+        let checked = isScopeSelected(scope)
+        let isPrimary = checked && selectedScopes.count > 1 && selectedScopes.first.map { matchesScope($0, scope) } == true
+        HStack(spacing: 8) {
+            Toggle(isOn: Binding(
+                get: { checked },
+                set: { toggleScope(scope, selected: $0) }
+            )) {
+                HStack(spacing: 6) {
+                    Image(systemName: icon)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(scope.label)
+                        .font(.subheadline)
+                }
+            }
+            .toggleStyle(.checkbox)
+            Spacer(minLength: 4)
+            if isPrimary {
+                Text("Primary")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+            } else if checked && selectedScopes.count > 1 {
+                Button("Make Primary") { makePrimary(scope) }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
     }
 
     private func save() {
         saving = true
-        let (kind, scopeID, label): (String, String?, String)
-        if scopeChoice.hasPrefix("studio:") {
-            let sid = String(scopeChoice.dropFirst("studio:".count))
-            kind = "studio"
-            scopeID = sid
-            label = studioPlaces.first { $0.id?.uuidString == sid }?.name ?? name
-        } else if scopeChoice.hasPrefix("project:") {
-            let folder = String(scopeChoice.dropFirst("project:".count))
-            kind = "project"
-            scopeID = folder
-            label = projectFolders.first { $0.folder == folder }?.name ?? URL(fileURLWithPath: folder).lastPathComponent
-        } else {
-            kind = "general"
-            scopeID = nil
+        let scopesToSave: [Companion.DeskAgentScope] = isGeneral ? [] : selectedScopes
+        let primary = scopesToSave.first
+        let kind = primary?.kind ?? "general"
+        let scopeID = primary?.scopeID
+        let label: String
+        if scopesToSave.isEmpty {
             label = "General"
+        } else if scopesToSave.count == 1 {
+            label = scopesToSave[0].label
+        } else {
+            label = scopesToSave.map(\.label).joined(separator: ", ")
         }
         Task {
             defer { saving = false }
@@ -418,6 +503,7 @@ struct DeskAgentEditorSheet: View {
             if let existing {
                 await desk.updateAgent(existing.id, .init(
                     name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
+                    scopes: scopesToSave,
                     backend: backend.isEmpty ? "" : backend, enabled: enabled,
                     instructions: instructions, watchers: watchers
                 ))
@@ -425,6 +511,7 @@ struct DeskAgentEditorSheet: View {
             } else {
                 let created = await desk.createAgent(.init(
                     name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
+                    scopes: scopesToSave,
                     backend: backend.isEmpty ? nil : backend,
                     instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions,
                     watchers: watchers.isEmpty ? nil : watchers
@@ -443,10 +530,11 @@ struct DeskAgentEditorSheet: View {
     }
 
     private func agentFolder(for agent: Companion.DeskAgent) -> String? {
-        if agent.scopeKind == "studio", let sid = agent.scopeID, let id = UUID(uuidString: sid) {
+        guard let primary = agent.primaryScope else { return nil }
+        if primary.kind == "studio", let sid = primary.scopeID, let id = UUID(uuidString: sid) {
             return model.studio(id)?.folder
         }
-        if agent.scopeKind == "project", let path = agent.scopeID, !path.isEmpty {
+        if primary.kind == "project", let path = primary.scopeID, !path.isEmpty {
             return path
         }
         return nil
@@ -660,7 +748,8 @@ struct DeskAgentAvatar: View {
     @MainActor private static var imageCache: [UUID: (updatedAt: Date?, image: NSImage?)] = [:]
 
     private var iconName: String {
-        agent.scopeKind == "studio" ? "paintpalette" : agent.scopeKind == "project" ? "folder" : "tray"
+        if agent.effectiveScopes.count > 1 { return "square.stack" }
+        return agent.scopeKind == "studio" ? "paintpalette" : agent.scopeKind == "project" ? "folder" : "tray"
     }
 
     private var image: NSImage? {
@@ -729,7 +818,7 @@ struct AgentsSidebar: View {
         return desk.agents.filter { agent in
             let sessionTitle = model.sessions.first(where: { $0.id == agent.sessionID })?.title ?? ""
             return agent.name.localizedCaseInsensitiveContains(needle)
-                || agent.scopeLabel.localizedCaseInsensitiveContains(needle)
+                || agent.allScopesLabel.localizedCaseInsensitiveContains(needle)
                 || (agent.lastSummary?.localizedCaseInsensitiveContains(needle) ?? false)
                 || sessionTitle.localizedCaseInsensitiveContains(needle)
         }
@@ -746,7 +835,7 @@ struct AgentsSidebar: View {
     }
 
     private var scopeColors: [String: Color] {
-        DeskScopeColor.assign(desk.agents.map(\.scopeLabel))
+        DeskScopeColor.assign(desk.agents.map(\.primaryScopeColorKey))
     }
 
     var body: some View {
@@ -942,14 +1031,14 @@ struct DeskAgentCardRow: View {
     @State private var hovered = false
 
     private var scopeTint: Color {
-        DeskScopeColor.color(agent.scopeLabel, in: scopeColors)
+        DeskScopeColor.color(agent.primaryScopeColorKey, in: scopeColors)
     }
 
     private var scopeSubtitle: String? {
-        let trimmed = agent.scopeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = agent.displayScopeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         if trimmed.caseInsensitiveCompare(agent.name) != .orderedSame { return trimmed }
-        return agent.scopeKind == "general" ? nil : agent.scopeKind.capitalized
+        return agent.isGeneralScope ? nil : agent.scopeKind.capitalized
     }
 
     private var lastCheckedAt: Date? {
@@ -1179,7 +1268,7 @@ struct DeskAgentMemorySheet: View {
                 Image(systemName: "brain").font(.title3).foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(agent.name) Memory").font(.title3.weight(.semibold))
-                    Text(agent.scopeLabel).font(.caption).foregroundStyle(.secondary)
+                    Text(agent.allScopesLabel).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button { Task { await reload() } } label: { Image(systemName: "arrow.clockwise") }

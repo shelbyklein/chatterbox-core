@@ -2222,25 +2222,70 @@ final class DeskStore {
         #endif
     }
 
-    /// Maps an Agent's scope to its matching DeskPlace when creating cards without `--place`.
+    /// Normalizes a multi-scope list, resolving Studio names and Project folder paths from the live model.
+    private func sanitizeScopes(_ raw: [Companion.DeskAgentScope]) -> [Companion.DeskAgentScope] {
+        var out: [Companion.DeskAgentScope] = []
+        var seen = Set<String>()
+        for item in raw {
+            let kind = item.kind.lowercased()
+            guard kind == "studio" || kind == "project" else { continue }
+            var scopeID = Self.clean(item.scopeID)
+            var label = Self.clean(item.label) ?? ""
+            if kind == "studio" {
+                if let sid = scopeID.flatMap(UUID.init(uuidString:)), let studio = model?.studio(sid) {
+                    label = studio.name
+                } else if scopeID == nil, !label.isEmpty,
+                          let studio = model?.activeStudios.first(where: { $0.name.caseInsensitiveCompare(label) == .orderedSame }) {
+                    scopeID = studio.id.uuidString
+                    label = studio.name
+                }
+            } else if kind == "project" {
+                if let rawID = scopeID {
+                    if let session = model?.sidebarProjects.first(where: {
+                        $0.record.projectFolder == rawID || $0.id.uuidString == rawID
+                    }) {
+                        scopeID = session.record.projectFolder ?? rawID
+                        if label.isEmpty { label = session.projectName }
+                    } else if label.isEmpty, rawID.hasPrefix("/") {
+                        label = URL(fileURLWithPath: rawID).lastPathComponent
+                    }
+                } else if !label.isEmpty,
+                          let session = model?.sidebarProjects.first(where: { $0.projectName.caseInsensitiveCompare(label) == .orderedSame }) {
+                    scopeID = session.record.projectFolder
+                    label = session.projectName
+                }
+            }
+            guard !label.isEmpty || scopeID != nil else { continue }
+            let finalLabel = label.isEmpty ? (scopeID ?? kind.capitalized) : label
+            let normalized = Companion.DeskAgentScope(kind: kind, scopeID: scopeID, label: finalLabel)
+            let dedupKey = "\(kind):\(scopeID?.lowercased() ?? finalLabel.lowercased())"
+            if seen.insert(dedupKey).inserted {
+                out.append(normalized)
+            }
+        }
+        return out
+    }
+
+    /// Maps an Agent's primary scope to its matching DeskPlace when creating cards without `--place`.
     private func placeForAgent(_ deskAgent: Companion.DeskAgent, among choices: [PlaceSuggestion.Place]) -> Companion.DeskPlace? {
-        switch deskAgent.scopeKind {
+        guard let primary = deskAgent.primaryScope else { return nil }
+        switch primary.kind {
         case "studio":
-            if let id = deskAgent.scopeID.flatMap(UUID.init(uuidString:)),
+            if let id = primary.scopeID.flatMap(UUID.init(uuidString:)),
                let match = choices.first(where: { $0.kind == .studio && $0.id == id }) {
                 return Self.place(match)
             }
-            if let match = choices.first(where: { $0.kind == .studio && $0.name.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame }) {
+            if let match = choices.first(where: { $0.kind == .studio && $0.name.caseInsensitiveCompare(primary.label) == .orderedSame }) {
                 return Self.place(match)
             }
             return nil
         case "project":
-            if let folder = deskAgent.scopeID, let model,
+            if let folder = primary.scopeID, let model,
                let session = model.sidebarProjects.first(where: { $0.record.projectFolder == folder }),
                let match = choices.first(where: { $0.kind == .project && $0.id == session.id }) {
                 return Self.place(match)
             }
-            if let match = choices.first(where: { $0.kind == .project && $0.name.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame }) {
+            if let match = choices.first(where: { $0.kind == .project && $0.name.caseInsensitiveCompare(primary.label) == .orderedSame }) {
                 return Self.place(match)
             }
             return nil
@@ -2278,33 +2323,37 @@ final class DeskStore {
         var updatedAt: Date
     }
 
-    /// Whether `session` belongs to `agent`'s scope (excluding the Agent's own chat and
-    /// ephemeral automation sidequests).
+    /// Whether `session` belongs to any of `agent`'s assigned scopes (excluding the Agent's own
+    /// chat and ephemeral automation sidequests).
     func sessionMatchesAgent(_ session: ChatSession, agent deskAgent: Companion.DeskAgent) -> Bool {
         guard session.id != deskAgent.sessionID,
               session.record.automationID == nil,
               session.record.agentID == nil else { return false }
-        if deskAgent.scopeKind == "general" { return true }
+        if deskAgent.isGeneralScope { return true }
         // A thread carrying any Desk task in this Agent's scope always counts as in-scope.
         if tasks.contains(where: { $0.chatID == session.id && taskMatchesAgent($0, agent: deskAgent) }) {
             return true
         }
-        switch deskAgent.scopeKind {
-        case "studio":
-            if let studioID = deskAgent.scopeID.flatMap(UUID.init(uuidString:)),
-               session.record.studioID == studioID { return true }
-            return placeName(session)?.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame
-        case "project":
-            if let folder = deskAgent.scopeID {
-                if session.record.projectFolder == folder { return true }
-                if let frontID = session.record.workOf,
-                   let front = model?.sessions.first(where: { $0.id == frontID }),
-                   front.record.projectFolder == folder { return true }
+        let pName = placeName(session)
+        for scope in deskAgent.effectiveScopes {
+            switch scope.kind {
+            case "studio":
+                if let studioID = scope.scopeID.flatMap(UUID.init(uuidString:)),
+                   session.record.studioID == studioID { return true }
+                if pName?.caseInsensitiveCompare(scope.label) == .orderedSame { return true }
+            case "project":
+                if let folder = scope.scopeID {
+                    if session.record.projectFolder == folder { return true }
+                    if let frontID = session.record.workOf,
+                       let front = model?.sessions.first(where: { $0.id == frontID }),
+                       front.record.projectFolder == folder { return true }
+                }
+                if pName?.caseInsensitiveCompare(scope.label) == .orderedSame { return true }
+            default:
+                continue
             }
-            return placeName(session)?.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame
-        default:
-            return true
         }
+        return false
     }
 
     /// Live sessions belonging to `agent`'s scope (excluding sub-threads like sidequests and
@@ -2366,46 +2415,55 @@ final class DeskStore {
         return (name: deskAgent.name, sessionID: deskAgent.sessionID)
     }
 
-    /// Whether `task` falls within `agent`'s scope. General agents see everything.
+    /// Whether `task` falls within any of `agent`'s assigned scopes. General agents see everything.
     func taskMatchesAgent(_ task: TaskRecord, agent deskAgent: Companion.DeskAgent) -> Bool {
-        if deskAgent.scopeKind == "general" { return true }
+        if deskAgent.isGeneralScope { return true }
         if task.agentID == deskAgent.id { return true }
-        switch deskAgent.scopeKind {
-        case "studio":
-            if let studioID = deskAgent.scopeID.flatMap(UUID.init(uuidString:)) {
-                if task.proposed?.kind == "studio", task.proposed?.id == studioID { return true }
-                if let chatID = task.chatID, let session = model?.sessions.first(where: { $0.id == chatID }),
-                   session.record.studioID == studioID { return true }
+        let pName = taskPlaceName(task)
+        let linkedSession = task.chatID.flatMap { cid in model?.sessions.first(where: { $0.id == cid }) }
+        for scope in deskAgent.effectiveScopes {
+            switch scope.kind {
+            case "studio":
+                if let studioID = scope.scopeID.flatMap(UUID.init(uuidString:)) {
+                    if task.proposed?.kind == "studio", task.proposed?.id == studioID { return true }
+                    if linkedSession?.record.studioID == studioID { return true }
+                }
+                if pName?.caseInsensitiveCompare(scope.label) == .orderedSame { return true }
+            case "project":
+                if let folder = scope.scopeID {
+                    if linkedSession?.record.projectFolder == folder { return true }
+                    if let model,
+                       let project = model.sidebarProjects.first(where: { $0.record.projectFolder == folder }),
+                       task.proposed?.kind == "project", task.proposed?.id == project.id { return true }
+                }
+                if pName?.caseInsensitiveCompare(scope.label) == .orderedSame { return true }
+            default:
+                continue
             }
-            return taskPlaceName(task)?.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame
-        case "project":
-            if let folder = deskAgent.scopeID, let chatID = task.chatID,
-               let session = model?.sessions.first(where: { $0.id == chatID }),
-               session.record.projectFolder == folder { return true }
-            if let folder = deskAgent.scopeID, let model,
-               let project = model.sidebarProjects.first(where: { $0.record.projectFolder == folder }),
-               task.proposed?.kind == "project", task.proposed?.id == project.id { return true }
-            return taskPlaceName(task)?.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame
-        default:
-            return true
         }
+        return false
     }
 
     private func assertInScope(place: Companion.DeskPlace?, agent deskAgent: Companion.DeskAgent) throws {
-        guard deskAgent.scopeKind != "general" else { return }
+        guard !deskAgent.isGeneralScope else { return }
         guard let place else { return }
-        if deskAgent.scopeKind == "studio" {
-            if let studioID = deskAgent.scopeID.flatMap(UUID.init(uuidString:)), place.kind == "studio", place.id == studioID { return }
-            if place.name.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame { return }
-        } else if deskAgent.scopeKind == "project" {
-            if place.name.caseInsensitiveCompare(deskAgent.scopeLabel) == .orderedSame { return }
+        for scope in deskAgent.effectiveScopes {
+            if scope.kind == "studio" {
+                if let studioID = scope.scopeID.flatMap(UUID.init(uuidString:)), place.kind == "studio", place.id == studioID { return }
+                if place.name.caseInsensitiveCompare(scope.label) == .orderedSame { return }
+            } else if scope.kind == "project" {
+                if let folder = scope.scopeID, let model,
+                   let project = model.sidebarProjects.first(where: { $0.record.projectFolder == folder }),
+                   place.kind == "project", place.id == project.id { return }
+                if place.name.caseInsensitiveCompare(scope.label) == .orderedSame { return }
+            }
         }
-        throw Failure(status: 403, message: "\(deskAgent.name) can only manage cards in \(deskAgent.scopeLabel).")
+        throw Failure(status: 403, message: "\(deskAgent.name) can only manage cards in \(deskAgent.allScopesLabel).")
     }
 
     private func assertInScope(task: TaskRecord, agent deskAgent: Companion.DeskAgent) throws {
         guard taskMatchesAgent(task, agent: deskAgent) else {
-            throw Failure(status: 403, message: "\(deskAgent.name) can only update cards in \(deskAgent.scopeLabel).")
+            throw Failure(status: 403, message: "\(deskAgent.name) can only update cards in \(deskAgent.allScopesLabel).")
         }
     }
 
@@ -2413,26 +2471,50 @@ final class DeskStore {
     func createAgent(_ request: Companion.DeskAgentCreateRequest) throws -> Companion.DeskAgent {
         let name = request.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw Failure(status: 400, message: "Name the Agent.") }
-        let kind = request.scopeKind.lowercased()
-        guard ["studio", "project", "general"].contains(kind) else {
-            throw Failure(status: 400, message: "Scope must be studio, project, or general.")
-        }
-        let scopeID = Self.clean(request.scopeID)
-        var label = Self.clean(request.scopeLabel) ?? ""
-        if label.isEmpty {
-            switch kind {
-            case "studio":
-                if let sid = scopeID.flatMap(UUID.init(uuidString:)), let studio = model?.studio(sid) { label = studio.name }
-                else { label = name }
-            case "project":
-                if let folder = scopeID {
-                    label = model?.sidebarProjects.first(where: { $0.record.projectFolder == folder })?.projectName
-                        ?? URL(fileURLWithPath: folder).lastPathComponent
-                } else { label = name }
-            default:
+
+        let kind: String
+        let scopeID: String?
+        let label: String
+        let resolvedScopes: [Companion.DeskAgentScope]?
+        if let rawScopes = request.scopes {
+            let cleaned = sanitizeScopes(rawScopes)
+            if let primary = cleaned.first {
+                kind = primary.kind
+                scopeID = primary.scopeID
+                label = cleaned.count == 1 ? primary.label : cleaned.map(\.label).joined(separator: ", ")
+                resolvedScopes = cleaned
+            } else {
+                kind = "general"
+                scopeID = nil
                 label = "General"
+                resolvedScopes = nil
+            }
+        } else {
+            let rawKind = request.scopeKind.lowercased()
+            guard ["studio", "project", "general"].contains(rawKind) else {
+                throw Failure(status: 400, message: "Scope must be studio, project, or general.")
+            }
+            if rawKind == "general" {
+                kind = "general"
+                scopeID = nil
+                label = "General"
+                resolvedScopes = nil
+            } else {
+                let cleaned = sanitizeScopes([Companion.DeskAgentScope(kind: rawKind, scopeID: Self.clean(request.scopeID), label: Self.clean(request.scopeLabel) ?? "")])
+                if let primary = cleaned.first {
+                    kind = primary.kind
+                    scopeID = primary.scopeID
+                    label = primary.label
+                    resolvedScopes = cleaned
+                } else {
+                    kind = rawKind
+                    scopeID = Self.clean(request.scopeID)
+                    label = Self.clean(request.scopeLabel) ?? name
+                    resolvedScopes = [Companion.DeskAgentScope(kind: kind, scopeID: scopeID, label: label)]
+                }
             }
         }
+
         let id = UUID()
         let sessionID: UUID
         if let existing = request.existingSessionID, let session = model?.sessions.first(where: { $0.id == existing }) {
@@ -2481,6 +2563,7 @@ final class DeskStore {
         memory.ensure(agentName: name, scopeLabel: label, initialInstructions: request.instructions)
         let created = Companion.DeskAgent(
             id: id, name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
+            scopes: resolvedScopes,
             sessionID: sessionID, backend: Self.clean(request.backend), model: Self.clean(request.model),
             effort: Self.clean(request.effort), enabled: true, createdAt: Self.wholeSeconds(),
             watchers: Self.sanitizeWatchers(request.watchers)
@@ -2511,11 +2594,38 @@ final class DeskStore {
                 model?.automationsChanged()
             }
         }
-        if let kind = request.scopeKind?.lowercased(), ["studio", "project", "general"].contains(kind) {
-            agents[index].scopeKind = kind
+        if let rawScopes = request.scopes {
+            let cleaned = sanitizeScopes(rawScopes)
+            if let primary = cleaned.first {
+                agents[index].scopeKind = primary.kind
+                agents[index].scopeID = primary.scopeID
+                agents[index].scopeLabel = cleaned.count == 1 ? primary.label : cleaned.map(\.label).joined(separator: ", ")
+                agents[index].scopes = cleaned
+            } else {
+                agents[index].scopeKind = "general"
+                agents[index].scopeID = nil
+                agents[index].scopeLabel = "General"
+                agents[index].scopes = nil
+            }
+        } else if request.scopeKind != nil || request.scopeID != nil || request.scopeLabel != nil {
+            if let kind = request.scopeKind?.lowercased(), ["studio", "project", "general"].contains(kind) {
+                agents[index].scopeKind = kind
+            }
+            if let scopeID = request.scopeID { agents[index].scopeID = Self.clean(scopeID) }
+            if let label = Self.clean(request.scopeLabel) { agents[index].scopeLabel = label }
+            if agents[index].scopeKind == "general" {
+                agents[index].scopeID = nil
+                agents[index].scopeLabel = "General"
+                agents[index].scopes = nil
+            } else {
+                let cleaned = sanitizeScopes([Companion.DeskAgentScope(kind: agents[index].scopeKind, scopeID: agents[index].scopeID, label: agents[index].scopeLabel)])
+                agents[index].scopes = cleaned.isEmpty ? nil : cleaned
+                if let primary = cleaned.first {
+                    agents[index].scopeID = primary.scopeID
+                    agents[index].scopeLabel = primary.label
+                }
+            }
         }
-        if let scopeID = request.scopeID { agents[index].scopeID = Self.clean(scopeID) }
-        if let label = Self.clean(request.scopeLabel) { agents[index].scopeLabel = label }
         if let backend = request.backend { agents[index].backend = Self.clean(backend) }
         if let modelName = request.model { agents[index].model = Self.clean(modelName) }
         if let effort = request.effort { agents[index].effort = Self.clean(effort) }

@@ -218,7 +218,7 @@ struct MobileNewReplies: View {
         for agent in deskAgents {
             let chat = byID[agent.sessionID]
             if !needle.isEmpty {
-                let haystack = [agent.name, agent.scopeLabel, agent.lastSummary ?? "", chat?.title ?? ""]
+                let haystack = [agent.name, agent.allScopesLabel, agent.lastSummary ?? "", chat?.title ?? ""]
                 guard haystack.contains(where: { $0.localizedCaseInsensitiveContains(needle) }) else { continue }
             }
             seenSessions.insert(agent.sessionID)
@@ -226,7 +226,7 @@ struct MobileNewReplies: View {
                 id: agent.id,
                 sessionID: agent.sessionID,
                 name: agent.name,
-                scopeLabel: agent.scopeLabel,
+                scopeLabel: agent.displayScopeLabel,
                 agent: agent,
                 chat: chat
             ))

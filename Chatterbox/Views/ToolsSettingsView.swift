@@ -52,19 +52,23 @@ struct ToolsSettingsView: View {
         ]
         for agent in agents {
             let folder: String?
-            if agent.scopeKind == "studio", let sid = agent.scopeID, let id = UUID(uuidString: sid) {
-                folder = model.studio(id)?.folder
-            } else if agent.scopeKind == "project", let path = agent.scopeID, !path.isEmpty {
-                folder = path
+            if let primary = agent.primaryScope {
+                if primary.kind == "studio", let sid = primary.scopeID, let id = UUID(uuidString: sid) {
+                    folder = model.studio(id)?.folder
+                } else if primary.kind == "project", let path = primary.scopeID, !path.isEmpty {
+                    folder = path
+                } else {
+                    folder = nil
+                }
             } else {
                 folder = nil
             }
             list.append(Segment(
                 scope: .agent(agent.id),
                 title: agent.name,
-                subtitle: agent.scopeLabel,
+                subtitle: agent.displayScopeLabel,
                 folder: folder,
-                parentScopes: ToolScopes.agentParentScopes(scopeKind: agent.scopeKind, scopeID: agent.scopeID),
+                parentScopes: ToolScopes.agentParentScopes(for: agent),
                 icon: "person.crop.circle",
                 agent: agent
             ))
@@ -301,8 +305,8 @@ extension ToolsSheet {
         ToolsSheet(
             scope: .agent(agent.id),
             folder: folder,
-            name: "\(agent.name) (\(agent.scopeLabel))",
-            parentScopes: ToolScopes.agentParentScopes(scopeKind: agent.scopeKind, scopeID: agent.scopeID)
+            name: "\(agent.name) (\(agent.displayScopeLabel))",
+            parentScopes: ToolScopes.agentParentScopes(for: agent)
         )
     }
     static func chat(_ session: ChatSession) -> ToolsSheet {
