@@ -372,15 +372,23 @@ final class MailWatcher {
     }
 }
 
-// MARK: - Per-Agent Watchers (Agent Browser Email, Apple Mail, Smart Filtering)
+// MARK: - Per-Agent Watchers (Agent Browser Email, Apple Mail, Assigned Threads, Smart Filtering)
 
 /// Persistent checkpoint state for per-Agent watchers (`Desk/agent-watcher-checkpoints.json`).
 struct AgentWatcherCheckpoints: Codable, Equatable {
+    struct ThreadCheckpoint: Codable, Equatable, Sendable {
+        var lastSeenItemID: UUID? = nil
+        var lastItemCount: Int = 0
+        var archived: Bool = false
+        var updatedAt: Date? = nil
+    }
+
     struct WatcherState: Codable, Equatable {
         var seeded: Bool = false
         var seenIDs: [String] = []
         var mailAfterRow: Int64? = nil
         var tabID: String? = nil
+        var threadCheckpoints: [String: ThreadCheckpoint]? = nil
         var lastCheckedAt: Date? = nil
         var lastTriggeredAt: Date? = nil
         var lastProblem: String? = nil
@@ -434,6 +442,35 @@ struct AgentWatchedItem: Codable, Equatable, Sendable {
         }
         return !s.isEmpty ? s : (e.isEmpty ? "Unknown sender" : e)
     }
+}
+
+/// Pure snapshot of one in-scope thread passed to the Assigned Threads diff engine.
+struct AgentThreadSnapshot: Sendable {
+    var id: UUID
+    var title: String
+    var place: String? = nil
+    var taskID: UUID? = nil
+    var archived: Bool = false
+    var running: Bool = false
+    var waitingOnYou: Bool = false
+    var updatedAt: Date
+    var items: [DisplayItem] = []
+}
+
+/// Compact diff of new activity in one assigned thread since the watcher's last checkpoint.
+struct AgentThreadDiff: Codable, Equatable, Sendable {
+    var sessionID: UUID
+    var title: String
+    var place: String? = nil
+    var taskID: UUID? = nil
+    var archivedNow: Bool = false
+    var waitingOnYou: Bool = false
+    var updatedAt: Date
+    var newTurnCount: Int = 0
+    var lastUserPrompt: String? = nil
+    var lastAssistantReply: String? = nil
+    var madeFiles: [String] = []
+    var statusSummary: String
 }
 
 /// Pure, unit-testable scheduling, deterministic smart-filtering, and prompt-building rules
@@ -533,7 +570,243 @@ enum AgentWatcherFilter {
             .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'[]*_."))
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
-        return cleaned == "no_action" || cleaned == "no action"
+        return cleaned == "no_action" || cleaned == "no action" || cleaned == "synced" || cleaned == "silent"
+    }
+
+    /// Whether a user message in a thread was injected automatically by `agent` itself via `tell`,
+    /// so the Assigned Threads watcher never triggers a ping-pong loop on its own delegations.
+    static func isDelegatedByAgent(_ item: DisplayItem, agent: Companion.DeskAgent) -> Bool {
+        guard item.kind == .user, item.automatic == true else { return false }
+        if item.text.contains("id=\"\(agent.sessionID.uuidString)\"") { return true }
+        if item.detail == "From \u{201C}\(agent.name)\u{201D}" { return true }
+        return false
+    }
+
+    private static func compactExcerpt(_ raw: String, limit: Int) -> String? {
+        let collapsed = raw
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !collapsed.isEmpty else { return nil }
+        if collapsed.count <= limit { return collapsed }
+        return String(collapsed.prefix(limit - 1)) + "…"
+    }
+
+    /// Computes compact diffs for assigned threads that finished new work (or were archived) since
+    /// `checkpoints`, respecting quiet-period debouncing, loop protection, ignore rules, and keywords.
+    static func collectThreadDiffs(
+        agent: Companion.DeskAgent,
+        watcher: Companion.DeskAgentWatcher,
+        snapshots: [AgentThreadSnapshot],
+        checkpoints: [String: AgentWatcherCheckpoints.ThreadCheckpoint],
+        now: Date = Date(),
+        quietSeconds: TimeInterval = 300,
+        maxThreads: Int = 12
+    ) -> (diffs: [AgentThreadDiff], updatedCheckpoints: [String: AgentWatcherCheckpoints.ThreadCheckpoint]) {
+        var nextCheckpoints = checkpoints
+        var diffs: [AgentThreadDiff] = []
+
+        let ignoreNeedles = watcher.ignoreSenders
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        let keywordNeedles = watcher.includeKeywords
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+
+        for snap in snapshots {
+            guard snap.id != agent.sessionID else { continue }
+            // Wait until active turns finish before scanning or advancing this thread's checkpoint.
+            if snap.running { continue }
+
+            let key = snap.id.uuidString
+            let prev = checkpoints[key]
+            let archivedNow = snap.archived && (prev?.archived != true)
+
+            let newItems: [DisplayItem]
+            if let prev {
+                if let lastID = prev.lastSeenItemID,
+                   let idx = snap.items.lastIndex(where: { $0.id == lastID }) {
+                    newItems = Array(snap.items[(idx + 1)...])
+                } else if let prevUpdated = prev.updatedAt {
+                    if snap.updatedAt > prevUpdated {
+                        let byTime = snap.items.filter { ($0.timestamp ?? .distantPast) > prevUpdated }
+                        if !byTime.isEmpty {
+                            newItems = byTime
+                        } else if let lastUser = snap.items.lastIndex(where: { $0.kind == .user }) {
+                            newItems = Array(snap.items[lastUser...])
+                        } else {
+                            newItems = snap.items.last.map { [$0] } ?? []
+                        }
+                    } else {
+                        newItems = []
+                    }
+                } else if snap.items.count > prev.lastItemCount {
+                    newItems = Array(snap.items[prev.lastItemCount...])
+                } else {
+                    newItems = []
+                }
+            } else {
+                newItems = snap.items
+            }
+
+            if newItems.isEmpty && !archivedNow {
+                if var existing = nextCheckpoints[key], existing.archived != snap.archived {
+                    existing.archived = snap.archived
+                    nextCheckpoints[key] = existing
+                }
+                continue
+            }
+
+            // Debounce non-archived threads while Shelby may still be mid-conversation.
+            if !archivedNow && quietSeconds > 0 && now.timeIntervalSince(snap.updatedAt) < quietSeconds {
+                continue
+            }
+
+            // Advance checkpoint now that this thread is settled and ready to process.
+            nextCheckpoints[key] = AgentWatcherCheckpoints.ThreadCheckpoint(
+                lastSeenItemID: snap.items.last?.id ?? prev?.lastSeenItemID,
+                lastItemCount: max(snap.items.count, prev?.lastItemCount ?? 0),
+                archived: snap.archived,
+                updatedAt: snap.updatedAt
+            )
+
+            let titleLower = snap.title.lowercased()
+            if ignoreNeedles.contains(where: { titleLower.contains($0) }) {
+                continue
+            }
+
+            let newUsers = newItems.filter { $0.kind == .user }
+            let newFinalReplies = newItems.filter {
+                $0.kind == .assistant && $0.phase == .final
+                    && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+
+            // Loop protection: skip turns triggered solely by this Agent's own `tell`.
+            if !archivedNow {
+                if !newUsers.isEmpty && newUsers.allSatisfy({ isDelegatedByAgent($0, agent: agent) }) {
+                    continue
+                }
+                if newUsers.isEmpty && newFinalReplies.isEmpty {
+                    continue
+                }
+            }
+
+            let lastPromptItem = newUsers.last(where: { !isDelegatedByAgent($0, agent: agent) }) ?? newUsers.last
+            let lastUserPrompt = lastPromptItem.flatMap { compactExcerpt($0.text, limit: 240) }
+            let lastAssistantReply = newFinalReplies.last.flatMap { compactExcerpt($0.text, limit: 500) }
+
+            var seenFiles = Set<String>()
+            var madeFiles: [String] = []
+            for item in newItems {
+                for path in item.made ?? [] {
+                    let clean = path.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !clean.isEmpty && seenFiles.insert(clean).inserted {
+                        madeFiles.append(clean)
+                        if madeFiles.count >= 6 { break }
+                    }
+                }
+                if madeFiles.count >= 6 { break }
+            }
+
+            if !keywordNeedles.isEmpty {
+                let hay = ([snap.title, lastUserPrompt ?? "", lastAssistantReply ?? ""] + madeFiles)
+                    .joined(separator: " ")
+                    .lowercased()
+                if !keywordNeedles.contains(where: { hay.contains($0) }) {
+                    continue
+                }
+            }
+
+            let turnCount = max(newUsers.count, newFinalReplies.count)
+            let statusSummary: String
+            if archivedNow {
+                statusSummary = turnCount > 0 ? "Archived (\(turnCount) new turn\(turnCount == 1 ? "" : "s"))" : "Archived"
+            } else if snap.waitingOnYou {
+                statusSummary = "Waiting on Shelby"
+            } else {
+                statusSummary = turnCount <= 1 ? "1 new turn" : "\(turnCount) new turns"
+            }
+
+            diffs.append(AgentThreadDiff(
+                sessionID: snap.id,
+                title: snap.title,
+                place: snap.place,
+                taskID: snap.taskID,
+                archivedNow: archivedNow,
+                waitingOnYou: snap.waitingOnYou,
+                updatedAt: snap.updatedAt,
+                newTurnCount: turnCount,
+                lastUserPrompt: lastUserPrompt,
+                lastAssistantReply: lastAssistantReply,
+                madeFiles: madeFiles,
+                statusSummary: statusSummary
+            ))
+        }
+
+        diffs.sort { $0.updatedAt > $1.updatedAt }
+        if diffs.count > maxThreads {
+            diffs = Array(diffs.prefix(maxThreads))
+        }
+        return (diffs, nextCheckpoints)
+    }
+
+    static func compactThreadsNoticeText(watcher: Companion.DeskAgentWatcher, diffs: [AgentThreadDiff]) -> String {
+        if diffs.count == 1, let first = diffs.first {
+            return "\(watcher.name) · Activity in \u{201C}\(first.title)\u{201D} (\(first.statusSummary))"
+        }
+        return "\(watcher.name) · Updates across \(diffs.count) threads"
+    }
+
+    static func buildThreadsPrompt(
+        agent: Companion.DeskAgent,
+        watcher: Companion.DeskAgentWatcher,
+        diffs: [AgentThreadDiff]
+    ) -> String {
+        var lines: [String] = []
+        lines.append("[Agent Watcher: \(watcher.name)] Batched activity across \(diffs.count) assigned \(diffs.count == 1 ? "thread" : "threads") in \(agent.scopeLabel):")
+        lines.append("")
+        for (idx, diff) in diffs.enumerated() {
+            let taskTag = diff.taskID.map { " · Desk task \($0.uuidString)" } ?? ""
+            lines.append("\(idx + 1). \u{201C}\(diff.title)\u{201D} [chat: \(diff.sessionID.uuidString)] · \(diff.statusSummary)\(taskTag)")
+            if let prompt = diff.lastUserPrompt {
+                lines.append("   Shelby: \(prompt)")
+            }
+            if let reply = diff.lastAssistantReply {
+                lines.append("   Outcome: \(reply)")
+            }
+            if !diff.madeFiles.isEmpty {
+                let names = diff.madeFiles.map { URL(fileURLWithPath: $0).lastPathComponent }
+                lines.append("   Outputs: \(names.joined(separator: ", "))")
+            }
+        }
+        lines.append("")
+        let customFilter = watcher.filterPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !customFilter.isEmpty {
+            lines.append("Shelby's watcher parameters: \(customFilter)")
+            lines.append("")
+        }
+
+        if watcher.mode == "quietTriage" {
+            lines.append("""
+                Silent sync mode:
+                1. Quietly update your memory (`projects.md`) with any concrete decisions, milestones, deliverables, or resolved blockers from the thread updates above, and update any matching Desk cards (`desk list --mine --json` / `desk update ...`) if their status or notes should reflect this progress.
+                2. Do NOT send emails, update ClickUp/ReviewStudio, or perform outbound actions. Do NOT `tell` back into any of the threads listed above just to acknowledge their update.
+                3. When your bookkeeping is done, reply with ONLY `[NO_ACTION]` so this chat stays completely quiet (unless something looks broken or urgently blocked).
+                """)
+        } else {
+            lines.append("""
+                How to handle these thread updates:
+                1. First, silently sync your memory (`projects.md`) and any matching Desk cards (`desk list --mine --json` / `desk update ...`) with concrete decisions, completed deliverables, or resolved blockers shown above.
+                2. Stay quiet by default: if this is normal in-progress or wrapped-up work with NO external follow-up needed (no email to draft/send, no ClickUp/ReviewStudio/Dropbox update, no deadline conflict) and NO cross-thread handoff needed (no other active \(agent.scopeLabel) thread waiting on what was produced here), reply with ONLY `[NO_ACTION]` after your memory/Desk updates so Shelby isn't pinged.
+                3. ONLY speak up if there IS an external follow-up or cross-thread handoff worth Shelby's call (for example: a finished deliverable ready to email or upload to ReviewStudio/ClickUp, a newly produced asset another active thread needs, or a conflict with an existing deadline/card):
+                   - Summarize in 1–3 crisp sentences what finished and what follow-up or handoff it triggers.
+                   - End with a clear question asking Shelby what she wants to do.
+                   - Include a ```actions block with 2–4 tailored one-tap next steps (e.g., draft an email, update ClickUp, pass the asset to another thread, or skip).
+                4. Guardrails: NEVER send emails, post to ClickUp/ReviewStudio, or act outbound without Shelby's approval. NEVER `tell` back into a thread listed above just to acknowledge its own update.
+                """)
+        }
+        return lines.joined(separator: "\n")
     }
 
     static func compactNoticeText(watcher: Companion.DeskAgentWatcher, items: [AgentWatchedItem]) -> String {
@@ -959,9 +1232,9 @@ enum AgentBrowserEmailScraper {
     }
 }
 
-/// Runs per-Agent background watchers (starting with Agent Browser email + Apple Mail) inside
-/// `chatterboxd`, waking each Agent's chat to actively ask Shelby what to do when relevant new
-/// items arrive and silently cleaning up `[NO_ACTION]` smart-filtered turns.
+/// Runs per-Agent background watchers (Agent Browser email, Apple Mail, and Assigned Threads)
+/// inside `chatterboxd`, waking each Agent's chat when relevant new items arrive and silently
+/// cleaning up `[NO_ACTION]` smart-filtered or silent-bookkeeping turns.
 @MainActor
 final class AgentWatcherEngine {
     static let shared = AgentWatcherEngine()
@@ -972,12 +1245,14 @@ final class AgentWatcherEngine {
         var watcherID: UUID
         var watcherName: String
         var startIndex: Int
-        var smartFilter: Bool
+        var silentWhenNoAction: Bool
+        var previousUpdatedAt: Date
     }
 
     var checkpointsFile: URL = AgentWatcherCheckpoints.file
     var agentsLookup: () -> [Companion.DeskAgent] = { [] }
     var sessionLookup: ((UUID) -> ChatSession?)? = nil
+    var scopeSessionsLookup: ((Companion.DeskAgent) -> [(session: ChatSession, place: String?, taskID: UUID?)])? = nil
     var pressureOverloaded: () -> Bool = { false }
     var onStatusChange: () -> Void = {}
 
@@ -1092,6 +1367,90 @@ final class AgentWatcherEngine {
                         unread: true
                     )
                 }
+            case "assignedThreads":
+                let entries = scopeSessionsLookup?(agent) ?? []
+                state.lastCheckedAt = now
+                state.lastProblem = nil
+
+                // First-ever scan: seed per-thread checkpoints quietly without forcing disk loads
+                // on untouched sessions so turning on the watcher never replays old history.
+                if !state.seeded {
+                    var seededMap: [String: AgentWatcherCheckpoints.ThreadCheckpoint] = [:]
+                    for entry in entries {
+                        let s = entry.session
+                        seededMap[s.id.uuidString] = AgentWatcherCheckpoints.ThreadCheckpoint(
+                            lastSeenItemID: s.record.items.last?.id,
+                            lastItemCount: s.record.items.count,
+                            archived: s.record.archivedAt != nil,
+                            updatedAt: s.record.updatedAt
+                        )
+                    }
+                    state.seeded = true
+                    state.threadCheckpoints = seededMap
+                    points.watchers[key] = state
+                    points.save(checkpointsFile)
+                    RuntimeHooks.note("Watcher \u{201C}\(watcher.name)\u{201D} for \(agent.name) seeded \(entries.count) assigned thread(s).")
+                    onStatusChange()
+                    return
+                }
+
+                let existingMap = state.threadCheckpoints ?? [:]
+                var snapshots: [AgentThreadSnapshot] = []
+                for entry in entries {
+                    let s = entry.session
+                    let tid = s.id.uuidString
+                    let prev = existingMap[tid]
+                    let isArchived = s.record.archivedAt != nil
+                    // Only load history from disk for threads that changed since their checkpoint.
+                    let needsInspect = !s.isRunning && (
+                        prev == nil
+                        || s.record.updatedAt > (prev?.updatedAt ?? .distantPast)
+                        || isArchived != (prev?.archived ?? false)
+                    )
+                    if needsInspect { s.ensureHistory() }
+                    snapshots.append(AgentThreadSnapshot(
+                        id: s.id,
+                        title: s.title,
+                        place: entry.place,
+                        taskID: entry.taskID,
+                        archived: isArchived,
+                        running: s.isRunning,
+                        waitingOnYou: s.isWaitingOnYou,
+                        updatedAt: s.record.updatedAt,
+                        items: needsInspect ? s.record.items : []
+                    ))
+                }
+
+                let (diffs, nextMap) = AgentWatcherFilter.collectThreadDiffs(
+                    agent: agent,
+                    watcher: watcher,
+                    snapshots: snapshots,
+                    checkpoints: existingMap,
+                    now: now,
+                    quietSeconds: manual ? 0 : 300
+                )
+                let liveIDs = Set(entries.map { $0.session.id.uuidString })
+                state.threadCheckpoints = nextMap.filter { liveIDs.contains($0.key) }
+                points.watchers[key] = state
+
+                guard !diffs.isEmpty else {
+                    points.save(checkpointsFile)
+                    onStatusChange()
+                    return
+                }
+
+                let fullPrompt = AgentWatcherFilter.buildThreadsPrompt(agent: agent, watcher: watcher, diffs: diffs)
+                let noticeLine = AgentWatcherFilter.compactThreadsNoticeText(watcher: watcher, diffs: diffs)
+                wakeAgentSession(
+                    agent: agent,
+                    watcher: watcher,
+                    points: &points,
+                    key: key,
+                    fullPrompt: fullPrompt,
+                    noticeLine: noticeLine,
+                    summaryCount: "\(diffs.count) updated thread(s)"
+                )
+                return
             default:
                 return
             }
@@ -1122,41 +1481,17 @@ final class AgentWatcherEngine {
                 return
             }
 
-            guard let session = sessionLookup?(agent.sessionID) else {
-                points.watchers[key]?.lastProblem = "\(agent.name)'s chat session wasn't found."
-                points.save(checkpointsFile)
-                onStatusChange()
-                return
-            }
-
-            session.ensureHistory()
-            let startIndex = session.record.items.count
             let fullPrompt = AgentWatcherFilter.buildAskPrompt(agent: agent, watcher: watcher, items: kept)
             let noticeLine = AgentWatcherFilter.compactNoticeText(watcher: watcher, items: kept)
-
-            activeTurns[session.id] = ActiveTurn(
-                agentID: agent.id,
-                agentName: agent.name,
-                watcherID: watcher.id,
-                watcherName: watcher.name,
-                startIndex: startIndex,
-                smartFilter: watcher.smartFilter
+            wakeAgentSession(
+                agent: agent,
+                watcher: watcher,
+                points: &points,
+                key: key,
+                fullPrompt: fullPrompt,
+                noticeLine: noticeLine,
+                summaryCount: "\(kept.count) new item(s)"
             )
-            session.automaticTurn = true
-            session.send(fullPrompt)
-            // Replace the long prompt row with a sleek one-line watcher divider so the chat stays tidy.
-            if startIndex < session.record.items.count, session.record.items[startIndex].kind == .user {
-                session.record.items[startIndex] = DisplayItem(
-                    id: session.record.items[startIndex].id,
-                    kind: .notice,
-                    text: noticeLine
-                )
-                session.onChange?(session)
-            }
-
-            points.save(checkpointsFile)
-            RuntimeHooks.note("Watcher \u{201C}\(watcher.name)\u{201D} woke \(agent.name) for \(kept.count) new item(s).")
-            onStatusChange()
         } catch {
             state.lastCheckedAt = now
             state.lastProblem = error.localizedDescription
@@ -1167,9 +1502,55 @@ final class AgentWatcherEngine {
         }
     }
 
+    private func wakeAgentSession(
+        agent: Companion.DeskAgent,
+        watcher: Companion.DeskAgentWatcher,
+        points: inout AgentWatcherCheckpoints,
+        key: String,
+        fullPrompt: String,
+        noticeLine: String,
+        summaryCount: String
+    ) {
+        guard let session = sessionLookup?(agent.sessionID) else {
+            points.watchers[key]?.lastProblem = "\(agent.name)'s chat session wasn't found."
+            points.save(checkpointsFile)
+            onStatusChange()
+            return
+        }
+
+        session.ensureHistory()
+        let startIndex = session.record.items.count
+        let previousUpdatedAt = session.record.updatedAt
+
+        activeTurns[session.id] = ActiveTurn(
+            agentID: agent.id,
+            agentName: agent.name,
+            watcherID: watcher.id,
+            watcherName: watcher.name,
+            startIndex: startIndex,
+            silentWhenNoAction: watcher.smartFilter || watcher.mode == "quietTriage",
+            previousUpdatedAt: previousUpdatedAt
+        )
+        session.automaticTurn = true
+        session.send(fullPrompt)
+        // Replace the long prompt row with a sleek one-line watcher divider so the chat stays tidy.
+        if startIndex < session.record.items.count, session.record.items[startIndex].kind == .user {
+            session.record.items[startIndex] = DisplayItem(
+                id: session.record.items[startIndex].id,
+                kind: .notice,
+                text: noticeLine
+            )
+            session.onChange?(session)
+        }
+
+        points.save(checkpointsFile)
+        RuntimeHooks.note("Watcher \u{201C}\(watcher.name)\u{201D} woke \(agent.name) for \(summaryCount).")
+        onStatusChange()
+    }
+
     /// Called from `RuntimeHooks.turnEnded` (right before `onChange` publishes `turn.finished`).
-    /// If smart filtering returned `[NO_ACTION]`, suppresses the push notification and trims the
-    /// silent watcher turn from the visible transcript so the Agent's chat stays clean.
+    /// If smart filtering or silent bookkeeping returned `[NO_ACTION]`, suppresses the push
+    /// notification, restores `updatedAt`, and trims the silent turn so the chat stays clean.
     func handleTurnEnded(_ session: ChatSession) {
         guard let turn = activeTurns.removeValue(forKey: session.id) else { return }
         let suffix = turn.startIndex < session.record.items.count
@@ -1177,12 +1558,13 @@ final class AgentWatcherEngine {
             : []
         let finalReply = suffix.last(where: { $0.kind == .assistant && $0.phase == .final })?.text ?? ""
 
-        if turn.smartFilter && AgentWatcherFilter.isNoActionReply(finalReply) {
+        if turn.silentWhenNoAction && AgentWatcherFilter.isNoActionReply(finalReply) {
             session.skipFinishedAlert = true
             if turn.startIndex <= session.record.items.count {
                 session.record.items.removeSubrange(turn.startIndex..<session.record.items.count)
             }
-            RuntimeHooks.note("Watcher \u{201C}\(turn.watcherName)\u{201D} smart-filtered noise for \(turn.agentName) (silent).")
+            session.record.updatedAt = turn.previousUpdatedAt
+            RuntimeHooks.note("Watcher \u{201C}\(turn.watcherName)\u{201D} synced silently for \(turn.agentName).")
             return
         }
 

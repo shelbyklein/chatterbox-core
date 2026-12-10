@@ -541,7 +541,7 @@ enum Companion {
         var id: UUID = UUID()
         var name: String = "Email Watcher"
         var enabled: Bool = true
-        /// "agentBrowserEmail", "appleMail", or "clickup".
+        /// "agentBrowserEmail", "appleMail", "assignedThreads", or "clickup".
         var kind: String = "agentBrowserEmail"
         /// "askInChat" (wake the Agent's chat to summarize and ask Shelby what to do) or
         /// "quietTriage" (update Desk cards quietly without pinging unless urgent).
@@ -578,19 +578,31 @@ enum Companion {
             switch kind {
             case "agentBrowserEmail": return "Agent Browser Email"
             case "appleMail": return "Apple Mail"
+            case "assignedThreads": return "Assigned Threads"
             case "clickup": return "ClickUp"
             default: return kind
             }
         }
 
         var modeLabel: String {
-            mode == "quietTriage" ? "Quiet triage to Desk" : "Ask me in chat"
+            if kind == "assignedThreads" {
+                return mode == "quietTriage" ? "Sync silently only" : "Quiet sync · ask on follow-ups"
+            }
+            return mode == "quietTriage" ? "Quiet triage to Desk" : "Ask me in chat"
         }
 
         var summaryLine: String {
-            var parts: [String] = [kindLabel, "Every \(max(1, intervalMinutes))m"]
-            if smartFilter { parts.append("Smart filter") }
-            parts.append(mode == "quietTriage" ? "Quiet triage" : "Ask in chat")
+            let mins = max(1, intervalMinutes)
+            let cadence = mins >= 60 && mins % 60 == 0
+                ? "Every \(mins / 60)h"
+                : "Every \(mins)m"
+            var parts: [String] = [kindLabel, cadence]
+            if kind == "assignedThreads" {
+                parts.append(mode == "quietTriage" ? "Silent sync" : "Ask on follow-ups")
+            } else {
+                if smartFilter { parts.append("Smart filter") }
+                parts.append(mode == "quietTriage" ? "Quiet triage" : "Ask in chat")
+            }
             return parts.joined(separator: " · ")
         }
 
@@ -606,6 +618,21 @@ enum Companion {
                 weekdaysOnly: false,
                 smartFilter: true,
                 unreadOnly: true
+            )
+        }
+
+        static func defaultAssignedThreads(name: String = "Assigned Threads") -> DeskAgentWatcher {
+            DeskAgentWatcher(
+                name: name,
+                enabled: true,
+                kind: "assignedThreads",
+                mode: "askInChat",
+                url: "",
+                account: "",
+                intervalMinutes: 30,
+                weekdaysOnly: false,
+                smartFilter: true,
+                unreadOnly: false
             )
         }
     }

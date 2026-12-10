@@ -2184,11 +2184,11 @@ final class DeskStore {
         guard let raw else { return nil }
         let cleaned = raw.map { item -> Companion.DeskAgentWatcher in
             var w = item
-            let name = w.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            w.name = name.isEmpty ? "Email Watcher" : name
-            if !["agentBrowserEmail", "appleMail", "clickup"].contains(w.kind) {
+            if !["agentBrowserEmail", "appleMail", "assignedThreads", "clickup"].contains(w.kind) {
                 w.kind = "agentBrowserEmail"
             }
+            let name = w.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            w.name = name.isEmpty ? (w.kind == "assignedThreads" ? "Assigned Threads" : "Email Watcher") : name
             if !["askInChat", "quietTriage"].contains(w.mode) {
                 w.mode = "askInChat"
             }
@@ -2305,6 +2305,22 @@ final class DeskStore {
         default:
             return true
         }
+    }
+
+    /// Live sessions belonging to `agent`'s scope (excluding sub-threads like sidequests and
+    /// work threads, which already report back to their parent thread), with place and Desk task ID.
+    func matchingSessions(for deskAgent: Companion.DeskAgent, archivedLimit: Int = 40) -> [(session: ChatSession, place: String?, taskID: UUID?)] {
+        guard let model else { return [] }
+        var taskByChat: [UUID: UUID] = [:]
+        for task in tasks {
+            if let chat = task.chatID, taskByChat[chat] == nil { taskByChat[chat] = task.id }
+        }
+        let matching = model.sessions.filter {
+            $0.record.sidequestOf == nil && $0.record.workOf == nil && sessionMatchesAgent($0, agent: deskAgent)
+        }.sorted { $0.record.updatedAt > $1.record.updatedAt }
+        let active = matching.filter { $0.record.archivedAt == nil }
+        let archived = matching.filter { $0.record.archivedAt != nil }.prefix(archivedLimit)
+        return (active + archived).map { ($0, placeName($0), taskByChat[$0.id]) }
     }
 
     /// Active threads plus up to 40 recently archived threads in `agent`'s scope, newest first.

@@ -249,7 +249,7 @@ struct DeskAgentEditorSheet: View {
                 }
                 Section {
                     if watchers.isEmpty {
-                        Text("No watchers yet. Add an email watcher so this Agent checks for new messages on your parameters and asks you what to do.")
+                        Text("No watchers yet. Add an Email or Assigned Threads watcher so this Agent stays in sync and asks you when something needs your call.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
@@ -300,15 +300,30 @@ struct DeskAgentEditorSheet: View {
                             .padding(.vertical, 2)
                         }
                     }
-                    Button {
-                        let fresh = Companion.DeskAgentWatcher.defaultOutlookEmail(
-                            name: watchers.isEmpty ? "Email Watcher" : "Email Watcher \(watchers.count + 1)"
-                        )
-                        watchers.append(fresh)
-                        editingWatcher = fresh
+                    Menu {
+                        Button {
+                            let fresh = Companion.DeskAgentWatcher.defaultOutlookEmail(
+                                name: watchers.contains { $0.kind != "assignedThreads" } ? "Email Watcher \(watchers.count + 1)" : "Email Watcher"
+                            )
+                            watchers.append(fresh)
+                            editingWatcher = fresh
+                        } label: {
+                            Label("Email Watcher", systemImage: "envelope")
+                        }
+                        Button {
+                            let fresh = Companion.DeskAgentWatcher.defaultAssignedThreads(
+                                name: watchers.contains { $0.kind == "assignedThreads" } ? "Assigned Threads \(watchers.count + 1)" : "Assigned Threads"
+                            )
+                            watchers.append(fresh)
+                            editingWatcher = fresh
+                        } label: {
+                            Label("Assigned Threads Watcher", systemImage: "bubble.left.and.text.bubble.right")
+                        }
                     } label: {
                         Label("Add Watcher", systemImage: "plus")
                     }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                     .controlSize(.small)
                 } header: {
                     Text("Watchers")
@@ -477,7 +492,9 @@ struct DeskAgentWatcherEditorSheet: View {
     @State private var ignoreText = ""
     @State private var keywordsText = ""
 
-    private static let intervalChoices = [1, 3, 5, 10, 15, 30, 60]
+    private static let intervalChoices = [1, 3, 5, 10, 15, 30, 60, 120]
+
+    private var isThreadsWatcher: Bool { watcher.kind == "assignedThreads" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -494,11 +511,21 @@ struct DeskAgentWatcherEditorSheet: View {
             Divider()
             Form {
                 Section("Source") {
-                    TextField("Name", text: $watcher.name, prompt: Text("USA Archery Email"))
+                    TextField("Name", text: $watcher.name, prompt: Text(isThreadsWatcher ? "Assigned Threads" : "USA Archery Email"))
                     Toggle("Enabled", isOn: $watcher.enabled)
                     Picker("Source", selection: $watcher.kind) {
                         Text("Agent Browser (Outlook / Gmail)").tag("agentBrowserEmail")
                         Text("Apple Mail (local index)").tag("appleMail")
+                        Text("Assigned Threads (in Agent's scope)").tag("assignedThreads")
+                    }
+                    .onChange(of: watcher.kind) { oldKind, newKind in
+                        if newKind == "assignedThreads", oldKind != "assignedThreads" {
+                            if watcher.name.hasPrefix("Email Watcher") { watcher.name = "Assigned Threads" }
+                            if watcher.intervalMinutes <= 5 { watcher.intervalMinutes = 30 }
+                        } else if newKind != "assignedThreads", oldKind == "assignedThreads" {
+                            if watcher.name.hasPrefix("Assigned Threads") { watcher.name = "Email Watcher" }
+                            if watcher.intervalMinutes == 30 { watcher.intervalMinutes = 5 }
+                        }
                     }
                     if watcher.kind == "agentBrowserEmail" {
                         HStack {
@@ -518,17 +545,26 @@ struct DeskAgentWatcherEditorSheet: View {
                         }
                     } else if watcher.kind == "appleMail" {
                         TextField("Account domain", text: $watcher.account, prompt: Text("usarchery.org"))
+                    } else if isThreadsWatcher {
+                        Text("Batches compact diffs from settled or archived threads in this Agent's scope, ignoring turns triggered by this Agent itself.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    Picker("When new items arrive", selection: $watcher.mode) {
-                        Text("Ask me in chat").tag("askInChat")
-                        Text("Quiet triage to Desk").tag("quietTriage")
+                    Picker(isThreadsWatcher ? "When threads change" : "When new items arrive", selection: $watcher.mode) {
+                        if isThreadsWatcher {
+                            Text("Quiet sync · ask on follow-ups").tag("askInChat")
+                            Text("Sync memory & Desk silently only").tag("quietTriage")
+                        } else {
+                            Text("Ask me in chat").tag("askInChat")
+                            Text("Quiet triage to Desk").tag("quietTriage")
+                        }
                     }
                 }
 
                 Section("Schedule") {
                     Picker("Check every", selection: $watcher.intervalMinutes) {
                         ForEach(Self.intervalChoices, id: \.self) { mins in
-                            Text(mins == 1 ? "1 minute" : "\(mins) minutes").tag(mins)
+                            Text(mins == 1 ? "1 minute" : mins >= 60 && mins % 60 == 0 ? "\(mins / 60) hour\(mins == 60 ? "" : "s")" : "\(mins) minutes").tag(mins)
                         }
                     }
                     Toggle("Weekdays only", isOn: $watcher.weekdaysOnly)
@@ -545,15 +581,24 @@ struct DeskAgentWatcherEditorSheet: View {
                     }
                 }
 
-                Section("Smart Filtering") {
-                    Toggle("Smart filter", isOn: $watcher.smartFilter)
-                    Text("Skips newsletters, receipts, calendar auto-replies, and automated notifications before messaging you.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Toggle("Unread emails only", isOn: $watcher.unreadOnly)
-                    TextField("Always flag (VIP senders)", text: $vipText, prompt: Text("samantha@usarchery.org, ryan@usarchery.org"))
-                    TextField("Always ignore (senders / domains)", text: $ignoreText, prompt: Text("noreply@, newsletter@"))
-                    TextField("Only include keywords (optional)", text: $keywordsText, prompt: Text("invoice, urgent, proof"))
+                Section(isThreadsWatcher ? "Filtering & Guidance" : "Smart Filtering") {
+                    if isThreadsWatcher {
+                        Toggle("Stay silent when nothing needs you", isOn: $watcher.smartFilter)
+                        Text("Silently keeps memory and Desk cards synced without pinging you unless an external follow-up or cross-thread handoff comes up.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("Ignore threads (titles)", text: $ignoreText, prompt: Text("Scratchpad, Test"))
+                        TextField("Only watch keywords (optional)", text: $keywordsText, prompt: Text("final, export, proof, ClickUp"))
+                    } else {
+                        Toggle("Smart filter", isOn: $watcher.smartFilter)
+                        Text("Skips newsletters, receipts, calendar auto-replies, and automated notifications before messaging you.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Toggle("Unread emails only", isOn: $watcher.unreadOnly)
+                        TextField("Always flag (VIP senders)", text: $vipText, prompt: Text("samantha@usarchery.org, ryan@usarchery.org"))
+                        TextField("Always ignore (senders / domains)", text: $ignoreText, prompt: Text("noreply@, newsletter@"))
+                        TextField("Only include keywords (optional)", text: $keywordsText, prompt: Text("invoice, urgent, proof"))
+                    }
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Custom filter instructions").font(.caption).foregroundStyle(.secondary)
                         TextEditor(text: $watcher.filterPrompt)
