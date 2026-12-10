@@ -93,7 +93,7 @@ extension ChatSession {
     }
 
     /// Each skill in the added folders: a folder holding SKILL.md, or a folder of them.
-    static func skillPaths(_ folders: [String]) -> [(String, String)] {
+    nonisolated static func skillPaths(_ folders: [String]) -> [(String, String)] {
         let fm = FileManager.default
         var result: [(String, String)] = []
         for folder in folders {

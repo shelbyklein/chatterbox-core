@@ -29,7 +29,7 @@ final class ThreadTools {
     #endif
 
     private static func key(_ session: ChatSession) -> String {
-        "\(session.record.backend.rawValue)|\(session.record.boundFolder ?? "")|\(session.record.studioID?.uuidString ?? "")|\(session.record.agentID?.uuidString ?? "")"
+        "\(session.record.backend.rawValue)|\(session.record.boundFolder ?? "")|\(session.record.studioID?.uuidString ?? "")|\(session.record.agentID?.uuidString ?? "")|\(ToolScopes.fingerprint(for: session))"
     }
 
     private func refresh(_ session: ChatSession, key: String) {

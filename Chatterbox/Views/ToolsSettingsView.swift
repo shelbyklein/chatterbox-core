@@ -1,24 +1,56 @@
 import AppKit
 import SwiftUI
 
-/// Settings → Tools: what agents can use at a level (ToolScopes). Chatterbox-wide, each
-/// Studio and each Desk Agent here; a project's own from its right-click menu (Tools…), a
-/// Studio's or Agent's from its menu/editor too. Each level lists what it adds, what it
-/// inherits, and what the providers load on their own, each with a switch.
+/// Settings → Tools: inspect and confirm what every segment (All Sessions, Agents, Studios,
+/// Projects, and Chats) actually receives across Claude, Codex, and Gemini, and edit its
+/// MCP servers, connectors, and skill packs in place.
 struct ToolsSettingsView: View {
     @AppStorage("toolsSettingsScope") private var scopeName = "chatterbox"
     @Environment(AppModel.self) private var model
     private var desk: DeskModel { .shared }
+    @State private var searchText = ""
+    @State private var savedSets: [String: ToolSet] = [:]
+
+    private struct Segment: Identifiable, Hashable {
+        var scope: ToolScope
+        var title: String
+        var subtitle: String?
+        var folder: String?
+        var parentScopes: [ToolScope]
+        var icon: String
+        var agent: Companion.DeskAgent?
+        var id: String { scope.key }
+    }
 
     private var studios: [Studio] { model.activeStudios }
     private var agents: [Companion.DeskAgent] { desk.agents }
 
-    /// The chosen level; "studios" (the old shared one) or a missing Studio/Agent falls back to Chatterbox.
-    private var selection: (scope: ToolScope, folder: String?, parentScopes: [ToolScope]) {
-        if let studio = studios.first(where: { ToolScope.studio($0.id).key == scopeName }) {
-            return (.studio(studio.id), studio.folder, [.chatterbox])
+    private var projectItems: [(name: String, folder: String)] {
+        var byNorm: [String: (String, String)] = [:]
+        for session in model.sidebarProjects {
+            guard let folder = session.record.projectFolder else { continue }
+            let norm = RuntimePaths.normalize(folder)
+            byNorm[norm] = (session.projectName, norm)
         }
-        if let agent = agents.first(where: { ToolScope.agent($0.id).key == scopeName }) {
+        for key in savedSets.keys where key.hasPrefix("project:") {
+            let folder = String(key.dropFirst("project:".count))
+            let norm = RuntimePaths.normalize(folder)
+            if byNorm[norm] == nil, FileManager.default.fileExists(atPath: norm) {
+                byNorm[norm] = (URL(fileURLWithPath: norm).lastPathComponent, norm)
+            }
+        }
+        return byNorm.values.sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
+    }
+
+    private var standaloneChats: [ChatSession] {
+        model.sidebarChats.filter { $0.record.studioID == nil && ToolScopes.projectFolder(of: $0) == nil && $0.record.agentID == nil }
+    }
+
+    private var allSegments: [Segment] {
+        var list: [Segment] = [
+            Segment(scope: .chatterbox, title: "All Sessions", subtitle: "Universal baseline", folder: nil, parentScopes: [], icon: "globe")
+        ]
+        for agent in agents {
             let folder: String?
             if agent.scopeKind == "studio", let sid = agent.scopeID, let id = UUID(uuidString: sid) {
                 folder = model.studio(id)?.folder
@@ -27,42 +59,212 @@ struct ToolsSettingsView: View {
             } else {
                 folder = nil
             }
-            return (.agent(agent.id), folder, ToolScopes.agentParentScopes(scopeKind: agent.scopeKind, scopeID: agent.scopeID))
+            list.append(Segment(
+                scope: .agent(agent.id),
+                title: agent.name,
+                subtitle: agent.scopeLabel,
+                folder: folder,
+                parentScopes: ToolScopes.agentParentScopes(scopeKind: agent.scopeKind, scopeID: agent.scopeID),
+                icon: "person.crop.circle",
+                agent: agent
+            ))
         }
-        return (.chatterbox, nil, [])
+        for studio in studios {
+            list.append(Segment(
+                scope: .studio(studio.id),
+                title: studio.name,
+                subtitle: nil,
+                folder: studio.folder,
+                parentScopes: [.chatterbox],
+                icon: "paintpalette"
+            ))
+        }
+        for project in projectItems {
+            list.append(Segment(
+                scope: .project(project.folder),
+                title: project.name,
+                subtitle: nil,
+                folder: project.folder,
+                parentScopes: [.chatterbox],
+                icon: "folder"
+            ))
+        }
+        list.append(Segment(
+            scope: .chats,
+            title: "All Standalone Chats",
+            subtitle: "Shared by general chats",
+            folder: nil,
+            parentScopes: [.chatterbox],
+            icon: "bubble.left.and.bubble.right"
+        ))
+        for chat in standaloneChats {
+            list.append(Segment(
+                scope: .chat(chat.id),
+                title: chat.title,
+                subtitle: nil,
+                folder: chat.record.boundFolder,
+                parentScopes: [.chatterbox, .chats],
+                icon: "bubble.left"
+            ))
+        }
+        return list
+    }
+
+    private var currentSegment: Segment {
+        allSegments.first(where: { $0.scope.key == scopeName }) ?? allSegments[0]
+    }
+
+    private func matches(_ text: String, subtitle: String? = nil) -> Bool {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return true }
+        if text.localizedCaseInsensitiveContains(q) { return true }
+        if let subtitle, subtitle.localizedCaseInsensitiveContains(q) { return true }
+        return false
+    }
+
+    private func hasCustomConfig(_ scope: ToolScope) -> Bool {
+        guard let set = savedSets[scope.key] else { return false }
+        return !set.isEmpty
     }
 
     var body: some View {
-        let current = selection
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Picker("Level", selection: Binding(get: { current.scope.key }, set: { scopeName = $0 })) {
-                    Text("Chatterbox").tag(ToolScope.chatterbox.key)
-                    if !studios.isEmpty {
-                        Section("Studios") {
-                            ForEach(studios) { Text($0.name).tag(ToolScope.studio($0.id).key) }
+        let current = currentSegment
+        HStack(spacing: 0) {
+            segmentSidebar(selectedKey: current.scope.key)
+                .frame(width: 215)
+            Divider()
+            ToolsPanel(
+                scope: current.scope,
+                title: current.title,
+                projectFolder: current.folder,
+                parentScopes: current.parentScopes,
+                onSetsChanged: { savedSets = $0 }
+            )
+            .id(current.scope.key)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .task {
+            savedSets = ToolScopes.load()
+            if desk.agents.isEmpty { desk.refresh() }
+        }
+    }
+
+    private func segmentSidebar(selectedKey: String) -> some View {
+        let agentSegs = allSegments.filter { if case .agent = $0.scope { return matches($0.title, subtitle: $0.subtitle) }; return false }
+        let studioSegs = allSegments.filter { if case .studio = $0.scope { return matches($0.title) }; return false }
+        let projectSegs = allSegments.filter { if case .project = $0.scope { return matches($0.title) }; return false }
+        let chatSegs = allSegments.filter {
+            switch $0.scope {
+            case .chats: return matches($0.title, subtitle: $0.subtitle)
+            case .chat: return matches($0.title)
+            default: return false
+            }
+        }
+        let visibleChatSegs = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Array(chatSegs.prefix(26)) : chatSegs
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+                TextField("Filter segments…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.callout)
+                if !searchText.isEmpty {
+                    Button { searchText = "" } label: {
+                        Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary)
+                    }.buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+            .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 8)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if matches("All Sessions", subtitle: "Universal Chatterbox") {
+                        sectionHeader("Universal")
+                        segmentRow(allSegments[0], selected: selectedKey == allSegments[0].scope.key)
+                    }
+                    if !agentSegs.isEmpty {
+                        sectionHeader("Agents")
+                        ForEach(agentSegs) { seg in
+                            segmentRow(seg, selected: selectedKey == seg.scope.key)
                         }
                     }
-                    if !agents.isEmpty {
-                        Section("Agents") {
-                            ForEach(agents) { Text($0.name).tag(ToolScope.agent($0.id).key) }
+                    if !studioSegs.isEmpty {
+                        sectionHeader("Studios")
+                        ForEach(studioSegs) { seg in
+                            segmentRow(seg, selected: selectedKey == seg.scope.key)
+                        }
+                    }
+                    if !projectSegs.isEmpty {
+                        sectionHeader("Projects")
+                        ForEach(projectSegs) { seg in
+                            segmentRow(seg, selected: selectedKey == seg.scope.key)
+                        }
+                    }
+                    if !visibleChatSegs.isEmpty {
+                        sectionHeader("Chats")
+                        ForEach(visibleChatSegs) { seg in
+                            segmentRow(seg, selected: selectedKey == seg.scope.key)
                         }
                     }
                 }
-                .pickerStyle(.menu).labelsHidden().fixedSize()
-                .accessibilityIdentifier("tools-level")
-                Text("Projects: right-click a project \u{2192} Tools\u{2026}").font(.caption).foregroundStyle(.secondary)
-                Spacer()
+                .padding(.horizontal, 8)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 4)
-            ToolsPanel(scope: current.scope, projectFolder: current.folder, parentScopes: current.parentScopes)
-                .id(current.scope.key)
+            .accessibilityIdentifier("tools-level")
         }
-        .task { if desk.agents.isEmpty { desk.refresh() } }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+            .padding(.horizontal, 8)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
+    }
+
+    private func segmentRow(_ segment: Segment, selected: Bool) -> some View {
+        Button {
+            scopeName = segment.scope.key
+        } label: {
+            HStack(spacing: 7) {
+                if let agent = segment.agent {
+                    DeskAgentAvatar(agent: agent, size: 17)
+                } else {
+                    Image(systemName: segment.icon)
+                        .font(.caption)
+                        .foregroundStyle(selected ? Color.accentColor : .secondary)
+                        .frame(width: 17, alignment: .center)
+                }
+                Text(segment.title)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                if hasCustomConfig(segment.scope) {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.8))
+                        .frame(width: 6, height: 6)
+                        .help("Has custom tools, skills, or overrides")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(selected ? Color.accentColor.opacity(0.16) : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
-/// A project's, Studio's, or Agent's Tools… sheet.
+/// A project's, Studio's, Agent's, or Chat's Tools… sheet.
 struct ToolsSheet: View {
     let scope: ToolScope
     let folder: String?
@@ -82,7 +284,7 @@ struct ToolsSheet: View {
             }
             .padding(20)
             Divider()
-            ToolsPanel(scope: scope, projectFolder: folder, parentScopes: parentScopes)
+            ToolsPanel(scope: scope, title: name, showHeaderTitle: false, projectFolder: folder, parentScopes: parentScopes)
         }
         .frame(width: 680, height: 680)
     }
@@ -103,25 +305,37 @@ extension ToolsSheet {
             parentScopes: ToolScopes.agentParentScopes(scopeKind: agent.scopeKind, scopeID: agent.scopeID)
         )
     }
+    static func chat(_ session: ChatSession) -> ToolsSheet {
+        let parents = ToolScopes.scopes(for: session).filter { $0 != .chat(session.id) }
+        return ToolsSheet(scope: .chat(session.id), folder: session.record.boundFolder, name: session.title, parentScopes: parents)
+    }
 }
 
-/// One level's tools, editable.
+/// One level's tools and skills, with an effective confirmation summary and live toggles.
 struct ToolsPanel: View {
     let scope: ToolScope
+    var title: String? = nil
+    var showHeaderTitle = true
     var projectFolder: String?
     var parentScopes: [ToolScope]? = nil
+    var onSetsChanged: (([String: ToolSet]) -> Void)? = nil
     @Environment(AppModel.self) private var model
     @State private var sets: [String: ToolSet] = [:]
     @State private var outside: [DiscoveredTool] = []
+    @State private var libraryPacks: [(name: String, path: String, skillCount: Int)] = []
     @State private var editing: ToolServer?
     @State private var problem: String?
 
     private var resolvedParentScopes: [ToolScope] {
         parentScopes ?? (scope == .chatterbox ? [] : [.chatterbox])
     }
+    private var fullScopeChain: [ToolScope] { resolvedParentScopes + [scope] }
     private var set: ToolSet { ToolScopes.set(scope, in: sets) ?? ToolSet() }
     private var inheritedEffective: EffectiveTools {
         resolvedParentScopes.isEmpty ? EffectiveTools() : ToolScopes.effective(resolvedParentScopes, sets: sets)
+    }
+    private var currentEffective: EffectiveTools {
+        ToolScopes.effective(fullScopeChain, sets: sets)
     }
     private var inheritedServers: [(server: ToolServer, source: String)] {
         let ownNames = Set(set.servers.map(\.name))
@@ -150,33 +364,60 @@ struct ToolsPanel: View {
         }
         return result
     }
+    private var activeServerCount: Int {
+        var names = Set(currentEffective.servers.map(\.name))
+        for item in outside where item.kind == .server && item.enabledThere && !currentEffective.isOff(item.offKey) {
+            names.insert(item.name)
+        }
+        return names.count
+    }
+    private var activeSkillCount: Int {
+        var names = Set(ChatSession.skillPaths(currentEffective.skillFolders).map(\.0).filter { !currentEffective.isOff(ToolKey.skill($0)) })
+        for item in outside where item.kind == .skill && item.enabledThere && !currentEffective.isOff(item.offKey) {
+            names.insert(item.name)
+        }
+        return names.count
+    }
     private var levelName: String {
         switch scope {
         case .chatterbox: "every session"
         case .studios, .studio: "this Studio's sessions"
         case .project: "this project's sessions"
+        case .chats: "standalone chats"
         case .agent: "this Agent's sessions"
+        case .chat: "this chat"
         }
     }
     private func scopeLabel(_ s: ToolScope) -> String {
         switch s {
-        case .chatterbox: return "Chatterbox-wide"
+        case .chatterbox: return "All Sessions"
         case .studios: return "Studios"
         case .studio(let id): return model.studio(id)?.name ?? "Studio"
         case .project(let folder): return URL(fileURLWithPath: folder).lastPathComponent
+        case .chats: return "All Standalone Chats"
         case .agent(let id): return DeskModel.shared.agents.first(where: { $0.id == id })?.name ?? "Agent"
+        case .chat(let id): return model.sessions.first(where: { $0.id == id })?.title ?? "Chat"
         }
+    }
+    private var inheritanceTrail: String {
+        let parents = resolvedParentScopes.map { scopeLabel($0) }
+        let leaf = title ?? scopeLabel(scope)
+        return (parents + [leaf]).joined(separator: " \u{203A} ")
     }
 
     var body: some View {
-        Form {
-            serversSection(kind: .command, title: "MCP servers",
-                           note: "Servers agents run on this Mac. On here applies to \(levelName).")
-            connectorsSection
-            skillsSection
-            if let problem { Text(problem).foregroundStyle(.orange).font(.callout) }
+        VStack(spacing: 0) {
+            confirmationHeader
+            Divider()
+            Form {
+                serversSection(kind: .command, title: "MCP servers",
+                               note: "Servers agents run on this Mac. On here applies to \(levelName).")
+                connectorsSection
+                skillsSection
+                if let problem { Text(problem).foregroundStyle(.orange).font(.callout) }
+            }
+            .formStyle(.grouped)
         }
-        .formStyle(.grouped)
         .task { reload() }
         .sheet(item: $editing) { server in
             ToolServerEditor(server: server, isNew: !set.servers.contains { $0.id == server.id }) { saved in
@@ -187,6 +428,39 @@ struct ToolsPanel: View {
                 change { $0.servers.removeAll { $0.id == server.id } }
             }
         }
+    }
+
+    private var confirmationHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                if showHeaderTitle, let title {
+                    Text(title).font(.headline)
+                }
+                Text(resolvedParentScopes.isEmpty ? "Universal baseline inherited by every segment" : inheritanceTrail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                summaryPill("\(activeServerCount) MCP \(activeServerCount == 1 ? "server" : "servers")", icon: "wrench.and.screwdriver")
+                summaryPill("\(activeSkillCount) \(activeSkillCount == 1 ? "skill" : "skills")", icon: "sparkles")
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+    }
+
+    private func summaryPill(_ text: String, icon: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon).font(.caption2)
+            Text(text).font(.caption.weight(.medium))
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(Color.primary.opacity(0.07)))
     }
 
     // MARK: Sections
@@ -233,36 +507,24 @@ struct ToolsPanel: View {
     }
 
     private var skillsSection: some View {
-        Section {
+        let alreadyAttached = Set(set.skillFolders + inheritedSkillFolders.map(\.folder))
+        let availablePacks = libraryPacks.filter { !alreadyAttached.contains($0.path) }
+        return Section {
             ForEach(set.skillFolders, id: \.self) { folder in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(URL(fileURLWithPath: folder).lastPathComponent)
-                        Text(folder).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    }
-                    Spacer()
-                    agentBadges(set.skillFolderAgents[folder] ?? Backend.allCases)
-                    badge("Added here")
-                    Button { change { $0.skillFolders.removeAll { $0 == folder }; $0.skillFolderAgents[folder] = nil } } label: { Image(systemName: "minus.circle") }
-                        .buttonStyle(.borderless).help("Remove this skill folder")
-                }
+                skillPackRows(
+                    folder: folder,
+                    source: "Added here",
+                    agents: set.skillFolderAgents[folder] ?? Backend.allCases,
+                    removable: true
+                )
             }
             ForEach(inheritedSkillFolders, id: \.folder) { item in
-                let skills = ChatSession.skillPaths([item.folder])
-                if skills.count == 1, let only = skills.first {
-                    toggleRow(only.0, detail: item.folder, source: item.source, agents: item.agents, key: ToolKey.skill(only.0))
-                } else {
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(URL(fileURLWithPath: item.folder).lastPathComponent)
-                            Text(skills.isEmpty ? item.folder : "\(skills.count) skills \u{00B7} \(item.folder)")
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        }
-                        Spacer()
-                        agentBadges(item.agents)
-                        badge(item.source)
-                    }
-                }
+                skillPackRows(
+                    folder: item.folder,
+                    source: item.source,
+                    agents: item.agents,
+                    removable: false
+                )
             }
             ForEach(outside.filter { $0.kind == .skill }) { item in
                 skillRow(item)
@@ -271,11 +533,84 @@ struct ToolsPanel: View {
             HStack {
                 Text("Skills")
                 Spacer()
-                Button("Add Skill Folder", systemImage: "plus") { addSkillFolder() }.buttonStyle(.borderless)
+                if availablePacks.isEmpty {
+                    Button("Add Skill Folder", systemImage: "plus") { addSkillFolder() }.buttonStyle(.borderless)
+                } else {
+                    Menu {
+                        ForEach(availablePacks, id: \.path) { pack in
+                            Button("\(pack.name) (\(pack.skillCount))") {
+                                change { if !$0.skillFolders.contains(pack.path) { $0.skillFolders.append(pack.path) } }
+                            }
+                        }
+                        Divider()
+                        Button("Choose Folder\u{2026}") { addSkillFolder() }
+                    } label: {
+                        Label("Add Skills", systemImage: "plus")
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
             }
         } footer: {
-            Text("A folder holding SKILL.md, or a folder of them. Switching a skill off blocks it when called in \(levelName), but Claude still lists it, so it saves no tokens; to drop a plugin's skills, disable the plugin in Claude Code (/plugin).")
+            Text("Scoped skill packs load identically across Claude, Codex, and Gemini. Toggle any individual skill on or off for \(levelName).")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func skillPackRows(folder: String, source: String, agents: [Backend], removable: Bool) -> some View {
+        let skills = ChatSession.skillPaths([folder])
+        let packName = URL(fileURLWithPath: folder).lastPathComponent
+        if skills.count == 1, let only = skills.first {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(only.0)
+                    Text(folder).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Spacer()
+                agentBadges(agents)
+                badge(source)
+                if removable {
+                    Button { change { $0.skillFolders.removeAll { $0 == folder }; $0.skillFolderAgents[folder] = nil } } label: { Image(systemName: "minus.circle") }
+                        .buttonStyle(.borderless).help("Remove this skill folder")
+                }
+                offSwitch(ToolKey.skill(only.0), offThere: false)
+            }
+        } else {
+            let activeInPack = skills.filter { !currentEffective.isOff(ToolKey.skill($0.0)) }.count
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Image(systemName: "folder.fill").font(.caption).foregroundStyle(.secondary)
+                    Text(packName).font(.subheadline.weight(.medium))
+                    Text("\(activeInPack) of \(skills.count) on")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    agentBadges(agents)
+                    badge(source)
+                    if removable {
+                        Button { change { $0.skillFolders.removeAll { $0 == folder }; $0.skillFolderAgents[folder] = nil } } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless).help("Remove this skill pack")
+                    }
+                }
+                if skills.isEmpty {
+                    Text(folder).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(skills, id: \.0) { skill in
+                            HStack(spacing: 8) {
+                                Text(skill.0)
+                                    .font(.callout)
+                                    .foregroundStyle(currentEffective.isOff(ToolKey.skill(skill.0)) ? .secondary : .primary)
+                                Spacer()
+                                offSwitch(ToolKey.skill(skill.0), offThere: false)
+                            }
+                            .padding(.leading, 18)
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 2)
         }
     }
 
@@ -432,6 +767,8 @@ struct ToolsPanel: View {
             do { try ToolScopes.migrateStudios(model.studios.map(\.id)) } catch { problem = "Couldn't save: \(error.localizedDescription)" }
         }
         sets = ToolScopes.load()
+        onSetsChanged?(sets)
+        libraryPacks = ToolScopes.skillLibraryPacks()
         let folder = projectFolder
         Task.detached(priority: .userInitiated) {
             let found = ToolDiscovery.discover(projectFolder: folder)
@@ -445,6 +782,7 @@ struct ToolsPanel: View {
         sets[scope.key] = next
         do {
             try ToolScopes.save(sets)
+            onSetsChanged?(sets)
             problem = nil
             // Nothing to send: each chat picks the change up with its next message (Claude
             // restarts its process then; Codex reloads its thread from the configuration key).
@@ -564,6 +902,7 @@ struct SessionToolsSummary: View {
     @State private var editingProject = false
     @State private var editingStudio: Studio?
     @State private var editingAgent: Companion.DeskAgent?
+    @State private var editingChat = false
     @State private var servers: [ToolDiscovery.LoadedServer]?
 
     private var deskAgent: Companion.DeskAgent? {
@@ -625,9 +964,17 @@ struct SessionToolsSummary: View {
                     Button("Edit for \(studio.name)\u{2026}") { editingStudio = studio }
                         .sheet(item: $editingStudio) { ToolsSheet.studio($0).environment(model) }
                 }
-                Button(deskAgent != nil || ToolScopes.projectFolder(of: session) != nil || session.record.studioID != nil ? "Edit for All Sessions\u{2026}" : "Edit\u{2026}") {
+                if deskAgent == nil && ToolScopes.projectFolder(of: session) == nil && session.record.studioID == nil {
+                    Button("Edit for This Chat\u{2026}") { editingChat = true }
+                        .sheet(isPresented: $editingChat) { ToolsSheet.chat(session).environment(model) }
+                }
+                Button("Open in Settings\u{2026}") {
                     AppPreferences.defaults.set("tools", forKey: "settingsPage")
-                    AppPreferences.defaults.set(ToolScope.chatterbox.key, forKey: "toolsSettingsScope")
+                    let targetScope: ToolScope = deskAgent.map { .agent($0.id) }
+                        ?? model.studio(session.record.studioID).map { .studio($0.id) }
+                        ?? ToolScopes.projectFolder(of: session).map { .project($0) }
+                        ?? .chat(session.id)
+                    AppPreferences.defaults.set(targetScope.key, forKey: "toolsSettingsScope")
                     model.showingSettings = true
                 }
             }

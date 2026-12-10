@@ -75,14 +75,16 @@ enum ToolKey {
 enum ToolScope: Hashable, Identifiable {
     /// `studios` is the one set every Studio shared before each had its own: a Studio without
     /// a set of its own still gets it until `ToolScopes.migrateStudios` copies it into each.
-    case chatterbox, studios, studio(UUID), project(String), agent(UUID)
+    case chatterbox, studios, studio(UUID), project(String), chats, agent(UUID), chat(UUID)
     var key: String {
         switch self {
         case .chatterbox: "chatterbox"
         case .studios: "studios"
         case .studio(let id): "studio:" + id.uuidString
         case .project(let folder): "project:" + RuntimePaths.normalize(folder)
+        case .chats: "chats"
         case .agent(let id): "agent:" + id.uuidString
+        case .chat(let id): "chat:" + id.uuidString
         }
     }
     var id: String { key }
@@ -117,13 +119,37 @@ enum ToolScopes {
         try encoder.encode(kept).write(to: file, options: .atomic)
     }
 
-    /// The levels a chat draws from, Chatterbox-wide first, then Studio or project, then Agent.
+    /// The levels a chat draws from: Chatterbox-wide, then its Studio / project / standalone Chats
+    /// baseline, then its Agent (if any), then any per-chat overrides.
     @MainActor static func scopes(for session: ChatSession) -> [ToolScope] {
         var list: [ToolScope] = [.chatterbox]
         if let studio = session.record.studioID { list.append(.studio(studio)) }
         else if let folder = projectFolder(of: session) { list.append(.project(folder)) }
+        else if session.record.agentID == nil { list.append(.chats) }
         if let agent = session.record.agentID { list.append(.agent(agent)) }
+        list.append(.chat(session.id))
         return list
+    }
+
+    /// Where Chatterbox's organized skill packs live (`~/Library/Application Support/Chatterbox/SkillLibrary`).
+    static var skillLibraryFolder: URL {
+        RuntimePaths.data.appendingPathComponent("SkillLibrary", isDirectory: true)
+    }
+
+    /// Named skill packs available in `SkillLibrary/` (each subfolder holding one or more `SKILL.md` skills).
+    static func skillLibraryPacks() -> [(name: String, path: String, skillCount: Int)] {
+        let fm = FileManager.default
+        let root = skillLibraryFolder.path
+        guard let names = try? fm.contentsOfDirectory(atPath: root) else { return [] }
+        return names.sorted().compactMap { name in
+            guard !name.hasPrefix(".") else { return nil }
+            let path = root + "/" + name
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return nil }
+            let count = ChatSession.skillPaths([path]).count
+            guard count > 0 else { return nil }
+            return (name, path, count)
+        }
     }
 
     /// The broader levels an Agent inherits from before its own `.agent(id)` set applies.
