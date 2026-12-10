@@ -55,17 +55,23 @@ final class MobileSeenReplies {
         MobileWidgetSync.refresh()
     }
 
-    /// Threads opened on this phone remain easy to return to after reading a reply.
-    /// Use opening time, rather than background replies from threads you have not visited.
-    func recent(in chats: [Companion.ChatSummary], excluding activityIDs: Set<UUID>, limit: Int = 10) -> [Companion.ChatSummary] {
+    /// Cross-device recent threads (matching Mac Activity's 12-hour window) combined with threads
+    /// opened on this phone, sorted by whichever timestamp is newer (`updatedAt` vs phone open time).
+    func recent(in chats: [Companion.ChatSummary], excluding activityIDs: Set<UUID>, hours: TimeInterval = 12, limit: Int = 12) -> [Companion.ChatSummary] {
+        let cutoff = Date().addingTimeInterval(-hours * 3600)
         let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return chats.filter { $0.workOf == nil && ChatListView.nestingParent($0, in: byID) == nil && !activityIDs.contains($0.id) && seen[$0.id.uuidString] != nil }
-            .sorted {
-                let a = seen[$0.id.uuidString] ?? .distantPast
-                let b = seen[$1.id.uuidString] ?? .distantPast
-                return a == b ? $0.id.uuidString < $1.id.uuidString : a > b
-            }
-            .prefix(limit).map { $0 }
+        return chats.filter { chat in
+            chat.workOf == nil
+                && ChatListView.nestingParent(chat, in: byID) == nil
+                && !activityIDs.contains(chat.id)
+                && (chat.updatedAt >= cutoff || seen[chat.id.uuidString] != nil)
+        }
+        .sorted { a, b in
+            let ta = max(a.updatedAt, seen[a.id.uuidString] ?? .distantPast)
+            let tb = max(b.updatedAt, seen[b.id.uuidString] ?? .distantPast)
+            return ta == tb ? a.id.uuidString < b.id.uuidString : ta > tb
+        }
+        .prefix(limit).map { $0 }
     }
 
     /// The newest unseen reply of each chat, newest first.
@@ -168,6 +174,7 @@ struct MobileNewReplies: View {
     @State private var problem: String?
     @State private var busy = Set<UUID>()
     @State private var showingPressure = false
+    @State private var agentsWidth: CGFloat = 0
 
     private struct ManagementAction: Identifiable {
         let chat: Companion.ChatSummary
@@ -175,47 +182,161 @@ struct MobileNewReplies: View {
         var id: UUID { chat.id }
     }
 
+    private struct ActivityAgentItem: Identifiable {
+        let id: UUID
+        let sessionID: UUID
+        let name: String
+        let scopeLabel: String
+        let agent: Companion.DeskAgent?
+        let chat: Companion.ChatSummary?
+    }
+
+    private var deskAgents: [Companion.DeskAgent] {
+        store.latestDesk?.agents ?? []
+    }
+
+    private var studioNameByChatID: [UUID: String] {
+        var map: [UUID: String] = [:]
+        for group in store.chatList?.groups ?? [] where group.kind == .studio {
+            for chat in group.chats { map[chat.id] = group.title }
+        }
+        return map
+    }
+
+    private func isAgentSession(_ chat: Companion.ChatSummary) -> Bool {
+        if chat.agentID != nil { return true }
+        return deskAgents.contains { $0.sessionID == chat.id }
+    }
+
+    private var agentItems: [ActivityAgentItem] {
+        guard dedicated else { return [] }
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var items: [ActivityAgentItem] = []
+        var seenSessions = Set<UUID>()
+
+        for agent in deskAgents {
+            let chat = byID[agent.sessionID]
+            if !needle.isEmpty {
+                let haystack = [agent.name, agent.scopeLabel, agent.lastSummary ?? "", chat?.title ?? ""]
+                guard haystack.contains(where: { $0.localizedCaseInsensitiveContains(needle) }) else { continue }
+            }
+            seenSessions.insert(agent.sessionID)
+            items.append(ActivityAgentItem(
+                id: agent.id,
+                sessionID: agent.sessionID,
+                name: agent.name,
+                scopeLabel: agent.scopeLabel,
+                agent: agent,
+                chat: chat
+            ))
+        }
+
+        for chat in chats where chat.agentID != nil && !seenSessions.contains(chat.id) {
+            if !needle.isEmpty, !matches(chat) { continue }
+            seenSessions.insert(chat.id)
+            items.append(ActivityAgentItem(
+                id: chat.agentID ?? chat.id,
+                sessionID: chat.id,
+                name: chat.title,
+                scopeLabel: studioNameByChatID[chat.id] ?? chat.project ?? "",
+                agent: nil,
+                chat: chat
+            ))
+        }
+        return items
+    }
+
     // Worktrees, work threads, sidequests, and Sidechats all flow into Activity and nest inside
-    // their parent's card when the parent is present.
+    // their parent's card when the parent is present. Dedicated Activity excludes Agent sessions
+    // from the sections below since Agents have their own circle grid at the top (matching Mac).
     private var replies: [Companion.TurnCompletion] {
-        MobileSeenReplies.shared.newest(in: activity.filter {
-            summary($0.chatID).map { matches($0) } == true && !MobileActivityDismissals.shared.hides($0)
+        MobileSeenReplies.shared.newest(in: activity.filter { completion in
+            guard let chat = summary(completion.chatID) else { return false }
+            if dedicated, isAgentSession(chat) { return false }
+            return matches(chat) && !MobileActivityDismissals.shared.hides(completion)
         }, limit: dedicated ? .max : 3)
     }
     private var working: [Companion.ChatSummary] {
-        chats.filter {
-            ($0.isRunning || $0.isWaitingOnYou)
-                && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity)
+        chats.filter { chat in
+            if dedicated, isAgentSession(chat) { return false }
+            let hasWork = chat.isWaitingOnYou || chat.isRunning || !(chat.activeSubagents?.isEmpty ?? true)
+            return hasWork && matches(chat) && !MobileActivityDismissals.shared.hides(chat, activity: activity)
+        }
+        .sorted { a, b in
+            if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
+            return a.updatedAt > b.updatedAt
         }
     }
     /// Idle sessions that still have queued prompts waiting to be sent (dedicated Activity only;
     /// never counted as working/turning and never shown with a spinner).
     private var queuedReady: [Companion.ChatSummary] {
         guard dedicated else { return [] }
-        return chats.filter { !$0.isRunning && !$0.isWaitingOnYou && ($0.queuedCount ?? 0) > 0 && matches($0) && !MobileActivityDismissals.shared.hides($0, activity: activity) }
+        return chats.filter { chat in
+            !isAgentSession(chat)
+                && !chat.isRunning && !chat.isWaitingOnYou
+                && (chat.queuedCount ?? 0) > 0
+                && matches(chat)
+                && !MobileActivityDismissals.shared.hides(chat, activity: activity)
+        }
+        .sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private func matches(_ chat: Companion.ChatSummary) -> Bool {
-        query.isEmpty || ([chat.title, chat.project ?? ""] + (chat.tags ?? []))
-            .contains { $0.localizedCaseInsensitiveContains(query) }
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return true }
+        let studio = studioNameByChatID[chat.id] ?? ""
+        let haystack = [chat.title, chat.project ?? "", studio, chat.worktreeBranch ?? "", chat.subtitle ?? ""] + (chat.tags ?? [])
+        return haystack.contains { $0.localizedCaseInsensitiveContains(needle) }
+    }
+
+    private func familyRootID(of entry: MobileActivityEntry) -> UUID {
+        MobileActivityGroup.parent(of: entry, in: chats)?.id ?? entry.chat.id
     }
 
     var body: some View {
         let replies = replies
         let working = working
-        let active = working.sorted { $0.isWaitingOnYou && !$1.isWaitingOnYou }
-        let activeIDs = Set(active.map(\.id))
-        let replyEntries = replies.filter { !dedicated || !activeIDs.contains($0.chatID) }.compactMap { reply in summary(reply.chatID).map { entry($0, reply: reply) } }
-        let shownIDs = activeIDs.union(replyEntries.map { $0.chat.id })
-        let queuedEntries = queuedReady.filter { !shownIDs.contains($0.id) }.map { entry($0, reply: nil) }
-        let entries = active.map { entry($0, reply: nil) } + replyEntries + queuedEntries
+        let workingEntries = working.map { entry($0, reply: nil) }
+        let workingRoots = Set(workingEntries.map(familyRootID(of:)))
+        let workingChatIDs = Set(working.map(\.id))
+        let replyEntries = replies
+            .filter { !dedicated || (!workingChatIDs.contains($0.chatID) && summary($0.chatID).map { !workingRoots.contains(familyRootID(of: entry($0, reply: nil))) } ?? true) }
+            .compactMap { reply in summary(reply.chatID).map { entry($0, reply: reply) } }
+        let activeAndReplyRoots = workingRoots.union(replyEntries.map(familyRootID(of:)))
+        let activeAndReplyIDs = workingChatIDs.union(replyEntries.map(\.chat.id))
+        let queuedEntries = queuedReady
+            .filter { !activeAndReplyIDs.contains($0.id) && !activeAndReplyRoots.contains(familyRootID(of: entry($0, reply: nil))) }
+            .map { entry($0, reply: nil) }
+        let entries = workingEntries + replyEntries + queuedEntries
         let activeFamilyIDs = Set(entries.map(\.chat.id))
             .union(entries.compactMap { MobileActivityGroup.parent(of: $0, in: chats)?.id })
+        let agents = agentItems
+        let agentSessionIDs = Set(agents.map(\.sessionID))
+        let pinned: [Companion.ChatSummary] = dedicated ? chats.filter {
+            $0.pinnedRank != nil
+                && !isAgentSession($0)
+                && !activeFamilyIDs.contains($0.id)
+                && matches($0)
+        }.sorted { ($0.pinnedRank ?? 0) < ($1.pinnedRank ?? 0) } : []
+        let excludedFromRecent = activeFamilyIDs.union(pinned.map(\.id)).union(agentSessionIDs)
+        let recentChats = dedicated ? MobileSeenReplies.shared.recent(
+            in: chats.filter { !isAgentSession($0) && matches($0) },
+            excluding: excludedFromRecent
+        ) : []
         // How hard the Mac is working, when it's under pressure (MobilePressure.swift).
         let pressure = store.chatList?.pressure.flatMap { $0.isOK ? nil : $0 }
         Group {
             if dedicated {
-                dedicatedContent(entries: entries, recent: MobileSeenReplies.shared.recent(in: chats.filter(matches), excluding: activeFamilyIDs), workingCount: working.count, replyCount: replies.count, pressure: pressure)
+                dedicatedContent(
+                    agents: agents,
+                    workingEntries: workingEntries,
+                    replyEntries: replyEntries,
+                    queuedEntries: queuedEntries,
+                    pinned: pinned,
+                    recent: recentChats,
+                    pressure: pressure
+                )
             } else if !entries.isEmpty || pressure != nil {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {
@@ -285,17 +406,229 @@ struct MobileNewReplies: View {
         } message: { Text(problem ?? "") }
     }
 
-    /// The dedicated destination reuses the ordinary thread views. Only embedded Activity
-    /// keeps the compact UIKit table; it no longer controls this page's row sizing.
+    /// Responsive columns for the Agents circle grid, matching Mac Activity (3 to 5 per row).
+    private static func agentGrid(width: CGFloat, spacing: CGFloat = 10) -> (columns: Int, cell: CGFloat) {
+        guard width > 0 else { return (3, 58) }
+        let fit = Int((width + spacing) / (60 + spacing))
+        let columns = min(5, max(3, fit))
+        return (columns, (width - spacing * CGFloat(columns - 1)) / CGFloat(columns))
+    }
+
+    private func agentsSection(_ items: [ActivityAgentItem]) -> some View {
+        let grid = Self.agentGrid(width: max(0, agentsWidth - 3))
+        let columns = Array(repeating: GridItem(.fixed(grid.cell), spacing: 10, alignment: .topLeading), count: grid.columns)
+        return VStack(alignment: .leading, spacing: 10) {
+            sectionHeader(title: "Agents", count: items.count)
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                ForEach(items) { item in
+                    agentCircle(item, size: grid.cell)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { agentsWidth = $0 }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("activity-agents-section")
+    }
+
+    private func agentCircle(_ item: ActivityAgentItem, size: CGFloat) -> some View {
+        let avatar = max(36, size - 8)
+        let chat = item.chat
+        let backend = chat?.displayBackend ?? item.agent?.backend ?? "claude"
+        let modelColor = MobileConversationStyle.accent(for: backend)
+        let running = !store.isStale && (chat?.isRunning == true || item.agent?.isRunning == true)
+        let waiting = chat?.isWaitingOnYou == true
+        let unread = activity.contains { $0.chatID == item.sessionID && MobileSeenReplies.shared.isNew($0) }
+        let hasQueued = (chat?.queuedCount ?? 0) > 0
+        return Button {
+            if let chat {
+                open(chat)
+            } else {
+                let placeholder = Companion.ChatSummary(
+                    id: item.sessionID,
+                    title: item.name,
+                    backend: item.agent?.backend ?? "claude",
+                    isRunning: running,
+                    isWaitingOnYou: waiting,
+                    updatedAt: Date(),
+                    agentID: item.agent?.id
+                )
+                open(placeholder)
+            }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                Group {
+                    if let agent = item.agent {
+                        MobileAgentAvatar(agent: agent, size: avatar)
+                    } else {
+                        Circle()
+                            .fill(modelColor.opacity(0.16))
+                            .frame(width: avatar, height: avatar)
+                            .overlay {
+                                Image(systemName: "person.fill")
+                                    .font(.system(size: avatar * 0.42, weight: .semibold))
+                                    .foregroundStyle(modelColor)
+                            }
+                    }
+                }
+                .padding(3.5)
+                .overlay(Circle().strokeBorder(modelColor.opacity(0.85), lineWidth: 2.25))
+                .contentShape(Circle())
+
+                if waiting {
+                    Circle()
+                        .fill(Color.attention)
+                        .frame(width: 16, height: 16)
+                        .overlay {
+                            Image(systemName: "exclamationmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 2))
+                } else if running {
+                    Circle()
+                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                        .frame(width: 17, height: 17)
+                        .overlay { ProgressView().scaleEffect(0.55).tint(modelColor) }
+                        .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 1.5))
+                } else if unread {
+                    Circle()
+                        .fill(Color.blue)
+                        .frame(width: 11, height: 11)
+                        .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 2))
+                } else if hasQueued {
+                    Circle()
+                        .fill(Color.blue.opacity(0.85))
+                        .frame(width: 11, height: 11)
+                        .overlay(Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 2))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.name)
+        .accessibilityIdentifier("activity-agent-\(item.id.uuidString)")
+        .contextMenu {
+            if unread {
+                Button { markRead(item.sessionID) } label: { Label("Mark as Read", systemImage: "checkmark.circle") }
+            }
+            if let agent = item.agent {
+                Button {
+                    Task { _ = try? await store.runDeskAgent(agent.id) }
+                } label: {
+                    Label("Check Now", systemImage: "arrow.clockwise")
+                }
+                .disabled(running)
+            }
+            if let chat {
+                Button { togglePin(chat) } label: {
+                    Label(chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: chat.pinnedRank == nil ? "pin" : "pin.slash")
+                }
+                Button { rename(chat) } label: { Label("Rename", systemImage: "pencil") }
+            }
+        }
+    }
+
+    private func sectionHeader(
+        title: String,
+        count: Int,
+        dotColor: Color? = nil,
+        spinning: Bool = false,
+        icon: String? = nil,
+        iconColor: Color = .secondary,
+        trailingAction: (label: String, id: String, action: () -> Void)? = nil
+    ) -> some View {
+        HStack(spacing: 6) {
+            if spinning {
+                ProgressView().scaleEffect(0.65).frame(width: 12, height: 12)
+            } else if let icon {
+                Image(systemName: icon)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(iconColor)
+            } else if let dotColor {
+                Circle().fill(dotColor).frame(width: 6, height: 6)
+            }
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+            Text("\(count)")
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.tertiary)
+            Spacer(minLength: 4)
+            if let trailingAction {
+                Button(trailingAction.label, action: trailingAction.action)
+                    .buttonStyle(.plain)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.blue)
+                    .accessibilityIdentifier(trailingAction.id)
+            }
+        }
+    }
+
+    private var cardColumns: [GridItem] {
+        typeSize.isAccessibilitySize
+            ? [GridItem(.flexible())]
+            : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+    }
+
     @ViewBuilder
-    private func dedicatedContent(entries: [MobileActivityEntry], recent: [Companion.ChatSummary], workingCount: Int, replyCount: Int, pressure: Companion.Pressure?) -> some View {
-        if entries.isEmpty && recent.isEmpty {
+    private func cardGrid(for entries: [MobileActivityEntry]) -> some View {
+        LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
+            ForEach(MobileActivityGroup.segments(entries, chats: chats)) { segment in
+                switch segment {
+                case .grid(let run):
+                    ForEach(run) { entry in expandedEntry(entry, card: true) }
+                case .family(let parent, let head, let children):
+                    familyCard(parent, head: head, children: children)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func listRows(for entries: [MobileActivityEntry]) -> some View {
+        ForEach(MobileActivityGroup.flattened(entries, chats: chats)) { row in
+            let entry = row.entry
+            VStack(alignment: .leading, spacing: 6) {
+                if row.plain { ChatRow(chat: entry.chat) { open(entry.chat) } }
+                else { expandedEntry(entry, card: false) }
+                if !row.quests.isEmpty { questIcons(row.quests).padding(.leading, 26) }
+            }
+            .padding(.vertical, 8)
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button { dismiss(entry) } label: { Label("Dismiss", systemImage: "checkmark") }.tint(.blue)
+            }
+            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                Button { manage(entry.chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
+                Button(role: .destructive) { manage(entry.chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
+            }
+        }
+    }
+
+    /// The dedicated Activity page mirrors Mac's Activity sidebar: Agents circle grid at top,
+    /// then separated Working, New replies (+ Mark read), Queued, Pinned, and cross-device Recent.
+    @ViewBuilder
+    private func dedicatedContent(
+        agents: [ActivityAgentItem],
+        workingEntries: [MobileActivityEntry],
+        replyEntries: [MobileActivityEntry],
+        queuedEntries: [MobileActivityEntry],
+        pinned: [Companion.ChatSummary],
+        recent: [Companion.ChatSummary],
+        pressure: Companion.Pressure?
+    ) -> some View {
+        let workingCount = MobileActivityGroup.flattened(workingEntries, chats: chats).count
+        let replyCount = MobileActivityGroup.flattened(replyEntries, chats: chats).count
+        let queuedCount = MobileActivityGroup.flattened(queuedEntries, chats: chats).count
+        let activeCount = workingCount + replyCount + queuedCount
+        let hasAnything = !agents.isEmpty || activeCount > 0 || !pinned.isEmpty || !recent.isEmpty
+        if !hasAnything {
             VStack(alignment: .leading, spacing: 16) {
                 pressureRow(pressure).padding(.horizontal, 16)
                 if let listSearchField { listSearchField.padding(.horizontal, 16) }
                 dedicatedHeader(workingCount: workingCount, replyCount: replyCount, pressure: pressure).padding(.horizontal, 16)
                 ContentUnavailableView(query.isEmpty ? "All caught up" : "No matching activity", systemImage: "checkmark.circle",
-                    description: Text(query.isEmpty ? "Working sessions, requests for you and new replies appear here." : "Try another session name or tag."))
+                    description: Text(query.isEmpty ? "Working sessions, requests for you and new replies appear here." : "Try another session name, Studio, or tag."))
                     .accessibilityIdentifier("activity-empty")
             }
         } else if cards {
@@ -304,68 +637,161 @@ struct MobileNewReplies: View {
                     pressureRow(pressure)
                     if let listSearchField { listSearchField }
                     dedicatedHeader(workingCount: workingCount, replyCount: replyCount, pressure: pressure)
-                    // A session's sidequests and Sidechats sit inside its card as small icons, so it
-                    // takes one column like any other card (Shelby, 2026-11-21).
-                    LazyVGrid(columns: typeSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                              alignment: .leading, spacing: 10) {
-                        ForEach(MobileActivityGroup.segments(entries, chats: chats)) { segment in
-                            switch segment {
-                            case .grid(let run):
-                                ForEach(run) { entry in expandedEntry(entry, card: true) }
-                            case .family(let parent, let head, let children):
-                                familyCard(parent, head: head, children: children)
-                            }
+
+                    if !agents.isEmpty {
+                        agentsSection(agents)
+                        if activeCount > 0 || !pinned.isEmpty || !recent.isEmpty {
+                            Divider().opacity(0.45)
                         }
                     }
-                    // A container, so its cards and rows keep their own identifiers.
-                    .accessibilityElement(children: .contain)
-                    .accessibilityIdentifier("activity-cards")
-                    if !recent.isEmpty {
-                        Text("Recent").font(.headline).padding(.top, 8)
-                            .accessibilityAddTraits(.isHeader)
-                        LazyVGrid(columns: typeSize.isAccessibilitySize ? [GridItem(.flexible())] : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                            ForEach(recent) { chat in recentThread(chat, card: true) }
-                        }.accessibilityIdentifier("activity-recent-cards")
+
+                    if activeCount == 0 {
+                        HStack(spacing: 7) {
+                            Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+                            Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "All caught up" : "No active matches")
+                                .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 16) {
+                            if !workingEntries.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    sectionHeader(title: "Working", count: workingCount, spinning: !store.isStale, icon: store.isStale ? "clock" : nil)
+                                    cardGrid(for: workingEntries)
+                                }
+                            }
+                            if !replyEntries.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    sectionHeader(
+                                        title: "New replies",
+                                        count: replyCount,
+                                        dotColor: .blue,
+                                        trailingAction: ("Mark read", "activity-mark-all-read", { markAllRead(replyEntries) })
+                                    )
+                                    cardGrid(for: replyEntries)
+                                }
+                            }
+                            if !queuedEntries.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    sectionHeader(title: "Queued", count: queuedCount, icon: "clock", iconColor: .blue)
+                                    cardGrid(for: queuedEntries)
+                                }
+                            }
+                        }
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("activity-cards")
                     }
-                }.padding(16)
+
+                    if !pinned.isEmpty {
+                        if activeCount > 0 { Divider().opacity(0.45) }
+                        VStack(alignment: .leading, spacing: 8) {
+                            sectionHeader(title: "Pinned", count: pinned.count, icon: "pin.fill", iconColor: .orange)
+                            LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
+                                ForEach(pinned) { chat in secondaryThread(chat, card: true, idPrefix: "activity-pinned-") }
+                            }
+                            .accessibilityIdentifier("activity-pinned-cards")
+                        }
+                    }
+
+                    if !recent.isEmpty {
+                        if activeCount > 0 || !pinned.isEmpty { Divider().opacity(0.45) }
+                        VStack(alignment: .leading, spacing: 8) {
+                            sectionHeader(title: "Recent", count: recent.count, dotColor: .secondary.opacity(0.45))
+                            LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
+                                ForEach(recent) { chat in secondaryThread(chat, card: true, idPrefix: "activity-recent-") }
+                            }
+                            .accessibilityIdentifier("activity-recent-cards")
+                        }
+                    }
+                }
+                .padding(16)
             }
         } else {
             List {
-                Section {
-                    ForEach(MobileActivityGroup.flattened(entries, chats: chats)) { row in
-                        let entry = row.entry
-                        VStack(alignment: .leading, spacing: 6) {
-                            if row.plain { ChatRow(chat: entry.chat) { open(entry.chat) } }
-                            else { expandedEntry(entry, card: false) }
-                            if !row.quests.isEmpty { questIcons(row.quests).padding(.leading, 26) }
-                        }
-                            .padding(.vertical, 8)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button { dismiss(entry) } label: { Label("Dismiss", systemImage: "checkmark") }.tint(.blue)
-                            }
-                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                Button { manage(entry.chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
-                                Button(role: .destructive) { manage(entry.chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
-                            }
-                    }
-                } header: {
-                    VStack(alignment: .leading, spacing: 10) {
-                        pressureRow(pressure)
-                        if let listSearchField { listSearchField }
-                        dedicatedHeader(workingCount: workingCount, replyCount: replyCount, pressure: pressure)
-                    }
-                    .textCase(nil)
-                }
-                if !recent.isEmpty {
+                if pressure != nil || listSearchField != nil || (sizeClass == .regular && listSearchField != nil) || !agents.isEmpty || activeCount == 0 {
                     Section {
-                        ForEach(recent) { chat in
-                            recentThread(chat, card: false).padding(.vertical, 8)
+                        if !agents.isEmpty {
+                            agentsSection(agents)
+                                .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                                .listRowBackground(Color.clear)
+                        }
+                        if activeCount == 0 {
+                            HStack(spacing: 7) {
+                                Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(.green)
+                                Text(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "All caught up" : "No active matches")
+                                    .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        VStack(alignment: .leading, spacing: 10) {
+                            pressureRow(pressure)
+                            if let listSearchField { listSearchField }
+                            dedicatedHeader(workingCount: workingCount, replyCount: replyCount, pressure: pressure)
+                        }
+                        .textCase(nil)
+                    }
+                }
+
+                if !workingEntries.isEmpty {
+                    Section {
+                        listRows(for: workingEntries)
+                    } header: {
+                        sectionHeader(title: "Working", count: workingCount, spinning: !store.isStale, icon: store.isStale ? "clock" : nil)
+                            .textCase(nil)
+                    }
+                }
+
+                if !replyEntries.isEmpty {
+                    Section {
+                        listRows(for: replyEntries)
+                    } header: {
+                        sectionHeader(
+                            title: "New replies",
+                            count: replyCount,
+                            dotColor: .blue,
+                            trailingAction: ("Mark read", "activity-mark-all-read", { markAllRead(replyEntries) })
+                        )
+                        .textCase(nil)
+                    }
+                }
+
+                if !queuedEntries.isEmpty {
+                    Section {
+                        listRows(for: queuedEntries)
+                    } header: {
+                        sectionHeader(title: "Queued", count: queuedCount, icon: "clock", iconColor: .blue)
+                            .textCase(nil)
+                    }
+                }
+
+                if !pinned.isEmpty {
+                    Section {
+                        ForEach(pinned) { chat in
+                            secondaryThread(chat, card: false, idPrefix: "activity-pinned-").padding(.vertical, 8)
                                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                     Button { manage(chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
                                     Button(role: .destructive) { manage(chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
                                 }
                         }
-                    } header: { Text("Recent").textCase(nil) }
+                    } header: {
+                        sectionHeader(title: "Pinned", count: pinned.count, icon: "pin.fill", iconColor: .orange)
+                            .textCase(nil)
+                    }
+                }
+
+                if !recent.isEmpty {
+                    Section {
+                        ForEach(recent) { chat in
+                            secondaryThread(chat, card: false, idPrefix: "activity-recent-").padding(.vertical, 8)
+                                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                    Button { manage(chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
+                                    Button(role: .destructive) { manage(chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
+                                }
+                        }
+                    } header: {
+                        sectionHeader(title: "Recent", count: recent.count, dotColor: .secondary.opacity(0.45))
+                            .textCase(nil)
+                    }
                 }
             }
             .listStyle(.insetGrouped)
@@ -429,7 +855,7 @@ struct MobileNewReplies: View {
         }
     }
 
-    private func recentThread(_ chat: Companion.ChatSummary, card: Bool) -> some View {
+    private func secondaryThread(_ chat: Companion.ChatSummary, card: Bool, idPrefix: String) -> some View {
         var display = chat
         if store.isStale { display.isRunning = false }
         let children = MobileActivityGroup.allChildren(of: chat.id, in: chats)
@@ -461,8 +887,11 @@ struct MobileNewReplies: View {
                 }
             }
         }
-        .accessibilityIdentifier("activity-recent-" + chat.id.uuidString)
+        .accessibilityIdentifier(idPrefix + chat.id.uuidString)
         .contextMenu {
+            Button { togglePin(chat) } label: {
+                Label(chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: chat.pinnedRank == nil ? "pin" : "pin.slash")
+            }
             Button { rename(chat) } label: { Label("Rename", systemImage: "pencil") }
             Button { manage(chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }
             Button(role: .destructive) { manage(chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
@@ -536,12 +965,42 @@ struct MobileNewReplies: View {
             .accessibilityAction(named: "Archive Session") { manage(entry.chat, deleting: false) }
             .accessibilityAction(named: "Delete Session") { manage(entry.chat, deleting: true) }
             .contextMenu {
+                if entry.reply != nil {
+                    Button { markRead(entry.chat.id) } label: { Label("Mark as Read", systemImage: "checkmark.circle") }
+                }
+                Button { dismiss(entry) } label: { Label("Dismiss from Activity", systemImage: "eye.slash") }
+                Divider()
+                Button { togglePin(entry.chat) } label: {
+                    Label(entry.chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: entry.chat.pinnedRank == nil ? "pin" : "pin.slash")
+                }
                 Button { rename(entry.chat) } label: { Label("Rename", systemImage: "pencil") }
-                Button { dismiss(entry) } label: { Label("Dismiss from Activity", systemImage: "checkmark") }
                 Button { manage(entry.chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }
                 Button(role: .destructive) { manage(entry.chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
             }
             .disabled(busy.contains(entry.chat.id))
+        }
+    }
+
+    private func markRead(_ chatID: UUID) {
+        MobileSeenReplies.shared.markSeen(chatID)
+        store.markSeen(chatID)
+    }
+
+    private func markAllRead(_ replyEntries: [MobileActivityEntry]) {
+        for entry in replyEntries {
+            markRead(entry.chat.id)
+        }
+    }
+
+    private func togglePin(_ chat: Companion.ChatSummary) {
+        guard busy.insert(chat.id).inserted else { return }
+        let next = chat.pinnedRank == nil
+        Task { @MainActor in
+            defer { busy.remove(chat.id) }
+            do {
+                _ = try await store.setPinned(chat.id, next)
+                await store.loadChats()
+            } catch { problem = error.localizedDescription }
         }
     }
 

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-10", changes: [
+            "Brought iOS Activity into full parity with Mac Activity: added the Agents circle row at the top (with profile pictures, model-colored rings, and status badges), separated Working, New replies (with a one-tap Mark read button), Queued, Pinned, and cross-device Recent (12-hour window) sections, and added Pin/Unpin, Mark as Read, and Studio/reply search.",
             "Added a search bar inside the Desk's Start popover (Mac and phone) under \"Already in …\" so you can search across every open session in that Studio or project — not just the top 5 suggested matches.",
             "A stuck background host can no longer make every chat go blank: Chatterbox keeps answering the Mac app and the phone, and if the host takes nothing for 30 seconds, the replies running on it stop with a note saying so instead of everything freezing.",
             "Fixed every chat going blank after a batch of big screenshots was sent to a Gemini chat: pictures for Gemini are now shrunk to a small JPEG before sending, and a very large message no longer stalls the background service.",
