@@ -44,6 +44,8 @@ enum MobileDeskColumn: String, CaseIterable, Identifiable {
 struct MobileDeskView: View {
     var initialFilter: Companion.DeskTagFilter = .all
     var onBack: (() -> Void)? = nil
+    /// True when shown inside ChatListView's split-view detail pane (already inside a NavigationStack).
+    var embedded = false
     @Environment(MobileStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     private var isAppActive: Bool {
@@ -62,9 +64,10 @@ struct MobileDeskView: View {
     @State private var pickingAskPlace = false
     @State private var tagFilter: Companion.DeskTagFilter
 
-    init(initialFilter: Companion.DeskTagFilter = .all, onBack: (() -> Void)? = nil) {
+    init(initialFilter: Companion.DeskTagFilter = .all, onBack: (() -> Void)? = nil, embedded: Bool = false) {
         self.initialFilter = initialFilter
         self.onBack = onBack
+        self.embedded = embedded
         _tagFilter = State(initialValue: initialFilter)
     }
     @State private var cachedPlaces: [Companion.DeskPlace] = []
@@ -266,36 +269,44 @@ struct MobileDeskView: View {
     private var wide: Bool { Self.isWide(width) }
     private var shown: MobileDeskColumn { column ?? (needsYou.isEmpty ? .todo : .active) }
 
-    var body: some View {
-        NavigationStack {
-            Group {
-                if wide { board } else { tabbed }
-            }
-            // Each scope on the Desk in its own color, on its cards and filter chips (DeskScopeColor).
-            .environment(\.deskScopeColors, DeskScopeColor.assign(tagSummaries.tags.map(\.name)))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("Desk")
-            .navigationBarTitleDisplayMode(.inline)
-            .onChange(of: initialFilter) { _, next in tagFilter = next }
-            .toolbar {
-                if let onBack {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button(action: onBack) {
-                            if wide {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                                    Text("Agents")
-                                }
-                            } else {
+    private var deskContent: some View {
+        Group {
+            if wide { board } else { tabbed }
+        }
+        // Each scope on the Desk in its own color, on its cards and filter chips (DeskScopeColor).
+        .environment(\.deskScopeColors, DeskScopeColor.assign(tagSummaries.tags.map(\.name)))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("Desk")
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: initialFilter) { _, next in tagFilter = next }
+        .toolbar {
+            if let onBack {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: onBack) {
+                        if wide {
+                            HStack(spacing: 4) {
                                 Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                                Text("Agents")
                             }
+                        } else {
+                            Image(systemName: "chevron.left").font(.body.weight(.semibold))
                         }
-                        .accessibilityLabel("Back to Agents")
-                        .accessibilityIdentifier("desk-back-to-agents")
                     }
+                    .accessibilityLabel("Back to Agents")
+                    .accessibilityIdentifier("desk-back-to-agents")
                 }
+            }
+        }
+    }
+
+    var body: some View {
+        Group {
+            if embedded {
+                deskContent
+            } else {
+                NavigationStack { deskContent }
             }
         }
         .onChange(of: store.dismissSheetsToken) {

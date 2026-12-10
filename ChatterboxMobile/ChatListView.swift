@@ -52,6 +52,9 @@ struct ChatListView: View {
     var scope: Binding<String>? = nil
     /// Opens the Desk (optionally pre-filtered to a scope) from the Agents tab.
     var onOpenDesk: ((Companion.DeskTagFilter) -> Void)? = nil
+    /// Initial filter for the Desk when shown inline on the right side of the Agents tab on wide screens.
+    var initialDeskFilter: Companion.DeskTagFilter = .all
+    @State private var inlineDeskFilter: Companion.DeskTagFilter = .all
     @Environment(MobileStore.self) private var store
     /// List rows, or cards two to a row.
     @AppStorage("mobileChatListCards") private var showsCards = false
@@ -449,8 +452,8 @@ struct ChatListView: View {
                 HStack(spacing: 6) {
                     pageTitle
                     Spacer(minLength: 8)
-                    if let onOpenDesk {
-                        Button { onOpenDesk(.all) } label: {
+                    if let openDeskAction = effectiveOnOpenDesk {
+                        Button { openDeskAction(.all) } label: {
                             Image(systemName: "lamp.desk")
                                 .font(.system(size: 17, weight: .medium))
                                 .frame(width: 34, height: 34)
@@ -493,8 +496,8 @@ struct ChatListView: View {
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 10) {
                             pageTitle
-                            if let onOpenDesk {
-                                Button { onOpenDesk(.all) } label: {
+                            if let openDeskAction = effectiveOnOpenDesk {
+                                Button { openDeskAction(.all) } label: {
                                     Image(systemName: "lamp.desk")
                                         .font(.system(size: 15, weight: .medium))
                                         .foregroundStyle(.primary)
@@ -566,6 +569,23 @@ struct ChatListView: View {
         .accessibilityIdentifier("activity-page")
     }
 
+    /// On wide screens (open Duo, iPad), the Desk sits directly in the right pane beside the
+    /// Agents list; tapping the Desk header icon or an Agent's Desk bar switches/filters it there.
+    private var showsInlineDesk: Bool { page == .agents && sizeClass == .regular }
+
+    private var effectiveOnOpenDesk: ((Companion.DeskTagFilter) -> Void)? {
+        guard onOpenDesk != nil || showsInlineDesk else { return nil }
+        return { filter in
+            if showsInlineDesk {
+                inlineDeskFilter = filter
+                closeChat()
+                if aboutColumn.listShelf { aboutColumn.listShown = true }
+            } else {
+                onOpenDesk?(filter)
+            }
+        }
+    }
+
     /// Top-level Agents list: dedicated category separate from Projects, Studios, and Chats.
     private var agentsPage: some View {
         let chats = (store.chatList?.groups ?? [])
@@ -577,7 +597,7 @@ struct ChatListView: View {
             listSearchField: listSearchField,
             agentChats: chats,
             adding: $addingAgent,
-            onOpenDesk: onOpenDesk,
+            onOpenDesk: effectiveOnOpenDesk,
             open: open,
             openByID: { sessionID in
                 if let chat = allChats.first(where: { $0.id == sessionID }) {
@@ -1243,6 +1263,11 @@ struct ChatListView: View {
                 .onDisappear {
                     if MobilePushNotifications.shared.readingChat == chat.id { MobilePushNotifications.shared.readingChat = nil }
                 }
+        } else if showsInlineDesk {
+            MobileDeskView(initialFilter: inlineDeskFilter, onBack: nil, embedded: true)
+                .environment(store)
+                .onAppear { if initialDeskFilter != .all && inlineDeskFilter == .all { inlineDeskFilter = initialDeskFilter } }
+                .onChange(of: initialDeskFilter) { _, next in inlineDeskFilter = next }
         } else {
             ContentUnavailableView {
                 Label("Choose a Session", systemImage: "bubble.left.and.bubble.right")
