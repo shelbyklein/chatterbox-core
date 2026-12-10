@@ -213,18 +213,18 @@ struct ThreadTaskMenu: View {
     var body: some View {
         if desk.hasTasks, session.record.sidequestOf == nil, session.record.automationID == nil, session.record.archivedAt == nil {
             if let task = desk.task(of: session.id) {
-                Button("Unlink from Task \u{201C}\(DeskStore.short(task.text, limit: 40))\u{201D}") { Task { await desk.unlink(task.id) } }
+                Button("Unlink from Task \u{201C}\(DeskStore.short(task.text, limit: 40))\u{201D}", systemImage: "minus.circle") { Task { await desk.unlink(task.id) } }
             } else {
                 // A session without a task reports to the Desk only when put on it.
                 if desk.canFollow {
-                    Toggle("Show on the Desk", isOn: Binding(get: { desk.isFollowed(session.id) },
-                                                            set: { on in Task { await desk.setFollowed(session.id, on) } }))
+                    Toggle("Show on the Desk", systemImage: "lamp.desk", isOn: Binding(get: { desk.isFollowed(session.id) },
+                                                                                       set: { on in Task { await desk.setFollowed(session.id, on) } }))
                     Divider()
                 }
-                Button("Make This a Task") { Task { await desk.makeTask(session.id) } }
+                Button("Make This a Task", systemImage: "checklist") { Task { await desk.makeTask(session.id) } }
                 let todo = desk.snapshot?.incoming ?? []
                 if !todo.isEmpty {
-                    Menu("Link to a Task") {
+                    Menu("Link to a Task", systemImage: "link") {
                         ForEach(todo) { request in
                             Button(DeskStore.short(request.text, limit: 60)) { Task { await desk.link(request.id, to: session.id) } }
                         }

@@ -663,10 +663,13 @@ extension ContentView {
 
     @ViewBuilder func threadMenu(_ session: ChatSession) -> some View {
         if model.canPinThread(session), session.record.archivedAt == nil {
-            Button(model.isPinnedThread(session) ? "Unpin" : "Pin to Top") { model.togglePinnedThread(session) }
+            Button(model.isPinnedThread(session) ? "Unpin" : "Pin to Top",
+                   systemImage: model.isPinnedThread(session) ? "pin.slash" : "pin") {
+                model.togglePinnedThread(session)
+            }
             Divider()
         }
-        Button("Rename Session\u{2026}") {
+        Button("Rename Session\u{2026}", systemImage: "pencil") {
             // Start from the name the row shows.
             chatTitle = session.record.projectFolder != nil ? session.projectName : session.title
             renamingChat = session
@@ -674,58 +677,58 @@ extension ContentView {
         RestartThreadControl(session: session)
         // A plain chat becomes a project: same conversation, now working in a folder you choose.
         if ChatPromotion.eligible(session) {
-            Button("Make Project\u{2026}") { makeProject(session) }
+            Button("Make Project\u{2026}", systemImage: "folder.badge.plus") { makeProject(session) }
         }
         if session.record.projectFolder == nil, session.hasMessages {
-            Button("Fork Session") { model.fork(session) }
+            Button("Fork Session", systemImage: "arrow.triangle.branch") { model.fork(session) }
                 .disabled(!model.canFork(session))
         }
         if let folder = session.record.projectFolder {
             ProjectStudioLinkMenu(folder: folder)
             if session.record.worktreeOf == nil {
-                Button("New Worktree\u{2026}") { worktreeName = ""; worktreeParent = session }
+                Button("New Worktree\u{2026}", systemImage: "arrow.triangle.branch") { worktreeName = ""; worktreeParent = session }
             } else {
-                Button("Remove Worktree\u{2026}") { removingWorktree = session }
+                Button("Remove Worktree\u{2026}", systemImage: "trash") { removingWorktree = session }
             }
             if session.record.worktreeOf == nil, session.record.sidechatOf == nil {
-                Button("Automations\u{2026}") { automationsFor = session }
-                Button("Tools\u{2026}") { toolsFor = session }
+                Button("Automations\u{2026}", systemImage: "clock.arrow.circlepath") { automationsFor = session }
+                Button("Tools\u{2026}", systemImage: "wrench.and.screwdriver") { toolsFor = session }
             }
-            Button("Rename Project\u{2026}") {
+            Button("Rename Project\u{2026}", systemImage: "pencil") {
                 projectNickname = session.projectName
                 renamingProject = session
             }
-            Button("Set Project Icon\u{2026}") { ProjectIcons.shared.choose(for: folder) }
+            Button("Set Project Icon\u{2026}", systemImage: "photo") { ProjectIcons.shared.choose(for: folder) }
             if ProjectIcons.shared.hasCustom(folder) {
-                Button("Remove Project Icon") { ProjectIcons.shared.remove(for: folder) }
+                Button("Remove Project Icon", systemImage: "photo.badge.minus") { ProjectIcons.shared.remove(for: folder) }
             }
             if session.record.worktreeOf == nil, session.record.archivedAt == nil {
-                Button("Convert to Studio\u{2026}") { beginNewStudio(from: session) }
+                Button("Convert to Studio\u{2026}", systemImage: "paintpalette") { beginNewStudio(from: session) }
                     .disabled(session.isRunning || session.isRestartingThread)
             }
             Divider()
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
-            Button("Unbind from Folder") { session.unbindProject() }
+            Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
+            Button("Unbind from Folder", systemImage: "folder.badge.minus") { session.unbindProject() }
             Divider()
         }
-        Menu("Tags") {
+        Menu("Tags", systemImage: "tag") {
             ForEach(model.allTags, id: \.self) { tag in
                 Toggle(tag, isOn: Binding(get: { session.tags.contains { $0.caseInsensitiveCompare(tag) == .orderedSame } }, set: { _ in session.toggleTag(tag) }))
             }
             if !model.allTags.isEmpty { Divider() }
-            Button("New Tag\u{2026}") { newTag = ""; taggingSession = session }
+            Button("New Tag\u{2026}", systemImage: "plus") { newTag = ""; taggingSession = session }
         }
         if session.record.archivedAt == nil, session.record.projectFolder == nil, session.record.sidechatOf == nil {
-            Menu("Move to Studio") {
+            Menu("Move to Studio", systemImage: "paintpalette") {
                 ForEach(model.activeStudios) { studio in
                     Button(studio.name) { beginNewStudio(from: session, destination: studio.id) }
                         .disabled(studio.id == session.record.studioID)
                 }
                 if !model.activeStudios.isEmpty { Divider() }
-                Button("New Studio\u{2026}") { beginNewStudio(from: session) }
+                Button("New Studio\u{2026}", systemImage: "plus") { beginNewStudio(from: session) }
                 if model.studio(for: session) != nil {
                     Divider()
-                    Button("Remove from Studio") { model.move(session, to: nil) }
+                    Button("Remove from Studio", systemImage: "minus.circle") { model.move(session, to: nil) }
                 }
             }
             .disabled(session.isRunning)
@@ -733,23 +736,25 @@ extension ContentView {
         if session.record.archivedAt == nil {
             NewSidechatControl(parent: session)
             if !session.isSidequest, !session.isWorkThread, session.record.automationID == nil {
-                Button("Start a Work Thread\u{2026}", systemImage: "arrow.triangle.branch") { workFrom = session }
+                Button("Start a Work Thread\u{2026}", systemImage: "arrow.turn.down.right") { workFrom = session }
             }
             ThreadTaskMenu(session: session)
             if !session.isSidequest {
                 Button("Sidequest to \(session.record.backend.other.label)\u{2026}", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
                     sidequestTask = ""; sidequestFrom = session
                 }
-                Button("Do on \(RemoteMachine.pc.name)\u{2026}", systemImage: "desktopcomputer") {
-                    errandTask = ""; errandFiles = []; errandAgent = session.record.backend; errandFrom = session
-                }
             }
-            Button(session.record.automationID != nil ? "End Automation Thread" : session.record.sidechatOf != nil ? "End Sidechat" : "Archive Session") { model.archive(session) }
+            Button(session.record.automationID != nil ? "End Automation Thread" : session.record.sidechatOf != nil ? "End Sidechat" : "Archive Session",
+                   systemImage: "archivebox") {
+                model.archive(session)
+            }
         } else {
-            Button("Unarchive Session") { model.unarchive(session) }
+            Button("Unarchive Session", systemImage: "tray.and.arrow.up") { model.unarchive(session) }
         }
         Divider()
-        Button("Delete Session\u{2026}", role: .destructive) { pendingDelete = session }
+        Button(role: .destructive) { pendingDelete = session } label: {
+            Label("Delete Session\u{2026}", systemImage: "trash")
+        }
     }
 }
 
@@ -2147,7 +2152,7 @@ struct ProjectStudioLinkMenu: View {
     @Environment(AppModel.self) private var model
     let folder: String
     var body: some View {
-        Menu("Linked Studio") {
+        Menu("Linked Studio", systemImage: "paintpalette") {
             Button {
                 ProjectStudioLinks.shared.set(nil, for: folder)
             } label: {
