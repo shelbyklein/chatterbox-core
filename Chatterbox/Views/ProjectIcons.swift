@@ -94,9 +94,14 @@ final class SpaceIcons {
     static let shared = SpaceIcons()
 
     private(set) var symbols: [String: String] = [:]
+    private(set) var names: [String: String] = [:]
 
     private static var fileURL: URL {
         RuntimePaths.data.appendingPathComponent("SpaceIcons.json")
+    }
+
+    private static var namesFileURL: URL {
+        RuntimePaths.data.appendingPathComponent("SpaceNames.json")
     }
 
     private init() {
@@ -104,12 +109,18 @@ final class SpaceIcons {
     }
 
     func reload() {
-        guard let data = try? Data(contentsOf: Self.fileURL),
-              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+        if let data = try? Data(contentsOf: Self.fileURL),
+           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+            symbols = decoded
+        } else {
             symbols = [:]
-            return
         }
-        symbols = decoded
+        if let data = try? Data(contentsOf: Self.namesFileURL),
+           let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+            names = decoded
+        } else {
+            names = [:]
+        }
     }
 
     func symbol(forKey key: String) -> String? {
@@ -123,20 +134,34 @@ final class SpaceIcons {
         } else {
             symbols.removeValue(forKey: key)
         }
-        save()
+        save(symbols, to: Self.fileURL)
+    }
+
+    func name(forKey key: String) -> String? {
+        names[key]
+    }
+
+    func setName(_ name: String?, forKey key: String) {
+        let cleaned = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cleaned, !cleaned.isEmpty {
+            names[key] = cleaned
+        } else {
+            names.removeValue(forKey: key)
+        }
+        save(names, to: Self.namesFileURL)
     }
 
     func hasCustomSymbol(forKey key: String) -> Bool {
         symbols[key] != nil
     }
 
-    private func save() {
-        let dir = Self.fileURL.deletingLastPathComponent()
+    private func save(_ dict: [String: String], to url: URL) {
+        let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(symbols) {
-            try? data.write(to: Self.fileURL, options: .atomic)
+        if let data = try? enc.encode(dict) {
+            try? data.write(to: url, options: .atomic)
         }
     }
 

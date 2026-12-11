@@ -21,6 +21,7 @@ struct HubsSidebarView: View {
     @State private var removingHub: Hub?
     @State private var editingMarkdownFile: EditableMarkdownFile?
     @State private var pickingIconFor: SpaceIconTarget?
+    @State private var renamingSpace: RenameSpaceTarget?
     @State private var creatingSubspaceIn: Studio?
     @State private var creatingWorkFolderFor: Hub?
     @State private var newWorkFolderName = ""
@@ -80,6 +81,11 @@ struct HubsSidebarView: View {
         }
         .sheet(item: $pickingIconFor) { target in
             SpaceIconPickerSheet(target: target)
+        }
+        .sheet(item: $renamingSpace) { target in
+            RenameSpaceSheet(target: target) { newName, newRole in
+                applySpaceRename(target: target, name: newName, role: newRole)
+            }
         }
         .sheet(item: $creatingSubspaceIn) { studio in
             NewSubspaceSheet(studio: studio) { name, existingFolder, openContextAfter in
@@ -458,6 +464,7 @@ struct HubsSidebarView: View {
         var rawSpoke: HubSpoke?
         var kind: HubSpoke.Kind
         var name: String
+        var defaultName: String
         var displayLabel: String
         var role: String?
         var tags: [String]
@@ -546,6 +553,17 @@ struct HubsSidebarView: View {
                                 Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
                             }
                             Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
+                            Button("Rename Space\u{2026}") {
+                                renamingSpace = RenameSpaceTarget(
+                                    hubID: hub.id,
+                                    isVerticalHub: hub.kind == .vertical,
+                                    rawSpokeID: spoke.rawSpoke?.id,
+                                    iconKey: iconKey,
+                                    currentName: spoke.name,
+                                    defaultName: spoke.defaultName,
+                                    currentRole: spoke.role ?? ""
+                                )
+                            }
                             Button("Change Icon\u{2026}") {
                                 pickingIconFor = SpaceIconTarget(
                                     name: spoke.name,
@@ -842,27 +860,34 @@ struct HubsSidebarView: View {
                 case .studio:
                     let id = UUID(uuidString: spoke.target)
                     let studio = id.flatMap { model.studio($0) }
-                    let name = studio?.name ?? "Studio \(spoke.target.prefix(8))"
+                    let defaultName = studio?.name ?? "Studio \(spoke.target.prefix(8))"
+                    let iconKey = SpaceIcons.key(studioID: studio?.id, projectFolder: nil)
+                    let name = spoke.trimmedLabel ?? SpaceIcons.shared.name(forKey: iconKey) ?? defaultName
                     let tags = (studio?.tags ?? []).map(ContextTag.normalizeSlug).sorted()
-                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .studio, name: name, displayLabel: name, role: spoke.role, tags: tags, studio: studio, projectFolder: nil, projectSession: nil)
+                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .studio, name: name, defaultName: defaultName, displayLabel: name, role: spoke.role, tags: tags, studio: studio, projectFolder: nil, projectSession: nil)
                 case .project:
                     let norm = spoke.normalizedTarget
                     let match = projects.first { $0.folder == norm }
-                    let name = match?.name ?? URL(fileURLWithPath: norm).lastPathComponent
+                    let defaultName = match?.name ?? URL(fileURLWithPath: norm).lastPathComponent
+                    let iconKey = SpaceIcons.key(studioID: nil, projectFolder: norm)
+                    let name = spoke.trimmedLabel ?? SpaceIcons.shared.name(forKey: iconKey) ?? defaultName
                     let tags = tagRegistry.slugs(forProject: norm)
-                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .project, name: name, displayLabel: name, role: spoke.role, tags: tags, studio: nil, projectFolder: norm, projectSession: match?.session)
+                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .project, name: name, defaultName: defaultName, displayLabel: name, role: spoke.role, tags: tags, studio: nil, projectFolder: norm, projectSession: match?.session)
                 }
             }
         case .tagBacked:
             guard let slug = hub.tagSlug else { return [] }
             var list: [DisplaySpoke] = []
             for studio in model.activeStudios where (studio.tags ?? []).contains(where: { ContextTag.normalizeSlug($0) == slug }) {
+                let iconKey = SpaceIcons.key(studioID: studio.id, projectFolder: nil)
+                let name = SpaceIcons.shared.name(forKey: iconKey) ?? studio.name
                 list.append(DisplaySpoke(
                     id: "studio:\(studio.id.uuidString)",
                     rawSpoke: nil,
                     kind: .studio,
-                    name: studio.name,
-                    displayLabel: studio.name,
+                    name: name,
+                    defaultName: studio.name,
+                    displayLabel: name,
                     role: "Studio",
                     tags: (studio.tags ?? []).map(ContextTag.normalizeSlug).sorted(),
                     studio: studio,
@@ -871,12 +896,15 @@ struct HubsSidebarView: View {
                 ))
             }
             for project in projects where tagRegistry.slugs(forProject: project.folder).contains(slug) {
+                let iconKey = SpaceIcons.key(studioID: nil, projectFolder: project.folder)
+                let name = SpaceIcons.shared.name(forKey: iconKey) ?? project.name
                 list.append(DisplaySpoke(
                     id: "project:\(project.folder)",
                     rawSpoke: nil,
                     kind: .project,
-                    name: project.name,
-                    displayLabel: project.name,
+                    name: name,
+                    defaultName: project.name,
+                    displayLabel: name,
                     role: "Project",
                     tags: tagRegistry.slugs(forProject: project.folder),
                     studio: nil,
@@ -1065,6 +1093,22 @@ struct HubsSidebarView: View {
         guard let idx = model.hubs.firstIndex(where: { $0.id == hubID }) else { return }
         model.hubs[idx].spokes.removeAll { $0.id == spoke.id }
         model.saveHubs()
+    }
+
+    private func applySpaceRename(target: RenameSpaceTarget, name: String, role: String) {
+        let cleanedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customName: String? = (cleanedName.isEmpty || cleanedName == target.defaultName) ? nil : cleanedName
+        if target.isVerticalHub,
+           let spokeID = target.rawSpokeID,
+           let hubIdx = model.hubs.firstIndex(where: { $0.id == target.hubID }),
+           let spIdx = model.hubs[hubIdx].spokes.firstIndex(where: { $0.id == spokeID }) {
+            let cleanedRole = role.trimmingCharacters(in: .whitespacesAndNewlines)
+            model.hubs[hubIdx].spokes[spIdx].label = customName
+            model.hubs[hubIdx].spokes[spIdx].role = cleanedRole.isEmpty ? nil : cleanedRole
+            model.saveHubs()
+        } else {
+            SpaceIcons.shared.setName(customName, forKey: target.iconKey)
+        }
     }
 
     private func removeHub(_ hub: Hub) {
@@ -1391,6 +1435,81 @@ private struct HubSpaceCard: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .task(id: iconFolder) { ProjectIcons.shared.load(iconFolder) }
+    }
+}
+
+/// Identifies a Space whose display name (and optional role) is being edited.
+private struct RenameSpaceTarget: Identifiable {
+    var id: String { "\(hubID.uuidString)-\(rawSpokeID ?? iconKey)" }
+    let hubID: UUID
+    let isVerticalHub: Bool
+    let rawSpokeID: String?
+    let iconKey: String
+    let currentName: String
+    let defaultName: String
+    let currentRole: String
+}
+
+/// Rename any Space's display name (and role in vertical Hubs) without moving folders on disk.
+private struct RenameSpaceSheet: View {
+    let target: RenameSpaceTarget
+    let onSave: (_ name: String, _ role: String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var role = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Rename Space")
+                    .font(.headline)
+                Text("Updates how this Space appears in Hubs without renaming folders or repos on disk.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Display name")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField(target.defaultName, text: $name)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            if target.isVerticalHub {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Role / subtitle (optional)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    TextField("e.g. Website, Product & Marketing, Games", text: $role)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            HStack {
+                if name.trimmingCharacters(in: .whitespacesAndNewlines) != target.defaultName {
+                    Button("Reset Name") {
+                        name = target.defaultName
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") {
+                    onSave(name, role)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 400)
+        .onAppear {
+            name = target.currentName
+            role = target.currentRole
+        }
     }
 }
 

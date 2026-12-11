@@ -7,7 +7,9 @@ struct HubSpoke: Codable, Identifiable, Equatable, Hashable {
     var kind: Kind
     /// Normalized project folder path (for `.project`) or Studio UUID string (for `.studio`).
     var target: String
-    /// Short human role shown on the Hub's Spokes strip (e.g. "Website", "Marketing", "iOS App").
+    /// Optional custom display name for this Space inside the Hub (leaves folder/Studio name on disk untouched).
+    var label: String? = nil
+    /// Short human role shown on the Hub's Spaces card (e.g. "Website", "Marketing", "iOS App").
     var role: String? = nil
     /// Optional L2 descriptor filename or path inside `<hub>/domains/` (e.g. "web.md").
     var domainFile: String? = nil
@@ -16,9 +18,15 @@ struct HubSpoke: Codable, Identifiable, Equatable, Hashable {
         kind == .project ? RuntimePaths.normalize(target) : target.uppercased()
     }
 
-    init(kind: Kind, target: String, role: String? = nil, domainFile: String? = nil) {
+    var trimmedLabel: String? {
+        guard let raw = label?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return raw
+    }
+
+    init(kind: Kind, target: String, label: String? = nil, role: String? = nil, domainFile: String? = nil) {
         self.kind = kind
         self.target = kind == .project ? RuntimePaths.normalize(target) : target
+        self.label = label
         self.role = role
         self.domainFile = domainFile
     }
@@ -28,6 +36,7 @@ struct HubSpoke: Codable, Identifiable, Equatable, Hashable {
         kind = try c.decode(Kind.self, forKey: .kind)
         let raw = try c.decode(String.self, forKey: .target)
         target = kind == .project ? RuntimePaths.normalize(raw) : raw
+        label = try c.decodeIfPresent(String.self, forKey: .label)
         role = try c.decodeIfPresent(String.self, forKey: .role)
         domainFile = try c.decodeIfPresent(String.self, forKey: .domainFile)
     }

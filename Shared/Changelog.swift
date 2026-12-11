@@ -22,7 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
-            "Added custom Space icons (choose a picture or any SF Symbol on any Hub Space card) and Subspaces for Studios (like PlayCase Arcade): give any Studio thread its own subfolder and CONTEXT.md — or attach an existing subfolder — editable in-app with the Markdown modal while still inheriting the Studio's design.md and Hub brand guides.",
+            "Added custom Space icons & renaming (choose a picture or any SF Symbol and rename any Space or role without touching folders on disk) and Subspaces for Studios (like PlayCase Arcade): give any Studio thread its own subfolder and CONTEXT.md — or attach an existing subfolder — editable in-app with the Markdown modal while still inheriting the Studio's design.md and Hub brand guides.",
             "Added top-level Hubs on the Mac (brand Hubs like PlayCase and Smart Hubs like iPhone Apps & WordPress Sites): a 2-tiered monochrome sidebar matching Studios and Activity (Hubs rail + Agents circles, Space & Thread cards, per-Space CONTEXT.md, and Work folders) with the wide right view reserved for your open thread, an in-app Markdown editor modal for Hub, Space, and Kit guides, plus shared brand guides and Hub-scoped Tools, Secrets, and Desk tasks across Claude, Codex, and Gemini.",
             "Added Kits (Settings → Kits) so Studios and Projects can pull reusable guides (like WordPress, Oxygen, and iOS App) plus scoped Tools and Secrets on demand, and moved Chatterbox's built-in CLI guides onto disk to cut per-session prompt overhead.",
         ]),
