@@ -210,7 +210,13 @@ enum ToolScopes {
 
     /// The project a chat belongs to: its own, or its worktree's, Sidechat's or sidequest's.
     @MainActor static func projectFolder(of session: ChatSession) -> String? {
-        (session.record.sidechatProjectFolder ?? session.convertedProjectScope ?? session.record.worktreeOf ?? session.record.projectFolder)
+        if let explicit = session.record.sidechatProjectFolder ?? session.convertedProjectScope ?? session.record.worktreeOf ?? session.record.projectFolder {
+            return explicit
+        }
+        if session.record.hubID != nil, let folder = session.record.threadFolder {
+            return folder
+        }
+        return nil
     }
 
     /// Every level's servers that are on, applying each level's `on` overrides, added servers,

@@ -198,7 +198,7 @@ final class SecretVault {
     }
 
     private func inScope(of session: ChatSession) -> [SecretEntry] {
-        let folder = (session.record.sidechatProjectFolder ?? session.convertedProjectScope ?? session.record.worktreeOf ?? session.record.projectFolder).map(RuntimePaths.normalize)
+        let folder = ToolScopes.projectFolder(of: session).map(RuntimePaths.normalize)
         let studio = session.record.studioID
         let activeTags = Set(ContextTags.resolvedSlugs(for: session))
         let activeHubIDs = Set(Hubs.resolved(for: session).all.map(\.id))

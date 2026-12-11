@@ -589,10 +589,10 @@ struct HubsSidebarView: View {
                                 showAllThreads = false
                             },
                             onOpenContext: { openSpaceContext(spoke, in: hub) },
-                            onNewThread: { startThreadInSpoke(spoke) }
+                            onNewThread: { startThreadInSpoke(spoke, in: hub) }
                         )
                         .contextMenu {
-                            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
+                            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke, in: hub) }
                             Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
                             Button("Rename Space\u{2026}") {
                                 renamingSpace = RenameSpaceTarget(
@@ -613,7 +613,7 @@ struct HubsSidebarView: View {
                                     iconFolder: iconFolder
                                 )
                             }
-                            Button("Open \(spoke.kind == .studio ? "Studio" : "Project")") { openSpoke(spoke) }
+                            Button("Open \(spoke.kind == .studio ? "Studio" : (hub.kind == .vertical ? "Space" : "Project"))") { openSpoke(spoke, in: hub) }
                             if hub.kind == .vertical, let raw = spoke.rawSpoke {
                                 Divider()
                                 Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
@@ -922,7 +922,19 @@ struct HubsSidebarView: View {
             ))
         }
 
+        let projectSpokes: [(spoke: DisplaySpoke, norm: String)] = spokes.compactMap { spoke in
+            guard let folder = spoke.projectFolder else { return nil }
+            return (spoke, RuntimePaths.normalize(folder))
+        }
+
         for session in model.chats(in: hub) {
+            if let work = session.record.threadFolder {
+                let normWork = RuntimePaths.normalize(work)
+                if let match = projectSpokes.first(where: { $0.norm == normWork || normWork.hasPrefix($0.norm + "/") }) {
+                    appendSession(session, key: match.spoke.id, name: match.spoke.displayLabel, icon: "folder")
+                    continue
+                }
+            }
             appendSession(session, key: "hub", name: "Hub", icon: "atom")
         }
 
@@ -944,12 +956,11 @@ struct HubsSidebarView: View {
                             appendSession(child, key: spoke.id, name: spoke.displayLabel, icon: "folder")
                         }
                     }
-                } else {
-                    for session in model.activeSessions where session.record.studioID == nil {
-                        let pf = (session.record.worktreeOf ?? session.record.projectFolder).map(RuntimePaths.normalize)
-                        if pf == norm {
-                            appendSession(session, key: spoke.id, name: spoke.displayLabel, icon: "folder")
-                        }
+                }
+                for session in model.activeSessions where session.record.studioID == nil {
+                    let pf = (session.record.worktreeOf ?? session.record.projectFolder ?? session.record.threadFolder).map(RuntimePaths.normalize)
+                    if let pf, pf == norm || pf.hasPrefix(norm + "/") {
+                        appendSession(session, key: spoke.id, name: spoke.displayLabel, icon: "folder")
                     }
                 }
             }
@@ -1068,10 +1079,30 @@ struct HubsSidebarView: View {
         }
     }
 
-    private func openSpoke(_ spoke: DisplaySpoke) {
+    private func owningVerticalHub(forProjectFolder folder: String) -> Hub? {
+        let norm = RuntimePaths.normalize(folder)
+        return verticalHubs.first { candidate in
+            candidate.spokes.contains { $0.kind == .project && $0.normalizedTarget == norm }
+        }
+    }
+
+    private func openSpoke(_ spoke: DisplaySpoke, in hub: Hub) {
         if let studio = spoke.studio {
             StudioSelection.save(.studio(studio.id))
             model.showingHome = true
+        } else if let folder = spoke.projectFolder, let targetHub = (hub.kind == .vertical ? hub : owningVerticalHub(forProjectFolder: folder)) {
+            let norm = RuntimePaths.normalize(folder)
+            if let existing = model.chats(in: targetHub).first(where: {
+                guard let work = $0.record.threadFolder else { return false }
+                let nw = RuntimePaths.normalize(work)
+                return nw == norm || nw.hasPrefix(norm + "/")
+            }) {
+                model.selectedID = existing.id
+            } else if let session = spoke.projectSession {
+                model.selectedID = session.id
+            } else {
+                _ = model.newChat(in: targetHub, spaceFolder: folder)
+            }
         } else if let session = spoke.projectSession {
             model.selectedID = session.id
         } else if let folder = spoke.projectFolder {
@@ -1079,9 +1110,11 @@ struct HubsSidebarView: View {
         }
     }
 
-    private func startThreadInSpoke(_ spoke: DisplaySpoke) {
+    private func startThreadInSpoke(_ spoke: DisplaySpoke, in hub: Hub) {
         if let studio = spoke.studio {
             _ = model.newChat(in: studio)
+        } else if let folder = spoke.projectFolder, let targetHub = (hub.kind == .vertical ? hub : owningVerticalHub(forProjectFolder: folder)) {
+            _ = model.newChat(in: targetHub, spaceFolder: folder)
         } else if let session = spoke.projectSession {
             _ = model.newSidechat(of: session)
         } else if let folder = spoke.projectFolder {

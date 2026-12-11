@@ -463,13 +463,21 @@ final class AppModel {
     }
 
     @discardableResult
-    func newChat(in hub: Hub, backend: Backend? = nil) -> ChatSession {
+    func newChat(in hub: Hub, spaceFolder: String? = nil, backend: Backend? = nil) -> ChatSession {
         hub.ensureFolderStructure()
         let session = newChat(backend: backend, kind: .studios)
         session.record.hubID = hub.id
         session.record.hubFolder = hub.folder
-        PermissionModes.applyNewStudioDefaults(to: &session.record, folder: hub.folder)
-        session.record.codex?.folder = hub.folder
+        let workingFolder: String
+        if let spaceFolder, !spaceFolder.isEmpty {
+            let norm = Self.normalize(spaceFolder)
+            session.record.studioWorkingFolder = norm
+            workingFolder = norm
+        } else {
+            workingFolder = hub.folder
+        }
+        PermissionModes.applyNewStudioDefaults(to: &session.record, folder: workingFolder)
+        session.record.codex?.folder = workingFolder
         session.onChange?(session)
         selectedID = session.id
         return session

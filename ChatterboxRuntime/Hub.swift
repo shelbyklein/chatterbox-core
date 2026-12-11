@@ -338,6 +338,13 @@ enum Hubs {
         let allHubs = (hubs ?? currentHubs()).filter { $0.archivedAt == nil }
         guard !allHubs.isEmpty else { return ResolvedContext(primary: nil, all: [], isHubRoot: false) }
         if let hubID = session.record.hubID, let rootHub = allHubs.first(where: { $0.id == hubID }) {
+            if let spaceFolder = session.record.threadFolder {
+                let reg = tagRegistry ?? ContextTags.load()
+                let matched = Hub.ordered(allHubs.filter {
+                    $0.id == rootHub.id || $0.matches(studio: nil, projectFolder: spaceFolder, tagRegistry: reg)
+                })
+                return ResolvedContext(primary: rootHub, all: matched, isHubRoot: false)
+            }
             return ResolvedContext(primary: rootHub, all: [rootHub], isHubRoot: true)
         }
         let reg = tagRegistry ?? ContextTags.load()
