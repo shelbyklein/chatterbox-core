@@ -5,7 +5,7 @@ import Foundation
 /// purpose: nothing unless one place clearly fits, since a wrong suggestion is worse than none.
 enum PlaceSuggestion {
     struct Place: Equatable {
-        enum Kind: String { case studio, project }
+        enum Kind: String { case studio, project, hub }
         var id: UUID
         var name: String
         /// What belongs there: a Studio's instructions, or a project's brief.

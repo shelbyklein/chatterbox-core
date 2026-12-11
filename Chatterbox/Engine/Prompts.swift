@@ -55,11 +55,15 @@ enum Prompts {
         ["@\(file)", "@./\(file)"].contains(text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    /// Everything Chatterbox adds for an agent: its own block, then Studio/Context Tags/Brief,
+    /// Everything Chatterbox adds for an agent: its own block, then Studio/Hub/Context Tags/Brief,
     /// then yours, then the project's file meant for the other agent.
-    static func fullInstructions(_ p: Personality, backend: Backend, projectFolder: String?, studio: Studio? = nil, brief: String? = nil, workThreads: Bool = true, agentID: UUID? = nil, contextTags: [ContextTag] = []) -> String {
+    static func fullInstructions(_ p: Personality, backend: Backend, projectFolder: String?, studio: Studio? = nil, brief: String? = nil, workThreads: Bool = true, agentID: UUID? = nil, contextTags: [ContextTag] = [], hubContext: Hubs.ResolvedContext? = nil) -> String {
         var parts = [agentInstructions(p, workThreads: workThreads)]
         if let studio { parts.append(studioNote(studio)) }
+        if let hubContext {
+            let hNote = hubNote(hubContext)
+            if !hNote.isEmpty { parts.append(hNote) }
+        }
         let tagsNote = contextTagsNote(contextTags)
         if !tagsNote.isEmpty { parts.append(tagsNote) }
         if let agentID { parts.append(deskAgentMemoryNote(agentID)) }
@@ -69,6 +73,53 @@ enum Prompts {
         let project = crossAgentProjectFile(for: backend, folder: projectFolder)
         if !project.isEmpty { parts.append(project) }
         return parts.joined(separator: "\n\n")
+    }
+
+    /// Compact L1 routing header for a Hub-root thread (Option A scoped writes) or a spoke thread linked into one or more Hubs.
+    static func hubNote(_ context: Hubs.ResolvedContext) -> String {
+        guard !context.isEmpty else { return "" }
+        if context.isHubRoot, let hub = context.primary {
+            var lines: [String] = [
+                "# Hub: \(hub.name)",
+                "This is a **Hub-root session** in `\(hub.folder)`.",
+                "- **Router:** `\(hub.contextFile)` — read this first to orient yourself across brand docs, domains, and active work.",
+            ]
+            if hub.kind == .vertical {
+                lines.append("- **Shared Brand Shelf (Factory):** `\(hub.brandDirectory)` · **Spoke descriptors:** `\(hub.domainsDirectory)`")
+            } else if let slug = hub.tagSlug {
+                lines.append("- **Tag-Backed Hub:** dynamically spans every Project and Studio tagged `#\(slug)`.")
+            }
+            lines.append("- **Shared Product Shelf (`work/`):** `\(hub.workDirectory)` — save cross-channel deliverables in nested `work/<initiative>/` folders.")
+            lines.append("- **Write Boundary (Option A):** Write inside `\(hub.workDirectory)` (and edit `CONTEXT.md` or `brand/` only when asked). Do not modify code directly inside linked spoke repos from a Hub-root thread; open or delegate to a spoke-scoped thread (`sidequest` / `work`) for code edits.")
+            if !hub.spokes.isEmpty {
+                let spokeSummary = hub.spokes.map { spoke -> String in
+                    let label = spoke.kind == .project ? URL(fileURLWithPath: spoke.target).lastPathComponent : "Studio \(spoke.target.prefix(8))"
+                    return spoke.role.map { "\(label) (\($0))" } ?? label
+                }.joined(separator: ", ")
+                lines.append("- **Linked spokes:** \(spokeSummary)")
+            }
+            return lines.joined(separator: "\n")
+        }
+        let entries = context.all.map { hub -> String in
+            let summary = hub.trimmedSummary.isEmpty ? "" : " — \(hub.trimmedSummary)"
+            let extra = hub.kind == .vertical
+                ? " (brand shelf: `\(hub.brandDirectory)`, shared work: `\(hub.workDirectory)`)"
+                : " (shared fleet work: `\(hub.workDirectory)`)"
+            return "- **\(hub.name)** → `\(hub.contextFile)`\(extra)\(summary)"
+        }
+        return """
+        # Parent Hub Context (read on demand)
+        This spoke session belongs to the following Hub\(context.all.count == 1 ? "" : "s"). Pull shared brand docs from `CONTEXT.md` / `brand/` as needed and drop cross-channel deliverables in `work/` without editing sibling spoke repos:
+        \(entries.joined(separator: "\n"))
+        """
+    }
+
+    /// Mid-session update when a session's Hub membership or spokes change.
+    static func hubContextUpdate(_ context: Hubs.ResolvedContext) -> String {
+        guard !context.isEmpty else {
+            return "<app_note>\nThis session is no longer linked to a Hub. Ignore any earlier Hub routing note.\n</app_note>"
+        }
+        return "<app_note>\nThis session's Hub context was updated. These replace any earlier Hub routing note:\n\n\(hubNote(context))\n</app_note>"
     }
 
     /// Compact L3 catalog pointing to the active Context Tag shelves for this session.

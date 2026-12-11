@@ -29,7 +29,7 @@ extension JSON {
 extension ConversationRecord {
     static let metadataKeys: [String] = [
         "title", "activeBackend", "model", "effort", "personality", "projectNickname", "tags",
-        "projectFolder", "studioID", "studioFolder", "sidechatOf", "sidechatFolder", "sidechatProjectFolder",
+        "projectFolder", "studioID", "studioFolder", "hubID", "hubFolder", "sidechatOf", "sidechatFolder", "sidechatProjectFolder",
         "studioWorkingFolder", "convertedProjectFolder", "worktreeOf", "worktreeBranch",
         "githubRepo", "gitRemote", "claudeMode", "claudeFastMode", "remoteControl", "currentIssue", "codex",
     ]

@@ -184,6 +184,8 @@ struct ConversationRecord: Codable {
     var sentStudioInstructions: String?
     /// Snapshot key of the Context Tags catalog last sent to this session.
     var sentTagsKey: String?
+    /// Snapshot key of the Hub routing catalog last sent to this session.
+    var sentHubKey: String?
     /// The session's Brief: its assignment, the tools to use, the key files. Both agents get
     /// it (see Prompts.brief); `sentBrief` is the version the agent answering now has.
     var brief: String?
@@ -270,6 +272,10 @@ struct ConversationRecord: Codable {
     var studioFolder: String?
     /// Optional working folder retained when joining an existing Studio.
     var studioWorkingFolder: String?
+    /// The Hub this Hub-root session belongs to, and that Hub's root folder (`~/Chatterbox/Hubs/<Name>`
+    /// or `~/Chatterbox/Tags/<slug>`). Spoke threads leave these nil and resolve their Hub dynamically.
+    var hubID: UUID?
+    var hubFolder: String?
     /// "owner/name" of the GitHub repo the project folder's remote points to. Read from
     /// git, not set by hand; kept here so the sidebar and "From GitHub" can find it.
     var githubRepo: String?
@@ -332,14 +338,14 @@ struct ConversationRecord: Codable {
         return backend
     }
 
-    /// The folder this chat is tied to: its project's, or its Studio's.
-    var boundFolder: String? { sidechatFolder ?? projectFolder ?? studioWorkingFolder ?? studioFolder }
+    /// The folder this chat is tied to: its project's, its Studio's, or its Hub's.
+    var boundFolder: String? { sidechatFolder ?? projectFolder ?? studioWorkingFolder ?? studioFolder ?? hubFolder }
 
     /// Whether the chat's place is a project: its session, a worktree of it (which has a project
-    /// folder of its own), or a Sidechat (a work thread) in it. Not a Studio's chats, nor a
-    /// project converted into a Studio. Only project places act as orchestrators
+    /// folder of its own), or a Sidechat (a work thread) in it. Not a Studio's or Hub-root's chats,
+    /// nor a project converted into a Studio. Only project places act as orchestrators
     /// (plans/work-threads.md).
-    var isInProject: Bool { studioID == nil && (projectFolder != nil || sidechatProjectFolder != nil) }
+    var isInProject: Bool { studioID == nil && hubID == nil && (projectFolder != nil || sidechatProjectFolder != nil) }
 
     /// Where the chat sits in the sidebar, as AppModel's session index groups it.
     struct Place: Equatable {
@@ -350,10 +356,11 @@ struct ConversationRecord: Codable {
         var projectFolder: String?
         var convertedProjectFolder: String?
         var studioID: UUID?
+        var hubID: UUID?
     }
     var place: Place {
         Place(archived: archivedAt != nil, sidechatOf: sidechatOf, sidequestOf: sidequestOf, worktreeOf: worktreeOf,
-              projectFolder: projectFolder, convertedProjectFolder: convertedProjectFolder, studioID: studioID)
+              projectFolder: projectFolder, convertedProjectFolder: convertedProjectFolder, studioID: studioID, hubID: hubID)
     }
 
     /// The agent processes this chat has in the background host, so a relaunch can pick up
@@ -370,7 +377,7 @@ struct ConversationRecord: Codable {
         case id, title, createdAt, archivedAt, updatedAt, model, effort, claudeFastMode, personality
         case sentPersonality, instructionsVersion, sentUserInstructions, sentSecretsKey
         case useComputer, sentComputerNote, runOn, remoteFolder, openModel, bedrockModel
-        case sentStudioInstructions, sentTagsKey, brief, sentBrief, claudeForkPending, forkedFrom
+        case sentStudioInstructions, sentTagsKey, sentHubKey, brief, sentBrief, claudeForkPending, forkedFrom
         case remoteControl, claudeTasks, items, claudeSessionID, codex, gemini, activeBackend
         case projectFolder, worktreeOf, worktreeBranch, sidechatOf, parentContext
         case sidequestOf, sidequestTask, sidequestReturned, pcErrand, automationID
@@ -379,7 +386,7 @@ struct ConversationRecord: Codable {
         case workOf, workReported, workReportedAt, workTurnEndedAt, workPendingSince
         case pressureHold, pendingAutomaticMessages, autoResumeQueued, autoResumePausedReason
         case sidechatFolder, sidechatProjectFolder, convertedProjectFolder
-        case studioID, studioFolder, studioWorkingFolder, githubRepo, gitRemote, currentIssue
+        case studioID, studioFolder, studioWorkingFolder, hubID, hubFolder, githubRepo, gitRemote, currentIssue
         case projectNickname, tags, claudeCanEdit, claudeMode
         case claudeSeenThrough, codexSeenThrough, geminiSeenThrough, pendingHandoff
         case turnStartedAt, turnDates, turnCompletions, savedContext
@@ -396,7 +403,7 @@ struct ConversationRecord: Codable {
         copy.parentContext = nil
         copy.sentPersonality = nil; copy.instructionsVersion = nil
         copy.sentUserInstructions = nil; copy.sentSecretsKey = nil
-        copy.sentStudioInstructions = nil; copy.sentTagsKey = nil; copy.sentBrief = nil; copy.brief = nil
+        copy.sentStudioInstructions = nil; copy.sentTagsKey = nil; copy.sentHubKey = nil; copy.sentBrief = nil; copy.brief = nil
         copy.sentComputerNote = nil
         copy.claudeTasks = nil; copy.sidequestTask = nil
         return copy
@@ -415,6 +422,7 @@ struct ConversationRecord: Codable {
         copy.sentUserInstructions = nil
         copy.sentStudioInstructions = nil
         copy.sentTagsKey = nil
+        copy.sentHubKey = nil
         return copy
     }
 }

@@ -68,6 +68,7 @@ extension ChatSession {
             record.sentUserInstructions = user
         }
         if let studioUpdate = takeStudioInstructionsUpdate() { preamble.append(studioUpdate) }
+        if let hubUpdate = takeHubContextUpdate() { preamble.append(hubUpdate) }
         if let tagsUpdate = takeContextTagsUpdate() { preamble.append(tagsUpdate) }
         if let brief = takeBriefUpdate() { preamble.append(brief) }
         if let secrets = takeSecretsUpdate() { preamble.append(secrets) }
@@ -140,9 +141,11 @@ extension ChatSession {
         } else {
             process = makeGeminiProcess()
             let resolvedTags = ContextTags.resolvedTags(for: self)
+            let resolvedHub = Hubs.resolved(for: self)
             let capabilitiesDir = Prompts.ensureCapabilitiesShelf().path
             let addDirs = (geminiToolsSkillDir(tools).map { [$0] } ?? [])
                 + [capabilitiesDir]
+                + Hubs.extraMountDirectories(for: resolvedHub)
                 + resolvedTags.map(\.folder).filter { FileManager.default.fileExists(atPath: $0) }
             try process.start(cwd: geminiWorkingFolder, environment: geminiLaunchEnvironment,
                               id: "gemini-\(id.uuidString)-\(UUID().uuidString.prefix(8))",
@@ -185,9 +188,10 @@ extension ChatSession {
             opened = result
             // A new session knows nothing of this chat yet: its instructions, and what came before.
             let resolvedTags = ContextTags.resolvedTags(for: self)
+            let resolvedHub = Hubs.resolved(for: self)
             var intro = Prompts.fullInstructions(record.personality, backend: .gemini, projectFolder: record.boundFolder,
                                                  studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
-                                                 contextTags: resolvedTags)
+                                                 contextTags: resolvedTags, hubContext: resolvedHub)
             if record.pendingHandoff == nil, earlierItems > 0 {
                 let transcript = Self.transcript(record.items[0..<earlierItems])
                 if !transcript.isEmpty {
@@ -199,6 +203,7 @@ extension ChatSession {
             record.sentPersonality = record.personality
             record.sentUserInstructions = Prompts.userInstructions
             record.sentStudioInstructions = studio?.noteKey ?? ""
+            record.sentHubKey = Hubs.noteKey(for: resolvedHub)
             record.sentTagsKey = ContextTags.noteKey(for: resolvedTags)
             record.sentBrief = record.brief ?? ""
             record.instructionsVersion = Prompts.instructionsVersion

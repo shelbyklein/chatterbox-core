@@ -1052,11 +1052,21 @@ final class DeskStore {
             // switched to before anything's sent), and reports back there.
             session = try newWorkThread(of: project, title: Self.title(request.text))
             if let backend, backend != session.record.backend { session.setBackend(backend) }
+        case "hub":
+            guard let hubID = place.id, let hub = model?.hub(hubID), hub.archivedAt == nil else {
+                throw Failure(status: 404, message: "That Hub is gone.")
+            }
+            #if CHATTERBOX_HEADLESS
+            session = try model!.newChat(in: hub, backend: backend)
+            #else
+            session = model!.newChat(in: hub, backend: backend)
+            #endif
+            session.setTitle(Self.title(request.text))
         case "loose":
             session = try server.newSession(project: nil, studio: nil, backend: backend)
             session.setTitle(Self.title(request.text))
         default:
-            throw Failure(status: 400, message: "A place is a studio, a project, or loose.")
+            throw Failure(status: 400, message: "A place is a studio, a project, a hub, or loose.")
         }
         // The model chosen, before anything's sent.
         let settings = Companion.SettingsRequest(model: Self.clean(body.model), effort: Self.clean(body.effort), openModel: Self.clean(body.openModel))
@@ -1899,6 +1909,7 @@ final class DeskStore {
     private func placeName(_ session: ChatSession, depth: Int = 0) -> String? {
         guard let model else { return nil }
         if let id = session.record.studioID, let studio = model.studio(id) { return studio.name }
+        if let id = session.record.hubID, let hub = model.hub(id) { return hub.name }
         if session.record.projectFolder != nil { return session.projectName }
         if depth < 3, let parentID = session.record.sidechatOf ?? session.record.sidequestOf ?? session.record.workOf,
            let parent = model.sessions.first(where: { $0.id == parentID }) {
@@ -1913,6 +1924,9 @@ final class DeskStore {
         guard let model else { return nil }
         if let id = session.record.studioID, let studio = model.studio(id) {
             return Self.place(.init(id: studio.id, name: studio.name, instructions: studio.trimmedInstructions, kind: .studio))
+        }
+        if let id = session.record.hubID, let hub = model.hub(id) {
+            return Self.place(.init(id: hub.id, name: hub.name, instructions: hub.trimmedSummary, kind: .hub))
         }
         let folder = session.record.worktreeOf ?? session.record.projectFolder
         if let folder, let project = model.sessions.first(where: { $0.record.projectFolder == folder && $0.record.worktreeOf == nil && $0.record.archivedAt == nil }) {
@@ -1935,12 +1949,15 @@ final class DeskStore {
         case "studio":
             guard let id = place.id else { return [] }
             return open.filter { $0.record.studioID == id }
+        case "hub":
+            guard let id = place.id else { return [] }
+            return open.filter { $0.record.hubID == id }
         case "project":
             guard let project = model.sessions.first(where: { $0.id == place.id }), let folder = project.record.projectFolder else { return [] }
             return open.filter { $0.id == project.id || $0.record.sidechatOf == project.id || $0.record.worktreeOf == folder }
         case "loose":
             return open.filter {
-                $0.record.studioID == nil && $0.record.projectFolder == nil && $0.record.sidechatOf == nil && $0.record.sidechatProjectFolder == nil
+                $0.record.studioID == nil && $0.record.hubID == nil && $0.record.projectFolder == nil && $0.record.sidechatOf == nil && $0.record.sidechatProjectFolder == nil
             }
         default:
             return []
@@ -1976,7 +1993,10 @@ final class DeskStore {
             .filter { $0.record.sidechatOf == nil && $0.record.sidequestOf == nil && $0.record.worktreeOf == nil }
             .map { PlaceSuggestion.Place(id: $0.id, name: $0.projectName,
                                          instructions: $0.record.brief?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "", kind: .project) }
-        return studios.sorted(by: byName) + projects.sorted(by: byName)
+        let hubs = model.activeHubs.map {
+            PlaceSuggestion.Place(id: $0.id, name: $0.name, instructions: $0.trimmedSummary, kind: .hub)
+        }
+        return studios.sorted(by: byName) + hubs.sorted(by: byName) + projects.sorted(by: byName)
     }
 
     private static func place(_ place: PlaceSuggestion.Place) -> Companion.DeskPlace {

@@ -1149,6 +1149,7 @@ struct SecretsSection: View {
         .sheet(item: $editing) { entry in
             SecretEditor(entry: entry, isNew: !vault.entries.contains { $0.id == entry.id },
                          tags: ContextTags.load().activeTags,
+                         hubs: model.activeHubs.map { (name: $0.name, id: $0.id) },
                          projects: model.sidebarProjects.compactMap { session in
                              session.record.projectFolder.map { (name: session.projectName, folder: $0) }
                          },
@@ -1177,9 +1178,10 @@ struct SecretsSection: View {
     private func scope(_ entry: SecretEntry) -> String {
         if entry.isEverywhere { return "all sessions" }
         let tags = entry.tags.map { "#\(ContextTag.normalizeSlug($0))" }
+        let hubs = entry.hubs.map { id in model.hub(id).map { "\($0.name) Hub" } ?? "a removed Hub" }
         let projects = entry.projects.map { folder in model.session(boundTo: folder)?.projectName ?? URL(fileURLWithPath: folder).lastPathComponent }
         let studios = entry.studios.map { id in model.studios.first { $0.id == id }.map { "\($0.name) Studio" } ?? "a removed Studio" }
-        return (tags + projects + studios).joined(separator: ", ")
+        return (tags + hubs + projects + studios).joined(separator: ", ")
     }
 
     /// Claude Code reads its environment at launch: idle chats restart into the new one.
@@ -1228,6 +1230,7 @@ struct SecretEditor: View {
     @State var entry: SecretEntry
     let isNew: Bool
     var tags: [ContextTag] = []
+    var hubs: [(name: String, id: UUID)] = []
     let projects: [(name: String, folder: String)]
     let studios: [(name: String, id: UUID)]
     let onSave: (SecretEntry, String?) throws -> Void
@@ -1282,6 +1285,20 @@ struct SecretEditor: View {
                                     }))
                             }
                         }
+                        if !hubs.isEmpty {
+                            Text("Hubs").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(hubs, id: \.id) { hub in
+                                Toggle(hub.name, isOn: Binding(
+                                    get: { entry.hubs.contains(hub.id) },
+                                    set: { on in
+                                        if on {
+                                            if !entry.hubs.contains(hub.id) { entry.hubs.append(hub.id) }
+                                        } else {
+                                            entry.hubs.removeAll { $0 == hub.id }
+                                        }
+                                    }))
+                            }
+                        }
                         Text("Projects").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         ForEach(projects, id: \.folder) { project in
                             Toggle(project.name, isOn: Binding(
@@ -1329,7 +1346,7 @@ struct SecretEditor: View {
         var saved = entry
         saved.name = saved.name.trimmingCharacters(in: .whitespaces)
         if !isAccount { saved.username = "" }
-        if everywhere { saved.projects = []; saved.studios = []; saved.tags = [] }
+        if everywhere { saved.projects = []; saved.studios = []; saved.tags = []; saved.hubs = [] }
         do {
             try onSave(saved, value.isEmpty ? nil : value)
             value = ""

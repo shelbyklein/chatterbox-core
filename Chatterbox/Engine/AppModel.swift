@@ -14,6 +14,8 @@ final class AppModel {
     private var loadedSessionList = false
     /// Groups of chats sharing a folder (see Studios.swift).
     var studios: [Studio] = []
+    /// Top-level ICM Hubs (Vertical brand Hubs + Tag-Backed Hubs; see Hub.swift).
+    var hubs: [Hub] = []
     /// The Studio whose instructions are open for editing.
     var editingStudioInstructions: UUID?
     /// A Studio whose Tools sheet is open.
@@ -25,6 +27,7 @@ final class AppModel {
             showingAgentBrowser = false
             issueBoardFolder = nil
             showingHome = false
+            showingHubs = false
             showingAutomations = false
             showingCommandCenter = false
             if let session = sessions.first(where: { $0.id == selectedID }) {
@@ -101,7 +104,7 @@ final class AppModel {
         showingArchive = false
         showingAgentBrowser = false
         issueBoardFolder = nil
-        showingSettings = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false
+        showingSettings = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; showingHubs = false
         let candidates = activeSessions.filter { session in
             Self.view(of: session) == view &&
             (view != .studios || activeStudios.contains(where: { $0.id == session.record.studioID })) &&
@@ -127,6 +130,7 @@ final class AppModel {
         issueBoardFolder = nil
         showingSettings = false
         showingHome = false
+        showingHubs = false
         showingCommandCenter = false
         showingAutomations = false
         studioSidebarID = nil
@@ -146,15 +150,17 @@ final class AppModel {
     var studioSidebarID: UUID?
     var sidebarStudio: Studio? { studio(studioSidebarID) }
     /// Settings, shown in the main window in place of the chat.
-    var showingHome = false { didSet { if showingHome { showingArchive = false; showingAgentBrowser = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
-    var showingActivity = false { didSet { if showingActivity { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil; studioSidebarID = nil; showingChatsSidebar = false; showingAgentsSidebar = false } } }
-    var showingCommandCenter = false { didSet { if showingCommandCenter { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
-    var showingAutomations = false { didSet { if showingAutomations { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
+    var showingHome = false { didSet { if showingHome { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
+    var showingHubs = false { didSet { if showingHubs { showingHome = false; showingArchive = false; showingAgentBrowser = false; showingActivity = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
+    var selectedHubID: UUID?
+    var showingActivity = false { didSet { if showingActivity { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil; studioSidebarID = nil; showingChatsSidebar = false; showingAgentsSidebar = false } } }
+    var showingCommandCenter = false { didSet { if showingCommandCenter { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
+    var showingAutomations = false { didSet { if showingAutomations { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
     /// Embedded interactive viewer for persistent headless `agent-browser` (CDP) in the center pane.
     var showingAgentBrowser = false {
         didSet {
             if showingAgentBrowser {
-                showingArchive = false; issueBoardFolder = nil; showingHome = false; showingActivity = false
+                showingHubs = false; showingArchive = false; issueBoardFolder = nil; showingHome = false; showingActivity = false
                 showingSettings = false; showingCommandCenter = false; showingAutomations = false; webPage = nil
             }
         }
@@ -164,7 +170,7 @@ final class AppModel {
     var issueBoardFolder: String? {
         didSet {
             if issueBoardFolder != nil {
-                showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false
+                showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false
                 showingCommandCenter = false; showingAutomations = false; webPage = nil
             }
         }
@@ -173,7 +179,7 @@ final class AppModel {
     var showingArchive = false {
         didSet {
             if showingArchive {
-                showingAgentBrowser = false
+                showingHubs = false; showingAgentBrowser = false
                 issueBoardFolder = nil
                 showingHome = false; showingActivity = false; showingSettings = false
                 showingCommandCenter = false; showingAutomations = false; webPage = nil
@@ -184,7 +190,12 @@ final class AppModel {
     /// Chatterbox session's message box.
     var feedbackShot: Attachment?
     var composerInsertion: ComposerInsertion?
-    var showingSettings = false { didSet { if showingSettings { showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false } } }
+    var showingSettings = false { didSet { if showingSettings { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false } } }
+
+    func showHubs(selecting id: UUID? = nil) {
+        if let id { selectedHubID = id }
+        showingHubs = true
+    }
     @ObservationIgnored weak var mainChatWindow: NSWindow?
     @ObservationIgnored var revealMainChatWindow: (() -> Void)?
     /// Sidebar toolbar/keyboard requests, consumed by the single column container.
@@ -428,10 +439,36 @@ final class AppModel {
     /// Agent sessions have their own top-level Agents category.
     var sidebarChats: [ChatSession] {
         let studioIDs = Set(activeStudios.map(\.id))
+        let hubIDs = Set(activeHubs.map(\.id))
         let chats = activeSessions.filter { session in
-            session.record.agentID == nil && session.record.projectFolder == nil && !hasVisibleSidechatParent(session) && !(session.record.studioID.map(studioIDs.contains) ?? false)
+            session.record.agentID == nil && session.record.projectFolder == nil && !hasVisibleSidechatParent(session)
+                && !(session.record.studioID.map(studioIDs.contains) ?? false)
+                && !(session.record.hubID.map(hubIDs.contains) ?? false)
         }
         return ordered(chats, by: ProjectSort.currentForChats, name: \.title)
+    }
+
+    var activeHubs: [Hub] { Hub.ordered(hubs.filter { $0.archivedAt == nil }) }
+    func hub(_ id: UUID?) -> Hub? { id.flatMap { id in hubs.first { $0.id == id } } }
+
+    func chats(in hub: Hub) -> [ChatSession] {
+        let items = activeSessions.filter { session in
+            session.record.agentID == nil && session.record.hubID == hub.id && !hasVisibleSidechatParent(session)
+        }
+        return ordered(items, by: ProjectSort.currentForStudios, name: \.title)
+    }
+
+    @discardableResult
+    func newChat(in hub: Hub, backend: Backend? = nil) -> ChatSession {
+        hub.ensureFolderStructure()
+        let session = newChat(backend: backend, kind: .studios)
+        session.record.hubID = hub.id
+        session.record.hubFolder = hub.folder
+        PermissionModes.applyNewStudioDefaults(to: &session.record, folder: hub.folder)
+        session.record.codex?.folder = hub.folder
+        session.onChange?(session)
+        selectedID = session.id
+        return session
     }
     /// Dedicated Agent sessions, kept separate from Projects, Studios, and Chats.
     var sidebarAgents: [ChatSession] {
@@ -715,6 +752,7 @@ final class AppModel {
         }
         #endif
         loadStudios()
+        loadHubs()
         // Studios made before design.md existed get one (never overwriting).
         for studio in studios where studio.archivedAt == nil { studio.ensureDesignFile() }
         defer {
@@ -724,8 +762,9 @@ final class AppModel {
         PinStore.shared.showPage = { [weak self] url in self?.openPage(url) }
         CompanionServer.shared.model = self
         if CompanionServer.shared.isEnabled { CompanionServer.shared.start() }
-        // Chats look their Studio up when they talk to their agent.
+        // Chats look their Studio and Hubs up when they talk to their agent.
         ChatSession.studioLookup = { [weak self] id in self?.studio(id) }
+        Hubs.lookup = { [weak self] in self?.hubs ?? [] }
         RuntimeHooks.clearSuggestions = { NextSteps.shared.clear($0) }
         RuntimeHooks.turnEnded = { session in
             NextSteps.shared.turnEnded(session, commands: session.availableSlashCommands)
@@ -844,10 +883,10 @@ final class AppModel {
     func archive(_ session: ChatSession) {
         let discardEmpty = !session.hasMessages && session.record.projectFolder == nil && session.record.sidechatOf == nil && session.record.agentID == nil
         if selectedID == session.id {
-            let home = showingHome, activity = showingActivity, automations = showingAutomations, commandCenter = showingCommandCenter, archive = showingArchive
+            let home = showingHome, hubsOpen = showingHubs, activity = showingActivity, automations = showingAutomations, commandCenter = showingCommandCenter, archive = showingArchive
             selectedID = nil
             selectionClearedByArchive = true
-            showingHome = home; showingActivity = activity; showingAutomations = automations; showingCommandCenter = commandCenter; showingArchive = archive
+            showingHome = home; showingHubs = hubsOpen; showingActivity = activity; showingAutomations = automations; showingCommandCenter = commandCenter; showingArchive = archive
         }
         if discardEmpty { return delete(session, selectingReplacement: false) }
         session.shutdown()
@@ -1141,6 +1180,22 @@ final class AppModel {
         studios = (try? Data(contentsOf: studiosFile)).flatMap { try? decoder.decode([Studio].self, from: $0) } ?? []
     }
 
+    func saveHubs() {
+        if RuntimeClient.usesDaemon {
+            RuntimeOutbox.shared.enqueue(nil, op: "hubs", value: (try? .value(hubs)) ?? [])
+            return
+        }
+        do {
+            try Hubs.save(hubs, to: directory.deletingLastPathComponent())
+        } catch {
+            NSLog("Chatterbox: failed to save Hubs: \(error)")
+        }
+    }
+
+    private func loadHubs() {
+        hubs = Hubs.load(from: directory.deletingLastPathComponent())
+    }
+
     private func fileURL(_ id: UUID) -> URL {
         directory.appendingPathComponent("\(id.uuidString).json")
     }
@@ -1149,7 +1204,7 @@ final class AppModel {
     /// a project or Studio, a name, tags, an archive, or an agent, model, effort or mode that
     /// differs from what a new chat starts with. An untouched "New chat" isn't kept.
     private func carriesUserIntent(_ record: ConversationRecord) -> Bool {
-        if record.projectFolder != nil || record.studioID != nil || record.worktreeOf != nil || record.sidechatOf != nil || record.agentID != nil || record.archivedAt != nil { return true }
+        if record.projectFolder != nil || record.studioID != nil || record.hubID != nil || record.worktreeOf != nil || record.sidechatOf != nil || record.agentID != nil || record.archivedAt != nil { return true }
         if deskThreads.contains(record.id) { return true }
         if record.title != "New chat" || !(record.tags ?? []).isEmpty { return true }
         let defaults = AppPreferences.defaults
@@ -1583,6 +1638,10 @@ final class AppModel {
             let remoteStudios=try await RuntimeClient.shared.request("getStudios").decode([Studio].self)
             // Studios changed here and not confirmed yet keep this Mac's copy (RuntimeOutbox).
             if !RuntimeOutbox.shared.has(nil, op: "studios") { studios=remoteStudios }
+            if let remoteHubs = try? await RuntimeClient.shared.request("getHubs").decode([Hub].self),
+               !RuntimeOutbox.shared.has(nil, op: "hubs") {
+                hubs = remoteHubs
+            }
             let summaries = RuntimeClient.shared.supportsNavigationSummaries
             if !loadedSessionList {
                 sessionLoadStatus = "Loading working sessions…"
@@ -1723,7 +1782,7 @@ extension AppModel {
             alert.runModal()
             return
         }
-        showingHome = false; showingActivity = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false
+        showingHome = false; showingHubs = false; showingActivity = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false
         selectedID = project.id
         composerInsertion = ComposerInsertion(session: project.id, text: text, attachments: attachments)
     }

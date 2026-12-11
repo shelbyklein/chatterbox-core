@@ -61,6 +61,17 @@ struct ToolsSettingsView: View {
                 icon: "tag"
             ))
         }
+        for hub in model.activeHubs {
+            let hubParents: [ToolScope] = [.chatterbox] + (hub.tagSlug.map { [.tag($0)] } ?? [])
+            list.append(Segment(
+                scope: .hub(hub.id),
+                title: hub.name,
+                subtitle: hub.kind == .tagBacked ? hub.tagSlug.map { "#\($0)" } : "Hub",
+                folder: hub.folder,
+                parentScopes: hubParents,
+                icon: "circle.hexagongrid"
+            ))
+        }
         for agent in agents {
             let folder: String?
             if let primary = agent.primaryScope {
@@ -86,23 +97,25 @@ struct ToolsSettingsView: View {
         }
         for studio in studios {
             let studioTags = (studio.tags ?? []).map(ContextTag.normalizeSlug).filter { tagRegistry.tag(for: $0) != nil }.sorted()
+            let studioHubs = model.activeHubs.filter { $0.matches(studio: studio, projectFolder: nil, tagRegistry: tagRegistry) }.map { ToolScope.hub($0.id) }
             list.append(Segment(
                 scope: .studio(studio.id),
                 title: studio.name,
                 subtitle: nil,
                 folder: studio.folder,
-                parentScopes: [.chatterbox] + studioTags.map { .tag($0) },
+                parentScopes: [.chatterbox] + studioTags.map { .tag($0) } + studioHubs,
                 icon: "paintpalette"
             ))
         }
         for project in projectItems {
             let projectTags = tagRegistry.slugs(forProject: project.folder).filter { tagRegistry.tag(for: $0) != nil }.sorted()
+            let projectHubs = model.activeHubs.filter { $0.matches(studio: nil, projectFolder: project.folder, tagRegistry: tagRegistry) }.map { ToolScope.hub($0.id) }
             list.append(Segment(
                 scope: .project(project.folder),
                 title: project.name,
                 subtitle: nil,
                 folder: project.folder,
-                parentScopes: [.chatterbox] + projectTags.map { .tag($0) },
+                parentScopes: [.chatterbox] + projectTags.map { .tag($0) } + projectHubs,
                 icon: "folder"
             ))
         }
@@ -169,6 +182,7 @@ struct ToolsSettingsView: View {
 
     private func segmentSidebar(selectedKey: String) -> some View {
         let tagSegs = allSegments.filter { if case .tag = $0.scope { return matches($0.title, subtitle: $0.subtitle) }; return false }
+        let hubSegs = allSegments.filter { if case .hub = $0.scope { return matches($0.title, subtitle: $0.subtitle) }; return false }
         let agentSegs = allSegments.filter { if case .agent = $0.scope { return matches($0.title, subtitle: $0.subtitle) }; return false }
         let studioSegs = allSegments.filter { if case .studio = $0.scope { return matches($0.title) }; return false }
         let projectSegs = allSegments.filter { if case .project = $0.scope { return matches($0.title) }; return false }
@@ -206,6 +220,12 @@ struct ToolsSettingsView: View {
                     if !tagSegs.isEmpty {
                         sectionHeader("Context Tags")
                         ForEach(tagSegs) { seg in
+                            segmentRow(seg, selected: selectedKey == seg.scope.key)
+                        }
+                    }
+                    if !hubSegs.isEmpty {
+                        sectionHeader("Hubs")
+                        ForEach(hubSegs) { seg in
                             segmentRow(seg, selected: selectedKey == seg.scope.key)
                         }
                     }
@@ -326,6 +346,10 @@ extension ToolsSheet {
         let tags = (studio.tags ?? []).map(ContextTag.normalizeSlug).filter { reg.tag(for: $0) != nil }.sorted()
         return ToolsSheet(scope: .studio(studio.id), folder: studio.folder, name: studio.name, parentScopes: [.chatterbox] + tags.map { .tag($0) })
     }
+    static func hub(_ hub: Hub) -> ToolsSheet {
+        let parents: [ToolScope] = [.chatterbox] + (hub.tagSlug.map { [.tag($0)] } ?? [])
+        return ToolsSheet(scope: .hub(hub.id), folder: hub.folder, name: hub.name, parentScopes: parents)
+    }
     static func agent(_ agent: Companion.DeskAgent, folder: String?) -> ToolsSheet {
         ToolsSheet(
             scope: .agent(agent.id),
@@ -411,6 +435,7 @@ struct ToolsPanel: View {
         switch scope {
         case .chatterbox: "every session"
         case .tag(let slug): "sessions tagged #\(slug)"
+        case .hub: "this Hub's sessions and spokes"
         case .studios, .studio: "this Studio's sessions"
         case .project: "this project's sessions"
         case .chats: "standalone chats"
@@ -422,6 +447,7 @@ struct ToolsPanel: View {
         switch s {
         case .chatterbox: return "All Sessions"
         case .tag(let slug): return "#\(slug)"
+        case .hub(let id): return model.hub(id)?.name ?? "Hub"
         case .studios: return "Studios"
         case .studio(let id): return model.studio(id)?.name ?? "Studio"
         case .project(let folder): return URL(fileURLWithPath: folder).lastPathComponent

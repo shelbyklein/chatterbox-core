@@ -25,10 +25,11 @@ struct SecretEntry: Codable, Identifiable, Hashable {
     var projects: [String] = []
     var studios: [UUID] = []
     var tags: [String] = []
+    var hubs: [UUID] = []
     var created = Date()
 
     var isAccount: Bool { !username.isEmpty }
-    var isEverywhere: Bool { projects.isEmpty && studios.isEmpty && tags.isEmpty }
+    var isEverywhere: Bool { projects.isEmpty && studios.isEmpty && tags.isEmpty && hubs.isEmpty }
 
     /// Letters, digits, and underscores, starting with a letter.
     static func variableName(from text: String) -> String {
@@ -55,6 +56,7 @@ extension SecretEntry {
         projects = try c.decodeIfPresent([String].self, forKey: .projects) ?? []
         studios = try c.decodeIfPresent([UUID].self, forKey: .studios) ?? []
         tags = (try c.decodeIfPresent([String].self, forKey: .tags) ?? []).map(ContextTag.normalizeSlug).filter { !$0.isEmpty }
+        hubs = try c.decodeIfPresent([UUID].self, forKey: .hubs) ?? []
         created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()
     }
 }
@@ -199,11 +201,13 @@ final class SecretVault {
         let folder = (session.record.sidechatProjectFolder ?? session.convertedProjectScope ?? session.record.worktreeOf ?? session.record.projectFolder).map(RuntimePaths.normalize)
         let studio = session.record.studioID
         let activeTags = Set(ContextTags.resolvedSlugs(for: session))
+        let activeHubIDs = Set(Hubs.resolved(for: session).all.map(\.id))
         return entries.filter { entry in
             entry.isEverywhere
                 || folder.map { f in entry.projects.contains { RuntimePaths.normalize($0) == f } } == true
                 || studio.map(entry.studios.contains) == true
                 || (!activeTags.isEmpty && entry.tags.contains { activeTags.contains(ContextTag.normalizeSlug($0)) })
+                || (!activeHubIDs.isEmpty && entry.hubs.contains { activeHubIDs.contains($0) })
         }
     }
 

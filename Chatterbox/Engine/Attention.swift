@@ -149,6 +149,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         var activity = 0
         var projects = 0
         var studios = 0
+        var hubs = 0
         var chats = 0
         var agents = 0
     }
@@ -166,6 +167,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             counts.activity += 1
             if session.record.agentID != nil { counts.agents += 1 }
             else if session.record.studioID != nil { counts.studios += 1 }
+            else if session.record.hubID != nil { counts.hubs += 1 }
             else if session.record.projectFolder != nil { counts.projects += 1 }
             else { counts.chats += 1 }
         }

@@ -76,6 +76,7 @@ extension ChatSession {
                 record.sentUserInstructions = user
             }
             if let studioUpdate = takeStudioInstructionsUpdate() { content.append(.text(studioUpdate)) }
+            if let hubUpdate = takeHubContextUpdate() { content.append(.text(hubUpdate)) }
             if let tagsUpdate = takeContextTagsUpdate() { content.append(.text(tagsUpdate)) }
             if let brief = takeBriefUpdate() { content.append(.text(brief)) }
             if let secrets = takeSecretsUpdate() { content.append(.text(secrets)) }
@@ -188,6 +189,7 @@ extension ChatSession {
             return record.effort
         }()
         let resolvedTags = machine == nil ? ContextTags.resolvedTags(for: self) : []
+        let resolvedHub = machine == nil ? Hubs.resolved(for: self) : Hubs.ResolvedContext(primary: nil, all: [], isHubRoot: false)
         let capabilitiesDir = machine == nil ? Prompts.ensureCapabilitiesShelf().path : nil
         // A fresh id per process: a relaunch only ever reattaches to the one this chat recorded.
         try process.start(ClaudeCodeProcess.Config(
@@ -197,13 +199,14 @@ extension ChatSession {
             permissionMode: claudePermissionMode,
             appendSystemPrompt: Prompts.fullInstructions(record.personality, backend: .claude, projectFolder: machine == nil ? record.boundFolder : nil,
                                                          studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
-                                                         contextTags: resolvedTags)
+                                                         contextTags: resolvedTags, hubContext: resolvedHub)
                 + pcInstructions(workspace: cwd),
             resumeSessionID: record.claudeSessionID,
             extraDirectories: machine == nil
                 ? ([Attachments.directory.path]
                    + (capabilitiesDir.map { [$0] } ?? [])
                    + (record.agentID.map { [DeskMemory.forAgent($0).directory.path] } ?? [])
+                   + Hubs.extraMountDirectories(for: resolvedHub)
                    + resolvedTags.map(\.folder).filter { FileManager.default.fileExists(atPath: $0) })
                 : [],
             forkSession: record.claudeForkPending == true,
@@ -219,6 +222,7 @@ extension ChatSession {
             record.sentPersonality = record.personality
             record.sentUserInstructions = Prompts.userInstructions
             record.sentStudioInstructions = studio?.noteKey ?? ""
+            record.sentHubKey = Hubs.noteKey(for: resolvedHub)
             record.sentTagsKey = ContextTags.noteKey(for: resolvedTags)
             record.sentBrief = record.brief ?? ""
             record.instructionsVersion = Prompts.instructionsVersion

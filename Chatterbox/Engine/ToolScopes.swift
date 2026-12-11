@@ -75,11 +75,12 @@ enum ToolKey {
 enum ToolScope: Hashable, Identifiable {
     /// `studios` is the one set every Studio shared before each had its own: a Studio without
     /// a set of its own still gets it until `ToolScopes.migrateStudios` copies it into each.
-    case chatterbox, tag(String), studios, studio(UUID), project(String), chats, agent(UUID), chat(UUID)
+    case chatterbox, tag(String), hub(UUID), studios, studio(UUID), project(String), chats, agent(UUID), chat(UUID)
     var key: String {
         switch self {
         case .chatterbox: "chatterbox"
         case .tag(let slug): "tag:" + ContextTag.normalizeSlug(slug)
+        case .hub(let id): "hub:" + id.uuidString
         case .studios: "studios"
         case .studio(let id): "studio:" + id.uuidString
         case .project(let folder): "project:" + RuntimePaths.normalize(folder)
@@ -124,14 +125,19 @@ enum ToolScopes {
     /// from ALL of their assigned Studios and Projects.
     @MainActor static var agentParentScopesLookup: ((UUID) -> [ToolScope])? = nil
 
-    /// The levels a chat draws from: Chatterbox-wide, then any active Context Tags (sorted),
-    /// then its Studio / project / standalone Chats baseline (or all assigned Studios/Projects
-    /// for a Desk Agent), then its Agent (if any), then any per-chat overrides.
+    /// The levels a chat draws from: Chatterbox-wide, then active Context Tags (sorted),
+    /// then active Hubs (sorted), then its Studio / project / standalone Chats baseline
+    /// (or all assigned Studios/Projects for a Desk Agent), then its Agent (if any),
+    /// then any per-chat overrides.
     @MainActor static func scopes(for session: ChatSession) -> [ToolScope] {
         var list: [ToolScope] = [.chatterbox]
         for slug in ContextTags.resolvedSlugs(for: session).sorted() {
             let tagScope = ToolScope.tag(slug)
             if !list.contains(tagScope) { list.append(tagScope) }
+        }
+        for hub in Hubs.resolved(for: session).all {
+            let hubScope = ToolScope.hub(hub.id)
+            if !list.contains(hubScope) { list.append(hubScope) }
         }
         if let agent = session.record.agentID, let parents = agentParentScopesLookup?(agent) {
             for parent in parents where parent != .chatterbox && !list.contains(parent) {
@@ -142,7 +148,7 @@ enum ToolScopes {
             if !list.contains(.studio(studio)) { list.append(.studio(studio)) }
         } else if let folder = projectFolder(of: session) {
             if !list.contains(.project(folder)) { list.append(.project(folder)) }
-        } else if session.record.agentID == nil {
+        } else if session.record.hubID == nil, session.record.agentID == nil {
             list.append(.chats)
         }
         if let agent = session.record.agentID { list.append(.agent(agent)) }

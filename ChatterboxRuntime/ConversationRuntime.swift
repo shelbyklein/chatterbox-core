@@ -114,6 +114,7 @@ struct CommandReceipt: Codable {
 @MainActor final class ConversationRuntime {
     private(set) var sessions: [ChatSession] = []
     private(set) var studios: [Studio] = []
+    private(set) var hubs: [Hub] = []
     private(set) var state: RuntimeState
     /// How many `Conversations/*.json` files were decoded during `init` (0 on a warm indexed start).
     private(set) var startupDecodedCount = 0
@@ -162,6 +163,7 @@ struct CommandReceipt: Codable {
         }
         let initDecoder = self.decoder
         studios = (try? Data(contentsOf: root.appendingPathComponent("Studios.json"))).flatMap { try? initDecoder.decode([Studio].self, from: $0) } ?? []
+        hubs = Hubs.load(from: root)
         let folder = root.appendingPathComponent("Conversations")
         let files = try FileManager.default.contentsOfDirectory(
             at: folder,
@@ -270,6 +272,7 @@ struct CommandReceipt: Codable {
         indexStore = ConversationIndexStore(root: root, initial: index)
         if indexChanged { indexStore.saveNow() }
         ChatSession.studioLookup = { [weak self] id in self?.studios.first { $0.id == id } }
+        Hubs.lookup = { [weak self] in self?.hubs ?? [] }
         for session in sessions {
             attach(session)
             wasRunning[session.id] = session.isRunning
@@ -762,6 +765,11 @@ struct CommandReceipt: Codable {
     func updateStudios(_ studios:[Studio]) throws {
         try encoder.encode(studios).write(to:root.appendingPathComponent("Studios.json"),options:.atomic)
         self.studios=studios
+        publishConfiguration()
+    }
+    func updateHubs(_ hubs: [Hub]) throws {
+        try Hubs.save(hubs, to: root)
+        self.hubs = hubs
         publishConfiguration()
     }
     func publishConfiguration() {

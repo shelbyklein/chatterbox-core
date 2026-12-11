@@ -206,6 +206,7 @@ extension ChatSession {
                 record.sentUserInstructions = user
             }
             if let studioUpdate = takeStudioInstructionsUpdate() { input.append(Self.textInput(studioUpdate)) }
+            if let hubUpdate = takeHubContextUpdate() { input.append(Self.textInput(hubUpdate)) }
             if let tagsUpdate = takeContextTagsUpdate() { input.append(Self.textInput(tagsUpdate)) }
             if let brief = takeBriefUpdate() { input.append(Self.textInput(brief)) }
             if let secrets = takeSecretsUpdate() { input.append(Self.textInput(secrets)) }
@@ -294,6 +295,7 @@ extension ChatSession {
         record.sentPersonality = record.personality
         record.sentUserInstructions = Prompts.userInstructions
         record.sentStudioInstructions = studio?.noteKey ?? ""
+        record.sentHubKey = Hubs.noteKey(for: runMachine == nil ? Hubs.resolved(for: self) : Hubs.ResolvedContext(primary: nil, all: [], isHubRoot: false))
         record.sentTagsKey = ContextTags.noteKey(for: runMachine == nil ? ContextTags.resolvedTags(for: self) : [])
         record.sentBrief = record.brief ?? ""
         record.instructionsVersion = Prompts.instructionsVersion
@@ -306,13 +308,15 @@ extension ChatSession {
 
     /// Settings for a new (or forked) thread.
     private func codexThreadParams(_ settings: CodexSettings) -> [String: JSON] {
+        let resolvedHub = runMachine == nil ? Hubs.resolved(for: self) : Hubs.ResolvedContext(primary: nil, all: [], isHubRoot: false)
         var params: [String: JSON] = [
             "cwd": .string(codexFolder(settings)),
             "approvalPolicy": approvalPolicy(settings),
             "sandbox": .string(["readOnly": "read-only", "fullAccess": "danger-full-access"][settings.modeID] ?? "workspace-write"),
             "developerInstructions": .string(Prompts.fullInstructions(record.personality, backend: .codex, projectFolder: runMachine == nil ? record.boundFolder : nil,
                                                                          studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
-                                                                         contextTags: runMachine == nil ? ContextTags.resolvedTags(for: self) : []) + pcInstructions(workspace: codexFolder(settings))),
+                                                                         contextTags: runMachine == nil ? ContextTags.resolvedTags(for: self) : [],
+                                                                         hubContext: resolvedHub) + pcInstructions(workspace: codexFolder(settings))),
         ]
         if let model = codexTurnModel(settings).model { params["model"] = .string(model) }
         // Always explicit, so a thread that used another connection switches cleanly.
@@ -342,6 +346,12 @@ extension ChatSession {
         }
         var config = params["config"]?.object ?? [:]
         config["shell_environment_policy.set"] = .object(shellEnv.mapValues { .string($0) })
+        // Multi-directory mounting for Codex: spoke-scoped threads can write deliverables into
+        // their parent Hub's `work/` shelf while keeping sibling spoke repos out of writable_roots.
+        let hubRoots = Hubs.codexWritableRoots(for: resolvedHub)
+        if !hubRoots.isEmpty {
+            config["sandbox_workspace_write.writable_roots"] = .array(hubRoots.map(JSON.string))
+        }
         params["config"] = .object(config)
         return params
     }
@@ -350,8 +360,10 @@ extension ChatSession {
     var codexConfigurationKey: String {
         let tools = ToolScopes.fingerprint(for: self)
         let secrets = "|secrets:" + SecretVault.shared.fingerprint(for: self) + (tools.isEmpty ? "" : "|tools:" + tools)
+        let hubRoots = runMachine == nil ? Hubs.codexWritableRoots(for: Hubs.resolved(for: self)).joined(separator: ",") : ""
+        let hubKey = hubRoots.isEmpty ? "" : "|hubRoots:" + hubRoots
         let computer = computerConfigurationKey.isEmpty ? "" : "|" + computerConfigurationKey
-        return codexConnection.key + secrets + computer
+        return codexConnection.key + secrets + hubKey + computer
     }
 
     /// Routes the thread's events to this chat. After a relaunch, lines the saved transcript
