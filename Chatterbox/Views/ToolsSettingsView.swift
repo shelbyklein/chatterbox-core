@@ -69,7 +69,7 @@ struct ToolsSettingsView: View {
                 subtitle: hub.kind == .tagBacked ? "Smart Hub" : "Hub",
                 folder: hub.folder,
                 parentScopes: hubParents,
-                icon: "circle.hexagongrid"
+                icon: "atom"
             ))
         }
         for agent in agents {

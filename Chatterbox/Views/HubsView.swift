@@ -149,7 +149,7 @@ struct HubsSidebarView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: hub.kind == .tagBacked ? "tag" : "circle.hexagongrid")
+                Image(systemName: hub.kind == .tagBacked ? "tag" : "atom")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(width: 14)
@@ -680,7 +680,7 @@ struct HubsSidebarView: View {
 
     private var emptyColumn: some View {
         VStack(spacing: 10) {
-            Image(systemName: "circle.hexagongrid")
+            Image(systemName: "atom")
                 .font(.title2)
                 .foregroundStyle(.secondary)
             Text("No Hubs Yet")
@@ -834,7 +834,7 @@ struct HubsSidebarView: View {
         }
 
         for session in model.chats(in: hub) {
-            appendSession(session, key: "hub", name: "Hub", icon: "circle.hexagongrid")
+            appendSession(session, key: "hub", name: "Hub", icon: "atom")
         }
 
         for spoke in spokes {

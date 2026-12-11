@@ -20,6 +20,31 @@ struct Studio: Codable, Identifiable, Equatable, Hashable {
     /// Optional so older Studios.json files decode untouched.
     var tags: [String]? = nil
 
+    init(id: UUID = UUID(), name: String, folder: String, createdAt: Date = Date(), archivedAt: Date? = nil, collapsed: Bool? = nil, sortOrder: Int? = nil, instructions: String? = nil, tags: [String]? = nil) {
+        self.id = id
+        self.name = name
+        self.folder = folder
+        self.createdAt = createdAt
+        self.archivedAt = archivedAt
+        self.collapsed = collapsed
+        self.sortOrder = sortOrder
+        self.instructions = instructions
+        self.tags = tags
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        folder = try c.decode(String.self, forKey: .folder)
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        archivedAt = try c.decodeIfPresent(Date.self, forKey: .archivedAt)
+        collapsed = try c.decodeIfPresent(Bool.self, forKey: .collapsed)
+        sortOrder = try c.decodeIfPresent(Int.self, forKey: .sortOrder)
+        instructions = try c.decodeIfPresent(String.self, forKey: .instructions)
+        tags = try c.decodeIfPresent([String].self, forKey: .tags)
+    }
+
     /// Orders Studios by their saved custom order, with unordered Studios alphabetically after them.
     static func ordered(_ studios: [Studio]) -> [Studio] {
         studios.sorted { a, b in

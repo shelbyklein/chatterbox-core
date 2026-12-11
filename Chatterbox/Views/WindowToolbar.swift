@@ -139,7 +139,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     /// The view button apply() last highlighted; a click changes one, which tells pickView which.
     private var viewIndex = 1
     /// Activity, Projects, Studios, Hubs, Chats, Agents, then Command Center. Automations has its own button, on the right.
-    private static let viewSymbols = ["waveform.path", "folder", "paintpalette", "circle.hexagongrid", "bubble.left", "person.2", "rectangle.split.2x2"]
+    private static let viewSymbols = ["waveform.path", "folder", "paintpalette", "atom", "bubble.left", "person.2", "rectangle.split.2x2"]
     private static let viewLabels = ["Activity", "Projects", "Studios", "Hubs", "Chats", "Agents", "Command Center"]
 
     /// Fixed-size icons reserve badge space even when the count is zero.

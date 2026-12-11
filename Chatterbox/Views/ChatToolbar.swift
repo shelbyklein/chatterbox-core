@@ -307,8 +307,8 @@ struct PlaceSlot: View {
                 if style == .row { SidebarRowLabel(icon: "folder", title: "\(hub.name) · \(folderName)", chevron: true) }
                 else { ToolbarLabel("\(hub.name) / \(folderName)", systemImage: "folder") }
             } else {
-                if style == .row { SidebarRowLabel(icon: "circle.hexagongrid", title: "Hub: \(hub.name)", chevron: true) }
-                else { ToolbarLabel(hub.name, systemImage: "circle.hexagongrid") }
+                if style == .row { SidebarRowLabel(icon: "atom", title: "Hub: \(hub.name)", chevron: true) }
+                else { ToolbarLabel(hub.name, systemImage: "atom") }
             }
         }
         .modifier(RowMenuStyle(enabled: style == .row))
