@@ -19,6 +19,7 @@ struct HubsSidebarView: View {
     @State private var linkingHub: Hub?
     @State private var toolsHub: Hub?
     @State private var removingHub: Hub?
+    @State private var editingMarkdownFile: EditableMarkdownFile?
     @State private var creatingWorkFolderFor: Hub?
     @State private var newWorkFolderName = ""
     @State private var selectedSpaceFilter: String? = nil
@@ -71,6 +72,9 @@ struct HubsSidebarView: View {
         .sheet(item: $toolsHub) { hub in
             ToolsSheet.hub(hub)
                 .environment(model)
+        }
+        .sheet(item: $editingMarkdownFile) { file in
+            MarkdownFileEditorSheet(file: file)
         }
         .alert("Remove \(removingHub?.name ?? "") Hub?", isPresented: Binding(get: { removingHub != nil }, set: { if !$0 { removingHub = nil } })) {
             Button("Remove", role: .destructive) {
@@ -180,9 +184,8 @@ struct HubsSidebarView: View {
         .contextMenu {
             Button("New Hub Thread") { _ = model.newChat(in: hub) }
             Divider()
-            Button("Open CONTEXT.md") {
-                hub.ensureFolderStructure()
-                NSWorkspace.shared.open(URL(fileURLWithPath: hub.contextFile))
+            Button("Edit CONTEXT.md") {
+                openHubContext(hub)
             }
             if hub.kind == .vertical {
                 Button("Open brand/") {
@@ -254,9 +257,8 @@ struct HubsSidebarView: View {
                 .accessibilityLabel("New Hub Thread")
 
                 Menu {
-                    Button("Open CONTEXT.md") {
-                        hub.ensureFolderStructure()
-                        NSWorkspace.shared.open(URL(fileURLWithPath: hub.contextFile))
+                    Button("Edit CONTEXT.md") {
+                        openHubContext(hub)
                     }
                     if hub.kind == .vertical {
                         Button("Open brand/") {
@@ -285,8 +287,7 @@ struct HubsSidebarView: View {
 
             HStack(spacing: 6) {
                 compactPillButton(icon: "doc.text", label: "CONTEXT.md") {
-                    hub.ensureFolderStructure()
-                    NSWorkspace.shared.open(URL(fileURLWithPath: hub.contextFile))
+                    openHubContext(hub)
                 }
                 if hub.kind == .vertical {
                     compactPillButton(icon: "paintpalette", label: "brand/") {
@@ -511,7 +512,7 @@ struct HubsSidebarView: View {
                         )
                         .contextMenu {
                             Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
-                            Button("Open CONTEXT.md") { openSpaceContext(spoke, in: hub) }
+                            Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
                             Button("Open \(spoke.kind == .studio ? "Studio" : "Project")") { openSpoke(spoke) }
                             if hub.kind == .vertical, let raw = spoke.rawSpoke {
                                 Divider()
@@ -888,6 +889,15 @@ struct HubsSidebarView: View {
         }
     }
 
+    private func openHubContext(_ hub: Hub) {
+        hub.ensureFolderStructure()
+        editingMarkdownFile = EditableMarkdownFile(
+            title: "\(hub.name) · CONTEXT.md",
+            subtitle: hub.kind == .tagBacked ? "Smart Hub guide" : "Hub guide",
+            path: hub.contextFile
+        )
+    }
+
     private func openSpaceContext(_ spoke: DisplaySpoke, in hub: Hub) {
         if hub.kind == .vertical, let raw = spoke.rawSpoke {
             let result = hub.ensureSpaceContextFile(for: raw, displayName: spoke.displayLabel)
@@ -897,24 +907,40 @@ struct HubsSidebarView: View {
                 model.hubs[hubIdx].spokes[spIdx].domainFile = result.relativeDomainFile
                 model.saveHubs()
             }
-            NSWorkspace.shared.open(URL(fileURLWithPath: result.path))
+            editingMarkdownFile = EditableMarkdownFile(
+                title: "\(spoke.name) · \(URL(fileURLWithPath: result.path).lastPathComponent)",
+                subtitle: "\(hub.name) Space guide",
+                path: result.path
+            )
             return
         }
-        // Smart Hub Space: open the Space's own guide (Studio design.md, or Project AGENTS.md/CLAUDE.md), falling back to Hub CONTEXT.md.
+        // Smart Hub Space: edit the Space's own guide (Studio design.md, or Project CONTEXT.md/AGENTS.md/CLAUDE.md), falling back to Hub CONTEXT.md.
         if let studio = spoke.studio {
             studio.ensureDesignFile()
-            NSWorkspace.shared.open(URL(fileURLWithPath: studio.designFile))
+            editingMarkdownFile = EditableMarkdownFile(
+                title: "\(spoke.name) · design.md",
+                subtitle: "Studio guide",
+                path: studio.designFile
+            )
         } else if let folder = spoke.projectFolder {
             let fm = FileManager.default
             for candidate in ["CONTEXT.md", "AGENTS.md", "CLAUDE.md"] {
                 let path = (folder as NSString).appendingPathComponent(candidate)
                 if fm.fileExists(atPath: path) {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                    editingMarkdownFile = EditableMarkdownFile(
+                        title: "\(spoke.name) · \(candidate)",
+                        subtitle: "Project guide",
+                        path: path
+                    )
                     return
                 }
             }
             hub.ensureFolderStructure()
-            NSWorkspace.shared.open(URL(fileURLWithPath: hub.contextFile))
+            editingMarkdownFile = EditableMarkdownFile(
+                title: "\(hub.name) · CONTEXT.md",
+                subtitle: "Smart Hub guide",
+                path: hub.contextFile
+            )
         }
     }
 
@@ -1001,6 +1027,175 @@ struct HubsSidebarView: View {
 
 /// Alias kept for previews and tests.
 typealias HubsView = HubsSidebarView
+
+/// Identifies a Markdown file on disk to edit in-app via `MarkdownFileEditorSheet`.
+struct EditableMarkdownFile: Identifiable, Equatable {
+    var id: String { path }
+    let title: String
+    let subtitle: String?
+    let path: String
+}
+
+/// In-app modal editor + Markdown preview for Hub, Space, and Kit `.md` files.
+struct MarkdownFileEditorSheet: View {
+    let file: EditableMarkdownFile
+    @Environment(\.dismiss) private var dismiss
+
+    private enum Mode: String, CaseIterable, Identifiable {
+        case edit = "Edit"
+        case preview = "Preview"
+        var id: String { rawValue }
+    }
+
+    @State private var original = ""
+    @State private var draft = ""
+    @State private var mode: Mode = .edit
+    @State private var errorMessage: String?
+
+    private var hasChanges: Bool { draft != original }
+
+    private var displayPath: String {
+        let home = NSHomeDirectory()
+        if file.path.hasPrefix(home) {
+            return "~" + String(file.path.dropFirst(home.count))
+        }
+        return file.path
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(file.title)
+                            .font(.headline)
+                            .lineLimit(1)
+                        if hasChanges {
+                            Text("Edited")
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        }
+                    }
+                    Text(displayPath)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer(minLength: 8)
+
+                Picker("Mode", selection: $mode) {
+                    ForEach(Mode.allCases) { m in
+                        Text(m.rawValue).tag(m)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 140)
+
+                Button {
+                    NSWorkspace.shared.selectFile(file.path, inFileViewerRootedAtPath: (file.path as NSString).deletingLastPathComponent)
+                } label: {
+                    Image(systemName: "folder")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Reveal in Finder")
+
+                Button {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: file.path))
+                } label: {
+                    Image(systemName: "arrow.up.forward.square")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Open in external editor")
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+
+            Divider()
+
+            Group {
+                if mode == .edit {
+                    TextEditor(text: $draft)
+                        .font(.system(.body, design: .monospaced))
+                        .scrollContentBackground(.hidden)
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.03)))
+                        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
+                        .padding(16)
+                } else {
+                    ScrollView {
+                        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmed.isEmpty {
+                            Text("Empty file")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(20)
+                        } else {
+                            MarkdownText(text: draft)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(20)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+
+            HStack(spacing: 10) {
+                if let errorMessage {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                } else {
+                    Text(file.subtitle ?? "Saved to disk for agents to read on demand.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Save") { save() }
+                    .keyboardShortcut("s", modifiers: .command)
+                    .disabled(!hasChanges)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 680, height: 540)
+        .onAppear { load() }
+    }
+
+    private func load() {
+        let loaded = (try? String(contentsOfFile: file.path, encoding: .utf8)) ?? ""
+        original = loaded
+        draft = loaded
+        errorMessage = nil
+    }
+
+    private func save() {
+        do {
+            let parent = (file.path as NSString).deletingLastPathComponent
+            try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            try draft.write(toFile: file.path, atomically: true, encoding: .utf8)
+            original = draft
+            errorMessage = nil
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
 
 /// Space card matching ThreadCard's exact corner radius, fill, stroke, padding, and icon header.
 private struct HubSpaceCard: View {

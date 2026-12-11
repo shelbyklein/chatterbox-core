@@ -10,6 +10,7 @@ struct ContextTagsSettingsView: View {
     @State private var editing: ContextTag?
     @State private var isEditingNew = false
     @State private var removing: ContextTag?
+    @State private var editingMarkdownFile: EditableMarkdownFile?
     @State private var statusMessage: String?
 
     private var activeTags: [ContextTag] { registry.activeTags }
@@ -70,9 +71,13 @@ struct ContextTagsSettingsView: View {
                         Spacer()
                         Button("CONTEXT.md") {
                             tag.ensureFolderAndContextFile()
-                            NSWorkspace.shared.open(URL(fileURLWithPath: tag.contextFile))
+                            editingMarkdownFile = EditableMarkdownFile(
+                                title: "\(tag.name) · CONTEXT.md",
+                                subtitle: "Kit guide (#\(tag.id))",
+                                path: tag.contextFile
+                            )
                         }
-                        .help("Open \(tag.contextFile)")
+                        .help("Edit \(tag.contextFile)")
                         Button {
                             tag.ensureFolderAndContextFile()
                             NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: tag.folder)
@@ -190,6 +195,9 @@ struct ContextTagsSettingsView: View {
                 saveRegistry()
                 statusMessage = "Saved #\(saved.id)."
             }
+        }
+        .sheet(item: $editingMarkdownFile) { file in
+            MarkdownFileEditorSheet(file: file)
         }
         .alert("Remove \(removing?.name ?? "") Kit?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("Remove", role: .destructive) {
