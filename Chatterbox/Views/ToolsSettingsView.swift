@@ -55,10 +55,10 @@ struct ToolsSettingsView: View {
             list.append(Segment(
                 scope: .tag(tag.id),
                 title: tag.name,
-                subtitle: "Kit",
+                subtitle: "Playbook",
                 folder: tag.folder,
                 parentScopes: [.chatterbox],
-                icon: "shippingbox"
+                icon: "books.vertical"
             ))
         }
         for hub in model.activeHubs {
@@ -66,10 +66,10 @@ struct ToolsSettingsView: View {
             list.append(Segment(
                 scope: .hub(hub.id),
                 title: hub.name,
-                subtitle: hub.kind == .tagBacked ? "Smart Hub" : "Hub",
+                subtitle: hub.kind == .tagBacked ? "By Playbook" : "Hub",
                 folder: hub.folder,
                 parentScopes: hubParents,
-                icon: "atom"
+                icon: hub.kind == .tagBacked ? "books.vertical" : "atom"
             ))
         }
         for agent in agents {
@@ -218,7 +218,7 @@ struct ToolsSettingsView: View {
                         segmentRow(allSegments[0], selected: selectedKey == allSegments[0].scope.key)
                     }
                     if !tagSegs.isEmpty {
-                        sectionHeader("Kits")
+                        sectionHeader("Playbooks")
                         ForEach(tagSegs) { seg in
                             segmentRow(seg, selected: selectedKey == seg.scope.key)
                         }
@@ -434,7 +434,7 @@ struct ToolsPanel: View {
     private var levelName: String {
         switch scope {
         case .chatterbox: "every session"
-        case .tag(let slug): "sessions using the \(ContextTags.load().tag(for: slug)?.name ?? slug) Kit"
+        case .tag(let slug): "sessions using the \(ContextTags.load().tag(for: slug)?.name ?? slug) Playbook"
         case .hub: "this Hub and its Spaces"
         case .studios, .studio: "this Studio's sessions"
         case .project: "this project's sessions"
@@ -446,7 +446,7 @@ struct ToolsPanel: View {
     private func scopeLabel(_ s: ToolScope) -> String {
         switch s {
         case .chatterbox: return "All Sessions"
-        case .tag(let slug): return (ContextTags.load().tag(for: slug)?.name ?? slug) + " Kit"
+        case .tag(let slug): return (ContextTags.load().tag(for: slug)?.name ?? slug) + " Playbook"
         case .hub(let id): return model.hub(id)?.name ?? "Hub"
         case .studios: return "Studios"
         case .studio(let id): return model.studio(id)?.name ?? "Studio"

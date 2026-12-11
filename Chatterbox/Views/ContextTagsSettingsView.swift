@@ -35,12 +35,12 @@ struct ContextTagsSettingsView: View {
         Form {
             Section {
                 if activeTags.isEmpty {
-                    Text("No Kits yet. Add a Kit or scan your Kits folder to bundle instructions, tools, and secrets for crafts like WordPress, Oxygen, or iOS App.")
+                    Text("No Playbooks yet. Add a Playbook or scan your Playbooks folder to bundle instructions, tools, and secrets for crafts like WordPress, Oxygen, or iOS App.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(activeTags) { tag in
                     HStack(spacing: 10) {
-                        Image(systemName: "shippingbox")
+                        Image(systemName: "books.vertical")
                             .foregroundStyle(Color.accentColor)
                             .frame(width: 18)
                         VStack(alignment: .leading, spacing: 2) {
@@ -48,7 +48,7 @@ struct ContextTagsSettingsView: View {
                                 Text(tag.name).font(.callout.weight(.semibold))
                                 Text(tag.id).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 if tag.isHubSurface {
-                                    Text("Smart Hub")
+                                    Text("By Playbook")
                                         .font(.caption2.weight(.medium))
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
@@ -73,7 +73,7 @@ struct ContextTagsSettingsView: View {
                             tag.ensureFolderAndContextFile()
                             editingMarkdownFile = EditableMarkdownFile(
                                 title: "\(tag.name) · CONTEXT.md",
-                                subtitle: "Kit guide (#\(tag.id))",
+                                subtitle: "Playbook guide (#\(tag.id))",
                                 path: tag.contextFile
                             )
                         }
@@ -96,15 +96,15 @@ struct ContextTagsSettingsView: View {
                             Image(systemName: "trash")
                         }
                         .buttonStyle(.borderless)
-                        .help("Remove \(tag.name) Kit")
+                        .help("Remove \(tag.name) Playbook")
                         .accessibilityLabel("Remove \(tag.name)")
                     }
                 }
                 HStack {
-                    Button("Scan Kits Folder") { importFromDisk() }
-                        .help("Import any Kit folders found in \(RuntimePaths.tagsDirectory.path)")
+                    Button("Scan Playbooks Folder") { importFromDisk() }
+                        .help("Import any Playbook folders found in \(RuntimePaths.tagsDirectory.path)")
                     Spacer()
-                    Button("Add Kit\u{2026}") {
+                    Button("Add Playbook\u{2026}") {
                         isEditingNew = true
                         editing = ContextTag(id: "", name: "", folder: "")
                     }
@@ -115,9 +115,9 @@ struct ContextTagsSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Kits")
+                Text("Playbooks")
             } footer: {
-                Text("Sessions using a Kit get a pointer to its CONTEXT.md guide plus any tools (Settings → Tools) and secrets (Settings → Secrets) scoped to that Kit.")
+                Text("Sessions using a Playbook get a pointer to its CONTEXT.md guide plus any tools (Settings → Tools) and secrets (Settings → Secrets) scoped to that Playbook.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -199,7 +199,7 @@ struct ContextTagsSettingsView: View {
         .sheet(item: $editingMarkdownFile) { file in
             MarkdownFileEditorSheet(file: file)
         }
-        .alert("Remove \(removing?.name ?? "") Kit?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+        .alert("Remove \(removing?.name ?? "") Playbook?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("Remove", role: .destructive) {
                 if let tag = removing {
                     removeTag(tag)
@@ -207,7 +207,7 @@ struct ContextTagsSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes \(removing?.name ?? "") from your Kits list and unassigns it from Projects and Studios. Its folder on disk is kept intact.")
+            Text("Removes \(removing?.name ?? "") from your Playbooks list and unassigns it from Projects and Studios. Its folder on disk is kept intact.")
         }
     }
 
@@ -257,11 +257,11 @@ struct ContextTagsSettingsView: View {
         }
         if added > 0 {
             saveRegistry()
-            statusMessage = "Imported \(added) Kit\(added == 1 ? "" : "s") from \(RuntimePaths.tagsDirectory.path)."
+            statusMessage = "Imported \(added) Playbook\(added == 1 ? "" : "s") from \(RuntimePaths.tagsDirectory.path)."
         } else if found.isEmpty {
-            statusMessage = "No Kit folders found in \(RuntimePaths.tagsDirectory.path)."
+            statusMessage = "No Playbook folders found in \(RuntimePaths.tagsDirectory.path)."
         } else {
-            statusMessage = "All \(found.count) Kit folder\(found.count == 1 ? "" : "s") on disk are already registered."
+            statusMessage = "All \(found.count) Playbook folder\(found.count == 1 ? "" : "s") on disk are already registered."
         }
     }
 
@@ -376,15 +376,15 @@ private struct ContextTagEditor: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
-                Section("Smart Hub") {
-                    Toggle("Also show as a Smart Hub", isOn: $isHubSurface)
+                Section("Hubs") {
+                    Toggle("Show under By Playbook in Hubs", isOn: $isHubSurface)
                     if isHubSurface {
-                        TextField("Smart Hub title", text: $hubTitle, prompt: Text("iPhone Apps"))
+                        TextField("Title in Hubs", text: $hubTitle, prompt: Text("WordPress Sites"))
                     }
                 }
 
                 if isDuplicate {
-                    Text("A Kit with id \(normalizedSlug) already exists.")
+                    Text("A Playbook with id \(normalizedSlug) already exists.")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }

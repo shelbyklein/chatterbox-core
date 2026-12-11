@@ -87,7 +87,7 @@ final class ProjectIcons {
 }
 
 /// Custom SF Symbol overrides for Hub Spaces (both Project Spaces and Studio Spaces, across
-/// vertical Hubs and Smart Hubs). Custom pictures reuse `ProjectIcons.shared` keyed by folder.
+/// vertical Hubs and By Playbook views). Custom pictures reuse `ProjectIcons.shared` keyed by folder.
 @MainActor
 @Observable
 final class SpaceIcons {

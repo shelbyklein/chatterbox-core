@@ -50,7 +50,7 @@ struct SettingsView: View {
             case .behavior: "Behavior"
             case .appearance: "Appearance"
             case .instructions: "Instructions"
-            case .contextTags: "Kits"
+            case .contextTags: "Playbooks"
             case .secrets: "Secrets"
             case .tools: "Tools"
             case .plugins: "Plugins"
@@ -70,7 +70,7 @@ struct SettingsView: View {
             case .behavior: "switch.2"
             case .appearance: "textformat.size"
             case .instructions: "text.book.closed"
-            case .contextTags: "shippingbox"
+            case .contextTags: "books.vertical"
             case .secrets: "key"
             case .tools: "wrench.and.screwdriver"
             case .plugins: "puzzlepiece.extension"
@@ -1180,7 +1180,7 @@ struct SecretsSection: View {
         let registry = ContextTags.load()
         let tags = entry.tags.map { slug in
             let norm = ContextTag.normalizeSlug(slug)
-            return (registry.tag(for: norm)?.name ?? norm) + " Kit"
+            return (registry.tag(for: norm)?.name ?? norm) + " Playbook"
         }
         let hubs = entry.hubs.map { id in model.hub(id).map { "\($0.name) Hub" } ?? "a removed Hub" }
         let projects = entry.projects.map { folder in model.session(boundTo: folder)?.projectName ?? URL(fileURLWithPath: folder).lastPathComponent }
@@ -1276,7 +1276,7 @@ struct SecretEditor: View {
                     if !everywhere {
                         // Pick any mix; Context Tags, Projects, or Studios.
                         if !tags.isEmpty {
-                            Text("Kits").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            Text("Playbooks").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             ForEach(tags) { tag in
                                 Toggle(tag.name, isOn: Binding(
                                     get: { entry.tags.contains { ContextTag.normalizeSlug($0) == tag.id } },

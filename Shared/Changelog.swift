@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Renamed Kits to Playbooks (Settings → Playbooks, Tools, and Secrets) and Smart Hubs to By Playbook in the Hubs sidebar.",
             "Improved the Add Space sheet inside Hubs: you can now create a brand-new Space (folder + CONTEXT.md) directly at the top, Spaces already owned by other Hubs no longer clutter the Projects list, the empty Studios section hides automatically, and the Hubs refresh button reloads Space names and icons live.",
             "Folder Spaces inside a vertical Hub now create native Hub threads instead of standalone Projects — keeping your Projects tab clear while preserving each Space's working folder, CONTEXT.md, Kits, Tools, Secrets, and Hub Agent visibility.",
             "Agents can now live at the root of a Hub: assign an Agent directly to a Hub (in Agent Settings or right from the Hub sidebar) so its memory lives in <hub>/agent/, its chat works from the Hub root, and it automatically covers every Space and Thread inside that Hub — with quick in-app Memory, instructions.md, and Agent Settings controls right in the Hub sidebar.",

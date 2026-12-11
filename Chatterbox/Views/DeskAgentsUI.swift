@@ -220,7 +220,7 @@ struct DeskAgentEditorSheet: View {
                                     .foregroundStyle(.secondary)
                                 ForEach(model.activeHubs) { hub in
                                     let scope = Companion.DeskAgentScope(kind: "hub", scopeID: hub.id.uuidString, label: hub.name)
-                                    scopeCheckboxRow(scope: scope, icon: hub.kind == .tagBacked ? "tag" : "atom")
+                                    scopeCheckboxRow(scope: scope, icon: hub.kind == .tagBacked ? "books.vertical" : "atom")
                                 }
                             }
                         }

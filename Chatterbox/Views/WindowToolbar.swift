@@ -233,7 +233,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
                     if i == 0 {
                         subitem.toolTip = "Activity (⌘1)" + (values[i] > 0 ? " · \(values[i]) sessions need you or have new replies" : " · Working sessions and new replies")
                     } else if i == 3 {
-                        subitem.toolTip = "Hubs" + (values[i] > 0 ? " · \(values[i]) Hub threads need you or have new replies" : " · Hubs, Spaces, and Smart Hubs")
+                        subitem.toolTip = "Hubs" + (values[i] > 0 ? " · \(values[i]) Hub threads need you or have new replies" : " · Hubs, Spaces, and Playbooks")
                     } else if i == 5 {
                         subitem.toolTip = "Agents (⌘5)" + (values[i] > 0 ? " · \(values[i]) agents need you or have new replies" : " · Scoped Desk Agents")
                     } else {
@@ -301,7 +301,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
                                            target: self, action: #selector(pickView(_:)))
             group.label = "View"
             group.paletteLabel = "View"
-            let tips = ["Activity: working sessions and new replies (⌘1)", "Projects and their sessions", "Your Studios, as thumbnails", "Hubs: your brands, Spaces, and Smart Hubs", "Standalone chat sessions", "Scoped Desk Agents (⌘5)", "Several live sessions in one window"]
+            let tips = ["Activity: working sessions and new replies (⌘1)", "Projects and their sessions", "Your Studios, as thumbnails", "Hubs: your brands, Spaces, and Playbooks", "Standalone chat sessions", "Scoped Desk Agents (⌘5)", "Several live sessions in one window"]
             for (sub, tip) in zip(group.subitems, tips) { sub.toolTip = tip }
             group.selectedIndex = 1
             item = group

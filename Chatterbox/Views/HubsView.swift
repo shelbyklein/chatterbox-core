@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Two-tiered monochrome Hubs sidebar matching Studios:
-/// - Tier 1 (left 160pt rail): Hubs and Smart Hubs (`HubRail`)
+/// - Tier 1 (left 160pt rail): Hubs and By Playbook views (`HubRail`)
 /// - Tier 2 (resizable sidebar column): Selected Hub's header, Agents, Spaces, and Threads
 ///   (Hub > Space > Thread, each level backed by its own folder + CONTEXT.md).
 /// Clicking any thread or Agent opens it in the wide right pane (`mainDetail`).
@@ -122,7 +122,7 @@ struct HubsSidebarView: View {
                     Spacer()
                     Button { scanAndImportHubs() } label: { Image(systemName: "arrow.clockwise").font(.caption) }
                         .buttonStyle(.borderless)
-                        .help("Scan Hubs and Smart Hub Kits")
+                        .help("Scan Hubs and Playbooks")
                     Button {
                         isCreatingNew = true
                         editingHub = Hub(name: "", kind: .vertical, folder: "")
@@ -136,7 +136,7 @@ struct HubsSidebarView: View {
                 ForEach(verticalHubs) { hub in railRow(hub) }
 
                 if !smartHubs.isEmpty {
-                    Text("SMART HUBS")
+                    Text("BY PLAYBOOK")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 8)
@@ -168,7 +168,7 @@ struct HubsSidebarView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: hub.kind == .tagBacked ? "tag" : "atom")
+                Image(systemName: hub.kind == .tagBacked ? "books.vertical" : "atom")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(width: 14)
@@ -244,7 +244,7 @@ struct HubsSidebarView: View {
                 Text(hub.name)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                Text(hub.kind == .tagBacked ? "Smart Hub" : "Hub")
+                Text(hub.kind == .tagBacked ? "Playbook" : "Hub")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
@@ -564,7 +564,7 @@ struct HubsSidebarView: View {
             if spacesExpanded {
                 if spokes.isEmpty {
                     Text(hub.kind == .tagBacked
-                         ? "No Spaces use this Kit yet."
+                         ? "No Spaces use this Playbook yet."
                          : "No Spaces added yet.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -1047,7 +1047,7 @@ struct HubsSidebarView: View {
         hub.ensureFolderStructure()
         editingMarkdownFile = EditableMarkdownFile(
             title: "\(hub.name) · CONTEXT.md",
-            subtitle: hub.kind == .tagBacked ? "Smart Hub guide" : "Hub guide",
+            subtitle: hub.kind == .tagBacked ? "Playbook guide" : "Hub guide",
             path: hub.contextFile
         )
     }
@@ -1068,7 +1068,7 @@ struct HubsSidebarView: View {
             )
             return
         }
-        // Smart Hub Space: edit the Space's own guide (Studio design.md, or Project CONTEXT.md/AGENTS.md/CLAUDE.md), falling back to Hub CONTEXT.md.
+        // Playbook view Space: edit the Space's own guide (Studio design.md, or Project CONTEXT.md/AGENTS.md/CLAUDE.md), falling back to Playbook CONTEXT.md.
         if let studio = spoke.studio {
             studio.ensureDesignFile()
             editingMarkdownFile = EditableMarkdownFile(
@@ -1092,7 +1092,7 @@ struct HubsSidebarView: View {
             hub.ensureFolderStructure()
             editingMarkdownFile = EditableMarkdownFile(
                 title: "\(hub.name) · CONTEXT.md",
-                subtitle: "Smart Hub guide",
+                subtitle: "Playbook guide",
                 path: hub.contextFile
             )
         }
@@ -1220,7 +1220,7 @@ struct EditableMarkdownFile: Identifiable, Equatable {
     let path: String
 }
 
-/// In-app modal editor + Markdown preview for Hub, Space, and Kit `.md` files.
+/// In-app modal editor + Markdown preview for Hub, Space, and Playbook `.md` files.
 struct MarkdownFileEditorSheet: View {
     let file: EditableMarkdownFile
     @Environment(\.dismiss) private var dismiss
@@ -1767,11 +1767,11 @@ private struct HubEditorSheet: View {
                     if isNew {
                         Picker("Kind", selection: $hub.kind) {
                             Text("Hub").tag(Hub.Kind.vertical)
-                            Text("Smart Hub (by Kit)").tag(Hub.Kind.tagBacked)
+                            Text("By Playbook").tag(Hub.Kind.tagBacked)
                         }
                         .pickerStyle(.segmented)
                     }
-                    TextField("Name", text: $hub.name, prompt: Text(hub.kind == .vertical ? "PlayCase" : "iPhone Apps"))
+                    TextField("Name", text: $hub.name, prompt: Text(hub.kind == .vertical ? "PlayCase" : "WordPress Sites"))
                         .onChange(of: hub.name) { _, next in
                             if isNew, !folderEdited, hub.kind == .vertical {
                                 let clean = next.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1779,7 +1779,7 @@ private struct HubEditorSheet: View {
                             }
                         }
                     if hub.kind == .tagBacked {
-                        Picker("Kit", selection: Binding(
+                        Picker("Playbook", selection: Binding(
                             get: { hub.tagSlug ?? tags.first?.id ?? "" },
                             set: { slug in
                                 hub.tagSlug = slug
