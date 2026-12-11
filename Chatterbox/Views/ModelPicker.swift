@@ -89,6 +89,7 @@ struct ModelPopover: View {
     /// Which list shows: Claude's, Codex's, or the open models on the PC. Starts on the current one.
     @State private var provider: ModelProvider
     @State private var showHidden = false
+    @State private var showHiddenClaude = false
     @FocusState private var focused: Bool
 
     enum ModelProvider: String, CaseIterable { case claude, codex, gemini, bedrock, open }
@@ -167,7 +168,8 @@ struct ModelPopover: View {
                 Button("Refresh Lists") {
                     Task {
                         await catalog.refresh(force: true)
-                        try? await CodexAppServer.shared.refreshModels()
+                        await CodexAppServer.shared.refreshModelsIfStale(force: true)
+                        await GeminiModels.shared.refresh(force: true)
                         await BedrockModels.shared.refresh(force: true)
                     }
                 }
@@ -182,6 +184,9 @@ struct ModelPopover: View {
         .focused($focused)
         .onAppear { focused = true }
         .onKeyPress(.return) { close(); return .handled }
+        .task { await catalog.refresh(force: false) }
+        .task { await CodexAppServer.shared.refreshModelsIfStale(force: false) }
+        .task { await GeminiModels.shared.refresh(force: false) }
         .task { await PCModels.shared.refresh() }
         .task { await BedrockModels.shared.refresh() }
     }
@@ -208,21 +213,30 @@ struct ModelPopover: View {
     @ViewBuilder
     private var claudeRows: some View {
         let current = claudeCurrent
-        let models = catalog.models.contains { $0.value == current.value } ? catalog.models : [current] + catalog.models
-        ForEach(models) { m in
+        let all = catalog.models.contains { $0.value == current.value } ? catalog.models : [current] + catalog.models
+        let split = ClaudeModels.partition(all, including: active == .claude ? current.value : nil)
+        ForEach(split.current) { m in
             row(ModelChoice(backend: .claude, model: m.value), detail: m.detail)
+        }
+        if !split.older.isEmpty {
+            DisclosureGroup("More Claude models", isExpanded: $showHiddenClaude) {
+                ForEach(split.older) { m in
+                    row(ModelChoice(backend: .claude, model: m.value), detail: m.detail)
+                }
+            }
+            .font(.callout).padding(.horizontal, 8).padding(.top, 4)
         }
     }
 
     @ViewBuilder
     private var codexRows: some View {
         let chosen = active == .codex ? session.record.codex?.model : nil
-        let fallback = codexModels.first(where: \.isDefault)?.displayName
+        let fallback = codexModels.first(where: \.isDefault).map { CodexModelCatalog.name($0.model, models: codexModels) }
         row(ModelChoice(backend: .codex, model: nil), detail: fallback.map { "Currently \($0)" })
         let entries = CodexModelCatalog.entries(codexModels, chosen: chosen)
         let shown = entries.filter { $0.isCurrent || $0.model.model == chosen }
         ForEach(shown.filter { !$0.isClaude }) { entry in
-            row(ModelChoice(backend: .codex, model: entry.model.model), detail: nil)
+            row(ModelChoice(backend: .codex, model: entry.model.model), detail: entry.model.isDefault ? "Codex's default" : nil)
         }
         let proxied = shown.filter(\.isClaude)
         if !proxied.isEmpty {
@@ -230,7 +244,7 @@ struct ModelPopover: View {
             ForEach(proxied) { entry in row(ModelChoice(backend: .codex, model: entry.model.model), detail: nil) }
         }
         let more = CodexModelCatalog.entries(codexModels.map { var m = $0; m.hidden = false; return m })
-            .filter { entry in !shown.contains { $0.id == entry.id } && !entry.model.model.hasPrefix("gpt-image") }
+            .filter { entry in !shown.contains { $0.id == entry.id } }
         if !more.isEmpty {
             DisclosureGroup("More Codex models", isExpanded: $showHidden) {
                 ForEach(more) { entry in

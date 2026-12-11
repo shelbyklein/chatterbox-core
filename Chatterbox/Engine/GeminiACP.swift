@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 struct GeminiError: LocalizedError {
     var message: String
@@ -135,8 +136,9 @@ final class GeminiACPProcess {
 }
 
 /// agy's models and efforts, as `session/new` reports them (`configOptions`). Kept from the
-/// last session started, with a built-in list until then.
+/// last session started or explicit refresh, with a built-in list until then.
 @MainActor
+@Observable
 final class GeminiModels {
     static let shared = GeminiModels()
 
@@ -145,20 +147,20 @@ final class GeminiModels {
         var name: String
     }
 
-    /// The default, before any session reported its own list (agy 1.5.13, 2026-11-20).
+    /// The default, before any session reported its own list (agy 1.5.29, 2026-12-11).
     private(set) var models: [Model] = [
         .init(id: "gemini-4-neon", name: "Gemini 4 Neon"),
         .init(id: "gemini-4-carbon", name: "Gemini 4 Carbon"),
-        .init(id: "gemini-4-argon", name: "Gemini 4 Argon"),
         .init(id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen"),
         .init(id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)"),
         .init(id: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)"),
         .init(id: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)"),
-        .init(id: "gemini-3.8-flash", name: "Gemini 3.8 Flash"),
     ]
     private(set) var efforts = ["low", "medium", "high", "xhigh"]
     private(set) var defaultModel = "gemini-4-neon"
     private(set) var defaultEffort = "high"
+    @ObservationIgnored private var refreshing = false
+    @ObservationIgnored private var loadedAt = Date.distantPast
 
     /// agy also offers Claude and GPT models; Chatterbox has its own agents for those.
     static func isGemini(_ id: String) -> Bool { id.hasPrefix("gemini") }
@@ -178,11 +180,81 @@ final class GeminiModels {
             switch option["id"]?.string {
             case "model":
                 let gemini = values.filter { Self.isGemini($0.id) }
-                if !gemini.isEmpty { models = gemini }
+                if !gemini.isEmpty {
+                    models = gemini
+                    loadedAt = Date()
+                }
+                if let current = option["currentValue"]?.string, Self.isGemini(current) {
+                    defaultModel = current
+                }
             case "thought_level":
                 if !values.isEmpty { efforts = values.map(\.id) }
+                if let current = option["currentValue"]?.string, !current.isEmpty {
+                    defaultEffort = current
+                }
             default: break
             }
+        }
+    }
+
+    /// Probes `agy acp` (`initialize` + `session/new`) directly to refresh live Gemini models and efforts.
+    func refresh(force: Bool = false) async {
+        guard !refreshing, force || Date().timeIntervalSince(loadedAt) > 3600 else { return }
+        guard let agy = GeminiACPProcess.locateBinary() else { return }
+        refreshing = true
+        defer { refreshing = false }
+        let env = GeminiBackground.environment()
+        let result: JSON? = await Task.detached(priority: .utility) { () -> JSON? in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: agy)
+            process.arguments = ["acp"]
+            process.environment = env
+            process.currentDirectoryURL = FileManager.default.temporaryDirectory
+            let stdinPipe = Pipe(), stdoutPipe = Pipe()
+            process.standardInput = stdinPipe
+            process.standardOutput = stdoutPipe
+            process.standardError = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { return nil }
+            let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 20, execute: deadline)
+            defer {
+                deadline.cancel()
+                if process.isRunning { process.terminate() }
+            }
+            func writeJSON(_ obj: [String: Any]) {
+                guard let data = try? JSONSerialization.data(withJSONObject: obj) else { return }
+                var line = data
+                line.append(0x0A)
+                try? stdinPipe.fileHandleForWriting.write(contentsOf: line)
+            }
+            writeJSON([
+                "jsonrpc": "2.0", "id": 1, "method": "initialize",
+                "params": ["protocolVersion": 1, "clientCapabilities": [:]]
+            ])
+            let handle = stdoutPipe.fileHandleForReading
+            var buffer = Data()
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                buffer.append(chunk)
+                while let nl = buffer.firstIndex(of: 0x0A) {
+                    let line = buffer[..<nl]
+                    buffer.removeSubrange(...nl)
+                    guard !line.isEmpty, let msg = try? JSON.parse(Data(line)) else { continue }
+                    if msg["id"]?.int == 1 {
+                        writeJSON([
+                            "jsonrpc": "2.0", "id": 2, "method": "session/new",
+                            "params": ["cwd": FileManager.default.temporaryDirectory.path, "mcpServers": []]
+                        ])
+                    } else if msg["id"]?.int == 2 {
+                        return msg["result"]
+                    }
+                }
+            }
+            return nil
+        }.value
+        if let result {
+            update(from: result)
         }
     }
 }

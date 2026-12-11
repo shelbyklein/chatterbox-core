@@ -199,8 +199,9 @@ struct SettingsView: View {
         }
         .formStyle(WideFormStyle())
         .frame(maxWidth: .infinity)
-        .task { if CodexAppServer.shared.models.isEmpty { try? await CodexAppServer.shared.refreshModels() } }
+        .task { await CodexAppServer.shared.refreshModelsIfStale(force: false) }
         .task { await ClaudeModels.shared.refresh(force: false) }
+        .task { await GeminiModels.shared.refresh(force: false) }
     }
 
     private var newChatsPane: some View {
@@ -446,15 +447,8 @@ struct SettingsView: View {
         let catalog = ClaudeModels.shared
         let current = catalog.info(selected)
         let models = catalog.models.contains { $0.value == current.value } ? catalog.models : [current] + catalog.models
-        var newest: [String: Double] = [:]
-        for model in models {
-            if let (family, version) = Self.familyAndVersion(model.displayName) { newest[family] = max(newest[family] ?? 0, version) }
-        }
-        return models.filter { model in
-            guard model.value != current.value, let (family, version) = Self.familyAndVersion(model.displayName) else { return true }
-            return version >= (newest[family] ?? 0)
-        }
-        .map { ModelChoice(id: $0.value, name: $0.displayName, detail: $0.detail) }
+        return ClaudeModels.partition(models, including: current.value).current
+            .map { ModelChoice(id: $0.value, name: $0.fullName, detail: $0.summary) }
     }
 
     /// "GPT-6.1-Sol" → ("Sol", 6.1); "GPT-5.5" → ("", 5.5).
@@ -474,7 +468,7 @@ struct SettingsView: View {
         let entries = CodexModelCatalog.entries(CodexAppServer.shared.models, chosen: codexDefaultModel)
             .filter { showAllCodexModels || $0.isCurrent || $0.model.model == codexDefaultModel }
         let models = entries.map(\.model)
-        let fallback = models.first(where: \.isDefault)?.displayName
+        let fallback = CodexAppServer.shared.models.first(where: \.isDefault).map { CodexModelCatalog.name($0.model, models: CodexAppServer.shared.models) }
         var choices = [ModelChoice(id: "", name: "Codex's default", detail: fallback.map { "Currently \($0); follows Codex if that changes" } ?? "Whatever Codex picks")]
         choices += entries.map { entry in
             ModelChoice(id: entry.model.model, name: entry.name,

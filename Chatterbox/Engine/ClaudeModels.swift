@@ -86,6 +86,40 @@ final class ClaudeModels {
         return result
     }
 
+    /// Splits Claude Code's reported models into current generation (Default + newest of each family,
+    /// plus `selectedValue` if it points to an older version) and older/legacy versions.
+    static func partition(_ models: [ClaudeCodeModel], including selectedValue: String? = nil) -> (current: [ClaudeCodeModel], older: [ClaudeCodeModel]) {
+        var newest: [String: Double] = [:]
+        for model in models {
+            if let (family, version) = familyAndVersion(model.fullName) {
+                newest[family] = max(newest[family] ?? 0, version)
+            }
+        }
+        var current: [ClaudeCodeModel] = []
+        var older: [ClaudeCodeModel] = []
+        for model in models {
+            if model.value == selectedValue || model.value == "default" {
+                current.append(model)
+            } else if let (family, version) = familyAndVersion(model.fullName) {
+                if version >= (newest[family] ?? 0) {
+                    current.append(model)
+                } else {
+                    older.append(model)
+                }
+            } else {
+                current.append(model)
+            }
+        }
+        return (current, older)
+    }
+
+    /// "Opus 5.5" → ("Opus", 5.5); nil for names like "Default (recommended)".
+    static func familyAndVersion(_ name: String) -> (String, Double)? {
+        let parts = name.split(separator: " ")
+        guard parts.count == 2, let version = Double(parts[1]) else { return nil }
+        return (String(parts[0]), version)
+    }
+
     /// Whether two `--model` values currently mean the same model ("opus" and "claude-opus-5-5").
     func sameModel(_ a: String, _ b: String) -> Bool {
         a == b || info(a).resolvedModel == info(b).resolvedModel

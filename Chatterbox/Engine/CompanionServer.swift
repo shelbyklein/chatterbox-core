@@ -1971,18 +1971,18 @@ enum CompanionMapper {
 
     static func options(_ session: ChatSession) -> Companion.ChatOptions {
         let isCodex = session.record.backend == .codex
-        // The phone asking is reason enough to learn Codex's models, if nothing has yet.
-        if CodexAppServer.shared.models.isEmpty, Date().timeIntervalSince(lastCodexModelsTry) > 60 {
+        // Refresh stale model lists in the background so the phone stays current without restarts.
+        if Date().timeIntervalSince(lastCodexModelsTry) > 60 {
             lastCodexModelsTry = Date()
-            Task { try? await CodexAppServer.shared.ensureStarted(); try? await CodexAppServer.shared.refreshModels() }
+            Task { await CodexAppServer.shared.refreshModelsIfStale(force: false) }
         }
-        // Same for Claude's: only the Mac's own screens loaded them, so the background service,
-        // which answers the phone, had none, and Claude chats showed no models or efforts there.
-        if ClaudeModels.shared.models.isEmpty, Date().timeIntervalSince(lastClaudeModelsTry) > 60 {
+        if Date().timeIntervalSince(lastClaudeModelsTry) > 60 {
             lastClaudeModelsTry = Date()
             Task { await ClaudeModels.shared.refresh() }
+            Task { await GeminiModels.shared.refresh() }
         }
-        let claude = ClaudeModels.shared.models.map {
+        let selectedClaude = claudeOptionID(session.record.model)
+        let claude = ClaudeModels.partition(ClaudeModels.shared.models, including: selectedClaude).current.map {
             // Full names ("Opus 5.5"), as the Mac's chip says them; the description without the name.
             Companion.ModelOption(id: $0.value, name: $0.fullName, detail: $0.summary, efforts: $0.efforts, defaultEffort: nil)
         }

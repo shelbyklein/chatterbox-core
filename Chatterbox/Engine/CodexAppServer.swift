@@ -348,6 +348,17 @@ final class CodexAppServer {
         skills[folder] = list.sorted { $0.name < $1.name }
     }
 
+    @ObservationIgnored private var modelsRefreshedAt = Date.distantPast
+    @ObservationIgnored private var refreshingModels = false
+
+    func refreshModelsIfStale(force: Bool = false) async {
+        guard !refreshingModels, force || models.isEmpty || Date().timeIntervalSince(modelsRefreshedAt) > 3600 else { return }
+        refreshingModels = true
+        defer { refreshingModels = false }
+        try? await ensureStarted()
+        try? await refreshModels()
+    }
+
     func refreshModels() async throws {
         var all: [CodexModelInfo] = []
         var cursor: String?
@@ -369,6 +380,7 @@ final class CodexAppServer {
             cursor = result["nextCursor"]?.string
         } while cursor != nil
         models = all
+        modelsRefreshedAt = Date()
     }
 
     private func write(_ message: JSON) {
