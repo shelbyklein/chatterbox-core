@@ -1583,10 +1583,11 @@ enum CompanionMapper {
         summary.agentID = session.record.agentID
         summary.worktreeOf = worktreeOf
         summary.hubID = session.record.hubID
-        summary.threadFolder = session.record.threadFolder
+        let threadFolder = session.record.threadFolder
+        summary.threadFolder = threadFolder
         if let hid = session.record.hubID, let hub = (Hubs.lookup?() ?? Hubs.load()).first(where: { $0.id == hid }) {
             summary.hubName = hub.name
-            if let tf = session.record.threadFolder {
+            if let tf = threadFolder {
                 let normTF = RuntimePaths.normalize(tf)
                 if let spoke = hub.spokes.first(where: {
                     $0.kind == .project && (normTF == $0.normalizedTarget || normTF.hasPrefix($0.normalizedTarget + "/"))
@@ -1633,19 +1634,28 @@ enum CompanionMapper {
         let spaceSymbols = loadSpaceStrings("SpaceIcons.json")
         let spaceNames = loadSpaceStrings("SpaceNames.json")
         let agents = DeskStore.shared.snapshot().agents ?? []
-        let activeSessions = model.activeSessions.filter { $0.record.agentID == nil }
+        let byID = Dictionary(
+            model.activeSessions.filter { $0.record.agentID == nil }.map { ($0.id, $0) },
+            uniquingKeysWith: { a, _ in a }
+        )
         let verticalHubs = model.activeHubs.filter { $0.kind == .vertical }
 
-        func spaceThreads(forFolder folder: String) -> [ChatSession] {
-            let norm = RuntimePaths.normalize(folder)
-            return activeSessions.filter { s in
-                if let pf = s.record.projectFolder, RuntimePaths.normalize(pf) == norm { return true }
+        func spaceThreads(forNormalizedFolder norm: String) -> [ChatSession] {
+            var seen = Set<UUID>()
+            var matched: [ChatSession] = []
+            for s in model.nonStudioSessions(underNormalizedFolder: norm) where seen.insert(s.id).inserted {
+                if let pf = s.record.projectFolder, RuntimePaths.normalize(pf) == norm {
+                    matched.append(s)
+                    continue
+                }
                 if let tf = s.record.threadFolder {
                     let normTF = RuntimePaths.normalize(tf)
-                    if normTF == norm || normTF.hasPrefix(norm + "/") { return true }
+                    if normTF == norm || normTF.hasPrefix(norm + "/") {
+                        matched.append(s)
+                    }
                 }
-                return false
-            }.sorted { $0.record.updatedAt > $1.record.updatedAt }
+            }
+            return matched.sorted { $0.record.updatedAt > $1.record.updatedAt }
         }
 
         func makeSpaceSummary(folder: String, fallbackName: String, role: String?, id: String) -> Companion.HubSpaceSummary {
@@ -1656,7 +1666,7 @@ enum CompanionMapper {
             let iconRev = CompanionProjectIconCache.shared.iconInfo(for: norm)?.key
             let slugs = registry.slugs(forProject: norm)
             let playbooks = slugs.compactMap { registry.tag(for: $0)?.name }
-            let threads = spaceThreads(forFolder: norm)
+            let threads = spaceThreads(forNormalizedFolder: norm)
             return Companion.HubSpaceSummary(
                 id: id,
                 name: name,
@@ -1704,10 +1714,9 @@ enum CompanionMapper {
             // Collect all threads for this Hub: direct hubID threads + all Space threads (deduplicated).
             var seenThreadIDs: Set<UUID> = []
             var combinedThreads: [ChatSession] = []
-            for s in model.chats(in: hub) where seenThreadIDs.insert(s.id).inserted {
+            for s in model.indexedHubSessions(in: hub) where seenThreadIDs.insert(s.id).inserted {
                 combinedThreads.append(s)
             }
-            let byID = Dictionary(activeSessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             for sp in spaces {
                 for tid in sp.threadIDs where seenThreadIDs.insert(tid).inserted {
                     if let s = byID[tid] { combinedThreads.append(s) }

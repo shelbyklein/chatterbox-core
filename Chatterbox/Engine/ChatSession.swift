@@ -477,6 +477,7 @@ final class ChatSession: Identifiable {
         record.updatedAt = Date()
         // Writing in an archived chat brings it back.
         if record.archivedAt != nil { setArchived(false) }
+        ensureChatFolderIfNeeded(for: message.text)
         // "!command" runs in the chat's folder instead of going to the agent.
         if message.text.hasPrefix("!"), attachments.isEmpty {
             runShell(String(message.text.dropFirst()).trimmingCharacters(in: .whitespaces))
@@ -490,6 +491,7 @@ final class ChatSession: Identifiable {
             return
         }
         record.autoResumePausedReason = nil
+        ensureChatFolderIfNeeded(for: message.text)
         switch record.backend {
         case .codex: codexSend(message)
         case .claude: claudeSend(message)
@@ -1506,6 +1508,51 @@ final class ChatSession: Identifiable {
         }
         record.tags = tags.isEmpty ? nil : tags
         onChange?(self)
+    }
+
+    /// Assigns (or clears with nil) the superficial sidebar category for a standalone Chat.
+    /// Never moves or alters the chat's folder or running agent session.
+    func setChatCategory(_ id: UUID?) {
+        guard record.chatCategoryID != id else { return }
+        record.chatCategoryID = id
+        onChange?(self)
+    }
+
+    /// Whether this session is a standalone Chat (not in a Hub, Space, Project, Studio, Agent, or child thread).
+    var isStandaloneChat: Bool {
+        record.agentID == nil
+            && record.studioID == nil
+            && record.hubID == nil
+            && record.projectFolder == nil
+            && record.worktreeOf == nil
+            && record.sidechatOf == nil
+            && record.sidechatProjectFolder == nil
+            && record.sidequestOf == nil
+            && record.workOf == nil
+            && record.automationID == nil
+    }
+
+    /// Lazily creates `~/Chatterbox/Chats/<YYYY-MM-DD-slug>/` on a fresh standalone Chat's first message
+    /// so generated files stay tidy inside Chatterbox without touching existing chats or creating empty folders.
+    @discardableResult
+    func ensureChatFolderIfNeeded(for text: String, in root: URL = RuntimePaths.chatsDirectory) -> String? {
+        if let existing = record.chatFolder, !existing.isEmpty { return existing }
+        guard isStandaloneChat, record.boundFolder == nil, !hasMessages else { return nil }
+        // Respect an explicit custom Codex folder if the user picked one before sending.
+        if let codexFolder = record.codex?.folder, !codexFolder.isEmpty {
+            let defaultFolder = AppPreferences.defaults.string(forKey: "codexFolder") ?? NSHomeDirectory()
+            if RuntimePaths.normalize(codexFolder) != RuntimePaths.normalize(defaultFolder),
+               RuntimePaths.normalize(codexFolder) != RuntimePaths.normalize(NSHomeDirectory()) {
+                return nil
+            }
+        }
+        guard let folder = ChatFolders.createFolder(title: title, firstMessage: text, id: id, date: record.createdAt, in: root) else {
+            return nil
+        }
+        record.chatFolder = folder
+        if record.codex != nil { record.codex?.folder = folder }
+        onChange?(self)
+        return folder
     }
 
     func setArchived(_ archived: Bool) {

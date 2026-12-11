@@ -1021,6 +1021,7 @@ struct NewSessionSheet: View {
             return "A Sidechat in \(name), with a context handoff from this session"
         }
         if let studio = model.studio(request.studio) { return "In \(studio.name)" + agent }
+        if let cat = model.chatCategory(request.chatCategoryID) { return "In Chats \u{00B7} \(cat.name)" + agent }
         return "In Chats" + agent
     }
 

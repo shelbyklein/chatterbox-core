@@ -6,7 +6,13 @@ struct HubSpoke: Codable, Identifiable, Equatable, Hashable {
     var id: String { "\(kind.rawValue):\(normalizedTarget)" }
     var kind: Kind
     /// Normalized project folder path (for `.project`) or Studio UUID string (for `.studio`).
-    var target: String
+    var target: String {
+        didSet {
+            guard kind == .project else { return }
+            let normalized = RuntimePaths.normalize(target)
+            if normalized != target { target = normalized }
+        }
+    }
     /// Optional custom display name for this Space inside the Hub (leaves folder/Studio name on disk untouched).
     var label: String? = nil
     /// Short human role shown on the Hub's Spaces card (e.g. "Website", "Marketing", "iOS App").
@@ -15,7 +21,7 @@ struct HubSpoke: Codable, Identifiable, Equatable, Hashable {
     var domainFile: String? = nil
 
     var normalizedTarget: String {
-        kind == .project ? RuntimePaths.normalize(target) : target.uppercased()
+        kind == .project ? target : target.uppercased()
     }
 
     var trimmedLabel: String? {

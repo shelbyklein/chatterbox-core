@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Eliminated lag when working inside large Hubs (like USA Archery) on Mac and in the background service: cached path normalization, added O(1) Hub and Space session indexing, stopped live streaming tokens from redrawing the entire Hubs sidebar, removed disk scans from thread context menus, and restored lazy row rendering for Spaces and Threads.",
             "Added Hub Space Playbook assignments to Settings → Playbooks (grouped by Hub, with each Space's custom icon and one-click Playbook pills) plus a right-click Playbooks submenu on every Space card in Hubs.",
             "Brought Hubs to iPhone and iPhone Duo (replacing the Studios tab): browse your Hubs and By Playbook views, see Hub-scoped Agents and Spaces with their custom icons and Playbook badges, filter threads by Space, read or edit any Hub or Space CONTEXT.md guide right on your phone, and start new Hub or Space threads from the + button.",
             "Removed Studios from the Mac UI: dropped the Studios tab from the top toolbar, mapped Go → Hubs to ⌘3, updated Command Center, session context menus, Settings (Playbooks, Secrets, Instructions, New Sessions), Agents, and the Desk to focus cleanly on Hubs and Projects.",

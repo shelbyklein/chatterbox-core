@@ -115,6 +115,7 @@ struct CommandReceipt: Codable {
     private(set) var sessions: [ChatSession] = []
     private(set) var studios: [Studio] = []
     private(set) var hubs: [Hub] = []
+    private(set) var chatCategories = ChatCategoryConfig()
     private(set) var state: RuntimeState
     /// How many `Conversations/*.json` files were decoded during `init` (0 on a warm indexed start).
     private(set) var startupDecodedCount = 0
@@ -164,6 +165,7 @@ struct CommandReceipt: Codable {
         let initDecoder = self.decoder
         studios = (try? Data(contentsOf: root.appendingPathComponent("Studios.json"))).flatMap { try? initDecoder.decode([Studio].self, from: $0) } ?? []
         hubs = Hubs.load(from: root)
+        chatCategories = ChatCategories.load(from: root)
         let folder = root.appendingPathComponent("Conversations")
         let files = try FileManager.default.contentsOfDirectory(
             at: folder,
@@ -770,6 +772,11 @@ struct CommandReceipt: Codable {
     func updateHubs(_ hubs: [Hub]) throws {
         try Hubs.save(hubs, to: root)
         self.hubs = hubs
+        publishConfiguration()
+    }
+    func updateChatCategories(_ config: ChatCategoryConfig) throws {
+        try ChatCategories.save(config, to: root)
+        self.chatCategories = config
         publishConfiguration()
     }
     func publishConfiguration() {

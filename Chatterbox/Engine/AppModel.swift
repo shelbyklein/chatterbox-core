@@ -253,10 +253,29 @@ final class AppModel {
         var worktreesOf: [String: [ChatSession]] = [:]
         /// Top-level active project sessions by normalized folder, for resolving worktree parents.
         var projectByFolder: [String: ChatSession] = [:]
+        /// Active non-agent project sessions (`projectFolder != nil && worktreeOf == nil`) by normalized folder.
+        var sidebarProjectByFolder: [String: ChatSession] = [:]
+        /// Active non-agent sessions directly owned by a Hub (`record.hubID`).
+        var sessionsByHubID: [UUID: [ChatSession]] = [:]
+        /// Active non-agent sessions directly owned by a Studio (`record.studioID`).
+        var sessionsByStudioID: [UUID: [ChatSession]] = [:]
+        /// Active non-studio, non-agent sessions indexed by their normalized folder and every
+        /// ancestor path so Hub Space lookups are O(1) instead of scanning all active sessions.
+        var nonStudioSessionsUnderFolder: [String: [ChatSession]] = [:]
         /// Archived sessions, newest first.
         var archived: [ChatSession] = []
         /// Every tag in use, each once (as first written), in alphabetical order.
         var tags: [String] = []
+    }
+    private static func ancestorPaths(of normalizedPath: String) -> [String] {
+        guard !normalizedPath.isEmpty, normalizedPath != "/" else { return [] }
+        var paths: [String] = [normalizedPath]
+        var current = normalizedPath
+        while let slash = current.lastIndex(of: "/"), slash > current.startIndex {
+            current = String(current[..<slash])
+            paths.append(current)
+        }
+        return paths
     }
     @ObservationIgnored private var cachedIndex: (revision: Int, index: SessionIndex)?
     /// Goes up on every change to the sessions' structure; whoever reads the index observes it.
@@ -277,15 +296,37 @@ final class AppModel {
         for session in sessions where session.record.archivedAt == nil {
             index.active.append(session)
             index.activeByID[session.id] = session
-            if let parent = session.record.sidechatOf { index.sidechatsOf[parent, default: []].append(session) }
-            if let parent = session.record.sidequestOf { index.sidequestsOf[parent, default: []].append(session) }
-            if let folder = session.record.worktreeOf { index.worktreesOf[Self.normalize(folder), default: []].append(session) }
-            else if session.record.sidechatOf == nil {
-                if let folder = session.record.projectFolder {
+            let record = session.record
+            if let parent = record.sidechatOf { index.sidechatsOf[parent, default: []].append(session) }
+            if let parent = record.sidequestOf { index.sidequestsOf[parent, default: []].append(session) }
+            if record.agentID == nil {
+                if let hubID = record.hubID { index.sessionsByHubID[hubID, default: []].append(session) }
+                if let studioID = record.studioID { index.sessionsByStudioID[studioID, default: []].append(session) }
+                if let folder = record.projectFolder, record.worktreeOf == nil {
+                    let normalized = Self.normalize(folder)
+                    if index.sidebarProjectByFolder[normalized] == nil { index.sidebarProjectByFolder[normalized] = session }
+                }
+                if record.studioID == nil {
+                    let primary = (record.worktreeOf ?? record.projectFolder ?? record.threadFolder).map(Self.normalize)
+                    if let primary {
+                        for ancestor in Self.ancestorPaths(of: primary) {
+                            index.nonStudioSessionsUnderFolder[ancestor, default: []].append(session)
+                        }
+                    }
+                    if let pf = record.projectFolder.map(Self.normalize), pf != primary {
+                        for ancestor in Self.ancestorPaths(of: pf) {
+                            index.nonStudioSessionsUnderFolder[ancestor, default: []].append(session)
+                        }
+                    }
+                }
+            }
+            if let folder = record.worktreeOf { index.worktreesOf[Self.normalize(folder), default: []].append(session) }
+            else if record.sidechatOf == nil {
+                if let folder = record.projectFolder {
                     let normalized = Self.normalize(folder)
                     if index.projectByFolder[normalized] == nil { index.projectByFolder[normalized] = session }
                 }
-                if let folder = session.record.convertedProjectFolder {
+                if let folder = record.convertedProjectFolder {
                     let normalized = Self.normalize(folder)
                     if index.projectByFolder[normalized] == nil { index.projectByFolder[normalized] = session }
                 }
@@ -456,10 +497,29 @@ final class AppModel {
     func hub(_ id: UUID?) -> Hub? { id.flatMap { id in hubs.first { $0.id == id } } }
 
     func chats(in hub: Hub) -> [ChatSession] {
-        let items = activeSessions.filter { session in
-            session.record.agentID == nil && session.record.hubID == hub.id && !hasVisibleSidechatParent(session)
-        }
+        let items = (sessionIndex.sessionsByHubID[hub.id] ?? []).filter { !hasVisibleSidechatParent($0) }
         return ordered(items, by: ProjectSort.currentForStudios, name: \.title)
+    }
+
+    /// Unsorted O(1) lookup of active non-agent sessions directly owned by `hub` (no sort or full scan).
+    func indexedHubSessions(in hub: Hub) -> [ChatSession] {
+        (sessionIndex.sessionsByHubID[hub.id] ?? []).filter { !hasVisibleSidechatParent($0) }
+    }
+
+    /// Unsorted O(1) lookup of active non-agent sessions directly owned by `studio`.
+    func indexedStudioSessions(in studio: Studio) -> [ChatSession] {
+        sessionIndex.sessionsByStudioID[studio.id] ?? []
+    }
+
+    /// O(1) lookup of active non-studio, non-agent sessions whose working/project/worktree folder
+    /// equals `normalizedFolder` or lives inside it.
+    func nonStudioSessions(underNormalizedFolder normalizedFolder: String) -> [ChatSession] {
+        sessionIndex.nonStudioSessionsUnderFolder[normalizedFolder] ?? []
+    }
+
+    /// Active non-agent project sessions keyed by normalized folder path.
+    var sidebarProjectsByNormalizedFolder: [String: ChatSession] {
+        sessionIndex.sidebarProjectByFolder
     }
 
     @discardableResult
@@ -934,7 +994,7 @@ final class AppModel {
     // MARK: - Projects
 
     static func normalize(_ folder: String) -> String {
-        URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
+        RuntimePaths.normalize(folder)
     }
 
     /// The chat bound to `folder`, if any. Each folder has at most one.

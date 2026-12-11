@@ -50,6 +50,10 @@ struct ContentView: View {
     /// True while ⌘ is held on its own: the sidebar shows each chat's ⌘-number.
     @State private var taggingSession: ChatSession?
     @State private var newTag = ""
+    @State private var showingNewChatCategory = false
+    @State private var editingChatCategory: ChatCategory?
+    @State private var categorizingSession: ChatSession?
+    @AppStorage("sidebarGroupChatsByCategory") private var groupChatsByCategory = true
     @State private var searchText = ""
     @State private var pinnedContentHeight: CGFloat = 1
     @State private var namingStudio = false
@@ -377,6 +381,22 @@ struct ContentView: View {
         } message: {
             Text("Tags show as pills under the session or project name.")
         }
+        .sheet(isPresented: $showingNewChatCategory, onDismiss: { categorizingSession = nil }) {
+            ChatCategoryEditorSheet(
+                defaultColorHex: ChatCategory.defaultPalette[model.orderedChatCategories.count % ChatCategory.defaultPalette.count]
+            ) { name, colorHex in
+                if let created = model.createChatCategory(name: name, colorHex: colorHex),
+                   let session = categorizingSession {
+                    model.setChatCategory(session, to: created.id)
+                }
+            }
+        }
+        .sheet(item: $editingChatCategory) { category in
+            ChatCategoryEditorSheet(editing: category) { name, colorHex in
+                model.renameChatCategory(category.id, to: name)
+                model.recolorChatCategory(category.id, to: colorHex)
+            }
+        }
         .confirmationDialog("Delete \u{201C}\(pendingDelete?.title ?? "")\u{201D}?",
                             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
                             presenting: pendingDelete) { session in
@@ -596,6 +616,12 @@ extension ContentView {
                 ForEach(ProjectActivity.allCases, id: \.self) { Text($0 == .all ? all : $0.label).tag($0) }
             }
             .pickerStyle(.inline)
+            if section == .chats {
+                Section("Categories") {
+                    Toggle("Group by Category", isOn: $groupChatsByCategory)
+                    Button("New Category\u{2026}") { showingNewChatCategory = true }
+                }
+            }
             if section != .studios {
                 Section("Tags") {
                     Button("All Tags") { setSidebarTagFilter("") }
@@ -617,7 +643,7 @@ extension ContentView {
         .accessibilityLabel(section == .studios ? "Sort and Filter Sessions" : "Sort and Filter")
     }
 
-    private func row(_ session: ChatSession, number: Int?, card: Bool = false, expanded: Bool = false, iconOnly: Bool = false, forceList: Bool = false) -> some View {
+    private func row(_ session: ChatSession, number: Int?, card: Bool = false, expanded: Bool = false, iconOnly: Bool = false, forceList: Bool = false, draggable: Bool = true) -> some View {
         return Group {
             if !forceList && (card || sidebarCards) {
                 ThreadCard(session: session, expanded: expanded, iconOnly: iconOnly, selected: model.selectedID == session.id, showsThumbnail: model.studioSidebarID != nil || model.showingHome) {
@@ -632,7 +658,7 @@ extension ContentView {
             .contentShape(Rectangle())
             .onTapGesture { model.selectedID = session.id }
             // Drag onto a Studio to move the chat in. Project chats stay put.
-            .modifier(ChatDrag(id: session.record.projectFolder == nil ? session.id : nil))
+            .modifier(ChatDrag(id: draggable && session.record.projectFolder == nil ? session.id : nil))
             .listRowBackground(
                 // The open chat: a quiet accent tint. Waiting on you: the leading bar (SessionMarks).
                 RoundedRectangle(cornerRadius: 8)
@@ -705,6 +731,34 @@ extension ContentView {
             Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
             Button("Unbind from Folder", systemImage: "folder.badge.minus") { session.unbindProject() }
             Divider()
+        }
+        if session.isStandaloneChat {
+            Menu("Category", systemImage: "folder") {
+                Button { model.setChatCategory(session, to: nil) } label: {
+                    if session.record.chatCategoryID == nil {
+                        Label("Uncategorized", systemImage: "checkmark")
+                    } else {
+                        Text("Uncategorized")
+                    }
+                }
+                if !model.orderedChatCategories.isEmpty {
+                    Divider()
+                    ForEach(model.orderedChatCategories) { cat in
+                        Button { model.setChatCategory(session, to: cat.id) } label: {
+                            if session.record.chatCategoryID == cat.id {
+                                Label(cat.name, systemImage: "checkmark")
+                            } else {
+                                Text(cat.name)
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Button("New Category\u{2026}", systemImage: "plus") {
+                    categorizingSession = session
+                    showingNewChatCategory = true
+                }
+            }
         }
         Menu("Tags", systemImage: "tag") {
             ForEach(model.allTags, id: \.self) { tag in
@@ -897,6 +951,8 @@ extension ContentView {
                 }
             case .chats:
                 tagFilterMenu(.chats)
+                Button { showingNewChatCategory = true } label: { Image(systemName: "folder.badge.plus") }
+                    .buttonStyle(.borderless).help("New Chat Category").accessibilityLabel("New Chat Category")
                 Button { model.askNewChat() } label: { Image(systemName: "square.and.pencil") }
                     .buttonStyle(.borderless).help("New Chat").accessibilityLabel("New Chat")
             }
@@ -920,7 +976,29 @@ extension ContentView {
 
     @ViewBuilder
     private func sectionList(_ section: SidebarSection) -> some View {
-        if sidebarCards { cardSection(section) } else { listSection(section) }
+        if section == .chats && groupChatsByCategory {
+            let chats = pinnedFirst(model.sidebarChats.filter(isShown).filter(chatActivity.includes))
+            CategorizedChatsSidebar(
+                chats: chats,
+                cardMode: sidebarCards,
+                isFiltering: isFiltering || chatActivity != .all,
+                onNewCategory: { showingNewChatCategory = true },
+                onEditCategory: { editingChatCategory = $0 }
+            ) {
+                if showsTagPills, !model.allTags.isEmpty { tagPills }
+            } rowContent: { session in
+                if sidebarCards {
+                    row(session, number: nil, card: true, draggable: false)
+                } else {
+                    familyCard(session, draggable: false)
+                }
+            }
+            .accessibilityLabel(section.title)
+        } else if sidebarCards {
+            cardSection(section)
+        } else {
+            listSection(section)
+        }
     }
 
     /// A list's pinned sessions first (in their pinned order), then the rest as sorted.
@@ -1010,18 +1088,18 @@ extension ContentView {
 
     /// A thread family in list view, as one card: the thread on top, then its Sidechats and
     /// work threads (at most three until "Show N more"), then a project's worktrees with theirs.
-    private func familyCard(_ root: ChatSession) -> some View {
+    private func familyCard(_ root: ChatSession, draggable: Bool = true) -> some View {
         let children = model.sidechats(of: root).filter(isShown)
         let expansion = FamilyExpansion.shared
         let visible = expansion.visible(children, of: root.id)
         let branches = root.record.worktreeOf == nil && (root.record.projectFolder != nil || root.record.convertedProjectFolder != nil)
             ? model.worktrees(of: root) : []
         return VStack(alignment: .leading, spacing: 1) {
-            familyRow(root, depth: 0)
+            familyRow(root, depth: 0, draggable: draggable)
             if !children.isEmpty, expansion.collapsed.contains(root.id) {
                 FamilyCollapsedLine(parent: root.id, children: children)
             } else {
-            ForEach(visible.shown) { familyRow($0, depth: 1, under: root) }
+            ForEach(visible.shown) { familyRow($0, depth: 1, under: root, draggable: draggable) }
             if !children.isEmpty {
                 HStack(spacing: 12) {
                     if visible.hidden > 0 || expansion.ids.contains(root.id) {
@@ -1067,7 +1145,7 @@ extension ContentView {
     }
 
     /// One thread's row inside a family card; children indented, smaller, with their kind's mark.
-    private func familyRow(_ session: ChatSession, depth: Int, under parent: ChatSession? = nil) -> some View {
+    private func familyRow(_ session: ChatSession, depth: Int, under parent: ChatSession? = nil, draggable: Bool = true) -> some View {
         SidebarRow(session: session, shortcut: nil, compact: depth > 0, parentTags: parent?.tags ?? [])
             .padding(.vertical, depth > 0 ? 3 : sidebarRowSpacing / 2 + 3)
             .padding(.horizontal, 6)
@@ -1097,7 +1175,7 @@ extension ContentView {
                                           archive: { withAnimation(.smooth(duration: 0.2)) { model.archive(session) } },
                                           delete: { pendingDelete = session }))
             // Drag onto a Studio to move the chat in. Project chats stay put.
-            .modifier(ChatDrag(id: session.record.projectFolder == nil ? session.id : nil))
+            .modifier(ChatDrag(id: draggable && session.record.projectFolder == nil ? session.id : nil))
             .contextMenu { threadMenu(session) }
             #if DEBUG
             .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.rows[session.id] = $0 }

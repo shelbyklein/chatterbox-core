@@ -28,6 +28,7 @@ struct HubsSidebarView: View {
     @State private var selectedSpaceFilter: String? = nil
     @State private var showAllThreads = false
     @State private var spacesExpanded = true
+    @State private var cachedHubSubfolders: (folder: String, items: [(name: String, path: String)]) = ("", [])
 
     private var verticalHubs: [Hub] { model.activeHubs.filter { $0.kind == .vertical } }
     private var smartHubs: [Hub] { model.activeHubs.filter { $0.kind == .tagBacked } }
@@ -156,13 +157,12 @@ struct HubsSidebarView: View {
 
     private func railRow(_ hub: Hub) -> some View {
         let selected = selectedHub?.id == hub.id
-        let spokes = resolvedSpokes(for: hub)
-        let threads = allHubThreads(for: hub, spokes: spokes)
-        let attention = threads.filter { Attention.shared.needsAttention($0.session) }.count
         return Button {
             model.selectedHubID = hub.id
             selectedSpaceFilter = nil
             showAllThreads = false
+            let spokes = resolvedSpokes(for: hub)
+            let threads = allHubThreads(for: hub, spokes: spokes)
             if let current = model.selectedID, threads.contains(where: { $0.session.id == current }) {
                 return
             }
@@ -179,14 +179,7 @@ struct HubsSidebarView: View {
                     .font(.callout)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                if attention > 0 {
-                    Text("\(attention)")
-                        .font(.caption2.weight(.bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1)
-                        .background(Capsule().fill(Color.orange))
-                }
+                HubRailBadge(hub: hub, tagRegistry: tagRegistry)
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(selected ? SessionMarks.selectedFill : .clear, in: RoundedRectangle(cornerRadius: 6))
@@ -219,26 +212,136 @@ struct HubsSidebarView: View {
 
     // MARK: - Tier 2: Hub Sidebar Column (Header, Agents, Spaces, Threads)
 
+    private struct RowPair<Item: Identifiable>: Identifiable {
+        let id: Item.ID
+        let items: [Item]
+    }
+
+    private func chunkPairs<Item: Identifiable>(_ items: [Item], columns: Int = 2) -> [RowPair<Item>] {
+        let step = max(1, columns)
+        var rows: [RowPair<Item>] = []
+        rows.reserveCapacity((items.count + step - 1) / step)
+        var i = 0
+        while i < items.count {
+            let slice = Array(items[i..<min(i + step, items.count)])
+            if let first = slice.first {
+                rows.append(RowPair(id: first.id, items: slice))
+            }
+            i += step
+        }
+        return rows
+    }
+
     private func hubColumn(_ hub: Hub) -> some View {
         let spokes = resolvedSpokes(for: hub)
         let agents = matchingAgents(for: hub, spokes: spokes)
         let threads = allHubThreads(for: hub, spokes: spokes)
+        let spaceCounts = Dictionary(grouping: threads, by: \.sourceKey).mapValues(\.count)
+        let spaceRows = spacesExpanded ? chunkPairs(spokes, columns: 2) : []
+
+        let activeFilter = selectedSpaceFilter.flatMap { key in
+            (key == "hub" || spokes.contains(where: { $0.id == key })) ? key : nil
+        }
+        let filtered = activeFilter.map { key in threads.filter { $0.sourceKey == key } } ?? threads
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let searched = query.isEmpty ? filtered : filtered.filter { entry in
+            entry.session.title.localizedCaseInsensitiveContains(query)
+                || entry.sourceName.localizedCaseInsensitiveContains(query)
+                || StudioSessionSummary.note(entry.session, limit: 120).localizedCaseInsensitiveContains(query)
+        }
+        let limit = 20
+        let visible = showAllThreads ? searched : Array(searched.prefix(limit))
+        let threadRows = chunkPairs(visible, columns: 2)
+        let activeFilterLabel: String? = activeFilter.flatMap { key in
+            if key == "hub" { return "Hub" }
+            return spokes.first(where: { $0.id == key })?.displayLabel
+        }
+        let hubSubfolders = cachedHubSubfolders.folder == hub.folder ? cachedHubSubfolders.items : []
 
         return VStack(spacing: 0) {
             hubHeader(hub)
             Divider()
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     agentsSection(hub: hub, agents: agents)
+                        .padding(.bottom, 6)
                     Divider().opacity(0.45).padding(.vertical, 2)
-                    spacesSection(hub, spokes: spokes, threads: threads)
-                    Divider().opacity(0.45).padding(.vertical, 2)
-                    threadsSection(hub, spokes: spokes, threads: threads)
+
+                    spacesHeader(hub, count: spokes.count)
+                    if spacesExpanded {
+                        if spokes.isEmpty {
+                            Text(hub.kind == .tagBacked
+                                 ? "No Spaces use this Playbook yet."
+                                 : "No Spaces added yet.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 4)
+                        } else {
+                            ForEach(spaceRows) { row in
+                                HStack(alignment: .top, spacing: 8) {
+                                    ForEach(row.items) { spoke in
+                                        spaceCardItem(spoke, in: hub, count: spaceCounts[spoke.id] ?? 0)
+                                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                    }
+                                    ForEach(0..<(2 - row.items.count), id: \.self) { _ in
+                                        Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                                    }
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+
+                    Divider().opacity(0.45).padding(.vertical, 6)
+
+                    threadsHeader(count: searched.count, activeFilterLabel: activeFilterLabel)
+                    if searched.isEmpty {
+                        Text(query.isEmpty ? "No active threads yet." : "No matching threads.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(threadRows) { row in
+                            HStack(alignment: .top, spacing: 8) {
+                                ForEach(row.items) { entry in
+                                    threadCardItem(entry, in: hub, hubSubfolders: hubSubfolders)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                }
+                                ForEach(0..<(2 - row.items.count), id: \.self) { _ in
+                                    Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                                }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .environment(\.threadCardFills, true)
+                        }
+                        if searched.count > limit {
+                            Button(showAllThreads ? "Show fewer" : "Show all \(searched.count)") {
+                                showAllThreads.toggle()
+                            }
+                            .font(.caption)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.top, 2)
+                        }
+                    }
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 10)
             }
         }
+        .task(id: hub.folder) {
+            await refreshSubfoldersCache(for: hub.folder)
+        }
+    }
+
+    private func refreshSubfoldersCache(for folder: String) async {
+        let items = await Task.detached(priority: .utility) {
+            Studio.existingSubfolders(in: folder)
+        }.value
+        cachedHubSubfolders = (folder, items)
     }
 
     private func hubHeader(_ hub: Hub) -> some View {
@@ -530,121 +633,107 @@ struct HubsSidebarView: View {
         var projectSession: ChatSession?
     }
 
-    private func spacesSection(_ hub: Hub, spokes: [DisplaySpoke], threads: [HubThreadEntry]) -> some View {
-        let counts = Dictionary(grouping: threads, by: \.sourceKey).mapValues(\.count)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { spacesExpanded.toggle() }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: spacesExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 10)
-                        Text("Spaces")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .accessibilityAddTraits(.isHeader)
-                        Text("\(spokes.count)")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .buttonStyle(.plain)
-                Spacer(minLength: 4)
-                if hub.kind == .vertical {
-                    Button { linkingHub = hub } label: {
-                        Image(systemName: "plus").font(.caption)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Add Space")
-                    .accessibilityLabel("Add Space")
+    private func spacesHeader(_ hub: Hub, count: Int) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.15)) { spacesExpanded.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: spacesExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 10)
+                    Text("Spaces")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(count)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.tertiary)
                 }
             }
-            .padding(.horizontal, 4)
+            .buttonStyle(.plain)
+            Spacer(minLength: 4)
+            if hub.kind == .vertical {
+                Button { linkingHub = hub } label: {
+                    Image(systemName: "plus").font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .help("Add Space")
+                .accessibilityLabel("Add Space")
+            }
+        }
+        .padding(.horizontal, 4)
+    }
 
-            if spacesExpanded {
-                if spokes.isEmpty {
-                    Text(hub.kind == .tagBacked
-                         ? "No Spaces use this Playbook yet."
-                         : "No Spaces added yet.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                } else {
-                    CardRows(items: spokes, columns: 2, spacing: 8) { spoke in
-                        let kitLabel = spoke.tags.first.map { tagRegistry.tag(for: $0)?.name ?? $0 }
-                        let iconKey = SpaceIcons.key(studioID: spoke.studio?.id, projectFolder: spoke.projectFolder)
-                        let iconFolder = spoke.projectFolder ?? spoke.studio?.folder
-                        HubSpaceCard(
-                            name: spoke.name,
-                            kind: spoke.kind,
-                            role: spoke.role,
-                            kitLabel: kitLabel,
-                            iconKey: iconKey,
-                            iconFolder: iconFolder,
-                            threadCount: counts[spoke.id] ?? 0,
-                            selected: selectedSpaceFilter == spoke.id,
-                            onSelect: {
-                                selectedSpaceFilter = selectedSpaceFilter == spoke.id ? nil : spoke.id
-                                showAllThreads = false
-                            },
-                            onOpenContext: { openSpaceContext(spoke, in: hub) },
-                            onNewThread: { startThreadInSpoke(spoke, in: hub) }
-                        )
-                        .contextMenu {
-                            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke, in: hub) }
-                            Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
-                            if let folder = spoke.projectFolder, !tagRegistry.activeTags.isEmpty {
-                                Menu("Playbooks") {
-                                    ForEach(tagRegistry.activeTags) { tag in
-                                        let assigned = tagRegistry.slugs(forProject: folder).contains(tag.id)
-                                        Button {
-                                            togglePlaybook(tag.id, forProjectFolder: folder)
-                                        } label: {
-                                            if assigned {
-                                                Label(tag.name, systemImage: "checkmark")
-                                            } else {
-                                                Text(tag.name)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Button("Rename Space\u{2026}") {
-                                renamingSpace = RenameSpaceTarget(
-                                    hubID: hub.id,
-                                    isVerticalHub: hub.kind == .vertical,
-                                    rawSpokeID: spoke.rawSpoke?.id,
-                                    iconKey: iconKey,
-                                    currentName: spoke.name,
-                                    defaultName: spoke.defaultName,
-                                    currentRole: spoke.role ?? ""
-                                )
-                            }
-                            Button("Change Icon\u{2026}") {
-                                pickingIconFor = SpaceIconTarget(
-                                    name: spoke.name,
-                                    kind: spoke.kind,
-                                    iconKey: iconKey,
-                                    iconFolder: iconFolder
-                                )
-                            }
-                            Button("Open \(spoke.kind == .studio ? "Studio" : (hub.kind == .vertical ? "Space" : "Project"))") { openSpoke(spoke, in: hub) }
-                            if hub.kind == .vertical, let raw = spoke.rawSpoke {
-                                Divider()
-                                Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
+    private func spaceCardItem(_ spoke: DisplaySpoke, in hub: Hub, count: Int) -> some View {
+        let kitLabel = spoke.tags.first.map { tagRegistry.tag(for: $0)?.name ?? $0 }
+        let iconKey = SpaceIcons.key(studioID: spoke.studio?.id, projectFolder: spoke.projectFolder)
+        let iconFolder = spoke.projectFolder ?? spoke.studio?.folder
+        let assignedSet = Set(spoke.tags)
+        return HubSpaceCard(
+            name: spoke.name,
+            kind: spoke.kind,
+            role: spoke.role,
+            kitLabel: kitLabel,
+            iconKey: iconKey,
+            iconFolder: iconFolder,
+            threadCount: count,
+            selected: selectedSpaceFilter == spoke.id,
+            onSelect: {
+                selectedSpaceFilter = selectedSpaceFilter == spoke.id ? nil : spoke.id
+                showAllThreads = false
+            },
+            onOpenContext: { openSpaceContext(spoke, in: hub) },
+            onNewThread: { startThreadInSpoke(spoke, in: hub) }
+        )
+        .contextMenu {
+            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke, in: hub) }
+            Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
+            if let folder = spoke.projectFolder, !tagRegistry.activeTags.isEmpty {
+                Menu("Playbooks") {
+                    ForEach(tagRegistry.activeTags) { tag in
+                        let assigned = assignedSet.contains(tag.id)
+                        Button {
+                            togglePlaybook(tag.id, forProjectFolder: folder)
+                        } label: {
+                            if assigned {
+                                Label(tag.name, systemImage: "checkmark")
+                            } else {
+                                Text(tag.name)
                             }
                         }
                     }
                 }
             }
+            Button("Rename Space\u{2026}") {
+                renamingSpace = RenameSpaceTarget(
+                    hubID: hub.id,
+                    isVerticalHub: hub.kind == .vertical,
+                    rawSpokeID: spoke.rawSpoke?.id,
+                    iconKey: iconKey,
+                    currentName: spoke.name,
+                    defaultName: spoke.defaultName,
+                    currentRole: spoke.role ?? ""
+                )
+            }
+            Button("Change Icon\u{2026}") {
+                pickingIconFor = SpaceIconTarget(
+                    name: spoke.name,
+                    kind: spoke.kind,
+                    iconKey: iconKey,
+                    iconFolder: iconFolder
+                )
+            }
+            Button("Open \(spoke.kind == .studio ? "Studio" : (hub.kind == .vertical ? "Space" : "Project"))") { openSpoke(spoke, in: hub) }
+            if hub.kind == .vertical, let raw = spoke.rawSpoke {
+                Divider()
+                Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
+            }
         }
     }
 
-    // MARK: - Threads Section (reuses ThreadCard + CardRows matching Activity/Projects/Studios)
+    // MARK: - Threads Section (reuses ThreadCard matching Activity/Projects/Studios)
 
     private struct HubThreadEntry: Identifiable {
         var id: UUID { session.id }
@@ -652,137 +741,104 @@ struct HubsSidebarView: View {
         var sourceKey: String
         var sourceName: String
         var sourceIcon: String
-        var summary: StudioSessionSummary
     }
 
-    private func threadsSection(_ hub: Hub, spokes: [DisplaySpoke], threads: [HubThreadEntry]) -> some View {
-        let activeFilter = selectedSpaceFilter.flatMap { key in
-            (key == "hub" || spokes.contains(where: { $0.id == key })) ? key : nil
-        }
-        let filtered = activeFilter.map { key in threads.filter { $0.sourceKey == key } } ?? threads
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let searched = query.isEmpty ? filtered : filtered.filter { entry in
-            entry.session.title.localizedCaseInsensitiveContains(query)
-                || entry.sourceName.localizedCaseInsensitiveContains(query)
-                || entry.summary.note.localizedCaseInsensitiveContains(query)
-        }
-        let limit = 20
-        let visible = showAllThreads ? searched : Array(searched.prefix(limit))
-        let activeFilterLabel: String? = activeFilter.flatMap { key in
-            if key == "hub" { return "Hub" }
-            return spokes.first(where: { $0.id == key })?.displayLabel
-        }
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("Threads")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-                Text("\(searched.count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.tertiary)
-                if let label = activeFilterLabel {
-                    Button {
-                        selectedSpaceFilter = nil
-                        showAllThreads = false
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(label)
-                            Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+    private func threadsHeader(count: Int, activeFilterLabel: String?) -> some View {
+        HStack(spacing: 6) {
+            Text("Threads")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityAddTraits(.isHeader)
+            Text("\(count)")
+                .font(.caption2.weight(.semibold).monospacedDigit())
+                .foregroundStyle(.tertiary)
+            if let label = activeFilterLabel {
+                Button {
+                    selectedSpaceFilter = nil
+                    showAllThreads = false
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(label)
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
                     }
-                    .buttonStyle(.plain)
-                    .help("Show threads from all Spaces")
-                }
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, 4)
-
-            if searched.isEmpty {
-                Text(query.isEmpty ? "No active threads yet." : "No matching threads.")
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
-                    .padding(.vertical, 6)
-            } else {
-                CardRows(items: visible, columns: 2, spacing: 8) { entry in
-                    ThreadCard(
-                        session: entry.session,
-                        expanded: false,
-                        iconOnly: false,
-                        selected: model.selectedID == entry.session.id,
-                        showsThumbnail: false,
-                        onOpenContext: { openThreadContext(entry, in: hub) }
-                    ) {
-                        model.selectedID = entry.session.id
-                        Attention.shared.markSeen(entry.session.id)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .help("Show threads from all Spaces")
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 4)
+    }
+
+    private func threadCardItem(
+        _ entry: HubThreadEntry,
+        in hub: Hub,
+        hubSubfolders: [(name: String, path: String)]
+    ) -> some View {
+        ThreadCard(
+            session: entry.session,
+            expanded: false,
+            iconOnly: false,
+            selected: model.selectedID == entry.session.id,
+            showsThumbnail: false,
+            onOpenContext: { openThreadContext(entry, in: hub) }
+        ) {
+            model.selectedID = entry.session.id
+            Attention.shared.markSeen(entry.session.id)
+        }
+        .contextMenu {
+            if let folder = entry.session.record.threadFolder,
+               let folderName = entry.session.record.threadFolderName {
+                Button("Edit CONTEXT.md") {
+                    let parentName = model.studio(for: entry.session)?.name ?? entry.sourceName
+                    let ctx = Studio.ensureThreadFolder(at: folder, name: entry.session.title, parentName: parentName)
+                    editingMarkdownFile = EditableMarkdownFile(
+                        title: "\(folderName) · CONTEXT.md",
+                        subtitle: "Thread folder in \(parentName)",
+                        path: ctx
+                    )
+                }
+                Button("Show Folder in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
+                }
+                Divider()
+            } else if (model.studio(for: entry.session) != nil || entry.session.record.hubID != nil), !entry.session.isRunning {
+                let studio = model.studio(for: entry.session)
+                let parentName = studio?.name ?? hub.name
+                let existing = studio == nil ? hubSubfolders : []
+                Button("Edit CONTEXT.md (Create Folder)") {
+                    if let ctx = model.createThreadFolder(for: entry.session) {
+                        Task { await refreshSubfoldersCache(for: hub.folder) }
+                        editingMarkdownFile = EditableMarkdownFile(
+                            title: "\(entry.session.record.threadFolderName ?? entry.session.title) · CONTEXT.md",
+                            subtitle: "Thread folder in \(parentName)",
+                            path: ctx
+                        )
                     }
-                    .contextMenu {
-                        if let folder = entry.session.record.threadFolder,
-                           let folderName = entry.session.record.threadFolderName {
-                            Button("Edit CONTEXT.md") {
-                                let parentName = model.studio(for: entry.session)?.name ?? entry.sourceName
-                                let ctx = Studio.ensureThreadFolder(at: folder, name: entry.session.title, parentName: parentName)
-                                editingMarkdownFile = EditableMarkdownFile(
-                                    title: "\(folderName) · CONTEXT.md",
-                                    subtitle: "Thread folder in \(parentName)",
-                                    path: ctx
-                                )
-                            }
-                            Button("Show Folder in Finder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
-                            }
-                            Divider()
-                        } else if (model.studio(for: entry.session) != nil || entry.session.record.hubID != nil), !entry.session.isRunning {
-                            let parentName = model.studio(for: entry.session)?.name ?? hub.name
-                            let parentDir = model.studio(for: entry.session)?.folder ?? hub.folder
-                            let existing = Studio.existingSubfolders(in: parentDir)
-                            Button("Edit CONTEXT.md (Create Folder)") {
-                                if let ctx = model.createThreadFolder(for: entry.session) {
+                }
+                if !existing.isEmpty {
+                    Menu("Attach Existing Folder") {
+                        ForEach(existing, id: \.path) { item in
+                            Button(item.name) {
+                                if let ctx = model.attachThreadFolder(for: entry.session, folder: item.path) {
                                     editingMarkdownFile = EditableMarkdownFile(
-                                        title: "\(entry.session.record.threadFolderName ?? entry.session.title) · CONTEXT.md",
+                                        title: "\(item.name) · CONTEXT.md",
                                         subtitle: "Thread folder in \(parentName)",
                                         path: ctx
                                     )
                                 }
                             }
-                            if !existing.isEmpty {
-                                Menu("Attach Existing Folder") {
-                                    ForEach(existing, id: \.path) { item in
-                                        Button(item.name) {
-                                            if let ctx = model.attachThreadFolder(for: entry.session, folder: item.path) {
-                                                editingMarkdownFile = EditableMarkdownFile(
-                                                    title: "\(item.name) · CONTEXT.md",
-                                                    subtitle: "Thread folder in \(parentName)",
-                                                    path: ctx
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Divider()
                         }
-                        menu(entry.session)
                     }
                 }
-                if searched.count > limit {
-                    Button(showAllThreads ? "Show fewer" : "Show all \(searched.count)") {
-                        showAllThreads.toggle()
-                    }
-                    .font(.caption)
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.top, 2)
-                }
+                Divider()
             }
+            menu(entry.session)
         }
     }
 
@@ -815,9 +871,7 @@ struct HubsSidebarView: View {
 
     private func projectCatalog() -> [(name: String, folder: String, session: ChatSession?)] {
         var byNorm: [String: (String, String, ChatSession?)] = [:]
-        for session in model.sidebarProjects {
-            guard let folder = session.record.projectFolder else { continue }
-            let norm = RuntimePaths.normalize(folder)
+        for (norm, session) in model.sidebarProjectsByNormalizedFolder {
             byNorm[norm] = (session.projectName, norm, session)
         }
         for folder in tagRegistry.projectTags.keys {
@@ -863,7 +917,7 @@ struct HubsSidebarView: View {
     }
 
     private func resolvedSpokes(for hub: Hub) -> [DisplaySpoke] {
-        let projects = projectCatalog()
+        let projectsByFolder = model.sidebarProjectsByNormalizedFolder
         let rawList: [DisplaySpoke]
         switch hub.kind {
         case .vertical:
@@ -879,16 +933,17 @@ struct HubsSidebarView: View {
                     return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .studio, name: name, defaultName: defaultName, displayLabel: name, role: spoke.role, tags: tags, studio: studio, projectFolder: nil, projectSession: nil)
                 case .project:
                     let norm = spoke.normalizedTarget
-                    let match = projects.first { $0.folder == norm }
-                    let defaultName = match?.name ?? URL(fileURLWithPath: norm).lastPathComponent
+                    let session = projectsByFolder[norm]
+                    let defaultName = session?.projectName ?? URL(fileURLWithPath: norm).lastPathComponent
                     let iconKey = SpaceIcons.key(studioID: nil, projectFolder: norm)
                     let name = spoke.trimmedLabel ?? SpaceIcons.shared.name(forKey: iconKey) ?? defaultName
                     let tags = tagRegistry.slugs(forProject: norm)
-                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .project, name: name, defaultName: defaultName, displayLabel: name, role: spoke.role, tags: tags, studio: nil, projectFolder: norm, projectSession: match?.session)
+                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .project, name: name, defaultName: defaultName, displayLabel: name, role: spoke.role, tags: tags, studio: nil, projectFolder: norm, projectSession: session)
                 }
             }
         case .tagBacked:
             guard let slug = hub.tagSlug else { return [] }
+            let projects = projectCatalog()
             var list: [DisplaySpoke] = []
             for studio in model.activeStudios where (studio.tags ?? []).contains(where: { ContextTag.normalizeSlug($0) == slug }) {
                 let iconKey = SpaceIcons.key(studioID: studio.id, projectFolder: nil)
@@ -938,6 +993,13 @@ struct HubsSidebarView: View {
         }
     }
 
+    private func statusRank(for session: ChatSession) -> Int {
+        if session.isWaitingOnYou { return 0 }
+        if session.isRunning || session.hasBackgroundWork { return 1 }
+        if Attention.shared.unread.contains(session.id) { return 2 }
+        return 3
+    }
+
     private func allHubThreads(for hub: Hub, spokes: [DisplaySpoke]) -> [HubThreadEntry] {
         var seen = Set<UUID>()
         var entries: [HubThreadEntry] = []
@@ -955,8 +1017,7 @@ struct HubsSidebarView: View {
                 session: session,
                 sourceKey: key,
                 sourceName: name,
-                sourceIcon: icon,
-                summary: StudioSessionSummary(session)
+                sourceIcon: icon
             ))
         }
 
@@ -965,7 +1026,7 @@ struct HubsSidebarView: View {
             return (spoke, RuntimePaths.normalize(folder))
         }
 
-        for session in model.chats(in: hub) {
+        for session in model.indexedHubSessions(in: hub) {
             if let work = session.record.threadFolder {
                 let normWork = RuntimePaths.normalize(work)
                 if let match = projectSpokes.first(where: { $0.norm == normWork || normWork.hasPrefix($0.norm + "/") }) {
@@ -978,7 +1039,7 @@ struct HubsSidebarView: View {
 
         for spoke in spokes {
             if let studio = spoke.studio {
-                for session in model.chats(in: studio) {
+                for session in model.indexedStudioSessions(in: studio) {
                     appendSession(session, key: spoke.id, name: spoke.displayLabel, icon: "paintpalette")
                 }
             } else if let folder = spoke.projectFolder {
@@ -995,27 +1056,16 @@ struct HubsSidebarView: View {
                         }
                     }
                 }
-                for session in model.activeSessions where session.record.studioID == nil {
-                    let pf = (session.record.worktreeOf ?? session.record.projectFolder ?? session.record.threadFolder).map(RuntimePaths.normalize)
-                    if let pf, pf == norm || pf.hasPrefix(norm + "/") {
-                        appendSession(session, key: spoke.id, name: spoke.displayLabel, icon: "folder")
-                    }
+                for session in model.nonStudioSessions(underNormalizedFolder: norm) {
+                    appendSession(session, key: spoke.id, name: spoke.displayLabel, icon: "folder")
                 }
             }
         }
 
-        func rank(_ status: StudioSessionStatus) -> Int {
-            switch status {
-            case .needsYou: 0
-            case .working: 1
-            case .review: 2
-            case .idle: 3
-            }
-        }
         return entries.sorted { a, b in
-            let ra = rank(a.summary.status), rb = rank(b.summary.status)
+            let ra = statusRank(for: a.session), rb = statusRank(for: b.session)
             if ra != rb { return ra < rb }
-            return a.summary.lastActivity > b.summary.lastActivity
+            return a.session.lastActivity > b.session.lastActivity
         }
     }
 
@@ -1230,6 +1280,74 @@ struct HubsSidebarView: View {
         if added > 0 {
             model.saveHubs()
             if model.selectedHubID == nil { model.selectedHubID = model.activeHubs.first?.id }
+        }
+    }
+}
+
+/// Isolated attention badge per Hub rail row so streaming updates in one Hub don't invalidate
+/// other Hubs in the rail or the entire `HubsSidebarView`.
+private struct HubRailBadge: View {
+    @Environment(AppModel.self) private var model
+    let hub: Hub
+    let tagRegistry: ContextTagRegistry
+
+    private var count: Int {
+        let agentSessionIDs = Set(DeskModel.shared.agents.map(\.sessionID))
+        var seen = Set<UUID>()
+        var total = 0
+
+        func consider(_ session: ChatSession) {
+            guard session.record.archivedAt == nil,
+                  session.record.agentID == nil,
+                  !agentSessionIDs.contains(session.id),
+                  !model.showsInsideParentCard(session),
+                  session.record.sidequestOf == nil,
+                  session.record.automationID == nil,
+                  seen.insert(session.id).inserted else { return }
+            if Attention.shared.needsAttention(session) { total += 1 }
+        }
+
+        for session in model.indexedHubSessions(in: hub) {
+            consider(session)
+        }
+
+        switch hub.kind {
+        case .vertical:
+            for spoke in hub.spokes {
+                switch spoke.kind {
+                case .studio:
+                    if let id = UUID(uuidString: spoke.target), let studio = model.studio(id) {
+                        for session in model.indexedStudioSessions(in: studio) { consider(session) }
+                    }
+                case .project:
+                    for session in model.nonStudioSessions(underNormalizedFolder: spoke.normalizedTarget) {
+                        consider(session)
+                    }
+                }
+            }
+        case .tagBacked:
+            guard let slug = hub.tagSlug else { break }
+            for studio in model.activeStudios where (studio.tags ?? []).contains(where: { ContextTag.normalizeSlug($0) == slug }) {
+                for session in model.indexedStudioSessions(in: studio) { consider(session) }
+            }
+            for (folder, slugs) in tagRegistry.projectTags where slugs.contains(slug) {
+                for session in model.nonStudioSessions(underNormalizedFolder: RuntimePaths.normalize(folder)) {
+                    consider(session)
+                }
+            }
+        }
+        return total
+    }
+
+    var body: some View {
+        let attention = count
+        if attention > 0 {
+            Text("\(attention)")
+                .font(.caption2.weight(.bold).monospacedDigit())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.orange))
         }
     }
 }

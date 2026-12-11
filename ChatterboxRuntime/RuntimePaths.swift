@@ -21,7 +21,37 @@ enum RuntimePaths {
     static var hubsDirectory: URL {
         isIsolatedDataDir ? data.appendingPathComponent("Hubs", isDirectory: true) : Flavor.current.hubsDirectory
     }
-    static func normalize(_ folder: String) -> String { URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path }
+    private final class NormalizeCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: String] = [:]
+        private let maxEntries = 4096
+
+        func normalize(_ folder: String) -> String {
+            lock.lock()
+            if let hit = entries[folder] {
+                lock.unlock()
+                return hit
+            }
+            lock.unlock()
+            let resolved = URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path
+            lock.lock()
+            if entries.count >= maxEntries { entries.removeAll(keepingCapacity: true) }
+            entries[folder] = resolved
+            if resolved != folder { entries[resolved] = resolved }
+            lock.unlock()
+            return resolved
+        }
+
+        func clear() {
+            lock.lock()
+            entries.removeAll(keepingCapacity: false)
+            lock.unlock()
+        }
+    }
+    private static let normalizeCache = NormalizeCache()
+
+    static func normalize(_ folder: String) -> String { normalizeCache.normalize(folder) }
+    static func clearNormalizeCache() { normalizeCache.clear() }
     static func effortLabel(_ effort: String) -> String { EffortNames.label(effort) }
 }
 

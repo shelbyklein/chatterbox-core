@@ -295,6 +295,24 @@ struct ThreadSidebar: View {
                              help: "Show \(session.workingFolder) in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: session.workingFolder)])
             }
+            if session.isStandaloneChat, !model.orderedChatCategories.isEmpty {
+                let currentCategory = model.chatCategory(session.record.chatCategoryID)
+                Menu {
+                    Button { model.setChatCategory(session, to: nil) } label: {
+                        if currentCategory == nil { Label("Uncategorized", systemImage: "checkmark") } else { Text("Uncategorized") }
+                    }
+                    Divider()
+                    ForEach(model.orderedChatCategories) { cat in
+                        Button { model.setChatCategory(session, to: cat.id) } label: {
+                            if currentCategory?.id == cat.id { Label(cat.name, systemImage: "checkmark") } else { Text(cat.name) }
+                        }
+                    }
+                } label: {
+                    SidebarRowLabel(icon: "folder.badge.gearshape", title: "Category: \(currentCategory?.name ?? "Uncategorized")", chevron: true)
+                }
+                .modifier(RowMenuStyle(enabled: true))
+                .help("Sidebar category (visual grouping only; never moves this chat's folder)")
+            }
             if let git, let branch = git.branch {
                 VStack(alignment: .leading, spacing: 4) {
                     let sync = [(git.ahead ?? 0) > 0 ? "\u{2191}\(git.ahead!)" : nil, (git.behind ?? 0) > 0 ? "\u{2193}\(git.behind!)" : nil].compactMap { $0 }

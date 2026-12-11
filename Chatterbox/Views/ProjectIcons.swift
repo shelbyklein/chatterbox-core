@@ -16,6 +16,7 @@ final class ProjectIcons {
     static let shared = ProjectIcons()
     private(set) var icons: [String: NSImage] = [:]
     @ObservationIgnored private var looked: Set<String> = []
+    @ObservationIgnored private var customExistsCache: [String: Bool] = [:]
 
     /// Where chosen icons are kept, beside the conversations (tests keep theirs apart).
     private static var directory: URL { ProjectIconLookup.directory }
@@ -30,9 +31,13 @@ final class ProjectIcons {
         let directory = Self.directory
         Task.detached(priority: .utility) {
             let custom = Self.customFile(for: folder, in: directory)
-            let source = FileManager.default.fileExists(atPath: custom.path) ? custom : Self.detect(in: folder)
+            let hasCustomFile = FileManager.default.fileExists(atPath: custom.path)
+            let source = hasCustomFile ? custom : Self.detect(in: folder)
             let image = source.flatMap { Self.thumbnail($0, side: 128) }
-            await MainActor.run { if let image { self.icons[folder] = image } }
+            await MainActor.run {
+                self.customExistsCache[folder] = hasCustomFile
+                if let image { self.icons[folder] = image }
+            }
         }
     }
 
@@ -49,19 +54,24 @@ final class ProjectIcons {
         let directory = Self.directory
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? png.write(to: Self.customFile(for: folder, in: directory), options: .atomic)
+        customExistsCache[folder] = true
         icons[folder] = Self.thumbnail(Self.customFile(for: folder, in: directory), side: 128) ?? image
     }
 
     /// Back to the folder's own logo, or none.
     func remove(for folder: String) {
         try? FileManager.default.removeItem(at: Self.customFile(for: folder, in: Self.directory))
+        customExistsCache[folder] = false
         icons[folder] = nil
         looked.remove(folder)
         load(folder)
     }
 
     func hasCustom(_ folder: String) -> Bool {
-        FileManager.default.fileExists(atPath: Self.customFile(for: folder, in: Self.directory).path)
+        if let cached = customExistsCache[folder] { return cached }
+        let exists = FileManager.default.fileExists(atPath: Self.customFile(for: folder, in: Self.directory).path)
+        customExistsCache[folder] = exists
+        return exists
     }
 
     /// The best logo in the folder, searched a few levels deep.

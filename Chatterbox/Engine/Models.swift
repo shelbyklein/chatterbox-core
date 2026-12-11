@@ -345,6 +345,7 @@ struct ConversationRecord: Codable {
     /// or `PlayCase/meta-ads-christmas-2026`), each with its own `CONTEXT.md`.
     var threadFolder: String? {
         guard (studioID != nil || hubID != nil), let work = studioWorkingFolder, !work.isEmpty else { return nil }
+        if work == studioFolder || work == hubFolder { return nil }
         let normWork = RuntimePaths.normalize(work)
         if let sf = studioFolder, RuntimePaths.normalize(sf) == normWork { return nil }
         if let hf = hubFolder, RuntimePaths.normalize(hf) == normWork { return nil }
@@ -374,11 +375,15 @@ struct ConversationRecord: Codable {
         var projectFolder: String?
         var convertedProjectFolder: String?
         var studioID: UUID?
+        var studioWorkingFolder: String?
         var hubID: UUID?
+        var agentID: UUID?
+        var automationID: UUID?
     }
     var place: Place {
         Place(archived: archivedAt != nil, sidechatOf: sidechatOf, sidequestOf: sidequestOf, worktreeOf: worktreeOf,
-              projectFolder: projectFolder, convertedProjectFolder: convertedProjectFolder, studioID: studioID, hubID: hubID)
+              projectFolder: projectFolder, convertedProjectFolder: convertedProjectFolder, studioID: studioID,
+              studioWorkingFolder: studioWorkingFolder, hubID: hubID, agentID: agentID, automationID: automationID)
     }
 
     /// The agent processes this chat has in the background host, so a relaunch can pick up

@@ -57,7 +57,7 @@ import Observation
     func status(_ chat: UUID) -> Status? { slow[chat.uuidString] }
 
     /// Sends in this order, so a new session exists before its changes and a delete comes last.
-    static let order = ["create", "metadata", "settings", "setBrief", "remoteControl", "archive", "delete", "studios", "hubs", "pins", "preferences"]
+    static let order = ["create", "metadata", "settings", "setBrief", "remoteControl", "archive", "delete", "studios", "hubs", "chatCategories", "pins", "preferences"]
     /// Ops whose changes go together in one request, a field each.
     private static let merged: Set<String> = ["metadata", "settings", "preferences"]
     /// Fields an update without the transcript leaves out: those can't confirm a change.
@@ -210,7 +210,7 @@ import Observation
         case "setBrief": body["brief"] = values["setBrief"]
         case "archive": body["archived"] = values["archive"]
         case "remoteControl": body["enabled"] = values["remoteControl"]
-        case "studios", "hubs", "pins": body[op] = values[op]
+        case "studios", "hubs", "chatCategories", "pins": body[op] = values[op]
         default: body.merge(values) { $1 }
         }
         var versions: [String: Int] = [:]
