@@ -1120,6 +1120,7 @@ struct ChatterboxProjectDock: View {
 
     @AppStorage("chatterboxDockExpanded") private var expanded = false
     @State private var hoveredHeader = false
+    @State private var hoveredHeaderBar = false
 
     private let appearance = ReaderStyleSettings()
 
@@ -1175,7 +1176,6 @@ struct ChatterboxProjectDock: View {
         HStack(spacing: 8) {
             Button { model.openInCurrentSidebar(root) } label: {
                 HStack(spacing: 7) {
-                    statusGlyph(waiting: anyWaiting, working: anyWorking, unread: anyUnread, session: root)
                     Image(root.record.provider.iconName)
                         .resizable().scaledToFit()
                         .frame(width: 13, height: 13)
@@ -1200,6 +1200,7 @@ struct ChatterboxProjectDock: View {
                             .padding(.horizontal, 6).padding(.vertical, 1.5)
                             .background(Capsule().fill(Color.primary.opacity(0.08)))
                     }
+                    statusGlyph(waiting: anyWaiting, working: anyWorking, unread: anyUnread, session: root)
                 }
                 .padding(.vertical, 7)
                 .padding(.leading, 9)
@@ -1236,25 +1237,18 @@ struct ChatterboxProjectDock: View {
     private func expandedCard(root: ChatSession, kids: [ChatSession], anyWaiting: Bool, anyWorking: Bool, anyUnread: Bool) -> some View {
         let rootSelected = model.selectedID == root.id
         return VStack(alignment: .leading, spacing: 0) {
-            // Header row: main Chatterbox thread + Quick Sidechat + Collapse button
+            // Header row: main Chatterbox thread; + and collapse appear cleanly on hover
             HStack(spacing: 6) {
                 Button { model.openInCurrentSidebar(root) } label: {
                     HStack(spacing: 7) {
-                        statusGlyph(waiting: root.isWaitingOnYou, working: root.isRunning, unread: Attention.shared.unread.contains(root.id), session: root)
                         Image(root.record.provider.iconName)
                             .resizable().scaledToFit()
                             .frame(width: 14, height: 14)
                             .foregroundStyle(appearance.style.color(for: root))
                         VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 5) {
-                                Text(root.title)
-                                    .font(.callout.weight(.semibold))
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(ShortAge.string(since: root.lastActivity))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
+                            Text(root.title)
+                                .font(.callout.weight(.semibold))
+                                .lineLimit(1)
                             if let subtitle = subtitle(for: root) {
                                 Text(subtitle)
                                     .font(.caption2)
@@ -1262,6 +1256,7 @@ struct ChatterboxProjectDock: View {
                                     .lineLimit(1)
                             }
                         }
+                        Spacer(minLength: 4)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -1269,33 +1264,46 @@ struct ChatterboxProjectDock: View {
                 .buttonStyle(.plain)
                 .contextMenu { menu(root) }
 
-                Button { model.newSidechat(of: root) } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.06)))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("New Sidechat in \(root.title)")
-                .accessibilityLabel("New Sidechat in \(root.title)")
+                HStack(spacing: 6) {
+                    if hoveredHeaderBar {
+                        Button { model.newSidechat(of: root) } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22, height: 22)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.06)))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("New Sidechat in \(root.title)")
+                        .accessibilityLabel("New Sidechat in \(root.title)")
 
-                Button {
-                    withAnimation(.smooth(duration: 0.2)) { expanded = false }
-                } label: {
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(hoveredHeader ? 0.11 : 0.06)))
-                        .contentShape(Rectangle())
+                        Button {
+                            withAnimation(.smooth(duration: 0.2)) {
+                                hoveredHeaderBar = false
+                                expanded = false
+                            }
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22, height: 22)
+                                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(hoveredHeader ? 0.11 : 0.06)))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hoveredHeader = $0 }
+                        .help("Collapse Chatterbox to a single line")
+                        .accessibilityLabel("Collapse Chatterbox")
+                        .accessibilityIdentifier("chatterbox-dock-collapse")
+                    } else {
+                        Text(ShortAge.string(since: root.lastActivity))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                        statusGlyph(waiting: root.isWaitingOnYou, working: root.isRunning, unread: Attention.shared.unread.contains(root.id), session: root)
+                    }
                 }
-                .buttonStyle(.plain)
-                .onHover { hoveredHeader = $0 }
-                .help("Collapse Chatterbox to a single line")
-                .accessibilityLabel("Collapse Chatterbox")
-                .accessibilityIdentifier("chatterbox-dock-collapse")
+                .frame(minHeight: 22)
             }
             .padding(.horizontal, 7)
             .padding(.vertical, 6)
@@ -1304,6 +1312,10 @@ struct ChatterboxProjectDock: View {
                     .fill(rootSelected ? SessionMarks.selectedFill : Color.clear)
                     .needsYouBar(root.isWaitingOnYou)
             )
+            .contentShape(Rectangle())
+            .onHover { over in
+                withAnimation(.easeInOut(duration: 0.14)) { hoveredHeaderBar = over }
+            }
             .padding(4)
 
             if !kids.isEmpty {
@@ -1339,21 +1351,10 @@ struct ChatterboxProjectDock: View {
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.tertiary)
                 .frame(width: 12)
-            if session.isWaitingOnYou {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.attention)
-            } else if session.isRunning {
-                ActivitySpinner(color: appearance.style.color(for: session))
-                    .frame(width: 10, height: 10)
-            } else if Attention.shared.unread.contains(session.id) {
-                Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-            } else {
-                Image(session.record.provider.iconName)
-                    .resizable().scaledToFit()
-                    .frame(width: 11, height: 11)
-                    .foregroundStyle(appearance.style.color(for: session))
-            }
+            Image(session.record.provider.iconName)
+                .resizable().scaledToFit()
+                .frame(width: 11, height: 11)
+                .foregroundStyle(appearance.style.color(for: session))
             Text(session.title)
                 .font(.caption.weight(selected ? .semibold : .regular))
                 .lineLimit(1)
@@ -1363,6 +1364,7 @@ struct ChatterboxProjectDock: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
+            statusGlyph(waiting: session.isWaitingOnYou, working: session.isRunning, unread: Attention.shared.unread.contains(session.id), session: session)
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 5)
