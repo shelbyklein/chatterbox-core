@@ -459,9 +459,11 @@ struct MobileDeskView: View {
         .alert("Couldn't update the Desk", isPresented: Binding(get: { actionProblem != nil }, set: { if !$0 { actionProblem = nil } })) {
             Button("OK", role: .cancel) { actionProblem = nil }
         } message: { Text(actionProblem ?? "") }
-        // The phone opens on Active when something there needs you, else To do; then stays where it's put.
+        // The phone opens on Ready or Working when something there needs you, else To do; then stays where it's put.
         .onChange(of: desk != nil, initial: true) { _, loaded in
-            if loaded, column == nil { column = needsYou.isEmpty ? .todo : .active }
+            if loaded, column == nil {
+                column = !readyNeedsYou.isEmpty ? .ready : !workingNeedsYou.isEmpty ? .working : !ready.isEmpty ? .ready : .todo
+            }
         }
         // On screen: kept current, like the chat list.
         .task(id: isAppActive) {
@@ -1133,7 +1135,7 @@ struct MobileDeskView: View {
             defer { unsilencing.remove(key) }
             do {
                 _ = try await store.unsilenceDesk(item)
-                withAnimation { column = .active }
+                withAnimation { column = item.kind == "reply" ? .ready : .working }
             } catch let error as MobileError where error.status == 404 {
                 actionProblem = "Unsilencing needs the newest Chatterbox on the Mac. Update it there to use it."
             } catch { actionProblem = Self.describe(error) }
@@ -1158,8 +1160,9 @@ struct MobileDeskView: View {
                 let updated = try await store.holdDesk(task, resume: resume, waiting: waiting)
                 if !resume { column = .waiting }
                 else if updated.ready?.contains(where: { $0.task == task }) == true
-                    || updated.needsYou.contains(where: { $0.task == task })
-                    || updated.working.contains(where: { $0.task == task }) { column = .active }
+                    || updated.needsYou.contains(where: { $0.task == task && $0.kind == "reply" }) { column = .ready }
+                else if updated.working.contains(where: { $0.task == task })
+                    || updated.needsYou.contains(where: { $0.task == task }) { column = .working }
                 else { column = .todo }
             } catch { actionProblem = Self.describe(error) }
         }
