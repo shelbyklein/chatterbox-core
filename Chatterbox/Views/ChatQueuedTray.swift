@@ -103,7 +103,7 @@ struct QueuedMessagesTray: View {
             glyphSize: 11.5,
             label: "Remove from queue",
             help: "Remove from queue",
-            style: .tinted(.red),
+            style: .hoverTinted(.red),
             identifier: "queued-remove"
         ) {
             onRemove(item.id)
@@ -587,6 +587,7 @@ struct QueuedDoubleArrowIconButton: View {
         switch style {
         case .filled: return .white
         case .tinted(let accent): return accent
+        case .hoverTinted(let accent): return hovering ? accent : .primary
         case .neutral(let emphasized): return (emphasized || hovering) ? .primary : .secondary
         }
     }
@@ -595,6 +596,7 @@ struct QueuedDoubleArrowIconButton: View {
         switch style {
         case .filled(let accent): return accent.opacity(hovering ? 0.9 : 1)
         case .tinted(let accent): return accent.opacity(hovering ? 0.28 : 0.18)
+        case .hoverTinted(let accent): return hovering ? accent.opacity(0.24) : Color.primary.opacity(0.08)
         case .neutral(let emphasized): return Color.primary.opacity(hovering ? 0.16 : (emphasized ? 0.11 : 0.06))
         }
     }
@@ -623,6 +625,7 @@ struct QueuedActionIconButton: View {
     enum Style {
         case filled(Color)
         case tinted(Color)
+        case hoverTinted(Color)
         case neutral(emphasized: Bool)
     }
 
@@ -641,6 +644,8 @@ struct QueuedActionIconButton: View {
             return .white
         case .tinted(let accent):
             return accent
+        case .hoverTinted(let accent):
+            return hovering ? accent : .primary
         case .neutral(let emphasized):
             return (emphasized || hovering) ? .primary : .secondary
         }
@@ -652,6 +657,8 @@ struct QueuedActionIconButton: View {
             return accent.opacity(hovering ? 1.0 : 0.90)
         case .tinted(let accent):
             return accent.opacity(hovering ? 0.26 : 0.16)
+        case .hoverTinted(let accent):
+            return hovering ? accent.opacity(0.22) : Color.primary.opacity(0.09)
         case .neutral(let emphasized):
             if emphasized {
                 return Color.primary.opacity(hovering ? 0.22 : 0.14)
@@ -666,6 +673,8 @@ struct QueuedActionIconButton: View {
             return accent.opacity(0.25)
         case .tinted(let accent):
             return accent.opacity(hovering ? 0.55 : 0.36)
+        case .hoverTinted(let accent):
+            return hovering ? accent.opacity(0.55) : Color.primary.opacity(0.16)
         case .neutral:
             return Color.primary.opacity(hovering ? 0.24 : 0.14)
         }

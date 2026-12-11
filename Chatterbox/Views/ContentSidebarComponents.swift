@@ -202,10 +202,46 @@ struct SessionOriginLabel: View {
     @Environment(AppModel.self) private var model
 
     static func text(for session: ChatSession, in model: AppModel) -> String {
-        if session.record.projectFolder != nil { return "Project" }
+        if let hubID = session.record.hubID, let hub = model.hub(hubID) {
+            return hubOrigin(for: session, in: hub)
+        }
+        if let folder = session.record.projectFolder {
+            let norm = RuntimePaths.normalize(folder)
+            if let hub = model.activeHubs.first(where: { hub in
+                hub.spokes.contains { $0.kind == .project && (norm == $0.normalizedTarget || norm.hasPrefix($0.normalizedTarget + "/")) }
+            }) {
+                return hubOrigin(for: session, in: hub)
+            }
+            return "Project"
+        }
         if let studio = model.studio(for: session) { return "Studio · \(studio.name)" }
         if session.record.studioID != nil { return "Studio" }
+        if let category = model.chatCategory(session.record.chatCategoryID) {
+            return "Chat \u{203A} \(category.name)"
+        }
         return "Chat"
+    }
+
+    private static func hubOrigin(for session: ChatSession, in hub: Hub) -> String {
+        if let tf = session.record.threadFolder {
+            let normTF = RuntimePaths.normalize(tf)
+            if let spoke = hub.spokes.first(where: { $0.kind == .project && (normTF == $0.normalizedTarget || normTF.hasPrefix($0.normalizedTarget + "/")) }) {
+                let key = SpaceIcons.key(studioID: nil, projectFolder: spoke.normalizedTarget)
+                let spaceName = SpaceIcons.shared.name(forKey: key) ?? spoke.trimmedLabel ?? URL(fileURLWithPath: spoke.normalizedTarget).lastPathComponent
+                return "\(hub.name) \u{203A} \(spaceName)"
+            }
+            if normTF != RuntimePaths.normalize(hub.folder) {
+                return "\(hub.name) \u{203A} \(URL(fileURLWithPath: normTF).lastPathComponent)"
+            }
+        } else if let folder = session.record.projectFolder {
+            let normFolder = RuntimePaths.normalize(folder)
+            if let spoke = hub.spokes.first(where: { $0.kind == .project && (normFolder == $0.normalizedTarget || normFolder.hasPrefix($0.normalizedTarget + "/")) }) {
+                let key = SpaceIcons.key(studioID: nil, projectFolder: spoke.normalizedTarget)
+                let spaceName = SpaceIcons.shared.name(forKey: key) ?? spoke.trimmedLabel ?? URL(fileURLWithPath: spoke.normalizedTarget).lastPathComponent
+                return "\(hub.name) \u{203A} \(spaceName)"
+            }
+        }
+        return hub.name
     }
 
     var body: some View {
@@ -325,6 +361,8 @@ struct SidebarRow: View {
     var onOpenPin: () -> Void = {}
     /// Inside a family card under its parent: a smaller name.
     var compact = false
+    /// Show where the thread lives (e.g. Hub › Space or Chat) underneath its title.
+    var showOrigin = false
     /// The parent's tags, not repeated on a child's row.
     var parentTags: [String] = []
     private var tags: [String] {
@@ -374,7 +412,7 @@ struct SidebarRow: View {
                         Text(session.projectName).font(compact ? .callout : nil).lineLimit(1)
                     }
                     if inStudioList { StudioProjectBadge() }
-                    if model.isPinnedThread(session), inPinnedSection { SessionOriginLabel(session: session) }
+                    if showOrigin || (model.isPinnedThread(session) && inPinnedSection) { SessionOriginLabel(session: session) }
                     if !tags.isEmpty {
                         TagPills(tags: tags)
                     }
@@ -411,7 +449,7 @@ struct SidebarRow: View {
                         if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
                         Text(session.title).font(compact ? .callout : nil).lineLimit(1)
                     }
-                    if model.isPinnedThread(session), inPinnedSection { SessionOriginLabel(session: session) }
+                    if showOrigin || (model.isPinnedThread(session) && inPinnedSection) { SessionOriginLabel(session: session) }
                     if !tags.isEmpty { TagPills(tags: tags) }
                 }
             }
@@ -1228,13 +1266,7 @@ struct ChatterboxProjectDock: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(rootSelected ? SessionMarks.selectedFill : Color.clear)
-                            .needsYouBar(root.isWaitingOnYou)
-                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1268,6 +1300,13 @@ struct ChatterboxProjectDock: View {
                 .accessibilityLabel("Collapse Chatterbox")
                 .accessibilityIdentifier("chatterbox-dock-collapse")
             }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(rootSelected ? SessionMarks.selectedFill : Color.clear)
+                    .needsYouBar(root.isWaitingOnYou)
+            )
             .padding(4)
 
             if !kids.isEmpty {
@@ -1357,8 +1396,6 @@ struct ChatterboxProjectDock: View {
                 .frame(width: 11, height: 11)
         } else if unread {
             Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-        } else {
-            Circle().fill(Color.green.opacity(0.85)).frame(width: 7, height: 7)
         }
     }
 
@@ -1366,9 +1403,6 @@ struct ChatterboxProjectDock: View {
         if session.isWaitingOnYou { return "Needs you" }
         if session.isRunning, let step = session.lastActionSummary, !step.isEmpty {
             return DeskStore.short(step, limit: 60)
-        }
-        if let branch = GitStatusStore.shared.status(for: session.record.projectFolder)?.branch {
-            return "Ready \u{00B7} \(branch)"
         }
         return nil
     }

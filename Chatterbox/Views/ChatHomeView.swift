@@ -99,12 +99,13 @@ struct ThreadCard: View {
         return (drift, status.behindMain ?? 0)
     }
     private var showsTodayTurns: Bool { projectSort == ProjectSort.active.rawValue && session.record.projectFolder != nil }
-    private var showsOrigin: Bool { model.isPinnedThread(session) && inPinnedSection }
+    private var showsOrigin: Bool { showOrigin || (model.isPinnedThread(session) && inPinnedSection) }
     private var showsInlineStudioProjectBadge: Bool { isStudioProject && !showsStudioStage }
     var expanded = false
     var iconOnly = false
     var selected = false
     var showsThumbnail = false
+    var showOrigin = false
     var onOpenContext: (() -> Void)? = nil
     let open: () -> Void
     @State private var hovered = false
@@ -328,7 +329,7 @@ struct ThreadCard: View {
                     }
                     Text(title).font(.system(size: 8.5 * scale, weight: .medium)).lineLimit(2)
                         .multilineTextAlignment(.center).frame(height: 24 * scale, alignment: .top)
-                    if model.isPinnedThread(session), inPinnedSection { SessionOriginLabel(session: session) }
+                    if showsOrigin { SessionOriginLabel(session: session) }
                 }.frame(width: 80 * scale, height: 94 * scale)
                     .task(id: session.record.projectFolder) { ProjectIcons.shared.load(session.record.projectFolder) }
                     .background(selected ? SessionMarks.selectedFill : Color.clear, in: RoundedRectangle(cornerRadius: 14))

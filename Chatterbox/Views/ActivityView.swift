@@ -694,7 +694,8 @@ struct ActivitySidebar: View {
             expanded: false,
             iconOnly: false,
             selected: model.selectedID == entry.session.id,
-            showsThumbnail: false
+            showsThumbnail: false,
+            showOrigin: true
         ) {
             open(entry.session)
         }
@@ -706,7 +707,7 @@ struct ActivitySidebar: View {
         let children = model.childChats(of: entry.session)
         let waiting = entry.session.isWaitingOnYou || children.contains(where: \.isWaitingOnYou)
         return VStack(alignment: .leading, spacing: 2) {
-            SidebarRow(session: entry.session, shortcut: nil)
+            SidebarRow(session: entry.session, shortcut: nil, showOrigin: true)
                 .padding(.horizontal, 8)
                 .padding(.vertical, sidebarRowSpacing / 2 + 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
