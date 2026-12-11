@@ -525,10 +525,10 @@ final class ChatSession: Identifiable {
             return
         }
         ensureHistory()
-        RuntimeHooks.clearSuggestions(self)
         record.updatedAt = Date()
         if record.archivedAt != nil { setArchived(false) }
         if sendNext && !isRunning && !autoResumeQueued {
+            RuntimeHooks.clearSuggestions(self)
             record.autoResumePausedReason = nil
             switch record.backend {
             case .codex: codexSend(message)

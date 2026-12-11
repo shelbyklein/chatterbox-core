@@ -123,7 +123,8 @@ struct MobileTranscriptRows: View {
         guard let index = items.lastIndex(where: { $0.id == id }) else { return nil }
         let turns = items[(index + 1)...].lazy.map { item -> ReplyActions.Turn in
             switch item.kind {
-            case .user: return .user(item.text)
+            // Unsent queued prompts haven't been sent to the conversation yet, so action buttons stay live.
+            case .user: return item.isQueued ? .other : .user(item.text)
             case .assistant: return .reply
             default: return .other
             }

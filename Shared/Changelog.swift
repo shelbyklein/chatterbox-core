@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Kept action buttons, interactive cards, and Next Steps suggestions live when you queue a message: unsent queued prompts no longer disable the latest reply's buttons before you tap them (Mac and iPhone/Duo).",
             "Added selectable Queue animations on Mac (Settings → Behavior → Sending) and iPhone/Duo (Settings → Sending) with an interactive preview: choose between Ghost pill lift, Brief peek & tuck, Slot-in shimmer & checkmark, Ticket stub slide-aside, or None so prompts visibly enter the queue instead of vanishing.",
             "Introduced a canonical Skills Directory (~/Chatterbox/Skills/) and reorganized Settings → Connections into three resource-first tabs — Skills, MCP Servers, and Connectors: pick any skill, server, or connector from a flat repository on the left and toggle which Global, Playbook, Agent, Hub, Space, or Thread scopes get it on the right, with inline SKILL.md editing and automatic delivery across Claude, Codex, and Gemini. Also removed the resting Check Now button on Agent cards (Mac and iPhone/Duo) and replaced it with an opt-in Quick Skill button assignable via right-click or the ⋯ menu.",
             "Fixed the iPhone/Duo question card hiding Send Answers behind the keyboard: the card now subtracts live keyboard height, scrolls only the questions inside with interactive keyboard dismissal, and keeps Send Answers, Skip, and a hide-keyboard button pinned above the keyboard.",

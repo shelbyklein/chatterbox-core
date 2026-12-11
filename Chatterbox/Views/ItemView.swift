@@ -1098,8 +1098,9 @@ struct ReplyActionResolver {
         guard let index = items.lastIndex(where: { $0.id == id }) else { return nil }
         let turns = items[(index + 1)...].lazy.map { item -> ReplyActions.Turn in
             switch item.kind {
-            // Chatterbox's own messages (a sidequest's or work thread's result) aren't yours.
-            case .user: return item.automatic == true ? .other : .user(item.text)
+            // Chatterbox's own messages (a sidequest's or work thread's result) and unsent queued
+            // prompts aren't sent replies yet, so the latest reply's action buttons stay live.
+            case .user: return (item.automatic == true || item.queued == true) ? .other : .user(item.text)
             case .assistant: return .reply
             default: return .other
             }
