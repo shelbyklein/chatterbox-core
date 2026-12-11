@@ -294,7 +294,7 @@ extension ChatSession {
         record.codex?.threadId = id
         record.sentPersonality = record.personality
         record.sentUserInstructions = Prompts.userInstructions
-        record.sentStudioInstructions = studio?.noteKey(subspaceFolder: record.subspaceFolder) ?? ""
+        record.sentStudioInstructions = studio?.noteKey(threadFolder: record.threadFolder) ?? ""
         record.sentHubKey = Hubs.noteKey(for: runMachine == nil ? Hubs.resolved(for: self) : Hubs.ResolvedContext(primary: nil, all: [], isHubRoot: false))
         record.sentTagsKey = ContextTags.noteKey(for: runMachine == nil ? ContextTags.resolvedTags(for: self) : [])
         record.sentBrief = record.brief ?? ""
@@ -316,7 +316,7 @@ extension ChatSession {
             "developerInstructions": .string(Prompts.fullInstructions(record.personality, backend: .codex, projectFolder: runMachine == nil ? record.boundFolder : nil,
                                                                          studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
                                                                          contextTags: runMachine == nil ? ContextTags.resolvedTags(for: self) : [],
-                                                                         hubContext: resolvedHub, subspaceFolder: record.subspaceFolder) + pcInstructions(workspace: codexFolder(settings))),
+                                                                         hubContext: resolvedHub, threadFolder: record.threadFolder) + pcInstructions(workspace: codexFolder(settings))),
         ]
         if let model = codexTurnModel(settings).model { params["model"] = .string(model) }
         // Always explicit, so a thread that used another connection switches cleanly.
@@ -346,11 +346,11 @@ extension ChatSession {
         }
         var config = params["config"]?.object ?? [:]
         config["shell_environment_policy.set"] = .object(shellEnv.mapValues { .string($0) })
-        // Multi-directory mounting for Codex: spoke-scoped threads can write deliverables into
-        // their parent Hub's `work/` shelf while keeping sibling spoke repos out of writable_roots,
-        // and Subspace threads keep access to their parent Studio folder (for design.md).
+        // Multi-directory mounting for Codex: spoke-scoped threads keep access to their parent Hub
+        // while keeping sibling spoke repos out of writable_roots, and threads with their own folder
+        // keep access to their parent Studio folder (for design.md).
         var extraRoots = Hubs.codexWritableRoots(for: resolvedHub)
-        if record.subspaceFolder != nil, let sf = studio?.folder, !extraRoots.contains(sf) {
+        if record.threadFolder != nil, let sf = studio?.folder, !extraRoots.contains(sf) {
             extraRoots.append(sf)
         }
         if !extraRoots.isEmpty {
@@ -365,8 +365,8 @@ extension ChatSession {
         let tools = ToolScopes.fingerprint(for: self)
         let secrets = "|secrets:" + SecretVault.shared.fingerprint(for: self) + (tools.isEmpty ? "" : "|tools:" + tools)
         let hubRoots = runMachine == nil ? Hubs.codexWritableRoots(for: Hubs.resolved(for: self)).joined(separator: ",") : ""
-        let subRoot = runMachine == nil ? (record.subspaceFolder ?? "") : ""
-        let hubKey = (hubRoots.isEmpty ? "" : "|hubRoots:" + hubRoots) + (subRoot.isEmpty ? "" : "|subspace:" + subRoot)
+        let subRoot = runMachine == nil ? (record.threadFolder ?? "") : ""
+        let hubKey = (hubRoots.isEmpty ? "" : "|hubRoots:" + hubRoots) + (subRoot.isEmpty ? "" : "|threadFolder:" + subRoot)
         let computer = computerConfigurationKey.isEmpty ? "" : "|" + computerConfigurationKey
         return codexConnection.key + secrets + hubKey + computer
     }

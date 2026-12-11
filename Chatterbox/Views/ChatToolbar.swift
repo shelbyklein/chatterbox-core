@@ -178,7 +178,7 @@ struct ToolsButton: View {
     }
 }
 
-/// The project folder, or the Studio (and optional Subspace) the chat is in.
+/// The project folder, Hub, or Space/Studio (and optional thread folder) the chat is in.
 struct PlaceSlot: View {
     let bridge: ChatToolbarBridge
     enum Style { case toolbar, row }
@@ -186,34 +186,42 @@ struct PlaceSlot: View {
     var style = Style.toolbar
     @Environment(AppModel.self) private var model
     @State private var editingMarkdownFile: EditableMarkdownFile?
-    @State private var creatingSubspaceName = ""
-    @State private var showingCreateSubspace = false
+    @State private var creatingFolderName = ""
+    @State private var showingCreateFolder = false
 
     var body: some View {
         Group {
             if let session = bridge.session {
-                if let studio = model.studio(for: session) { studioButton(studio, session) } else { projectButton(session) }
+                if let studio = model.studio(for: session) {
+                    studioButton(studio, session)
+                } else if let hubID = session.record.hubID, let hub = model.hub(hubID) {
+                    hubButton(hub, session)
+                } else {
+                    projectButton(session)
+                }
             }
         }
         .sheet(item: $editingMarkdownFile) { file in
             MarkdownFileEditorSheet(file: file)
         }
-        .alert("Create Subspace", isPresented: $showingCreateSubspace) {
-            TextField("Subspace name (e.g. Banner Fall)", text: $creatingSubspaceName)
+        .alert("Thread Folder & CONTEXT.md", isPresented: $showingCreateFolder) {
+            TextField("Folder name (e.g. Banner Fall)", text: $creatingFolderName)
             Button("Create") {
                 if let session = bridge.session,
-                   let studio = model.studio(for: session),
-                   let ctx = model.createSubspace(for: session, named: creatingSubspaceName) {
+                   let ctx = model.createThreadFolder(for: session, named: creatingFolderName) {
+                    let parentName = model.studio(for: session)?.name
+                        ?? session.record.hubID.flatMap { model.hub($0)?.name }
+                        ?? "Hub"
                     editingMarkdownFile = EditableMarkdownFile(
-                        title: "\(session.record.subspaceName ?? creatingSubspaceName) · CONTEXT.md",
-                        subtitle: "Subspace in \(studio.name)",
+                        title: "\(session.record.threadFolderName ?? creatingFolderName) · CONTEXT.md",
+                        subtitle: "Thread folder in \(parentName)",
                         path: ctx
                     )
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Creates a dedicated subfolder and CONTEXT.md inside this Studio for this thread.")
+            Text("Creates a dedicated folder and CONTEXT.md for this thread.")
         }
     }
 
@@ -243,41 +251,106 @@ struct PlaceSlot: View {
               ?? "Bind this chat to a project folder so Claude or Codex can work in it. Each folder gets one chat.")
     }
 
-    private func studioButton(_ studio: Studio, _ session: ChatSession) -> some View {
-        let subspaceFolder = session.record.subspaceFolder
-        let subspaceName = session.record.subspaceName
-        let existingSubspaces = studio.existingSubspaceFolders()
+    private func hubButton(_ hub: Hub, _ session: ChatSession) -> some View {
+        let threadFolder = session.record.threadFolder
+        let threadFolderName = session.record.threadFolderName
+        let existingFolders = Studio.existingSubfolders(in: hub.folder)
 
         return Menu {
-            if let subFolder = subspaceFolder, let subName = subspaceName {
-                Button("Edit Subspace CONTEXT.md") {
-                    let ctx = Studio.ensureSubspace(at: subFolder, name: session.title, studioName: studio.name)
+            if let folder = threadFolder, let folderName = threadFolderName {
+                Button("Edit Thread CONTEXT.md") {
+                    let ctx = Studio.ensureThreadFolder(at: folder, name: session.title, parentName: hub.name)
                     editingMarkdownFile = EditableMarkdownFile(
-                        title: "\(subName) · CONTEXT.md",
-                        subtitle: "Subspace in \(studio.name)",
+                        title: "\(folderName) · CONTEXT.md",
+                        subtitle: "Thread folder in \(hub.name)",
                         path: ctx
                     )
                 }
-                Button("Show Subspace in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: subFolder)])
+                Button("Show Thread Folder in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
                 }
-                Button("Detach Subspace") { model.detachSubspace(for: session) }
+                Button("Detach Thread Folder") { model.detachThreadFolder(for: session) }
                     .disabled(session.isRunning)
                 Divider()
             } else {
-                Button("Create Subspace\u{2026}") {
-                    creatingSubspaceName = session.title == "New Session" ? "" : session.title
-                    showingCreateSubspace = true
+                Button("Create Thread Folder + CONTEXT.md\u{2026}") {
+                    creatingFolderName = session.title == "New Session" ? "" : session.title
+                    showingCreateFolder = true
                 }
                 .disabled(session.isRunning)
-                if !existingSubspaces.isEmpty {
-                    Menu("Attach Existing Subspace") {
-                        ForEach(existingSubspaces, id: \.path) { item in
+                if !existingFolders.isEmpty {
+                    Menu("Attach Existing Folder") {
+                        ForEach(existingFolders, id: \.path) { item in
                             Button(item.name) {
-                                if let ctx = model.attachSubspace(for: session, folder: item.path) {
+                                if let ctx = model.attachThreadFolder(for: session, folder: item.path) {
                                     editingMarkdownFile = EditableMarkdownFile(
                                         title: "\(item.name) · CONTEXT.md",
-                                        subtitle: "Subspace in \(studio.name)",
+                                        subtitle: "Thread folder in \(hub.name)",
+                                        path: ctx
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    .disabled(session.isRunning)
+                }
+                Divider()
+            }
+            Button("Edit Hub CONTEXT.md") {
+                hub.ensureFolderStructure()
+                editingMarkdownFile = EditableMarkdownFile(title: "\(hub.name) · CONTEXT.md", subtitle: "Hub guide", path: hub.contextFile)
+            }
+            Button("Show Hub in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: hub.folder)]) }
+            Button("Open Terminal Here  \u{2325}\u{2318}T") { model.openTerminal() }
+        } label: {
+            if let folderName = threadFolderName {
+                if style == .row { SidebarRowLabel(icon: "folder", title: "\(hub.name) · \(folderName)", chevron: true) }
+                else { ToolbarLabel("\(hub.name) / \(folderName)", systemImage: "folder") }
+            } else {
+                if style == .row { SidebarRowLabel(icon: "circle.hexagongrid", title: "Hub: \(hub.name)", chevron: true) }
+                else { ToolbarLabel(hub.name, systemImage: "circle.hexagongrid") }
+            }
+        }
+        .modifier(RowMenuStyle(enabled: style == .row))
+        .help(threadFolder.map { "Thread folder in \(hub.name) (\($0))." }
+              ?? "Hub thread in \(hub.name) (\(hub.folder)).")
+    }
+
+    private func studioButton(_ studio: Studio, _ session: ChatSession) -> some View {
+        let threadFolder = session.record.threadFolder
+        let threadFolderName = session.record.threadFolderName
+        let existingFolders = studio.existingThreadFolders()
+
+        return Menu {
+            if let folder = threadFolder, let folderName = threadFolderName {
+                Button("Edit Thread CONTEXT.md") {
+                    let ctx = Studio.ensureThreadFolder(at: folder, name: session.title, parentName: studio.name)
+                    editingMarkdownFile = EditableMarkdownFile(
+                        title: "\(folderName) · CONTEXT.md",
+                        subtitle: "Thread folder in \(studio.name)",
+                        path: ctx
+                    )
+                }
+                Button("Show Thread Folder in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
+                }
+                Button("Detach Thread Folder") { model.detachThreadFolder(for: session) }
+                    .disabled(session.isRunning)
+                Divider()
+            } else {
+                Button("Create Thread Folder + CONTEXT.md\u{2026}") {
+                    creatingFolderName = session.title == "New Session" ? "" : session.title
+                    showingCreateFolder = true
+                }
+                .disabled(session.isRunning)
+                if !existingFolders.isEmpty {
+                    Menu("Attach Existing Folder") {
+                        ForEach(existingFolders, id: \.path) { item in
+                            Button(item.name) {
+                                if let ctx = model.attachThreadFolder(for: session, folder: item.path) {
+                                    editingMarkdownFile = EditableMarkdownFile(
+                                        title: "\(item.name) · CONTEXT.md",
+                                        subtitle: "Thread folder in \(studio.name)",
                                         path: ctx
                                     )
                                 }
@@ -291,19 +364,10 @@ struct PlaceSlot: View {
 
             Button("Studio Instructions\u{2026}") { model.editingStudioInstructions = studio.id }
             Button("Tools\u{2026}") { model.editingStudioTools = studio.id }
-            Button {
-                model.setStudioSubspaces(!studio.usesSubspaces, for: studio.id)
-            } label: {
-                if studio.usesSubspaces {
-                    Label("Use Subspaces in \(studio.name)", systemImage: "checkmark")
-                } else {
-                    Text("Use Subspaces in \(studio.name)")
-                }
-            }
             Button("Fork This Session") { model.fork(session) }
                 .disabled(!model.canFork(session))
             Divider()
-            Button("Show Studio in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: studio.folder)]) }
+            Button("Show Space in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: studio.folder)]) }
             Button("Open Terminal Here  \u{2325}\u{2318}T") { model.openTerminal() }
             Divider()
             Button("Edit design.md") {
@@ -320,17 +384,17 @@ struct PlaceSlot: View {
             Button("Remove from Studio") { model.move(session, to: nil) }
                 .disabled(session.isRunning)
         } label: {
-            if let subName = subspaceName {
-                if style == .row { SidebarRowLabel(icon: "folder.badge.gearshape", title: "\(studio.name) · \(subName)", chevron: true) }
-                else { ToolbarLabel("\(studio.name) / \(subName)", systemImage: "folder.badge.gearshape") }
+            if let folderName = threadFolderName {
+                if style == .row { SidebarRowLabel(icon: "folder", title: "\(studio.name) · \(folderName)", chevron: true) }
+                else { ToolbarLabel("\(studio.name) / \(folderName)", systemImage: "folder") }
             } else {
                 if style == .row { SidebarRowLabel(icon: "paintpalette", title: "Studio: \(studio.name)", chevron: true) }
                 else { ToolbarLabel(studio.name, systemImage: "paintpalette") }
             }
         }
         .modifier(RowMenuStyle(enabled: style == .row))
-        .help(subspaceFolder.map { "Subspace in \(studio.name) Studio (\($0))." }
-              ?? "This session is in the \(studio.name) Studio. Its sessions share \(studio.folder).")
+        .help(threadFolder.map { "Thread folder in \(studio.name) (\($0))." }
+              ?? "This session is in the \(studio.name) Space. Its sessions share \(studio.folder).")
     }
 }
 

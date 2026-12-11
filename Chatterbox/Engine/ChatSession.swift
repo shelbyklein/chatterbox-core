@@ -305,10 +305,10 @@ final class ChatSession: Identifiable {
     }
 
     func takeStudioInstructionsUpdate() -> String? {
-        let current = studio?.noteKey(subspaceFolder: record.subspaceFolder) ?? ""
+        let current = studio?.noteKey(threadFolder: record.threadFolder) ?? ""
         guard current != (record.sentStudioInstructions ?? "") else { return nil }
         record.sentStudioInstructions = current
-        return Prompts.studioInstructionsUpdate(studio: studio, subspaceFolder: record.subspaceFolder)
+        return Prompts.studioInstructionsUpdate(studio: studio, threadFolder: record.threadFolder)
     }
 
     func takeContextTagsUpdate() -> String? {

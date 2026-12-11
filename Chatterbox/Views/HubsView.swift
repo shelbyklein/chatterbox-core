@@ -3,8 +3,8 @@ import SwiftUI
 
 /// Two-tiered monochrome Hubs sidebar matching Studios:
 /// - Tier 1 (left 160pt rail): Hubs and Smart Hubs (`HubRail`)
-/// - Tier 2 (resizable sidebar column): Selected Hub's header, Agent, Spaces (each with CONTEXT.md),
-///   rolled-up Threads, and Work folders.
+/// - Tier 2 (resizable sidebar column): Selected Hub's header, Agents, Spaces, and Threads
+///   (Hub > Space > Thread, each level backed by its own folder + CONTEXT.md).
 /// Clicking any thread or Agent opens it in the wide right pane (`mainDetail`).
 struct HubsSidebarView: View {
     var search: String = ""
@@ -22,13 +22,9 @@ struct HubsSidebarView: View {
     @State private var editingMarkdownFile: EditableMarkdownFile?
     @State private var pickingIconFor: SpaceIconTarget?
     @State private var renamingSpace: RenameSpaceTarget?
-    @State private var creatingSubspaceIn: Studio?
-    @State private var creatingWorkFolderFor: Hub?
-    @State private var newWorkFolderName = ""
     @State private var selectedSpaceFilter: String? = nil
     @State private var showAllThreads = false
     @State private var spacesExpanded = true
-    @State private var workExpanded = false
 
     private var verticalHubs: [Hub] { model.activeHubs.filter { $0.kind == .vertical } }
     private var smartHubs: [Hub] { model.activeHubs.filter { $0.kind == .tagBacked } }
@@ -87,18 +83,6 @@ struct HubsSidebarView: View {
                 applySpaceRename(target: target, name: newName, role: newRole)
             }
         }
-        .sheet(item: $creatingSubspaceIn) { studio in
-            NewSubspaceSheet(studio: studio) { name, existingFolder, openContextAfter in
-                let created = model.newSubspaceChat(in: studio, named: name, existingFolder: existingFolder)
-                if openContextAfter {
-                    editingMarkdownFile = EditableMarkdownFile(
-                        title: "\(created.session.title) · CONTEXT.md",
-                        subtitle: "Subspace in \(studio.name)",
-                        path: created.contextFile
-                    )
-                }
-            }
-        }
         .alert("Remove \(removingHub?.name ?? "") Hub?", isPresented: Binding(get: { removingHub != nil }, set: { if !$0 { removingHub = nil } })) {
             Button("Remove", role: .destructive) {
                 if let hub = removingHub { removeHub(hub) }
@@ -106,22 +90,6 @@ struct HubsSidebarView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Removes this Hub from Chatterbox. Its folder on disk and all Spaces are kept intact.")
-        }
-        .alert("New Work Folder", isPresented: Binding(get: { creatingWorkFolderFor != nil }, set: { if !$0 { creatingWorkFolderFor = nil; newWorkFolderName = "" } })) {
-            TextField("Folder name (e.g. arcade-launch)", text: $newWorkFolderName)
-            Button("Create") {
-                if let hub = creatingWorkFolderFor {
-                    createWorkInitiative(named: newWorkFolderName, in: hub)
-                }
-                creatingWorkFolderFor = nil
-                newWorkFolderName = ""
-            }
-            Button("Cancel", role: .cancel) {
-                creatingWorkFolderFor = nil
-                newWorkFolderName = ""
-            }
-        } message: {
-            Text("Creates a folder inside \(creatingWorkFolderFor?.workDirectory ?? "work/") for shared files and deliverables.")
         }
     }
 
@@ -227,13 +195,12 @@ struct HubsSidebarView: View {
         }
     }
 
-    // MARK: - Tier 2: Hub Sidebar Column (Header, Agent, Spaces, Threads, Work)
+    // MARK: - Tier 2: Hub Sidebar Column (Header, Agents, Spaces, Threads)
 
     private func hubColumn(_ hub: Hub) -> some View {
         let spokes = resolvedSpokes(for: hub)
         let agents = matchingAgents(for: hub, spokes: spokes)
         let threads = allHubThreads(for: hub, spokes: spokes)
-        let initiatives = hub.workInitiatives()
 
         return VStack(spacing: 0) {
             hubHeader(hub)
@@ -247,8 +214,6 @@ struct HubsSidebarView: View {
                     spacesSection(hub, spokes: spokes, threads: threads)
                     Divider().opacity(0.45).padding(.vertical, 2)
                     threadsSection(hub, spokes: spokes, threads: threads)
-                    Divider().opacity(0.45).padding(.vertical, 2)
-                    workSection(hub, initiatives: initiatives)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 10)
@@ -521,13 +486,11 @@ struct HubsSidebarView: View {
                         let kitLabel = spoke.tags.first.map { tagRegistry.tag(for: $0)?.name ?? $0 }
                         let iconKey = SpaceIcons.key(studioID: spoke.studio?.id, projectFolder: spoke.projectFolder)
                         let iconFolder = spoke.projectFolder ?? spoke.studio?.folder
-                        let usesSubspaces = spoke.studio?.usesSubspaces == true
                         HubSpaceCard(
                             name: spoke.name,
                             kind: spoke.kind,
                             role: spoke.role,
                             kitLabel: kitLabel,
-                            usesSubspaces: usesSubspaces,
                             iconKey: iconKey,
                             iconFolder: iconFolder,
                             threadCount: counts[spoke.id] ?? 0,
@@ -537,21 +500,10 @@ struct HubsSidebarView: View {
                                 showAllThreads = false
                             },
                             onOpenContext: { openSpaceContext(spoke, in: hub) },
-                            onNewThread: {
-                                if let studio = spoke.studio, studio.usesSubspaces {
-                                    creatingSubspaceIn = studio
-                                } else {
-                                    startThreadInSpoke(spoke)
-                                }
-                            }
+                            onNewThread: { startThreadInSpoke(spoke) }
                         )
                         .contextMenu {
-                            if let studio = spoke.studio {
-                                Button("New Subspace\u{2026}") { creatingSubspaceIn = studio }
-                                Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
-                            } else {
-                                Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
-                            }
+                            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
                             Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
                             Button("Rename Space\u{2026}") {
                                 renamingSpace = RenameSpaceTarget(
@@ -573,18 +525,6 @@ struct HubsSidebarView: View {
                                 )
                             }
                             Button("Open \(spoke.kind == .studio ? "Studio" : "Project")") { openSpoke(spoke) }
-                            if let studio = spoke.studio {
-                                Divider()
-                                Button {
-                                    model.setStudioSubspaces(!studio.usesSubspaces, for: studio.id)
-                                } label: {
-                                    if studio.usesSubspaces {
-                                        Label("Use Subspaces", systemImage: "checkmark")
-                                    } else {
-                                        Text("Use Subspaces")
-                                    }
-                                }
-                            }
                             if hub.kind == .vertical, let raw = spoke.rawSpoke {
                                 Divider()
                                 Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
@@ -675,26 +615,47 @@ struct HubsSidebarView: View {
                         Attention.shared.markSeen(entry.session.id)
                     }
                     .contextMenu {
-                        if let subFolder = entry.session.record.subspaceFolder,
-                           let subName = entry.session.record.subspaceName {
-                            Button("Edit Subspace CONTEXT.md") {
-                                let studioName = model.studio(for: entry.session)?.name ?? entry.sourceName
-                                let ctx = Studio.ensureSubspace(at: subFolder, name: entry.session.title, studioName: studioName)
+                        if let folder = entry.session.record.threadFolder,
+                           let folderName = entry.session.record.threadFolderName {
+                            Button("Edit CONTEXT.md") {
+                                let parentName = model.studio(for: entry.session)?.name ?? entry.sourceName
+                                let ctx = Studio.ensureThreadFolder(at: folder, name: entry.session.title, parentName: parentName)
                                 editingMarkdownFile = EditableMarkdownFile(
-                                    title: "\(subName) · CONTEXT.md",
-                                    subtitle: "Subspace in \(studioName)",
+                                    title: "\(folderName) · CONTEXT.md",
+                                    subtitle: "Thread folder in \(parentName)",
                                     path: ctx
                                 )
                             }
+                            Button("Show Folder in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
+                            }
                             Divider()
-                        } else if let studio = model.studio(for: entry.session), !entry.session.isRunning {
-                            Button("Make Subspace (Folder + CONTEXT.md)") {
-                                if let ctx = model.createSubspace(for: entry.session) {
+                        } else if (model.studio(for: entry.session) != nil || entry.session.record.hubID != nil), !entry.session.isRunning {
+                            let parentName = model.studio(for: entry.session)?.name ?? hub.name
+                            let parentDir = model.studio(for: entry.session)?.folder ?? hub.folder
+                            let existing = Studio.existingSubfolders(in: parentDir)
+                            Button("Edit CONTEXT.md (Create Folder)") {
+                                if let ctx = model.createThreadFolder(for: entry.session) {
                                     editingMarkdownFile = EditableMarkdownFile(
-                                        title: "\(entry.session.record.subspaceName ?? entry.session.title) · CONTEXT.md",
-                                        subtitle: "Subspace in \(studio.name)",
+                                        title: "\(entry.session.record.threadFolderName ?? entry.session.title) · CONTEXT.md",
+                                        subtitle: "Thread folder in \(parentName)",
                                         path: ctx
                                     )
+                                }
+                            }
+                            if !existing.isEmpty {
+                                Menu("Attach Existing Folder") {
+                                    ForEach(existing, id: \.path) { item in
+                                        Button(item.name) {
+                                            if let ctx = model.attachThreadFolder(for: entry.session, folder: item.path) {
+                                                editingMarkdownFile = EditableMarkdownFile(
+                                                    title: "\(item.name) · CONTEXT.md",
+                                                    subtitle: "Thread folder in \(parentName)",
+                                                    path: ctx
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             Divider()
@@ -711,83 +672,6 @@ struct HubsSidebarView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
                     .padding(.top, 2)
-                }
-            }
-        }
-    }
-
-    // MARK: - Work Section
-
-    private func workSection(_ hub: Hub, initiatives: [(name: String, path: String, modified: Date)]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { workExpanded.toggle() }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: workExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 10)
-                        Text("Work")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .accessibilityAddTraits(.isHeader)
-                        Text("\(initiatives.count)")
-                            .font(.caption2.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                    }
-                }
-                .buttonStyle(.plain)
-                Spacer(minLength: 4)
-                Button {
-                    creatingWorkFolderFor = hub
-                } label: {
-                    Image(systemName: "plus").font(.caption)
-                }
-                .buttonStyle(.borderless)
-                .help("New Work Folder")
-                Button {
-                    hub.ensureFolderStructure()
-                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.workDirectory)
-                } label: {
-                    Image(systemName: "folder").font(.caption).foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .help("Reveal work/ in Finder")
-            }
-            .padding(.horizontal, 4)
-
-            if workExpanded {
-                if initiatives.isEmpty {
-                    Text("No work folders yet.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                } else {
-                    VStack(spacing: 2) {
-                        ForEach(initiatives, id: \.path) { item in
-                            Button {
-                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: item.path)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "folder")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 14)
-                                    Text(item.name)
-                                        .font(.callout)
-                                        .lineLimit(1)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
                 }
             }
         }
@@ -1119,15 +1003,6 @@ struct HubsSidebarView: View {
         }
     }
 
-    private func createWorkInitiative(named raw: String, in hub: Hub) {
-        let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
-        guard !cleaned.isEmpty else { return }
-        hub.ensureFolderStructure()
-        let path = (hub.workDirectory as NSString).appendingPathComponent(cleaned)
-        try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-        workExpanded = true
-    }
-
     private func scanAndImportHubs() {
         tagRegistry = ContextTags.load()
         var added = 0
@@ -1326,7 +1201,6 @@ private struct HubSpaceCard: View {
     let kind: HubSpoke.Kind
     let role: String?
     let kitLabel: String?
-    var usesSubspaces: Bool = false
     let iconKey: String
     let iconFolder: String?
     let threadCount: Int
@@ -1346,7 +1220,7 @@ private struct HubSpaceCard: View {
     }
 
     private var subtitle: String {
-        [role, kitLabel, usesSubspaces ? "Subspaces" : nil]
+        [role, kitLabel]
             .compactMap { value -> String? in
                 guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
                 return trimmed
@@ -1395,7 +1269,7 @@ private struct HubSpaceCard: View {
                                 .foregroundStyle(hovered ? .primary : .secondary)
                         }
                         .buttonStyle(.plain)
-                        .help(usesSubspaces ? "New Subspace in \(name)" : "New thread in \(name)")
+                        .help("New thread in \(name)")
 
                         if threadCount > 0 {
                             Text("\(threadCount)")
@@ -1680,121 +1554,6 @@ private struct SpaceIconPickerSheet: View {
         }
         .frame(width: 440, height: 430)
         .task(id: target.iconFolder) { ProjectIcons.shared.load(target.iconFolder) }
-    }
-}
-
-/// Create or attach a Subspace (dedicated subfolder + CONTEXT.md) inside a Studio.
-struct NewSubspaceSheet: View {
-    let studio: Studio
-    let onCreate: (_ name: String, _ existingFolder: String?, _ openContextAfter: Bool) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var name = ""
-    @State private var selectedExistingPath: String? = nil
-    @State private var openContextAfter = true
-
-    private var existingFolders: [(name: String, path: String)] {
-        studio.existingSubspaceFolders()
-    }
-
-    private var previewSlug: String {
-        if let existing = selectedExistingPath {
-            return URL(fileURLWithPath: existing).lastPathComponent
-        }
-        return Studio.subspaceSlug(from: name.isEmpty ? "my-subspace" : name)
-    }
-
-    private var canCreate: Bool {
-        selectedExistingPath != nil || !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("New Subspace in \(studio.name)")
-                    .font(.headline)
-                Text("Creates a dedicated subfolder and CONTEXT.md for this thread while keeping \(studio.name)'s design guide and Hub context.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Subspace name")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                TextField("e.g. Banner Fall, Fathom, Pinball", text: $name)
-                    .textFieldStyle(.roundedBorder)
-                    .onChange(of: name) { _, newValue in
-                        if !newValue.isEmpty { selectedExistingPath = nil }
-                    }
-                Text("\(studio.folder)/\(previewSlug)/CONTEXT.md")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-            }
-
-            if !existingFolders.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Or attach an existing folder in \(studio.name)")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 3) {
-                            ForEach(existingFolders, id: \.path) { item in
-                                let picked = selectedExistingPath == item.path
-                                Button {
-                                    if picked {
-                                        selectedExistingPath = nil
-                                    } else {
-                                        selectedExistingPath = item.path
-                                        name = item.name
-                                    }
-                                } label: {
-                                    HStack(spacing: 7) {
-                                        Image(systemName: "folder")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        Text(item.name)
-                                            .font(.callout)
-                                            .lineLimit(1)
-                                        Spacer()
-                                        if FileManager.default.fileExists(atPath: Studio.subspaceContextFile(for: item.path)) {
-                                            Text("CONTEXT.md")
-                                                .font(.caption2)
-                                                .foregroundStyle(.tertiary)
-                                        }
-                                    }
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(picked ? SessionMarks.selectedFill : Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 150)
-                }
-            }
-
-            Toggle("Open CONTEXT.md editor after creating", isOn: $openContextAfter)
-                .font(.callout)
-
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("Create Subspace") {
-                    onCreate(name, selectedExistingPath, openContextAfter)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!canCreate)
-            }
-        }
-        .padding(20)
-        .frame(width: 460)
     }
 }
 

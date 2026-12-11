@@ -151,25 +151,35 @@ extension AppModel {
         }
     }
 
-    /// Turns per-thread Subspaces (own subfolder + CONTEXT.md) on or off for a Studio.
-    func setStudioSubspaces(_ enabled: Bool, for studioID: UUID) {
-        guard let index = studios.firstIndex(where: { $0.id == studioID }) else { return }
-        studios[index].subspacesEnabled = enabled ? true : nil
-        saveStudios()
-    }
-
-    /// Creates (or reuses) a Subspace subfolder + `CONTEXT.md` inside the session's Studio,
-    /// binds the session to it, and returns the `CONTEXT.md` path.
+    /// Creates (or reuses) a dedicated thread folder + `CONTEXT.md` inside the session's
+    /// Space (Studio) or Hub, binds the session to it, and returns the `CONTEXT.md` path.
     @discardableResult
-    func createSubspace(for session: ChatSession, named rawName: String? = nil) -> String? {
-        guard let studio = studio(for: session), !session.isRunning else { return nil }
+    func createThreadFolder(for session: ChatSession, named rawName: String? = nil) -> String? {
+        guard !session.isRunning else { return nil }
+        let parentFolder: String
+        let parentName: String
+        let studio = self.studio(for: session)
+        if let studio {
+            parentFolder = studio.folder
+            parentName = studio.name
+        } else if let hubID = session.record.hubID, let hub = self.hub(hubID) {
+            parentFolder = hub.folder
+            parentName = hub.name
+        } else {
+            return nil
+        }
         let candidate = (rawName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
             ?? (session.title != "New Session" ? session.title : nil)
-            ?? "subspace-\(session.id.uuidString.prefix(6).lowercased())"
-        let slug = Studio.subspaceSlug(from: candidate)
-        let folder = (studio.folder as NSString).appendingPathComponent(slug)
-        let ctx = Studio.ensureSubspace(at: folder, name: candidate, studioName: studio.name)
-        session.setStudio(studio, keepingFolder: folder)
+            ?? "thread-\(session.id.uuidString.prefix(6).lowercased())"
+        let slug = Studio.threadFolderSlug(from: candidate)
+        let folder = (parentFolder as NSString).appendingPathComponent(slug)
+        let ctx = Studio.ensureThreadFolder(at: folder, name: candidate, parentName: parentName)
+        if let studio {
+            session.setStudio(studio, keepingFolder: folder)
+        } else {
+            session.record.studioWorkingFolder = folder
+            session.onChange?(session)
+        }
         if session.title == "New Session" || session.title.isEmpty {
             session.record.title = candidate
             session.onChange?(session)
@@ -177,46 +187,33 @@ extension AppModel {
         return ctx
     }
 
-    /// Attaches a Studio thread to an existing Subspace subfolder and ensures its `CONTEXT.md`.
+    /// Attaches a Studio or Hub thread to an existing subfolder and ensures its `CONTEXT.md`.
     @discardableResult
-    func attachSubspace(for session: ChatSession, folder: String) -> String? {
-        guard let studio = studio(for: session), !session.isRunning else { return nil }
+    func attachThreadFolder(for session: ChatSession, folder: String) -> String? {
+        guard !session.isRunning else { return nil }
         let displayName = URL(fileURLWithPath: folder).lastPathComponent
-        let ctx = Studio.ensureSubspace(at: folder, name: displayName, studioName: studio.name)
-        session.setStudio(studio, keepingFolder: folder)
-        return ctx
-    }
-
-    /// Detaches a Studio thread from its Subspace subfolder back to the Studio's shared folder.
-    func detachSubspace(for session: ChatSession) {
-        guard let studio = studio(for: session), !session.isRunning else { return }
-        session.setStudio(studio, keepingFolder: nil)
-    }
-
-    /// Starts a brand-new Subspace thread inside `studio`, creating its folder + `CONTEXT.md`.
-    @discardableResult
-    func newSubspaceChat(in studio: Studio, named rawName: String, existingFolder: String? = nil, backend: Backend? = nil) -> (session: ChatSession, contextFile: String) {
-        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let folder: String
-        let displayName: String
-        if let existingFolder, !existingFolder.isEmpty {
-            folder = existingFolder
-            displayName = trimmed.isEmpty ? URL(fileURLWithPath: existingFolder).lastPathComponent : trimmed
-        } else {
-            let name = trimmed.isEmpty ? "Subspace" : trimmed
-            let slug = Studio.subspaceSlug(from: name)
-            folder = (studio.folder as NSString).appendingPathComponent(slug)
-            displayName = name
+        if let studio = studio(for: session) {
+            let ctx = Studio.ensureThreadFolder(at: folder, name: displayName, parentName: studio.name)
+            session.setStudio(studio, keepingFolder: folder)
+            return ctx
+        } else if let hubID = session.record.hubID, let hub = self.hub(hubID) {
+            let ctx = Studio.ensureThreadFolder(at: folder, name: displayName, parentName: hub.name)
+            session.record.studioWorkingFolder = folder
+            session.onChange?(session)
+            return ctx
         }
-        let ctx = Studio.ensureSubspace(at: folder, name: displayName, studioName: studio.name)
-        let session = newChat(backend: backend, kind: .studios)
-        session.record.title = displayName
-        session.setStudio(studio, keepingFolder: folder)
-        PermissionModes.applyNewStudioDefaults(to: &session.record, folder: session.workingFolder)
-        session.onChange?(session)
-        setStudio(studio.id, collapsed: false)
-        selectedID = session.id
-        return (session, ctx)
+        return nil
+    }
+
+    /// Detaches a Studio or Hub thread from its dedicated subfolder back to its parent folder.
+    func detachThreadFolder(for session: ChatSession) {
+        guard !session.isRunning else { return }
+        if let studio = studio(for: session) {
+            session.setStudio(studio, keepingFolder: nil)
+        } else if session.record.hubID != nil {
+            session.record.studioWorkingFolder = nil
+            session.onChange?(session)
+        }
     }
 
     /// Opens a new chat in the Studio, reusing an empty one that's already there.

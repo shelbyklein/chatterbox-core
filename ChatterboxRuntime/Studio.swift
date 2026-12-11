@@ -19,12 +19,6 @@ struct Studio: Codable, Identifiable, Equatable, Hashable {
     /// Curated Context Tag slugs assigned to this Studio (e.g. "wordpress", "ios-app").
     /// Optional so older Studios.json files decode untouched.
     var tags: [String]? = nil
-    /// When true, threads in this Studio are treated as Subspaces (each with its own subfolder
-    /// and `CONTEXT.md` inside `folder`, e.g. one Subspace per game in PlayCase Arcade).
-    /// Optional so older Studios.json files decode untouched.
-    var subspacesEnabled: Bool? = nil
-
-    var usesSubspaces: Bool { subspacesEnabled == true }
 
     /// Orders Studios by their saved custom order, with unordered Studios alphabetically after them.
     static func ordered(_ studios: [Studio]) -> [Studio] {
@@ -45,17 +39,17 @@ struct Studio: Codable, Identifiable, Equatable, Hashable {
     var designFile: String { (folder as NSString).appendingPathComponent("design.md") }
 
     /// What a chat was last told about this Studio: its instructions, design.md version,
-    /// and any bound Subspace folder.
-    var noteKey: String { noteKey(subspaceFolder: nil) }
+    /// and any bound thread folder.
+    var noteKey: String { noteKey(threadFolder: nil) }
 
-    func noteKey(subspaceFolder: String?) -> String {
+    func noteKey(threadFolder: String?) -> String {
         let base = trimmedInstructions + "\u{0}design.md"
-        guard let subspaceFolder, !subspaceFolder.isEmpty else { return base }
-        return base + "\u{0}subspace:" + RuntimePaths.normalize(subspaceFolder)
+        guard let threadFolder, !threadFolder.isEmpty else { return base }
+        return base + "\u{0}threadFolder:" + RuntimePaths.normalize(threadFolder)
     }
 
-    /// Normalizes a Subspace name into a clean folder slug (`"Banner Fall"` -> `"banner-fall"`).
-    static func subspaceSlug(from raw: String) -> String {
+    /// Normalizes a thread title into a clean folder slug (`"Banner Fall"` -> `"banner-fall"`).
+    static func threadFolderSlug(from raw: String) -> String {
         let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var out = ""
         var lastDash = false
@@ -69,22 +63,26 @@ struct Studio: Codable, Identifiable, Equatable, Hashable {
             }
         }
         while out.hasSuffix("-") { out.removeLast() }
-        return out.isEmpty ? "subspace" : out
+        return out.isEmpty ? "thread" : out
     }
 
-    /// Returns `<subspaceFolder>/CONTEXT.md`.
-    static func subspaceContextFile(for subspaceFolder: String) -> String {
-        (subspaceFolder as NSString).appendingPathComponent("CONTEXT.md")
+    /// Returns `<threadFolder>/CONTEXT.md`.
+    static func threadContextFile(for threadFolder: String) -> String {
+        (threadFolder as NSString).appendingPathComponent("CONTEXT.md")
     }
 
-    /// Existing non-hidden subfolders directly inside this Studio (sorted alphabetically),
-    /// useful for attaching a thread to an existing Subspace (e.g. `banner-fall`, `fathom`).
-    func existingSubspaceFolders() -> [(name: String, path: String)] {
+    /// Existing non-hidden subfolders directly inside this Studio (sorted alphabetically).
+    func existingThreadFolders() -> [(name: String, path: String)] {
+        Self.existingSubfolders(in: folder)
+    }
+
+    /// Existing non-hidden subfolders directly inside any parent directory.
+    static func existingSubfolders(in parentFolder: String) -> [(name: String, path: String)] {
         let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(atPath: folder) else { return [] }
+        guard let entries = try? fm.contentsOfDirectory(atPath: parentFolder) else { return [] }
         return entries.compactMap { name -> (String, String)? in
             guard !name.hasPrefix(".") else { return nil }
-            let path = (folder as NSString).appendingPathComponent(name)
+            let path = (parentFolder as NSString).appendingPathComponent(name)
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { return nil }
             return (name, path)
@@ -92,29 +90,29 @@ struct Studio: Codable, Identifiable, Equatable, Hashable {
         .sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
     }
 
-    /// Ensures `<subspaceFolder>` and a starter `<subspaceFolder>/CONTEXT.md` exist without
+    /// Ensures `<threadFolder>` and a starter `<threadFolder>/CONTEXT.md` exist without
     /// overwriting any existing files, returning the path to `CONTEXT.md`.
     @discardableResult
-    static func ensureSubspace(at subspaceFolder: String, name: String, studioName: String) -> String {
+    static func ensureThreadFolder(at threadFolder: String, name: String, parentName: String) -> String {
         let fm = FileManager.default
-        try? fm.createDirectory(atPath: subspaceFolder, withIntermediateDirectories: true)
-        let ctx = subspaceContextFile(for: subspaceFolder)
+        try? fm.createDirectory(atPath: threadFolder, withIntermediateDirectories: true)
+        let ctx = threadContextFile(for: threadFolder)
         if !fm.fileExists(atPath: ctx) {
             let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            let heading = cleanName.isEmpty ? URL(fileURLWithPath: subspaceFolder).lastPathComponent : cleanName
+            let heading = cleanName.isEmpty ? URL(fileURLWithPath: threadFolder).lastPathComponent : cleanName
             let template = """
             # \(heading)
 
-            Subspace in **\(studioName)**.
+            Thread folder in **\(parentName)**.
 
             ## Overview
-            - What this Subspace is about and its goals.
+            - What this thread is about and its goals.
 
             ## Direction & Rules
             - Design, mechanics, or copy guardrails specific to \(heading).
 
             ## Key Files & Links
-            - Pointers to code, assets, or related repos.
+            - Pointers to code, assets, or related files.
 
             ## Status & Next Steps
             - Current state and open items.

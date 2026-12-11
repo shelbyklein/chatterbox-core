@@ -57,9 +57,13 @@ enum Prompts {
 
     /// Everything Chatterbox adds for an agent: its own block, then Studio/Hub/Context Tags/Brief,
     /// then yours, then the project's file meant for the other agent.
-    static func fullInstructions(_ p: Personality, backend: Backend, projectFolder: String?, studio: Studio? = nil, brief: String? = nil, workThreads: Bool = true, agentID: UUID? = nil, contextTags: [ContextTag] = [], hubContext: Hubs.ResolvedContext? = nil, subspaceFolder: String? = nil) -> String {
+    static func fullInstructions(_ p: Personality, backend: Backend, projectFolder: String?, studio: Studio? = nil, brief: String? = nil, workThreads: Bool = true, agentID: UUID? = nil, contextTags: [ContextTag] = [], hubContext: Hubs.ResolvedContext? = nil, threadFolder: String? = nil) -> String {
         var parts = [agentInstructions(p, workThreads: workThreads)]
-        if let studio { parts.append(studioNote(studio, subspaceFolder: subspaceFolder)) }
+        if let studio {
+            parts.append(studioNote(studio, threadFolder: threadFolder))
+        } else if let threadFolder, !threadFolder.isEmpty {
+            parts.append(threadFolderNote(threadFolder))
+        }
         if let hubContext {
             let hNote = hubNote(hubContext)
             if !hNote.isEmpty { parts.append(hNote) }
@@ -161,25 +165,15 @@ enum Prompts {
         """
     }
 
-    /// Tells a Studio chat that its folder is shared with other chats (or scoped to a Subspace),
+    /// Tells a Studio chat that its folder is shared with other chats (or scoped to its own thread folder),
     /// and gives it the Studio's own instructions: what it's for, and the sites and tools to use.
-    static func studioNote(_ studio: Studio, subspaceFolder: String? = nil) -> String {
+    static func studioNote(_ studio: Studio, threadFolder: String? = nil) -> String {
         var note = """
         # Studio: \(studio.name)
         This session is in a Chatterbox Studio: a folder, \(studio.folder), shared by several of the user's sessions working on loosely related asks, often creative ones spanning different apps. It isn't a code project and may not be a git repository. Save what you make in this folder. Expect files there from other sessions, and don't reorganize or delete work you didn't make unless the user asks.
         """
-        if let subspaceFolder, !subspaceFolder.isEmpty {
-            let subName = URL(fileURLWithPath: subspaceFolder).lastPathComponent
-            let ctx = Studio.subspaceContextFile(for: subspaceFolder)
-            note += """
-
-
-            ## Subspace: \(subName)
-            This thread owns its own Subspace folder at `\(subspaceFolder)` inside the **\(studio.name)** Studio.
-            - **Subspace guide:** `\(ctx)` — read this first before working on \(subName), and update it when the user asks (keeping it concise, organized Markdown).
-            - Save deliverables, notes, and assets for \(subName) inside `\(subspaceFolder)` rather than cluttering the parent Studio root.
-            - The parent Studio folder (`\(studio.folder)`) and its shared `design.md` remain available alongside this Subspace.
-            """
+        if let threadFolder, !threadFolder.isEmpty {
+            note += "\n\n" + threadFolderNote(threadFolder, parentLabel: "the **\(studio.name)** Space (`\(studio.folder)`)")
         }
         note += """
 
@@ -192,6 +186,18 @@ enum Prompts {
             note += "\n\n## The user's instructions for this Studio\nEvery session in the Studio follows these. Use the sites, files, and tools they point to when a request calls for them.\n\n" + instructions
         }
         return note
+    }
+
+    static func threadFolderNote(_ threadFolder: String, parentLabel: String? = nil) -> String {
+        let name = URL(fileURLWithPath: threadFolder).lastPathComponent
+        let ctx = Studio.threadContextFile(for: threadFolder)
+        let inside = parentLabel.map { " inside \($0)" } ?? ""
+        return """
+        ## Thread folder: \(name)
+        This thread owns its own folder at `\(threadFolder)`\(inside).
+        - **Thread guide:** `\(ctx)` — read this first before working on \(name), and update it when the user asks (keeping it concise, organized Markdown).
+        - Save files, notes, and assets for \(name) inside `\(threadFolder)` rather than cluttering the parent folder.
+        """
     }
 
     /// Tells an agent mid-chat that its Studio's instructions changed, or that it joined or
@@ -208,14 +214,14 @@ enum Prompts {
             : "<app_note>\nThe session's brief is new or updated. It replaces any earlier version:\n\n\(briefBlock(brief))\n</app_note>"
     }
 
-    static func studioInstructionsUpdate(studio: Studio?, subspaceFolder: String? = nil) -> String {
+    static func studioInstructionsUpdate(studio: Studio?, threadFolder: String? = nil) -> String {
         guard let studio else {
             return "<app_note>\nThis session is no longer in a Studio. Ignore any earlier Studio instructions.\n</app_note>"
         }
         let instructions = studio.trimmedInstructions
         let body = instructions.isEmpty
-            ? "This Studio's note is new or updated, and it has no instructions from the user now; ignore any earlier ones. This replaces any earlier version:\n\n" + studioNote(studio, subspaceFolder: subspaceFolder)
-            : "This Studio's note and instructions are new or updated. These replace any earlier version:\n\n" + studioNote(studio, subspaceFolder: subspaceFolder)
+            ? "This Studio's note is new or updated, and it has no instructions from the user now; ignore any earlier ones. This replaces any earlier version:\n\n" + studioNote(studio, threadFolder: threadFolder)
+            : "This Studio's note and instructions are new or updated. These replace any earlier version:\n\n" + studioNote(studio, threadFolder: threadFolder)
         return "<app_note>\n\(body)\n</app_note>"
     }
 
