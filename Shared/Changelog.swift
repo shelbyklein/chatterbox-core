@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Fixed severe Mac UI lag and hang reports in Activity caused by repeatedly scanning all sessions to filter out the docked Chatterbox project: Chatterbox and its family IDs are now indexed in O(1) via SessionIndex, and Activity computes its Working/Replies/Queued/Pinned/Recent buckets once per redraw instead of repeatedly.",
             "Fixed mobile Hub thread cards showing their Space name instead of each thread's actual title (now displays the real thread title with the Space name underneath and drops empty placeholder boxes), nested Agent work threads and sidechats directly inside their parent Agent's card on both iPhone/Duo and Mac, and gave Chatterbox its own dedicated bottom tab icon on iPhone and Duo (removing it from Activity so it never duplicates).",
             "Polished the Mac sidebar: hid Chatterbox from Activity and Working (since it stays docked at the bottom), restored colored Claude/Codex/Gemini provider icons in list rows, indented Chat Category rows past their category titles, fixed horizontal and vertical icon/indicator alignment across Activity rows, and added independent List/Cards toggles for Activity's Recent section and Hubs' Threads section.",
             "Added a live speech bubble beside single Hub Agents (showing their latest update, active work, or Hub pulse right next to their avatar) and fixed the hover layout shift on Chat Category card headers so they stay steady at their full height.",

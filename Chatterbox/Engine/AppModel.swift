@@ -268,6 +268,10 @@ final class AppModel {
         var archived: [ChatSession] = []
         /// Every tag in use, each once (as first written), in alphabetical order.
         var tags: [String] = []
+        /// Chatterbox itself (the single docked project), cached once per structure change.
+        var chatterboxProject: ChatSession? = nil
+        /// IDs of Chatterbox plus all its active sidechats, work threads, sidequests, and worktrees.
+        var chatterboxFamilyIDs: Set<UUID> = []
     }
     private static func ancestorPaths(of normalizedPath: String) -> [String] {
         guard !normalizedPath.isEmpty, normalizedPath != "/" else { return [] }
@@ -333,6 +337,31 @@ final class AppModel {
                     if index.projectByFolder[normalized] == nil { index.projectByFolder[normalized] = session }
                 }
             }
+        }
+        // Precompute the docked Chatterbox project and its full family ID set in O(1) lookup time
+        // so ActivitySidebar / SidebarActivityStrip never scan all sessions per frame.
+        let projectList = Array(index.sidebarProjectByFolder.values)
+        if let root = projectList.first(where: {
+            $0.projectName.caseInsensitiveCompare("Chatterbox") == .orderedSame
+                || $0.record.projectFolder?.hasSuffix("/Chatterbox") == true
+        }) ?? projectList.first {
+            index.chatterboxProject = root
+            var ids = Set<UUID>([root.id])
+            func collectChildren(of parentID: UUID) {
+                for child in index.sidechatsOf[parentID] ?? [] where ids.insert(child.id).inserted {
+                    collectChildren(of: child.id)
+                }
+                for child in index.sidequestsOf[parentID] ?? [] where ids.insert(child.id).inserted {
+                    collectChildren(of: child.id)
+                }
+            }
+            collectChildren(of: root.id)
+            if let folder = root.record.projectFolder {
+                for branch in index.worktreesOf[Self.normalize(folder)] ?? [] where ids.insert(branch.id).inserted {
+                    collectChildren(of: branch.id)
+                }
+            }
+            index.chatterboxFamilyIDs = ids
         }
         cachedIndex = (sessionIndexRevision, index)
         sessionIndexRebuilds += 1
@@ -453,14 +482,11 @@ final class AppModel {
         return ordered(projects, by: ProjectSort.current, name: \.projectName)
     }
 
-    /// Chatterbox itself — the single docked project at the bottom of the Mac sidebar (and under Activity on mobile).
-    var chatterboxProject: ChatSession? {
-        let projects = sidebarProjects
-        return projects.first {
-            $0.projectName.caseInsensitiveCompare("Chatterbox") == .orderedSame
-                || $0.record.projectFolder?.hasSuffix("/Chatterbox") == true
-        } ?? projects.first
-    }
+    /// Chatterbox itself — the single docked project at the bottom of the Mac sidebar (O(1) via SessionIndex).
+    var chatterboxProject: ChatSession? { sessionIndex.chatterboxProject }
+
+    /// IDs of Chatterbox plus all its active sidechats, work threads, sidequests, and worktrees (O(1) via SessionIndex).
+    var chatterboxFamilyIDs: Set<UUID> { sessionIndex.chatterboxFamilyIDs }
 
     /// Opens a session (such as Chatterbox or one of its sidechats/work threads from the bottom dock)
     /// in the right pane without switching away from the current sidebar tab.
