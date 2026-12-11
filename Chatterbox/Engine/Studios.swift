@@ -151,6 +151,74 @@ extension AppModel {
         }
     }
 
+    /// Turns per-thread Subspaces (own subfolder + CONTEXT.md) on or off for a Studio.
+    func setStudioSubspaces(_ enabled: Bool, for studioID: UUID) {
+        guard let index = studios.firstIndex(where: { $0.id == studioID }) else { return }
+        studios[index].subspacesEnabled = enabled ? true : nil
+        saveStudios()
+    }
+
+    /// Creates (or reuses) a Subspace subfolder + `CONTEXT.md` inside the session's Studio,
+    /// binds the session to it, and returns the `CONTEXT.md` path.
+    @discardableResult
+    func createSubspace(for session: ChatSession, named rawName: String? = nil) -> String? {
+        guard let studio = studio(for: session), !session.isRunning else { return nil }
+        let candidate = (rawName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (session.title != "New Session" ? session.title : nil)
+            ?? "subspace-\(session.id.uuidString.prefix(6).lowercased())"
+        let slug = Studio.subspaceSlug(from: candidate)
+        let folder = (studio.folder as NSString).appendingPathComponent(slug)
+        let ctx = Studio.ensureSubspace(at: folder, name: candidate, studioName: studio.name)
+        session.setStudio(studio, keepingFolder: folder)
+        if session.title == "New Session" || session.title.isEmpty {
+            session.record.title = candidate
+            session.onChange?(session)
+        }
+        return ctx
+    }
+
+    /// Attaches a Studio thread to an existing Subspace subfolder and ensures its `CONTEXT.md`.
+    @discardableResult
+    func attachSubspace(for session: ChatSession, folder: String) -> String? {
+        guard let studio = studio(for: session), !session.isRunning else { return nil }
+        let displayName = URL(fileURLWithPath: folder).lastPathComponent
+        let ctx = Studio.ensureSubspace(at: folder, name: displayName, studioName: studio.name)
+        session.setStudio(studio, keepingFolder: folder)
+        return ctx
+    }
+
+    /// Detaches a Studio thread from its Subspace subfolder back to the Studio's shared folder.
+    func detachSubspace(for session: ChatSession) {
+        guard let studio = studio(for: session), !session.isRunning else { return }
+        session.setStudio(studio, keepingFolder: nil)
+    }
+
+    /// Starts a brand-new Subspace thread inside `studio`, creating its folder + `CONTEXT.md`.
+    @discardableResult
+    func newSubspaceChat(in studio: Studio, named rawName: String, existingFolder: String? = nil, backend: Backend? = nil) -> (session: ChatSession, contextFile: String) {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let folder: String
+        let displayName: String
+        if let existingFolder, !existingFolder.isEmpty {
+            folder = existingFolder
+            displayName = trimmed.isEmpty ? URL(fileURLWithPath: existingFolder).lastPathComponent : trimmed
+        } else {
+            let name = trimmed.isEmpty ? "Subspace" : trimmed
+            let slug = Studio.subspaceSlug(from: name)
+            folder = (studio.folder as NSString).appendingPathComponent(slug)
+            displayName = name
+        }
+        let ctx = Studio.ensureSubspace(at: folder, name: displayName, studioName: studio.name)
+        let session = newChat(backend: backend, kind: .studios)
+        session.record.title = displayName
+        session.setStudio(studio, keepingFolder: folder)
+        PermissionModes.applyNewStudioDefaults(to: &session.record, folder: session.workingFolder)
+        session.onChange?(session)
+        setStudio(studio.id, collapsed: false)
+        selectedID = session.id
+        return (session, ctx)
+    }
+
     /// Opens a new chat in the Studio, reusing an empty one that's already there.
     @discardableResult
     func newChat(in studio: Studio, backend: Backend? = nil) -> ChatSession {

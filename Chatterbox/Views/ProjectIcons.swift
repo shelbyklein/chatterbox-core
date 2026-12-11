@@ -85,3 +85,65 @@ final class ProjectIcons {
         return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
     }
 }
+
+/// Custom SF Symbol overrides for Hub Spaces (both Project Spaces and Studio Spaces, across
+/// vertical Hubs and Smart Hubs). Custom pictures reuse `ProjectIcons.shared` keyed by folder.
+@MainActor
+@Observable
+final class SpaceIcons {
+    static let shared = SpaceIcons()
+
+    private(set) var symbols: [String: String] = [:]
+
+    private static var fileURL: URL {
+        RuntimePaths.data.appendingPathComponent("SpaceIcons.json")
+    }
+
+    private init() {
+        reload()
+    }
+
+    func reload() {
+        guard let data = try? Data(contentsOf: Self.fileURL),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            symbols = [:]
+            return
+        }
+        symbols = decoded
+    }
+
+    func symbol(forKey key: String) -> String? {
+        symbols[key]
+    }
+
+    func setSymbol(_ symbol: String?, forKey key: String) {
+        let cleaned = symbol?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let cleaned, !cleaned.isEmpty {
+            symbols[key] = cleaned
+        } else {
+            symbols.removeValue(forKey: key)
+        }
+        save()
+    }
+
+    func hasCustomSymbol(forKey key: String) -> Bool {
+        symbols[key] != nil
+    }
+
+    private func save() {
+        let dir = Self.fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(symbols) {
+            try? data.write(to: Self.fileURL, options: .atomic)
+        }
+    }
+
+    /// Stable persistence key for a Space: Studio UUID (uppercased) or normalized project folder path.
+    static func key(studioID: UUID?, projectFolder: String?) -> String {
+        if let studioID { return "studio:" + studioID.uuidString.uppercased() }
+        if let projectFolder, !projectFolder.isEmpty { return "project:" + RuntimePaths.normalize(projectFolder) }
+        return ""
+    }
+}

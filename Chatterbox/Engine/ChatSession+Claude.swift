@@ -199,13 +199,14 @@ extension ChatSession {
             permissionMode: claudePermissionMode,
             appendSystemPrompt: Prompts.fullInstructions(record.personality, backend: .claude, projectFolder: machine == nil ? record.boundFolder : nil,
                                                          studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
-                                                         contextTags: resolvedTags, hubContext: resolvedHub)
+                                                         contextTags: resolvedTags, hubContext: resolvedHub, subspaceFolder: record.subspaceFolder)
                 + pcInstructions(workspace: cwd),
             resumeSessionID: record.claudeSessionID,
             extraDirectories: machine == nil
                 ? ([Attachments.directory.path]
                    + (capabilitiesDir.map { [$0] } ?? [])
                    + (record.agentID.map { [DeskMemory.forAgent($0).directory.path] } ?? [])
+                   + ((record.subspaceFolder != nil ? studio?.folder : nil).map { [$0] } ?? [])
                    + Hubs.extraMountDirectories(for: resolvedHub)
                    + resolvedTags.map(\.folder).filter { FileManager.default.fileExists(atPath: $0) })
                 : [],
@@ -221,7 +222,7 @@ extension ChatSession {
         if !resuming {
             record.sentPersonality = record.personality
             record.sentUserInstructions = Prompts.userInstructions
-            record.sentStudioInstructions = studio?.noteKey ?? ""
+            record.sentStudioInstructions = studio?.noteKey(subspaceFolder: record.subspaceFolder) ?? ""
             record.sentHubKey = Hubs.noteKey(for: resolvedHub)
             record.sentTagsKey = ContextTags.noteKey(for: resolvedTags)
             record.sentBrief = record.brief ?? ""

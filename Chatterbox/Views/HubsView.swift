@@ -20,6 +20,8 @@ struct HubsSidebarView: View {
     @State private var toolsHub: Hub?
     @State private var removingHub: Hub?
     @State private var editingMarkdownFile: EditableMarkdownFile?
+    @State private var pickingIconFor: SpaceIconTarget?
+    @State private var creatingSubspaceIn: Studio?
     @State private var creatingWorkFolderFor: Hub?
     @State private var newWorkFolderName = ""
     @State private var selectedSpaceFilter: String? = nil
@@ -75,6 +77,21 @@ struct HubsSidebarView: View {
         }
         .sheet(item: $editingMarkdownFile) { file in
             MarkdownFileEditorSheet(file: file)
+        }
+        .sheet(item: $pickingIconFor) { target in
+            SpaceIconPickerSheet(target: target)
+        }
+        .sheet(item: $creatingSubspaceIn) { studio in
+            NewSubspaceSheet(studio: studio) { name, existingFolder, openContextAfter in
+                let created = model.newSubspaceChat(in: studio, named: name, existingFolder: existingFolder)
+                if openContextAfter {
+                    editingMarkdownFile = EditableMarkdownFile(
+                        title: "\(created.session.title) · CONTEXT.md",
+                        subtitle: "Subspace in \(studio.name)",
+                        path: created.contextFile
+                    )
+                }
+            }
         }
         .alert("Remove \(removingHub?.name ?? "") Hub?", isPresented: Binding(get: { removingHub != nil }, set: { if !$0 { removingHub = nil } })) {
             Button("Remove", role: .destructive) {
@@ -495,12 +512,17 @@ struct HubsSidebarView: View {
                 } else {
                     CardRows(items: spokes, columns: 2, spacing: 8) { spoke in
                         let kitLabel = spoke.tags.first.map { tagRegistry.tag(for: $0)?.name ?? $0 }
+                        let iconKey = SpaceIcons.key(studioID: spoke.studio?.id, projectFolder: spoke.projectFolder)
+                        let iconFolder = spoke.projectFolder ?? spoke.studio?.folder
+                        let usesSubspaces = spoke.studio?.usesSubspaces == true
                         HubSpaceCard(
                             name: spoke.name,
                             kind: spoke.kind,
                             role: spoke.role,
                             kitLabel: kitLabel,
-                            projectFolder: spoke.projectFolder,
+                            usesSubspaces: usesSubspaces,
+                            iconKey: iconKey,
+                            iconFolder: iconFolder,
                             threadCount: counts[spoke.id] ?? 0,
                             selected: selectedSpaceFilter == spoke.id,
                             onSelect: {
@@ -508,12 +530,43 @@ struct HubsSidebarView: View {
                                 showAllThreads = false
                             },
                             onOpenContext: { openSpaceContext(spoke, in: hub) },
-                            onNewThread: { startThreadInSpoke(spoke) }
+                            onNewThread: {
+                                if let studio = spoke.studio, studio.usesSubspaces {
+                                    creatingSubspaceIn = studio
+                                } else {
+                                    startThreadInSpoke(spoke)
+                                }
+                            }
                         )
                         .contextMenu {
-                            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
+                            if let studio = spoke.studio {
+                                Button("New Subspace\u{2026}") { creatingSubspaceIn = studio }
+                                Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
+                            } else {
+                                Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
+                            }
                             Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
+                            Button("Change Icon\u{2026}") {
+                                pickingIconFor = SpaceIconTarget(
+                                    name: spoke.name,
+                                    kind: spoke.kind,
+                                    iconKey: iconKey,
+                                    iconFolder: iconFolder
+                                )
+                            }
                             Button("Open \(spoke.kind == .studio ? "Studio" : "Project")") { openSpoke(spoke) }
+                            if let studio = spoke.studio {
+                                Divider()
+                                Button {
+                                    model.setStudioSubspaces(!studio.usesSubspaces, for: studio.id)
+                                } label: {
+                                    if studio.usesSubspaces {
+                                        Label("Use Subspaces", systemImage: "checkmark")
+                                    } else {
+                                        Text("Use Subspaces")
+                                    }
+                                }
+                            }
                             if hub.kind == .vertical, let raw = spoke.rawSpoke {
                                 Divider()
                                 Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
@@ -603,7 +656,33 @@ struct HubsSidebarView: View {
                         model.selectedID = entry.session.id
                         Attention.shared.markSeen(entry.session.id)
                     }
-                    .contextMenu { menu(entry.session) }
+                    .contextMenu {
+                        if let subFolder = entry.session.record.subspaceFolder,
+                           let subName = entry.session.record.subspaceName {
+                            Button("Edit Subspace CONTEXT.md") {
+                                let studioName = model.studio(for: entry.session)?.name ?? entry.sourceName
+                                let ctx = Studio.ensureSubspace(at: subFolder, name: entry.session.title, studioName: studioName)
+                                editingMarkdownFile = EditableMarkdownFile(
+                                    title: "\(subName) · CONTEXT.md",
+                                    subtitle: "Subspace in \(studioName)",
+                                    path: ctx
+                                )
+                            }
+                            Divider()
+                        } else if let studio = model.studio(for: entry.session), !entry.session.isRunning {
+                            Button("Make Subspace (Folder + CONTEXT.md)") {
+                                if let ctx = model.createSubspace(for: entry.session) {
+                                    editingMarkdownFile = EditableMarkdownFile(
+                                        title: "\(entry.session.record.subspaceName ?? entry.session.title) · CONTEXT.md",
+                                        subtitle: "Subspace in \(studio.name)",
+                                        path: ctx
+                                    )
+                                }
+                            }
+                            Divider()
+                        }
+                        menu(entry.session)
+                    }
                 }
                 if searched.count > limit {
                     Button(showAllThreads ? "Show fewer" : "Show all \(searched.count)") {
@@ -1203,7 +1282,9 @@ private struct HubSpaceCard: View {
     let kind: HubSpoke.Kind
     let role: String?
     let kitLabel: String?
-    let projectFolder: String?
+    var usesSubspaces: Bool = false
+    let iconKey: String
+    let iconFolder: String?
     let threadCount: Int
     let selected: Bool
     let onSelect: () -> Void
@@ -1212,12 +1293,16 @@ private struct HubSpaceCard: View {
 
     @State private var hovered = false
 
-    private var projectIcon: NSImage? {
-        projectFolder.flatMap { ProjectIcons.shared.icons[$0] }
+    private var customSymbol: String? {
+        SpaceIcons.shared.symbol(forKey: iconKey)
+    }
+
+    private var folderImage: NSImage? {
+        iconFolder.flatMap { ProjectIcons.shared.icons[$0] }
     }
 
     private var subtitle: String {
-        [role, kitLabel]
+        [role, kitLabel, usesSubspaces ? "Subspaces" : nil]
             .compactMap { value -> String? in
                 guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
                 return trimmed
@@ -1234,7 +1319,12 @@ private struct HubSpaceCard: View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 5) {
-                    if let icon = projectIcon {
+                    if let sym = customSymbol {
+                        Image(systemName: sym)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.primary.opacity(0.85))
+                            .frame(width: 22, height: 22, alignment: .leading)
+                    } else if let icon = folderImage {
                         Image(nsImage: icon).resizable().scaledToFit()
                             .frame(width: 22, height: 22)
                             .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
@@ -1253,7 +1343,7 @@ private struct HubSpaceCard: View {
                                 .foregroundStyle(hovered ? .primary : .secondary)
                         }
                         .buttonStyle(.plain)
-                        .help("Open \(name) CONTEXT.md")
+                        .help("Edit \(name) CONTEXT.md")
 
                         Button(action: onNewThread) {
                             Image(systemName: "plus")
@@ -1261,7 +1351,7 @@ private struct HubSpaceCard: View {
                                 .foregroundStyle(hovered ? .primary : .secondary)
                         }
                         .buttonStyle(.plain)
-                        .help("New thread in \(name)")
+                        .help(usesSubspaces ? "New Subspace in \(name)" : "New thread in \(name)")
 
                         if threadCount > 0 {
                             Text("\(threadCount)")
@@ -1300,7 +1390,292 @@ private struct HubSpaceCard: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .task(id: projectFolder) { ProjectIcons.shared.load(projectFolder) }
+        .task(id: iconFolder) { ProjectIcons.shared.load(iconFolder) }
+    }
+}
+
+/// Identifies a Space whose icon is being customized in `SpaceIconPickerSheet`.
+private struct SpaceIconTarget: Identifiable {
+    var id: String { iconKey }
+    let name: String
+    let kind: HubSpoke.Kind
+    let iconKey: String
+    let iconFolder: String?
+}
+
+/// Choose a Picture or SF Symbol for any Hub Space (Project or Studio).
+private struct SpaceIconPickerSheet: View {
+    let target: SpaceIconTarget
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private static let symbols: [String] = [
+        "gamecontroller", "arcade.stick.console", "globe", "megaphone", "paintbrush", "paintpalette",
+        "cart", "bag", "iphone", "apps.iphone", "macbook", "desktopcomputer",
+        "hammer", "wrench.and.screwdriver", "sparkles", "star", "bolt", "flame",
+        "camera", "photo", "film", "music.note", "book", "doc.text",
+        "newspaper", "envelope", "bubble.left.and.bubble.right", "person.2", "figure.archery", "trophy",
+        "target", "flag", "map", "cube", "cpu", "terminal",
+        "chevron.left.forwardslash.chevron.right", "chart.bar", "dollarsign.circle", "tag", "tray", "folder",
+        "archivebox", "gearshape", "cloud", "network", "printer", "lightbulb"
+    ]
+
+    private var activeSymbol: String? {
+        SpaceIcons.shared.symbol(forKey: target.iconKey)
+    }
+
+    private var activeImage: NSImage? {
+        target.iconFolder.flatMap { ProjectIcons.shared.icons[$0] }
+    }
+
+    private var hasCustomIcon: Bool {
+        if SpaceIcons.shared.hasCustomSymbol(forKey: target.iconKey) { return true }
+        if let folder = target.iconFolder, ProjectIcons.shared.hasCustom(folder) { return true }
+        return false
+    }
+
+    private var filteredSymbols: [String] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return Self.symbols }
+        var matches = Self.symbols.filter { $0.localizedCaseInsensitiveContains(trimmed) }
+        if !matches.contains(trimmed), NSImage(systemSymbolName: trimmed, accessibilityDescription: nil) != nil {
+            matches.insert(trimmed, at: 0)
+        }
+        return matches
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+                    if let sym = activeSymbol {
+                        Image(systemName: sym)
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(.primary)
+                    } else if let img = activeImage {
+                        Image(nsImage: img).resizable().scaledToFit()
+                            .frame(width: 34, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    } else {
+                        Image(systemName: target.kind == .studio ? "paintpalette" : "folder")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width: 44, height: 44)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(target.name).font(.headline).lineLimit(1)
+                    Text("Choose a picture or pick any SF Symbol")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer(minLength: 4)
+
+                if let folder = target.iconFolder {
+                    Button("Choose Picture\u{2026}") {
+                        ProjectIcons.shared.choose(for: folder)
+                        if ProjectIcons.shared.hasCustom(folder) {
+                            SpaceIcons.shared.setSymbol(nil, forKey: target.iconKey)
+                        }
+                    }
+                }
+            }
+            .padding(16)
+
+            Divider()
+
+            VStack(spacing: 10) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
+                    TextField("Search or type any SF Symbol name\u{2026}", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.callout)
+                    if !query.isEmpty {
+                        Button { query = "" } label: {
+                            Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.05)))
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+
+                ScrollView {
+                    let cols = Array(repeating: GridItem(.flexible(), spacing: 8), count: 6)
+                    LazyVGrid(columns: cols, spacing: 8) {
+                        ForEach(filteredSymbols, id: \.self) { sym in
+                            let isPicked = activeSymbol == sym
+                            Button {
+                                SpaceIcons.shared.setSymbol(sym, forKey: target.iconKey)
+                            } label: {
+                                Image(systemName: sym)
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundStyle(isPicked ? .primary : .secondary)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 40)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .fill(isPicked ? SessionMarks.selectedFill : Color.primary.opacity(0.045))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8)
+                                            .strokeBorder(Color.primary.opacity(isPicked ? 0.35 : 0.08), lineWidth: 1)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .help(sym)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            Divider()
+
+            HStack {
+                if hasCustomIcon {
+                    Button("Reset to Default") {
+                        SpaceIcons.shared.setSymbol(nil, forKey: target.iconKey)
+                        if let folder = target.iconFolder {
+                            ProjectIcons.shared.remove(for: folder)
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 440, height: 430)
+        .task(id: target.iconFolder) { ProjectIcons.shared.load(target.iconFolder) }
+    }
+}
+
+/// Create or attach a Subspace (dedicated subfolder + CONTEXT.md) inside a Studio.
+struct NewSubspaceSheet: View {
+    let studio: Studio
+    let onCreate: (_ name: String, _ existingFolder: String?, _ openContextAfter: Bool) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var name = ""
+    @State private var selectedExistingPath: String? = nil
+    @State private var openContextAfter = true
+
+    private var existingFolders: [(name: String, path: String)] {
+        studio.existingSubspaceFolders()
+    }
+
+    private var previewSlug: String {
+        if let existing = selectedExistingPath {
+            return URL(fileURLWithPath: existing).lastPathComponent
+        }
+        return Studio.subspaceSlug(from: name.isEmpty ? "my-subspace" : name)
+    }
+
+    private var canCreate: Bool {
+        selectedExistingPath != nil || !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("New Subspace in \(studio.name)")
+                    .font(.headline)
+                Text("Creates a dedicated subfolder and CONTEXT.md for this thread while keeping \(studio.name)'s design guide and Hub context.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Subspace name")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                TextField("e.g. Banner Fall, Fathom, Pinball", text: $name)
+                    .textFieldStyle(.roundedBorder)
+                    .onChange(of: name) { _, newValue in
+                        if !newValue.isEmpty { selectedExistingPath = nil }
+                    }
+                Text("\(studio.folder)/\(previewSlug)/CONTEXT.md")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            if !existingFolders.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Or attach an existing folder in \(studio.name)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(existingFolders, id: \.path) { item in
+                                let picked = selectedExistingPath == item.path
+                                Button {
+                                    if picked {
+                                        selectedExistingPath = nil
+                                    } else {
+                                        selectedExistingPath = item.path
+                                        name = item.name
+                                    }
+                                } label: {
+                                    HStack(spacing: 7) {
+                                        Image(systemName: "folder")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text(item.name)
+                                            .font(.callout)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        if FileManager.default.fileExists(atPath: Studio.subspaceContextFile(for: item.path)) {
+                                            Text("CONTEXT.md")
+                                                .font(.caption2)
+                                                .foregroundStyle(.tertiary)
+                                        }
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .background(picked ? SessionMarks.selectedFill : Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 150)
+                }
+            }
+
+            Toggle("Open CONTEXT.md editor after creating", isOn: $openContextAfter)
+                .font(.callout)
+
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Create Subspace") {
+                    onCreate(name, selectedExistingPath, openContextAfter)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canCreate)
+            }
+        }
+        .padding(20)
+        .frame(width: 460)
     }
 }
 

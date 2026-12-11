@@ -178,17 +178,42 @@ struct ToolsButton: View {
     }
 }
 
-/// The project folder, or the Studio the chat is in.
+/// The project folder, or the Studio (and optional Subspace) the chat is in.
 struct PlaceSlot: View {
     let bridge: ChatToolbarBridge
     enum Style { case toolbar, row }
     /// A row in the thread sidebar's Where, or a toolbar label.
     var style = Style.toolbar
     @Environment(AppModel.self) private var model
+    @State private var editingMarkdownFile: EditableMarkdownFile?
+    @State private var creatingSubspaceName = ""
+    @State private var showingCreateSubspace = false
 
     var body: some View {
-        if let session = bridge.session {
-            if let studio = model.studio(for: session) { studioButton(studio, session) } else { projectButton(session) }
+        Group {
+            if let session = bridge.session {
+                if let studio = model.studio(for: session) { studioButton(studio, session) } else { projectButton(session) }
+            }
+        }
+        .sheet(item: $editingMarkdownFile) { file in
+            MarkdownFileEditorSheet(file: file)
+        }
+        .alert("Create Subspace", isPresented: $showingCreateSubspace) {
+            TextField("Subspace name (e.g. Banner Fall)", text: $creatingSubspaceName)
+            Button("Create") {
+                if let session = bridge.session,
+                   let studio = model.studio(for: session),
+                   let ctx = model.createSubspace(for: session, named: creatingSubspaceName) {
+                    editingMarkdownFile = EditableMarkdownFile(
+                        title: "\(session.record.subspaceName ?? creatingSubspaceName) · CONTEXT.md",
+                        subtitle: "Subspace in \(studio.name)",
+                        path: ctx
+                    )
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Creates a dedicated subfolder and CONTEXT.md inside this Studio for this thread.")
         }
     }
 
@@ -199,8 +224,12 @@ struct PlaceSlot: View {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
                 Button("Open Terminal Here  \u{2325}\u{2318}T") { model.openTerminal() }
                 Divider()
-                Button("Edit AGENTS.md") { openForEditing(folder + "/AGENTS.md") }
-                Button("Edit CLAUDE.md") { openForEditing(folder + "/CLAUDE.md") }
+                Button("Edit AGENTS.md") {
+                    editingMarkdownFile = EditableMarkdownFile(title: "\(session.projectName) · AGENTS.md", subtitle: "Project guide", path: folder + "/AGENTS.md")
+                }
+                Button("Edit CLAUDE.md") {
+                    editingMarkdownFile = EditableMarkdownFile(title: "\(session.projectName) · CLAUDE.md", subtitle: "Project guide", path: folder + "/CLAUDE.md")
+                }
                 Divider()
                 Button("Unbind from Folder") { session.unbindProject() }
             }
@@ -215,27 +244,93 @@ struct PlaceSlot: View {
     }
 
     private func studioButton(_ studio: Studio, _ session: ChatSession) -> some View {
-        Menu {
+        let subspaceFolder = session.record.subspaceFolder
+        let subspaceName = session.record.subspaceName
+        let existingSubspaces = studio.existingSubspaceFolders()
+
+        return Menu {
+            if let subFolder = subspaceFolder, let subName = subspaceName {
+                Button("Edit Subspace CONTEXT.md") {
+                    let ctx = Studio.ensureSubspace(at: subFolder, name: session.title, studioName: studio.name)
+                    editingMarkdownFile = EditableMarkdownFile(
+                        title: "\(subName) · CONTEXT.md",
+                        subtitle: "Subspace in \(studio.name)",
+                        path: ctx
+                    )
+                }
+                Button("Show Subspace in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: subFolder)])
+                }
+                Button("Detach Subspace") { model.detachSubspace(for: session) }
+                    .disabled(session.isRunning)
+                Divider()
+            } else {
+                Button("Create Subspace\u{2026}") {
+                    creatingSubspaceName = session.title == "New Session" ? "" : session.title
+                    showingCreateSubspace = true
+                }
+                .disabled(session.isRunning)
+                if !existingSubspaces.isEmpty {
+                    Menu("Attach Existing Subspace") {
+                        ForEach(existingSubspaces, id: \.path) { item in
+                            Button(item.name) {
+                                if let ctx = model.attachSubspace(for: session, folder: item.path) {
+                                    editingMarkdownFile = EditableMarkdownFile(
+                                        title: "\(item.name) · CONTEXT.md",
+                                        subtitle: "Subspace in \(studio.name)",
+                                        path: ctx
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    .disabled(session.isRunning)
+                }
+                Divider()
+            }
+
             Button("Studio Instructions\u{2026}") { model.editingStudioInstructions = studio.id }
             Button("Tools\u{2026}") { model.editingStudioTools = studio.id }
+            Button {
+                model.setStudioSubspaces(!studio.usesSubspaces, for: studio.id)
+            } label: {
+                if studio.usesSubspaces {
+                    Label("Use Subspaces in \(studio.name)", systemImage: "checkmark")
+                } else {
+                    Text("Use Subspaces in \(studio.name)")
+                }
+            }
             Button("Fork This Session") { model.fork(session) }
                 .disabled(!model.canFork(session))
             Divider()
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: studio.folder)]) }
+            Button("Show Studio in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: studio.folder)]) }
             Button("Open Terminal Here  \u{2325}\u{2318}T") { model.openTerminal() }
             Divider()
-            Button("Edit design.md") { studio.ensureDesignFile(); openForEditing(studio.designFile) }
-            Button("Edit AGENTS.md") { openForEditing(studio.folder + "/AGENTS.md") }
-            Button("Edit CLAUDE.md") { openForEditing(studio.folder + "/CLAUDE.md") }
+            Button("Edit design.md") {
+                studio.ensureDesignFile()
+                editingMarkdownFile = EditableMarkdownFile(title: "\(studio.name) · design.md", subtitle: "Studio design guide", path: studio.designFile)
+            }
+            Button("Edit AGENTS.md") {
+                editingMarkdownFile = EditableMarkdownFile(title: "\(studio.name) · AGENTS.md", subtitle: "Studio guide", path: studio.folder + "/AGENTS.md")
+            }
+            Button("Edit CLAUDE.md") {
+                editingMarkdownFile = EditableMarkdownFile(title: "\(studio.name) · CLAUDE.md", subtitle: "Studio guide", path: studio.folder + "/CLAUDE.md")
+            }
             Divider()
             Button("Remove from Studio") { model.move(session, to: nil) }
                 .disabled(session.isRunning)
         } label: {
-            if style == .row { SidebarRowLabel(icon: "paintpalette", title: "Studio: \(studio.name)", chevron: true) }
-            else { ToolbarLabel(studio.name, systemImage: "paintpalette") }
+            if let subName = subspaceName {
+                if style == .row { SidebarRowLabel(icon: "folder.badge.gearshape", title: "\(studio.name) · \(subName)", chevron: true) }
+                else { ToolbarLabel("\(studio.name) / \(subName)", systemImage: "folder.badge.gearshape") }
+            } else {
+                if style == .row { SidebarRowLabel(icon: "paintpalette", title: "Studio: \(studio.name)", chevron: true) }
+                else { ToolbarLabel(studio.name, systemImage: "paintpalette") }
+            }
         }
         .modifier(RowMenuStyle(enabled: style == .row))
-        .help("This session is in the \(studio.name) Studio. Its sessions share \(studio.folder).")
+        .help(subspaceFolder.map { "Subspace in \(studio.name) Studio (\($0))." }
+              ?? "This session is in the \(studio.name) Studio. Its sessions share \(studio.folder).")
     }
 }
 

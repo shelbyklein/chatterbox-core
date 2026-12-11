@@ -338,8 +338,25 @@ struct ConversationRecord: Codable {
         return backend
     }
 
-    /// The folder this chat is tied to: its project's, its Studio's, or its Hub's.
+    /// The folder this chat is tied to: its project's, its Studio/Subspace's, or its Hub's.
     var boundFolder: String? { sidechatFolder ?? projectFolder ?? studioWorkingFolder ?? studioFolder ?? hubFolder }
+
+    /// The Subspace folder for a Studio thread that has its own folder inside the Studio
+    /// (e.g. `~/Chatterbox/Studios/PlayCase/banner-fall` for a game in PlayCase Arcade).
+    var subspaceFolder: String? {
+        guard studioID != nil, let work = studioWorkingFolder, !work.isEmpty else { return nil }
+        let normWork = RuntimePaths.normalize(work)
+        if let sf = studioFolder, RuntimePaths.normalize(sf) == normWork { return nil }
+        return work
+    }
+
+    var subspaceName: String? {
+        subspaceFolder.map { URL(fileURLWithPath: $0).lastPathComponent }
+    }
+
+    var subspaceContextFile: String? {
+        subspaceFolder.map { Studio.subspaceContextFile(for: $0) }
+    }
 
     /// Whether the chat's place is a project: its session, a worktree of it (which has a project
     /// folder of its own), or a Sidechat (a work thread) in it. Not a Studio's or Hub-root's chats,

@@ -8,6 +8,7 @@ struct StudioInstructionsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
+    @State private var subspacesEnabled = false
 
     private static let placeholder = """
     What this Studio is for:
@@ -45,6 +46,15 @@ struct StudioInstructionsSheet: View {
                             .allowsHitTesting(false)
                     }
                 }
+            Toggle(isOn: $subspacesEnabled) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Use Subspaces (folder + CONTEXT.md per thread)")
+                        .font(.callout.weight(.medium))
+                    Text("Ideal for Studios where each thread is its own mini-project (like games in PlayCase Arcade).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
             HStack {
                 Text("Open sessions get the new version with their next message.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -53,13 +63,17 @@ struct StudioInstructionsSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Save") {
                     model.setInstructions(text, forStudio: studio.id)
+                    model.setStudioSubspaces(subspacesEnabled, for: studio.id)
                     dismiss()
                 }
                 .keyboardShortcut("s", modifiers: .command)
             }
         }
         .padding(20)
-        .frame(width: 560, height: 480)
-        .onAppear { text = studio.instructions ?? "" }
+        .frame(width: 560, height: 520)
+        .onAppear {
+            text = studio.instructions ?? ""
+            subspacesEnabled = studio.usesSubspaces
+        }
     }
 }
