@@ -36,6 +36,7 @@ struct SettingsView: View {
     @AppStorage(SendDelayPreference.enabledKey) private var sendDelayEnabled = false
     @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
     @AppStorage(SendDelayPreference.styleKey) private var sendDelayStyleRaw = SendDelayPreference.defaultStyle.rawValue
+    @AppStorage(QueueAnimationPreference.styleKey) private var queueAnimationStyleRaw = QueueAnimationPreference.defaultStyle.rawValue
 
     /// Settings' pages, listed down the left of the window.
     enum Page: String, CaseIterable, Identifiable {
@@ -262,10 +263,10 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Section {
+                let reader = ReaderStyleSettings().style
                 Toggle("Delay sending prompts", isOn: $sendDelayEnabled)
                 if sendDelayEnabled {
                     let chosenStyle = SendDelayPreference.style(for: sendDelayStyleRaw)
-                    let reader = ReaderStyleSettings().style
                     Stepper("Wait \(sendDelaySeconds) second\(sendDelaySeconds == 1 ? "" : "s") before sending",
                             value: $sendDelaySeconds, in: SendDelayPreference.range)
                     Picker("Countdown style", selection: $sendDelayStyleRaw) {
@@ -285,10 +286,23 @@ struct SettingsView: View {
                         solidBubble: false
                     )
                 }
+                let chosenQueueStyle = QueueAnimationPreference.style(for: queueAnimationStyleRaw)
+                Picker("Queue animation", selection: $queueAnimationStyleRaw) {
+                    ForEach(QueueAnimationStyle.allCases) { style in
+                        Text(style.label).tag(style.rawValue)
+                    }
+                }
+                Text(chosenQueueStyle.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                QueueAnimationStylePreview(
+                    style: chosenQueueStyle,
+                    accent: reader.queuedColor
+                )
             } header: {
                 Text("Sending")
             } footer: {
-                Text("Holds each sent prompt in the session for a few seconds so you can type a follow-up to combine with it, recall it to edit, or send it immediately.")
+                Text("Delay sending holds each prompt for a few seconds to combine or edit; Queue animation shows visual feedback whenever a prompt enters the waiting queue.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

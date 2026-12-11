@@ -214,6 +214,9 @@ struct ChatView: View {
     @State private var stopStatus: String?
     @State private var requestingStop = false
     @State private var attachError: String?
+    @State private var latestQueueEvent: QueueEnqueueEvent?
+    @State private var queueCheckFlash = false
+    @State private var queueCheckTask: Task<Void, Never>?
     /// Shown when submitting a new prompt while a queue already exists, letting the user choose Do Now vs Add to Queue.
     @State private var confirmingQueueChoice = false
     @State private var isDropTargeted = false
@@ -1336,7 +1339,8 @@ struct ChatView: View {
                     onEdit: { recallQueuedItem($0) },
                     onRemove: { session.removeQueued($0) },
                     onClearAll: { session.clearAllQueued() },
-                    embedded: true
+                    embedded: true,
+                    latestEnqueue: latestQueueEvent
                 )
                 .id("queued-tray")
                 Divider().opacity(0.55)
@@ -1443,6 +1447,7 @@ struct ChatView: View {
             .strokeBorder(appearance.style.agentColor(for: session).opacity(composerFocused ? 0.8 : 0.45),
                           lineWidth: composerFocused ? 1.5 : 1))
         .animation(.easeOut(duration: 0.15), value: session.record.backend)
+        .overlay(QueueComposerFeedbackOverlay(event: latestQueueEvent, accent: appearance.style.queuedColor))
     }
 
     @ViewBuilder
@@ -1478,12 +1483,13 @@ struct ChatView: View {
                 }
             } label: {
                 let active = sendOnClick ? canSend : canQueue
-                let fill = sendOnClick ? accent : queueColor
-                Image(systemName: sendOnClick ? "arrow.up" : "clock.fill")
+                let showCheck = !sendOnClick && queueCheckFlash
+                let fill = showCheck ? Color.green : (sendOnClick ? accent : queueColor)
+                Image(systemName: showCheck ? "checkmark" : (sendOnClick ? "arrow.up" : "clock.fill"))
                     .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(active ? Color.white : Color.secondary)
+                    .foregroundStyle((active || showCheck) ? Color.white : Color.secondary)
                     .frame(width: 26, height: 26)
-                    .background(Circle().fill(active ? fill : Color.primary.opacity(0.09)))
+                    .background(Circle().fill((active || showCheck) ? fill : Color.primary.opacity(0.09)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -1500,11 +1506,12 @@ struct ChatView: View {
                 submit(now: false, queue: true, requiresActiveTile: false)
             } label: {
                 let highlight = queueIsPrimary && canQueue
-                Image(systemName: "clock.fill")
+                let showCheck = queueCheckFlash
+                Image(systemName: showCheck ? "checkmark" : "clock.fill")
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(highlight ? Color.white : canQueue ? Color.primary.opacity(0.85) : Color.secondary)
+                    .foregroundStyle((highlight || showCheck) ? Color.white : canQueue ? Color.primary.opacity(0.85) : Color.secondary)
                     .frame(width: 26, height: 26)
-                    .background(Circle().fill(highlight ? queueColor : Color.primary.opacity(canQueue ? 0.14 : 0.09)))
+                    .background(Circle().fill(showCheck ? Color.green : highlight ? queueColor : Color.primary.opacity(canQueue ? 0.14 : 0.09)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -1633,6 +1640,23 @@ struct ChatView: View {
         attachments = []
         attachError = nil
         if queue {
+            let style = QueueAnimationPreference.style
+            let event = QueueEnqueueEvent.make(
+                text: text,
+                attachmentCount: files.count,
+                nextCount: session.queuedItems.count + 1,
+                style: style
+            )
+            latestQueueEvent = event
+            if style == .shimmerCheck {
+                queueCheckTask?.cancel()
+                withAnimation(.snappy(duration: 0.16)) { queueCheckFlash = true }
+                queueCheckTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(650))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.18)) { queueCheckFlash = false }
+                }
+            }
             session.enqueue(text, attachments: files, sendNext: sendNext)
         } else if !now, SendDelayPreference.isEnabled, !trimmed.hasPrefix("!") {
             model.stageDelayedPrompt(for: session, text: text, attachments: files, seconds: SendDelayPreference.seconds)

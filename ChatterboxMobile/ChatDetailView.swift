@@ -148,6 +148,9 @@ struct ChatDetailView: View {
     @FocusState private var composing: Bool
     @State private var keyboardVisible = false
     @State private var keyboardHeight: CGFloat = 0
+    @State private var latestQueueEvent: QueueEnqueueEvent?
+    @State private var queueCheckFlash = false
+    @State private var queueCheckTask: Task<Void, Never>?
     private var keyboardShown: Bool { composing || keyboardVisible }
     /// The sketch canvas, when open.
     @State private var sketch: SketchRequest?
@@ -1283,6 +1286,28 @@ struct ChatDetailView: View {
         guard let submission = state.beginSend() else { return }
         let generation = scrollWork.generation
         let trimmedSubmission = submission.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if queue {
+            let style = QueueAnimationPreference.style
+            let event = QueueEnqueueEvent.make(
+                text: trimmedSubmission,
+                attachmentCount: submission.images.count,
+                nextCount: queuedItems.count + 1,
+                style: style
+            )
+            latestQueueEvent = event
+            if style != .none {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            if style == .shimmerCheck {
+                queueCheckTask?.cancel()
+                withAnimation(.snappy(duration: 0.16)) { queueCheckFlash = true }
+                queueCheckTask = Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(650))
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeOut(duration: 0.18)) { queueCheckFlash = false }
+                }
+            }
+        }
         // If offline items are already waiting for this chat, append in FIFO order right away and try flushing.
         if !trimmedSubmission.hasPrefix("!"), !store.offlineQueued(for: chat.id).isEmpty {
             state.finish(submission)
@@ -1688,6 +1713,7 @@ struct ChatDetailView: View {
                     maxHeight: maxQueuedHeight,
                     embedded: true,
                     collapseToken: queueCollapseToken,
+                    latestEnqueue: latestQueueEvent,
                     onExpand: { dismissKeyboard() },
                     onToggleAutoResume: { enabled in perform { try await store.setAutoResumeQueued(enabled, in: chat.id) } },
                     onSelectAllAutoSend: { selected in perform { try await store.setAllQueuedAutoSend(selected, in: chat.id) } },
@@ -1788,11 +1814,12 @@ struct ChatDetailView: View {
                     .accessibilityIdentifier("sendNextComposerMessage")
 
                     Button { Task { await send(queue: true, bypassQueuePrompt: true) } } label: {
-                        Image(systemName: sending ? "ellipsis" : "clock.fill")
+                        let showCheck = queueCheckFlash
+                        Image(systemName: showCheck ? "checkmark" : (sending ? "ellipsis" : "clock.fill"))
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(canQueue ? Color.white : Color.secondary)
+                            .foregroundStyle((canQueue || showCheck) ? Color.white : Color.secondary)
                             .frame(width: 30, height: 30)
-                            .background(Circle().fill(canQueue ? ReaderStyle.bubbleColor(queuedColorID) : Color.primary.opacity(0.11)))
+                            .background(Circle().fill(showCheck ? Color.green : (canQueue ? ReaderStyle.bubbleColor(queuedColorID) : Color.primary.opacity(0.11))))
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
@@ -1819,11 +1846,12 @@ struct ChatDetailView: View {
                     .accessibilityIdentifier("queueComposerMessage")
                 } else {
                     Button { Task { await send(queue: true) } } label: {
-                        Image(systemName: "clock.fill")
+                        let showCheck = queueCheckFlash
+                        Image(systemName: showCheck ? "checkmark" : "clock.fill")
                             .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(canQueue ? Color.primary.opacity(0.85) : Color.secondary)
+                            .foregroundStyle(showCheck ? Color.white : (canQueue ? Color.primary.opacity(0.85) : Color.secondary))
                             .frame(width: 30, height: 30)
-                            .background(Circle().fill(Color.primary.opacity(canQueue ? 0.15 : 0.11)))
+                            .background(Circle().fill(showCheck ? Color.green : Color.primary.opacity(canQueue ? 0.15 : 0.11)))
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
@@ -1871,6 +1899,7 @@ struct ChatDetailView: View {
         .background(Color(uiColor: .secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(agentAccent.opacity(0.35), lineWidth: 1))
+        .overlay(QueueComposerFeedbackOverlay(event: latestQueueEvent, accent: ReaderStyle.bubbleColor(queuedColorID)))
     }
 }
 

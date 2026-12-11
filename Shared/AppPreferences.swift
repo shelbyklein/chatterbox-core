@@ -96,3 +96,57 @@ enum SendDelayPreference {
         return min(max(now.timeIntervalSince(startedAt) / total, 0), 1)
     }
 }
+
+/// Visual animation style when a prompt is added to the waiting queue.
+enum QueueAnimationStyle: String, CaseIterable, Identifiable, Sendable {
+    case ghostLift
+    case peekAndTuck
+    case shimmerCheck
+    case ticketStub
+    case none
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .ghostLift: "Ghost pill lift"
+        case .peekAndTuck: "Brief peek & tuck"
+        case .shimmerCheck: "Slot-in shimmer & checkmark"
+        case .ticketStub: "Ticket stub slide-aside"
+        case .none: "None"
+        }
+    }
+
+    var summary: String {
+        switch self {
+        case .ghostLift: "A compact pill of your prompt lifts up out of the message box into the queue tray with a soft pulse."
+        case .peekAndTuck: "When collapsed, the queue tray peeks open to show your new prompt joining the stack, then tucks back up."
+        case .shimmerCheck: "Sweeps a luminous shimmer across the queue bar and briefly flashes a checkmark on the Queue button."
+        case .ticketStub: "Folds your prompt sideways into a numbered #N ticket pill that snaps into the queue bar."
+        case .none: "Adds directly to the queue with no extra animation."
+        }
+    }
+
+    func flashText(for number: Int) -> String {
+        switch self {
+        case .ghostLift: "Queued \u{00B7} #\(number)"
+        case .peekAndTuck: "Added #\(number)"
+        case .shimmerCheck: "+1 Queued"
+        case .ticketStub: "Ticket #\(number)"
+        case .none: ""
+        }
+    }
+}
+
+enum QueueAnimationPreference {
+    static let styleKey = "queueAnimationStyle"
+    static let defaultStyle: QueueAnimationStyle = .ghostLift
+
+    static var style: QueueAnimationStyle {
+        AppPreferences.defaults.string(forKey: styleKey).flatMap(QueueAnimationStyle.init(rawValue:)) ?? defaultStyle
+    }
+
+    static func style(for rawValue: String) -> QueueAnimationStyle {
+        QueueAnimationStyle(rawValue: rawValue) ?? defaultStyle
+    }
+}

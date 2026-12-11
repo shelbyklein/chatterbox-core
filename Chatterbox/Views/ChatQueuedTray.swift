@@ -20,12 +20,20 @@ struct QueuedMessagesTray: View {
     let onRemove: (UUID) -> Void
     let onClearAll: () -> Void
     var embedded: Bool = false
+    var latestEnqueue: QueueEnqueueEvent? = nil
 
     @State var expanded = false
     @State private var confirmingClearAll = false
     @State private var headerHeight: CGFloat = 48
     @State private var contentHeight: CGFloat = 0
     @State private var draggingID: UUID?
+    @State private var trayPulse = false
+    @State private var peeking = false
+    @State private var flashText: String?
+    @State private var shimmerID: UUID?
+    @State private var highlightedItemID: UUID?
+    @State private var lastHandledEventID: UUID?
+    @State private var animationTask: Task<Void, Never>?
 
     private var sendLabel: String { isRunning ? "Send Now" : "Send" }
     private var resolvedSendColor: Color { sendColor ?? accent }
@@ -44,6 +52,9 @@ struct QueuedMessagesTray: View {
         .padding(.top, embedded ? 0 : 6)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("queued-messages-tray")
+        .onAppear { handleEnqueue(latestEnqueue) }
+        .onChange(of: latestEnqueue?.id) { _, _ in handleEnqueue(latestEnqueue) }
+        .onDisappear { animationTask?.cancel() }
         .confirmationDialog(
             "Clear all \(items.count) queued messages?",
             isPresented: $confirmingClearAll,
@@ -51,6 +62,47 @@ struct QueuedMessagesTray: View {
         ) {
             Button("Clear All", role: .destructive) { onClearAll() }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func handleEnqueue(_ event: QueueEnqueueEvent?) {
+        guard let event, event.id != lastHandledEventID else { return }
+        lastHandledEventID = event.id
+        guard event.style != .none else { return }
+        animationTask?.cancel()
+        let impactDelay: UInt64 = (event.style == .ghostLift || event.style == .ticketStub) ? 150 : 0
+        animationTask = Task { @MainActor in
+            if impactDelay > 0 {
+                try? await Task.sleep(for: .milliseconds(impactDelay))
+                guard !Task.isCancelled else { return }
+            }
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.74)) {
+                trayPulse = true
+                flashText = event.style.flashText(for: event.queueNumber)
+                highlightedItemID = items.last?.id
+                if event.style == .peekAndTuck, !expanded, !isSingle {
+                    peeking = true
+                }
+            }
+            if event.style == .shimmerCheck {
+                shimmerID = event.id
+            }
+            try? await Task.sleep(for: .milliseconds(320))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.24)) {
+                trayPulse = false
+            }
+            try? await Task.sleep(for: .milliseconds(560))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.35)) {
+                highlightedItemID = nil
+            }
+            try? await Task.sleep(for: .milliseconds(420))
+            guard !Task.isCancelled else { return }
+            withAnimation(.snappy(duration: 0.22)) {
+                flashText = nil
+                peeking = false
+            }
         }
     }
 
@@ -213,7 +265,19 @@ struct QueuedMessagesTray: View {
                             .font(.callout.weight(.semibold))
                             .foregroundStyle(isPaused ? Color.attention : (autoResume ? accent : .primary))
                             .lineLimit(1)
+                            .contentTransition(.numericText())
                             .allowsHitTesting(false)
+
+                        if let flashText {
+                            Text(flashText)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(accent.opacity(0.16)))
+                                .transition(.opacity.combined(with: .move(edge: .leading)))
+                                .allowsHitTesting(false)
+                        }
 
                         Spacer(minLength: 4)
 
@@ -276,12 +340,30 @@ struct QueuedMessagesTray: View {
                             }
                     }
                     .frame(height: contentHeight > 0 ? min(contentHeight, maxBodyHeight) : min(60, maxBodyHeight))
+                } else if peeking, let newest = items.last {
+                    Divider().opacity(0.45)
+                    HStack(spacing: 8) {
+                        Text("\(items.count)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .frame(width: 18, height: 18)
+                            .background(Circle().fill(accent))
+                        Text(newest.text.isEmpty ? "Attachment" : newest.text)
+                            .font(.callout)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(accent.opacity(0.14))
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
         }
+        .overlay(QueueShimmerOverlay(triggerID: shimmerID, accent: accent))
         .background {
             if embedded {
-                (isPaused ? Color.attention : accent).opacity((isSingle && isNextArmed) || autoResume ? 0.12 : 0.07)
+                (isPaused ? Color.attention : accent).opacity(trayPulse ? 0.19 : ((isSingle && isNextArmed) || autoResume ? 0.12 : 0.07))
             } else {
                 ZStack {
                     if !expanded && !isSingle {
@@ -338,6 +420,7 @@ struct QueuedMessagesTray: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 12)
             .padding(.vertical, embedded ? 9 : 12)
+            .background(highlightedItemID == singleItem.id ? accent.opacity(0.18) : Color.clear)
         } else {
             VStack(alignment: .leading, spacing: 8) {
                 if autoResume {
@@ -388,6 +471,10 @@ struct QueuedMessagesTray: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         rowActionButtons(for: item)
                     }
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(highlightedItemID == item.id ? accent.opacity(0.18) : Color.clear)
+                    )
                     .padding(.vertical, 2)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)

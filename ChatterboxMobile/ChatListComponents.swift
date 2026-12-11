@@ -646,6 +646,8 @@ struct MobileSettingsSheet: View {
     @AppStorage(SendDelayPreference.enabledKey) private var sendDelayEnabled = false
     @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
     @AppStorage(SendDelayPreference.styleKey) private var sendDelayStyleRaw = SendDelayPreference.defaultStyle.rawValue
+    @AppStorage(QueueAnimationPreference.styleKey, store: AppPreferences.defaults) private var queueAnimationStyleRaw = QueueAnimationPreference.defaultStyle.rawValue
+    @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
     @AppStorage(MobileMenuPreferences.itemsKey, store: AppPreferences.defaults) private var menuItemsRaw = MobileMenuPreferences.defaultRaw
 
     var body: some View {
@@ -701,10 +703,26 @@ struct MobileSettingsSheet: View {
                         }
                         .padding(.vertical, 2)
                     }
+                    let chosenQueueStyle = QueueAnimationPreference.style(for: queueAnimationStyleRaw)
+                    Picker("Queue animation", selection: $queueAnimationStyleRaw) {
+                        ForEach(QueueAnimationStyle.allCases) { style in
+                            Text(style.label).tag(style.rawValue)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(chosenQueueStyle.summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        QueueAnimationStylePreview(
+                            style: chosenQueueStyle,
+                            accent: ReaderStyle.bubbleColor(queuedColorID)
+                        )
+                    }
+                    .padding(.vertical, 2)
                 } header: {
                     Text("Sending")
                 } footer: {
-                    Text("Holds each sent prompt in the session for a few seconds so you can type a follow-up to combine with it, tap to recall and edit, or send immediately.")
+                    Text("Delay sending holds each prompt briefly to combine or edit; Queue animation shows visual feedback when adding a prompt to the queue.")
                 }
                 Section {
                     NavigationLink {
