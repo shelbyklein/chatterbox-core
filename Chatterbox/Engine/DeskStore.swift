@@ -1821,6 +1821,21 @@ final class DeskStore {
     /// A thread carrying a task, idle and asking nothing: Review, however long
     /// ago it finished, with its last reply's first sentence. The caller has checked it waits
     /// on nothing.
+    /// Returns a short label when a reply includes a copy-ready ```draft / ```email communication.
+    static func draftSummary(in text: String) -> String? {
+        guard let block = Prompts.extractDraftBlocks(in: text).last else { return nil }
+        let trimmed = block.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let first = trimmed.components(separatedBy: "\n").first, first.lowercased().hasPrefix("subject:") {
+            let subject = String(first.dropFirst("subject:".count)).trimmingCharacters(in: .whitespaces)
+            if !subject.isEmpty {
+                return Self.short("Email draft: \(subject)", limit: 64)
+            }
+            return "Email draft ready"
+        }
+        return "Draft ready"
+    }
+
     private func finished(_ session: ChatSession, task: TaskRecord?) -> Finished {
         session.ensureHistory()
         let name = CompanionMapper.heading(session)
@@ -1828,6 +1843,7 @@ final class DeskStore {
         let reply = last?.kind == .assistant ? last : nil
         let date = reply?.timestamp ?? session.record.updatedAt
         let text = reply.flatMap { ChatSession.firstSentence(of: $0.text, limit: 160) } ?? (reply == nil ? "No reply yet." : "Finished its reply.")
+        let draftTitle = reply.flatMap { Self.draftSummary(in: $0.text) }
         return Finished(date: date, item: .init(id: session.id, title: name.title, place: placeName(session), subtitle: name.subtitle,
                                                 text: text, finishedAt: date, task: task?.id, taskText: task?.text, goal: task?.goal,
                                                 assets: reply.map { Self.assets(of: $0, folder: session.workingFolder) }.flatMap { $0.isEmpty ? nil : $0 },
@@ -1835,7 +1851,8 @@ final class DeskStore {
                                                 autoStarted: task?.autoStarted,
                                                 agentID: task?.agentID, agentName: agentName(for: task?.agentID),
                                                 lastUpdatedByAgentAt: task?.lastUpdatedByAgentAt, lastAgentNote: task?.lastAgentNote,
-                                                suggestedDoneReason: task?.suggestedDoneReason),
+                                                suggestedDoneReason: task?.suggestedDoneReason,
+                                                draftTitle: draftTitle),
                         replyID: reply?.id ?? session.id)
     }
 
@@ -1908,7 +1925,9 @@ final class DeskStore {
               last.kind == .assistant else { return [] }
         let date = last.timestamp ?? session.record.updatedAt
         guard now.timeIntervalSince(date) < Self.replyWindow, let question = Self.question(in: last.text) else { return [] }
-        return [Waiting(date: date, item: item(id: session.id, kind: "reply", text: question), itemID: last.id)]
+        var replyItem = item(id: session.id, kind: "reply", text: question)
+        replyItem.draftTitle = Self.draftSummary(in: last.text)
+        return [Waiting(date: date, item: replyItem, itemID: last.id)]
     }
 
     /// A session's Studio or project, or its parent's for a Sidechat, sidequest or work thread.

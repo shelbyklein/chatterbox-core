@@ -15,8 +15,8 @@ enum DeskStatusBadge: String, Equatable, Sendable {
         case .todo: "To do"
         case .working: "Working"
         case .needsYou: "Needs you"
-        case .ready: "Review"
-        case .waiting: "Waiting"
+        case .ready: "Ready"
+        case .waiting: "Waiting for response"
         case .done: "Done"
         }
     }

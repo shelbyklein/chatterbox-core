@@ -93,7 +93,8 @@ struct DeskView: View {
                 .onChange(of: sections.needsYou.isEmpty, initial: true) { _, empty in
                     guard !empty, !showedNeedsYou else { return }
                     showedNeedsYou = true
-                    proxy.scrollTo(DeskSections.Section.active, anchor: .center)
+                    let target: DeskSections.Section = !sections.readyNeedsYou.isEmpty ? .ready : .working
+                    proxy.scrollTo(target, anchor: .center)
                 }
             }
         }
@@ -472,8 +473,10 @@ struct DeskView: View {
     /// column can be closed or opened by hand (DeskColumnFolds).
     @ViewBuilder private func column(_ section: DeskSections.Section, _ sections: DeskSections) -> some View {
         let count = sections.count(section)
+        let urgent = (section == .working && !sections.workingNeedsYou.isEmpty)
+            || (section == .ready && !sections.readyNeedsYou.isEmpty)
         if DeskColumnFolds.isCollapsed(section.key, count: count, in: columnFolds) {
-            collapsedColumn(section, count: count, urgent: section == .active && !sections.needsYou.isEmpty)
+            collapsedColumn(section, count: count, urgent: urgent)
         } else {
             openColumn(section, sections)
         }
@@ -498,7 +501,7 @@ struct DeskView: View {
                 Text(section.rawValue).font(.subheadline.weight(.semibold)).foregroundStyle(count == 0 ? Color.metadata : Color.primary)
                     .lineLimit(1).fixedSize()
                     .rotationEffect(.degrees(90))
-                    .frame(width: 20, height: 110)
+                    .frame(width: 20, height: section == .waiting ? 168 : 110)
                 Spacer(minLength: 0)
             }
             .padding(.top, 12)
@@ -519,10 +522,13 @@ struct DeskView: View {
     /// One column: its name and count, then its cards (or one quiet line), scrolling on its own.
     private func openColumn(_ section: DeskSections.Section, _ sections: DeskSections) -> some View {
         let count = sections.count(section)
+        let urgent = (section == .working && !sections.workingNeedsYou.isEmpty)
+            || (section == .ready && !sections.readyNeedsYou.isEmpty)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(section.rawValue).font(.headline).lineLimit(1)
-                countPill(section, count: count, urgent: section == .active && !sections.needsYou.isEmpty)
+                    .help(section.help ?? section.rawValue)
+                countPill(section, count: count, urgent: urgent)
                 Spacer(minLength: 0)
                 if section == .done, count > 0, desk.canSilence {
                     Button("Clear") { Task { await desk.clearDone(sections.done) } }
@@ -568,22 +574,27 @@ struct DeskView: View {
 
     @ViewBuilder private func cards(_ section: DeskSections.Section, _ sections: DeskSections) -> some View {
         switch section {
-        case .todo: ForEach(sections.incoming) { DeskRequestRow(request: $0, desk: desk) }
-        case .active:
-            // Needs you first, then actively streaming, then open ongoing tasks.
-            ForEach(sections.needsYou) { DeskNeedRow(need: $0, desk: desk) }
+        case .todo:
+            ForEach(sections.incoming) { DeskRequestRow(request: $0, desk: desk) }
+        case .working:
+            ForEach(sections.workingNeedsYou) { DeskNeedRow(need: $0, desk: desk) }
             ForEach(sections.working) { DeskWorkingCard(item: $0, desk: desk) }
+        case .ready:
+            ForEach(sections.readyNeedsYou) { DeskNeedRow(need: $0, desk: desk) }
             ForEach(sections.ready) { DeskReadyRow(item: $0, desk: desk) }
             if !sections.silenced.isEmpty { DeskSilencedRows(items: sections.silenced, desk: desk) }
-        case .waiting: ForEach(sections.onHold) { DeskHeldRow(item: $0, desk: desk) }
-        case .done: ForEach(sections.done) { DeskDoneRow(item: $0, desk: desk) }
+        case .waiting:
+            ForEach(sections.onHold) { DeskHeldRow(item: $0, desk: desk) }
+        case .done:
+            ForEach(sections.done) { DeskDoneRow(item: $0, desk: desk) }
         }
     }
 
     private func ids(_ section: DeskSections.Section, _ sections: DeskSections) -> [UUID] {
         switch section {
         case .todo: sections.incoming.map(\.id)
-        case .active: sections.needsYou.map(\.id) + sections.working.map(\.id) + sections.ready.map(\.id)
+        case .working: sections.workingNeedsYou.map(\.id) + sections.working.map(\.id)
+        case .ready: sections.readyNeedsYou.map(\.id) + sections.ready.map(\.id)
         case .waiting: sections.onHold.map(\.id)
         case .done: sections.done.map(\.id)
         }

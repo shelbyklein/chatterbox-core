@@ -7,27 +7,37 @@ import SwiftUI
 // thread's state; Needs you marks threads that aren't tasks (Make this a task); To do cards Link
 // a thread; task cards Unlink from their menu.
 
-/// The board's columns, left to right: To do, Active, Waiting, Done.
+/// The board's columns, left to right: To do, Working, Ready, Waiting for response, Done.
 enum MobileDeskColumn: String, CaseIterable, Identifiable {
-    case todo, active, waiting, done
+    case todo, working, ready, waiting, done
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .todo: "To do"
-        case .active: "Active"
-        case .waiting: "Waiting"
+        case .working: "Working"
+        case .ready: "Ready"
+        case .waiting: "Waiting for response"
         case .done: "Done"
         }
     }
     /// On the phone's tabs.
-    var short: String { title }
+    var short: String {
+        switch self {
+        case .todo: "To do"
+        case .working: "Working"
+        case .ready: "Ready"
+        case .waiting: "Waiting"
+        case .done: "Done"
+        }
+    }
     /// A column with nothing in it: one quiet line.
     var empty: String {
         switch self {
         case .todo: "Nothing waiting to start."
-        case .active: "No active tasks."
-        case .waiting: "Nothing waiting on others."
+        case .working: "Nothing actively running."
+        case .ready: "Nothing ready to review."
+        case .waiting: "Nothing waiting for a response."
         case .done: "Nothing completed this week."
         }
     }
@@ -257,17 +267,27 @@ struct MobileDeskView: View {
         return nil
     }
 
+    private var workingNeedsYou: [Companion.DeskWaiting] { needsYou.filter { $0.kind != "reply" } }
+    private var readyNeedsYou: [Companion.DeskWaiting] { needsYou.filter { $0.kind == "reply" } }
+
+    private func isUrgent(_ column: MobileDeskColumn) -> Bool {
+        (column == .working && !workingNeedsYou.isEmpty) || (column == .ready && !readyNeedsYou.isEmpty)
+    }
+
     private func count(_ column: MobileDeskColumn) -> Int {
         switch column {
         case .todo: incoming.count
-        case .active: needsYou.count + working.count + ready.count
+        case .working: workingNeedsYou.count + working.count
+        case .ready: readyNeedsYou.count + ready.count
         case .waiting: held.count
         case .done: done.count
         }
     }
 
     private var wide: Bool { Self.isWide(width) }
-    private var shown: MobileDeskColumn { column ?? (needsYou.isEmpty ? .todo : .active) }
+    private var shown: MobileDeskColumn {
+        column ?? (!readyNeedsYou.isEmpty ? .ready : !workingNeedsYou.isEmpty ? .working : !ready.isEmpty ? .ready : .todo)
+    }
 
     private var deskContent: some View {
         Group {
@@ -651,7 +671,7 @@ struct MobileDeskView: View {
                 Button { withAnimation(.snappy(duration: 0.2)) { self.column = column } } label: {
                     VStack(spacing: 1) {
                         Text("\(count)").font(.headline.monospacedDigit())
-                            .foregroundStyle(column == .active && !needsYou.isEmpty ? Color.attention : on ? Color.primary : Color.metadata)
+                            .foregroundStyle(isUrgent(column) ? Color.attention : on ? Color.primary : Color.metadata)
                         Text(column.short).font(.caption2.weight(on ? .semibold : .medium)).lineLimit(1).minimumScaleFactor(0.8)
                             .foregroundStyle(on ? Color.primary : Color.metadata)
                     }
@@ -700,7 +720,7 @@ struct MobileDeskView: View {
                 .onChange(of: needsYou.isEmpty, initial: true) { _, empty in
                     guard !empty, !showedNeedsYou else { return }
                     showedNeedsYou = true
-                    proxy.scrollTo(MobileDeskColumn.active, anchor: .center)
+                    proxy.scrollTo(!readyNeedsYou.isEmpty ? MobileDeskColumn.ready : MobileDeskColumn.working, anchor: .center)
                 }
             }
         }
@@ -713,9 +733,9 @@ struct MobileDeskView: View {
             HStack(spacing: 8) {
                 Text(column.title).font(.subheadline.weight(.semibold))
                 Text("\(count(column))").font(.caption.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(column == .active && !needsYou.isEmpty ? Color(uiColor: .systemBackground) : Color.metadata)
+                    .foregroundStyle(isUrgent(column) ? Color(uiColor: .systemBackground) : Color.metadata)
                     .padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Capsule().fill(column == .active && !needsYou.isEmpty ? Color.attention : Color.primary.opacity(0.08)))
+                    .background(Capsule().fill(isUrgent(column) ? Color.attention : Color.primary.opacity(0.08)))
                 Spacer(minLength: 0)
                 if column == .done, !done.isEmpty {
                     Button("Clear", action: clearDone)
@@ -764,9 +784,8 @@ struct MobileDeskView: View {
                                 hold: supportsHold ? { setHold(request.id) } : nil,
                                 wait: supportsHold ? { setHold(request.id, waiting: true) } : nil)
             }
-        case .active:
-            // Needs you first, then actively working, then open ongoing tasks.
-            ForEach(needsYou) { item in
+        case .working:
+            ForEach(workingNeedsYou) { item in
                 DeskWaitingCard(item: item, busy: busy.contains(item.id) || busy.contains(item.task ?? item.chatID), swipes: !wide,
                                 open: { open(item.chatID) },
                                 decide: { decide($0, item) },
@@ -786,6 +805,22 @@ struct MobileDeskView: View {
                                 unlink: item.task.map { task in { unlink(task) } },
                                 writeBack: item.task.map { task in { writeBack(task) } },
                                 editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } })
+            }
+        case .ready:
+            ForEach(readyNeedsYou) { item in
+                DeskWaitingCard(item: item, busy: busy.contains(item.id) || busy.contains(item.task ?? item.chatID), swipes: !wide,
+                                open: { open(item.chatID) },
+                                decide: { decide($0, item) },
+                                silence: { silence(item) },
+                                hasTasks: hasTasks,
+                                makeTask: { makeTask(item.chatID) },
+                                unlink: item.task.map { task in { unlink(task) } },
+                                writeBack: item.task.map { task in { writeBack(task) } },
+                                sync: { syncTask(item.task ?? item.chatID) },
+                                completeChat: { completeChat(item.chatID) },
+                                editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
+                                hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
+                                wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil)
             }
             ForEach(ready) { item in
                 DeskReadyCard(item: item, busy: busy.contains(item.task ?? item.id), swipes: !wide, open: { open(item.id) }, complete: { complete(item) }, silence: { silence(item) },
@@ -832,7 +867,8 @@ struct MobileDeskView: View {
     private func ids(_ column: MobileDeskColumn) -> [UUID] {
         switch column {
         case .todo: incoming.map(\.id)
-        case .active: needsYou.map(\.id) + working.map(\.id) + ready.map(\.id)
+        case .working: workingNeedsYou.map(\.id) + working.map(\.id)
+        case .ready: readyNeedsYou.map(\.id) + ready.map(\.id)
         case .waiting: held.map(\.id)
         case .done: done.map(\.id)
         }

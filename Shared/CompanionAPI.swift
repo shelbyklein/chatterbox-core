@@ -940,6 +940,8 @@ enum Companion {
         var lastUpdatedByAgentAt: Date? = nil
         var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
+        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
+        var draftTitle: String? = nil
     }
 
     /// The always-on Desk's state (plans/always-on-desk.md): what it watches, when each source
@@ -1113,6 +1115,8 @@ enum Companion {
         var lastUpdatedByAgentAt: Date? = nil
         var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
+        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
+        var draftTitle: String? = nil
     }
 
     /// Where work goes: a Studio, a project (its work starts as a Sidechat of it), or loose.
@@ -1205,6 +1209,8 @@ enum Companion {
         var lastUpdatedByAgentAt: Date? = nil
         var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
+        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
+        var draftTitle: String? = nil
     }
 
     /// The Desk's rubric (plans/desk-confidence.md): Yes when an agent can prepare a useful
@@ -1245,6 +1251,8 @@ enum Companion {
         var lastUpdatedByAgentAt: Date? = nil
         var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
+        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
+        var draftTitle: String? = nil
     }
 
     /// A task whose thread finished its reply and asks nothing: Ready to mark complete. Only
@@ -1279,6 +1287,8 @@ enum Companion {
         var lastUpdatedByAgentAt: Date? = nil
         var lastAgentNote: String? = nil
         var suggestedDoneReason: String? = nil
+        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
+        var draftTitle: String? = nil
     }
 
     struct DeskAsset: Codable, Hashable {

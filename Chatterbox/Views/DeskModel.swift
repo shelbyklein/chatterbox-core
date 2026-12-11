@@ -47,15 +47,20 @@ enum DeskColumnFolds {
 /// What the Desk shows: the board's columns (plans/desk-board.md). A column with nothing in it
 /// says so in one quiet line.
 struct DeskSections: Equatable {
-    /// The columns, left to right: To do, Active, Waiting, Done.
+    /// The columns, left to right: To do, Working, Ready, Waiting for response, Done.
     enum Section: String, CaseIterable, Identifiable {
-        case todo = "To do", active = "Active", waiting = "Waiting", done = "Done"
+        case todo = "To do"
+        case working = "Working"
+        case ready = "Ready"
+        case waiting = "Waiting for response"
+        case done = "Done"
         var id: String { key }
-        /// For DeskDebug's frames ("section:active").
+        /// For DeskDebug's frames ("section:working", "section:ready", ...).
         var key: String {
             switch self {
             case .todo: "todo"
-            case .active: "active"
+            case .working: "working"
+            case .ready: "ready"
             case .waiting: "waiting"
             case .done: "done"
             }
@@ -63,9 +68,16 @@ struct DeskSections: Equatable {
         var empty: String {
             switch self {
             case .todo: "Nothing waiting to start."
-            case .active: "No active tasks."
-            case .waiting: "Nothing waiting on others."
+            case .working: "Nothing actively running."
+            case .ready: "Nothing ready to review."
+            case .waiting: "Nothing waiting for a response."
             case .done: "Nothing completed this week."
+            }
+        }
+        var help: String? {
+            switch self {
+            case .ready: "Work is finished for you to review, with a communication ready if needed."
+            default: nil
             }
         }
     }
@@ -77,30 +89,37 @@ struct DeskSections: Equatable {
     var onHold: [Companion.DeskHeld] = []
     var done: [Companion.DeskDone] = []
     /// Silenced (on any device), still waiting in their sessions: the quiet row at the foot of
-    /// Needs you, each with Unsilence. Not counted in Needs you.
+    /// Ready, each with Unsilence. Not counted in Needs you.
     var silenced: [Companion.DeskWaiting] = []
+
+    /// Mid-work approvals, plans, and questions pausing an active agent: shown at the top of Working.
+    var workingNeedsYou: [DeskNeed] { needsYou.filter { $0.waiting.kind != "reply" } }
+    /// Finished replies asking Shelby to review or confirm work / a drafted communication: shown at the top of Ready.
+    var readyNeedsYou: [DeskNeed] { needsYou.filter { $0.waiting.kind == "reply" } }
 
     func count(_ section: Section) -> Int {
         switch section {
         case .todo: incoming.count
-        case .active: needsYou.count + working.count + ready.count
+        case .working: workingNeedsYou.count + working.count
+        case .ready: readyNeedsYou.count + ready.count
         case .waiting: onHold.count
         case .done: done.count
         }
     }
     var summary: String {
-        Self.summary(needsYou: needsYou.count, incoming: incoming.count, active: needsYou.count + working.count + ready.count, waiting: onHold.count)
+        Self.summary(needsYou: needsYou.count, incoming: incoming.count, working: working.count, ready: ready.count, waiting: onHold.count)
     }
     /// What needs acting on: the toolbar's Desk badge. Not what's ready to mark complete:
     /// nothing waits on that.
     var actionCount: Int { needsYou.count + incoming.count }
 
-    /// The header's line: "2 need you · 1 to do · 5 active · 2 waiting".
-    static func summary(needsYou: Int, incoming: Int, active: Int, waiting: Int = 0) -> String {
+    /// The header's line: "2 need you · 1 to do · 2 working · 3 ready · 1 waiting".
+    static func summary(needsYou: Int, incoming: Int, working: Int, ready: Int = 0, waiting: Int = 0) -> String {
         var parts: [String] = []
         if needsYou > 0 { parts.append("\(needsYou) need\(needsYou == 1 ? "s" : "") you") }
         if incoming > 0 { parts.append("\(incoming) to do") }
-        if active > 0 { parts.append("\(active) active") }
+        if working > 0 { parts.append("\(working) working") }
+        if ready > 0 { parts.append("\(ready) ready") }
         if waiting > 0 { parts.append("\(waiting) waiting") }
         return parts.isEmpty ? "All clear" : parts.joined(separator: " · ")
     }

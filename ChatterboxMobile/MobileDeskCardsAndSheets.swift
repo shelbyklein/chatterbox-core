@@ -64,6 +64,9 @@ struct DeskWaitingCard: View {
                         if let questions = item.questions, questions.count > 1 {
                             Text("\(questions.count) questions").font(.caption).foregroundStyle(Color.metadata)
                         }
+                        if let draftTitle = item.draftTitle, !draftTitle.isEmpty {
+                            MobileDeskDraftReadyPill(title: draftTitle)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -314,6 +317,9 @@ struct DeskReadyCard: View {
                             .lineLimit(2)
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let draftTitle = item.draftTitle, !draftTitle.isEmpty {
+                        MobileDeskDraftReadyPill(title: draftTitle)
                     }
                 }
                 .contentShape(Rectangle())
@@ -1671,5 +1677,24 @@ struct MobileDeskSuggestDoneBanner: View {
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.green.opacity(0.12)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.green.opacity(0.35), lineWidth: 1))
+    }
+}
+
+struct MobileDeskDraftReadyPill: View {
+    let title: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "envelope.fill")
+                .font(.caption2.weight(.semibold))
+            Text(title)
+                .font(.caption.weight(.medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(.teal)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(Capsule().fill(Color.teal.opacity(0.13)))
+        .overlay(Capsule().strokeBorder(Color.teal.opacity(0.32), lineWidth: 0.75))
     }
 }
