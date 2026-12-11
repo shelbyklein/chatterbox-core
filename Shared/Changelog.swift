@@ -22,8 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
-            "Added top-level Hubs on the Mac (Vertical brand Hubs like PlayCase and Tag-Backed Hubs like iPhone Apps): link existing Projects and Studios without moving repos, share brand/ and work/ shelves with Option A scoped writes across Claude, Codex, and Gemini, scope Tools/Secrets/Desk tasks to a Hub, and manage everything from the new Hubs toolbar view.",
-            "Added Context Tags (Settings → Context Tags) so Studios and Projects can pull domain playbooks (like #wordpress, #oxygen, and #ios-app) plus scoped Tools and Secrets on demand, and trimmed Chatterbox's built-in CLI manuals onto an on-disk Capabilities shelf to cut per-session prompt overhead.",
+            "Added top-level Hubs on the Mac (brand Hubs like PlayCase and Smart Hubs like iPhone Apps): group existing Projects and Studios as Spaces without moving folders, share brand guides and Work folders across Claude, Codex, and Gemini, and scope Tools, Secrets, and Desk tasks to a Hub.",
+            "Added Kits (Settings → Kits) so Studios and Projects can pull reusable guides (like WordPress, Oxygen, and iOS App) plus scoped Tools and Secrets on demand, and moved Chatterbox's built-in CLI guides onto disk to cut per-session prompt overhead.",
         ]),
         Day(id: "2026-12-10", changes: [
             "Agents can now request adding or removing a Studio or Project from their scopes right in chat (`desk scope add` / `remove`), showing a mandatory Allow/Deny approval card (no \"Allow for Session\") on Mac, phone, and the Desk — nothing changes until you tap Allow.",

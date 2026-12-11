@@ -91,7 +91,7 @@ struct HubsView: View {
                 newWorkFolderName = ""
             }
         } message: {
-            Text("Creates a subfolder inside \(creatingWorkFolderFor?.workDirectory ?? "work/") for cross-channel deliverables.")
+            Text("Creates a folder inside \(creatingWorkFolderFor?.workDirectory ?? "work/") for shared files and deliverables.")
         }
     }
 
@@ -110,7 +110,7 @@ struct HubsView: View {
                         .font(.callout)
                 }
                 .buttonStyle(.borderless)
-                .help("Scan ~/Chatterbox/Hubs and Hub-enabled Context Tags")
+                .help("Scan ~/Chatterbox/Hubs and Smart Hub Kits")
                 Button {
                     isCreatingNew = true
                     editingHub = Hub(name: "", kind: .vertical, folder: "")
@@ -129,13 +129,13 @@ struct HubsView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if !verticalHubs.isEmpty {
-                        railSectionHeader("Vertical Hubs")
+                        railSectionHeader("Hubs")
                         ForEach(verticalHubs) { hub in
                             hubRailRow(hub, selected: selectedHub?.id == hub.id)
                         }
                     }
                     if !tagBackedHubs.isEmpty {
-                        railSectionHeader("Tag-Backed Hubs")
+                        railSectionHeader("Smart Hubs")
                         ForEach(tagBackedHubs) { hub in
                             hubRailRow(hub, selected: selectedHub?.id == hub.id)
                         }
@@ -193,11 +193,11 @@ struct HubsView: View {
                         .lineLimit(1)
                     HStack(spacing: 4) {
                         if hub.kind == .tagBacked, let slug = hub.tagSlug {
-                            Text("#\(slug)")
-                                .font(.caption2.monospaced())
+                            Text(tagRegistry.tag(for: slug)?.name ?? slug)
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                        Text("\(spokeCount) spoke\(spokeCount == 1 ? "" : "s")")
+                        Text("\(spokeCount) space\(spokeCount == 1 ? "" : "s")")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         if threadCount > 0 {
@@ -258,7 +258,9 @@ struct HubsView: View {
                     HStack(spacing: 8) {
                         Text(hub.name)
                             .font(.title2.weight(.bold))
-                        Text(hub.kind == .tagBacked ? (hub.tagSlug.map { "Tag-Backed · #\($0)" } ?? "Tag-Backed") : "Vertical Hub")
+                        Text(hub.kind == .tagBacked
+                             ? (hub.tagSlug.map { "Smart Hub · \(tagRegistry.tag(for: $0)?.name ?? $0) Kit" } ?? "Smart Hub")
+                             : "Hub")
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 2)
@@ -351,7 +353,7 @@ struct HubsView: View {
     private func spokesSection(_ hub: Hub, spokes: [DisplaySpoke]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(hub.kind == .tagBacked ? "Tagged Spokes" : "Linked Spokes")
+                Text("Spaces")
                     .font(.headline)
                 Text("\(spokes.count)")
                     .font(.caption.monospacedDigit())
@@ -364,7 +366,7 @@ struct HubsView: View {
                     Button {
                         linkingHub = hub
                     } label: {
-                        Label("Link Spoke", systemImage: "link.badge.plus")
+                        Label("Add Space", systemImage: "plus")
                     }
                     .controlSize(.small)
                 }
@@ -372,8 +374,8 @@ struct HubsView: View {
 
             if spokes.isEmpty {
                 Text(hub.kind == .tagBacked
-                     ? "No Projects or Studios carry #\(hub.tagSlug ?? "") yet. Assign this tag in Settings → Context Tags."
-                     : "No spokes linked yet. Link existing Projects or Studios without moving their folders.")
+                     ? "No Spaces use the \(hub.tagSlug.flatMap { tagRegistry.tag(for: $0)?.name } ?? hub.tagSlug ?? "") Kit yet. Assign this Kit in Settings → Kits."
+                     : "No Spaces added yet. Add existing Projects or Studios without moving their folders.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(14)
@@ -414,15 +416,15 @@ struct HubsView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.borderless)
-                    .help("Unlink \(spoke.name)")
+                    .help("Remove \(spoke.name) from this Hub")
                 }
             }
 
             if !spoke.tags.isEmpty {
                 HStack(spacing: 4) {
                     ForEach(spoke.tags.prefix(4), id: \.self) { slug in
-                        Text("#\(slug)")
-                            .font(.caption2.monospaced())
+                        Text(tagRegistry.tag(for: slug)?.name ?? slug)
+                            .font(.caption2)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(Capsule().fill(Color.primary.opacity(0.07)))
@@ -454,7 +456,7 @@ struct HubsView: View {
     private func hubThreadsSection(_ hub: Hub, threads: [ChatSession]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Hub Threads")
+                Text("Threads")
                     .font(.headline)
                 Text("\(threads.count)")
                     .font(.caption.monospacedDigit())
@@ -463,13 +465,13 @@ struct HubsView: View {
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Color.primary.opacity(0.07)))
                 Spacer()
-                Text("Option A · scoped to work/")
+                Text("Saves to this Hub")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
 
             if threads.isEmpty {
-                Text("No Hub-root threads yet. Start one for cross-channel strategy, launches, or audits.")
+                Text("No Hub threads yet. Start one for cross-project planning, launches, or shared work.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(12)
@@ -553,16 +555,16 @@ struct HubsView: View {
     private func workShelfSection(_ hub: Hub, initiatives: [(name: String, path: String, modified: Date)]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Shared Product Shelf (`work/`)")
+                Text("Work")
                     .font(.headline)
                 Spacer()
                 Button {
                     creatingWorkFolderFor = hub
                 } label: {
-                    Label("New Initiative Folder", systemImage: "folder.badge.plus")
+                    Label("New Folder", systemImage: "folder.badge.plus")
                 }
                 .controlSize(.small)
-                Button("Reveal work/") {
+                Button("Reveal in Finder") {
                     hub.ensureFolderStructure()
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.workDirectory)
                 }
@@ -570,7 +572,7 @@ struct HubsView: View {
             }
 
             if initiatives.isEmpty {
-                Text("No initiative folders in work/ yet. Cross-channel deliverables and nested sub-projects live here.")
+                Text("No work folders yet. Shared files, campaigns, and nested folders live here.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(12)
@@ -612,13 +614,13 @@ struct HubsView: View {
                 .foregroundStyle(.secondary)
             Text("No Hubs Yet")
                 .font(.title3.weight(.semibold))
-            Text("Group related Projects and Studios under a shared brand Factory & work/ shelf without moving any repos.")
+            Text("Group related Projects and Studios as Spaces under one Hub with shared brand docs and work folders—without moving any repos.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
             HStack(spacing: 10) {
-                Button("Scan Hubs & Tags") { scanAndImportHubs() }
+                Button("Scan Hubs & Kits") { scanAndImportHubs() }
                 Button("New Hub…") {
                     isCreatingNew = true
                     editingHub = Hub(name: "", kind: .vertical, folder: "")
@@ -813,8 +815,8 @@ private struct HubEditorSheet: View {
                 Section {
                     if isNew {
                         Picker("Kind", selection: $hub.kind) {
-                            Text("Vertical Hub").tag(Hub.Kind.vertical)
-                            Text("Tag-Backed Hub").tag(Hub.Kind.tagBacked)
+                            Text("Hub").tag(Hub.Kind.vertical)
+                            Text("Smart Hub (by Kit)").tag(Hub.Kind.tagBacked)
                         }
                         .pickerStyle(.segmented)
                     }
@@ -826,7 +828,7 @@ private struct HubEditorSheet: View {
                             }
                         }
                     if hub.kind == .tagBacked {
-                        Picker("Context Tag", selection: Binding(
+                        Picker("Kit", selection: Binding(
                             get: { hub.tagSlug ?? tags.first?.id ?? "" },
                             set: { slug in
                                 hub.tagSlug = slug
@@ -837,12 +839,12 @@ private struct HubEditorSheet: View {
                             }
                         )) {
                             ForEach(tags) { tag in
-                                Text("#\(tag.id) (\(tag.name))").tag(tag.id)
+                                Text("\(tag.name) (\(tag.id))").tag(tag.id)
                             }
                         }
                     }
                     TextField("Summary", text: Binding(get: { hub.summary ?? "" }, set: { hub.summary = $0.isEmpty ? nil : $0 }),
-                              prompt: Text("Shared brand Factory & cross-channel Product root"), axis: .vertical)
+                              prompt: Text("Shared brand docs, Spaces, and work folders"), axis: .vertical)
                         .lineLimit(1...3)
                     TextField("Folder", text: $hub.folder, prompt: Text(RuntimePaths.hubsDirectory.appendingPathComponent("Name").path))
                         .onChange(of: hub.folder) { _, _ in folderEdited = true }
@@ -896,9 +898,9 @@ private struct HubSpokePickerSheet: View {
                             Label(studio.name, systemImage: "paintpalette")
                             Spacer()
                             if existingIDs.contains(id) {
-                                Text("Linked").font(.caption).foregroundStyle(.secondary)
+                                Text("Added").font(.caption).foregroundStyle(.secondary)
                             } else {
-                                Button("Link") {
+                                Button("Add") {
                                     let r = role.trimmingCharacters(in: .whitespacesAndNewlines)
                                     onAdd(HubSpoke(kind: .studio, target: studio.id.uuidString, role: r.isEmpty ? nil : r))
                                     dismiss()
@@ -914,9 +916,9 @@ private struct HubSpokePickerSheet: View {
                             Label(project.name, systemImage: "folder")
                             Spacer()
                             if existingIDs.contains(id) {
-                                Text("Linked").font(.caption).foregroundStyle(.secondary)
+                                Text("Added").font(.caption).foregroundStyle(.secondary)
                             } else {
-                                Button("Link") {
+                                Button("Add") {
                                     let r = role.trimmingCharacters(in: .whitespacesAndNewlines)
                                     onAdd(HubSpoke(kind: .project, target: project.folder, role: r.isEmpty ? nil : r))
                                     dismiss()

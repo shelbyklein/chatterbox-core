@@ -34,20 +34,20 @@ struct ContextTagsSettingsView: View {
         Form {
             Section {
                 if activeTags.isEmpty {
-                    Text("No Context Tags registered yet. Add a tag or scan your Tags folder to bind playbooks, tools, and secrets to specific crafts like #wordpress, #oxygen, or #ios-app.")
+                    Text("No Kits yet. Add a Kit or scan your Kits folder to bundle instructions, tools, and secrets for crafts like WordPress, Oxygen, or iOS App.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(activeTags) { tag in
                     HStack(spacing: 10) {
-                        Image(systemName: "tag")
+                        Image(systemName: "shippingbox")
                             .foregroundStyle(Color.accentColor)
                             .frame(width: 18)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(spacing: 6) {
-                                Text("#\(tag.id)").font(.callout.monospaced().weight(.semibold))
-                                Text(tag.name).font(.callout).foregroundStyle(.secondary)
+                                Text(tag.name).font(.callout.weight(.semibold))
+                                Text(tag.id).font(.caption.monospaced()).foregroundStyle(.secondary)
                                 if tag.isHubSurface {
-                                    Text("Hub")
+                                    Text("Smart Hub")
                                         .font(.caption2.weight(.medium))
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1)
@@ -91,15 +91,15 @@ struct ContextTagsSettingsView: View {
                             Image(systemName: "trash")
                         }
                         .buttonStyle(.borderless)
-                        .help("Remove #\(tag.id) from registry")
+                        .help("Remove \(tag.name) Kit")
                         .accessibilityLabel("Remove \(tag.name)")
                     }
                 }
                 HStack {
-                    Button("Scan Tags Folder") { importFromDisk() }
-                        .help("Import any tag folders found in \(RuntimePaths.tagsDirectory.path)")
+                    Button("Scan Kits Folder") { importFromDisk() }
+                        .help("Import any Kit folders found in \(RuntimePaths.tagsDirectory.path)")
                     Spacer()
-                    Button("Add Context Tag\u{2026}") {
+                    Button("Add Kit\u{2026}") {
                         isEditingNew = true
                         editing = ContextTag(id: "", name: "", folder: "")
                     }
@@ -110,9 +110,9 @@ struct ContextTagsSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("Curated Context Tags")
+                Text("Kits")
             } footer: {
-                Text("Sessions with a Context Tag receive a one-line pointer to its CONTEXT.md shelf, plus any tools (Settings → Tools) and secrets (Settings → Secrets) scoped to that tag. Ad-hoc tags on individual chats stay plain filter pills.")
+                Text("Sessions using a Kit get a pointer to its CONTEXT.md guide plus any tools (Settings → Tools) and secrets (Settings → Secrets) scoped to that Kit.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -157,7 +157,7 @@ struct ContextTagsSettingsView: View {
             Section {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Built-in Capabilities Shelf")
+                        Text("Built-in Tool Guides")
                         Text(RuntimePaths.capabilitiesDirectory.path)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)
@@ -171,9 +171,9 @@ struct ContextTagsSettingsView: View {
                     }
                 }
             } header: {
-                Text("L3 Built-in Manuals")
+                Text("Built-in Guides")
             } footer: {
-                Text("Chatterbox keeps CLI manuals (Desk, Agent Browser, Sidequests, Snippets, PC Errands, Work Threads) on disk here and sends only a compact catalog at launch.")
+                Text("Chatterbox keeps its CLI guides (Desk, Agent Browser, Sidequests, Snippets, PC Errands, Work Threads) on disk here so agents read them only when needed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -191,7 +191,7 @@ struct ContextTagsSettingsView: View {
                 statusMessage = "Saved #\(saved.id)."
             }
         }
-        .alert("Remove #\(removing?.id ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+        .alert("Remove \(removing?.name ?? "") Kit?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("Remove", role: .destructive) {
                 if let tag = removing {
                     removeTag(tag)
@@ -199,7 +199,7 @@ struct ContextTagsSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes #\(removing?.id ?? "") from ContextTags.json and unassigns it from Projects and Studios. The folder on disk is kept intact.")
+            Text("Removes \(removing?.name ?? "") from your Kits list and unassigns it from Projects and Studios. Its folder on disk is kept intact.")
         }
     }
 
@@ -249,11 +249,11 @@ struct ContextTagsSettingsView: View {
         }
         if added > 0 {
             saveRegistry()
-            statusMessage = "Imported \(added) Context Tag\(added == 1 ? "" : "s") from \(RuntimePaths.tagsDirectory.path)."
+            statusMessage = "Imported \(added) Kit\(added == 1 ? "" : "s") from \(RuntimePaths.tagsDirectory.path)."
         } else if found.isEmpty {
-            statusMessage = "No tag folders found in \(RuntimePaths.tagsDirectory.path)."
+            statusMessage = "No Kit folders found in \(RuntimePaths.tagsDirectory.path)."
         } else {
-            statusMessage = "All \(found.count) tag folder\(found.count == 1 ? "" : "s") on disk are already registered."
+            statusMessage = "All \(found.count) Kit folder\(found.count == 1 ? "" : "s") on disk are already registered."
         }
     }
 
@@ -282,8 +282,8 @@ private struct FlowTagChips: View {
                         HStack(spacing: 4) {
                             Image(systemName: isOn ? "checkmark.circle.fill" : "plus.circle")
                                 .font(.caption2)
-                            Text("#\(tag.id)")
-                                .font(.caption.monospaced())
+                            Text(tag.name)
+                                .font(.caption)
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
@@ -368,15 +368,15 @@ private struct ContextTagEditor: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
-                Section("Hub Surface (Phase 2/3)") {
-                    Toggle("Also show as a Tag-Backed Hub", isOn: $isHubSurface)
+                Section("Smart Hub") {
+                    Toggle("Also show as a Smart Hub", isOn: $isHubSurface)
                     if isHubSurface {
-                        TextField("Hub title", text: $hubTitle, prompt: Text("iPhone Apps"))
+                        TextField("Smart Hub title", text: $hubTitle, prompt: Text("iPhone Apps"))
                     }
                 }
 
                 if isDuplicate {
-                    Text("A Context Tag named #\(normalizedSlug) already exists.")
+                    Text("A Kit with id \(normalizedSlug) already exists.")
                         .font(.caption)
                         .foregroundStyle(.orange)
                 }
