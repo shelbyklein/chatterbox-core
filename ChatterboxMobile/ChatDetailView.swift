@@ -1819,7 +1819,7 @@ struct ChatDetailView: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle((canQueue || showCheck) ? Color.white : Color.secondary)
                             .frame(width: 30, height: 30)
-                            .background(Circle().fill(showCheck ? Color.green : (canQueue ? ReaderStyle.bubbleColor(queuedColorID) : Color.primary.opacity(0.11))))
+                            .background(Circle().fill(showCheck ? Color.green : (canQueue ? agentAccent : Color.primary.opacity(0.11))))
                             .frame(width: 32, height: 32)
                             .contentShape(Rectangle())
                     }
@@ -1899,7 +1899,7 @@ struct ChatDetailView: View {
         .background(Color(uiColor: .secondarySystemBackground))
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(agentAccent.opacity(0.35), lineWidth: 1))
-        .overlay(QueueComposerFeedbackOverlay(event: latestQueueEvent, accent: ReaderStyle.bubbleColor(queuedColorID)))
+        .overlay(QueueComposerFeedbackOverlay(event: latestQueueEvent, accent: agentAccent))
     }
 }
 

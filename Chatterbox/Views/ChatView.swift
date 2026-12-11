@@ -1447,13 +1447,12 @@ struct ChatView: View {
             .strokeBorder(appearance.style.agentColor(for: session).opacity(composerFocused ? 0.8 : 0.45),
                           lineWidth: composerFocused ? 1.5 : 1))
         .animation(.easeOut(duration: 0.15), value: session.record.backend)
-        .overlay(QueueComposerFeedbackOverlay(event: latestQueueEvent, accent: appearance.style.queuedColor))
+        .overlay(QueueComposerFeedbackOverlay(event: latestQueueEvent, accent: appearance.style.agentColor(for: session)))
     }
 
     @ViewBuilder
     private var composerActionButtons: some View {
         let accent = appearance.style.agentColor(for: session)
-        let queueColor = appearance.style.queuedColor
         if defaultsToQueue {
             let sendOnClick = commandHeld
             Button {
@@ -1484,7 +1483,7 @@ struct ChatView: View {
             } label: {
                 let active = sendOnClick ? canSend : canQueue
                 let showCheck = !sendOnClick && queueCheckFlash
-                let fill = showCheck ? Color.green : (sendOnClick ? accent : queueColor)
+                let fill = showCheck ? Color.green : accent
                 Image(systemName: showCheck ? "checkmark" : (sendOnClick ? "arrow.up" : "clock.fill"))
                     .font(.system(size: 12.5, weight: .bold))
                     .foregroundStyle((active || showCheck) ? Color.white : Color.secondary)
@@ -1511,7 +1510,7 @@ struct ChatView: View {
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle((highlight || showCheck) ? Color.white : canQueue ? Color.primary.opacity(0.85) : Color.secondary)
                     .frame(width: 26, height: 26)
-                    .background(Circle().fill(showCheck ? Color.green : highlight ? queueColor : Color.primary.opacity(canQueue ? 0.14 : 0.09)))
+                    .background(Circle().fill(showCheck ? Color.green : highlight ? accent : Color.primary.opacity(canQueue ? 0.14 : 0.09)))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)

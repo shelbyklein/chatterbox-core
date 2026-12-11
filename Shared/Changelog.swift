@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Colored the primary Queue button in the composer with the session's provider accent color (e.g., purple for Gemini) whenever Queue is the default Return action, matching the composer border on Mac and iPhone/Duo.",
             "Kept action buttons, interactive cards, and Next Steps suggestions live when you queue a message: unsent queued prompts no longer disable the latest reply's buttons before you tap them (Mac and iPhone/Duo).",
             "Added selectable Queue animations on Mac (Settings → Behavior → Sending) and iPhone/Duo (Settings → Sending) with an interactive preview: choose between Ghost pill lift, Brief peek & tuck, Slot-in shimmer & checkmark, Ticket stub slide-aside, or None so prompts visibly enter the queue instead of vanishing.",
             "Introduced a canonical Skills Directory (~/Chatterbox/Skills/) and reorganized Settings → Connections into three resource-first tabs — Skills, MCP Servers, and Connectors: pick any skill, server, or connector from a flat repository on the left and toggle which Global, Playbook, Agent, Hub, Space, or Thread scopes get it on the right, with inline SKILL.md editing and automatic delivery across Claude, Codex, and Gemini. Also removed the resting Check Now button on Agent cards (Mac and iPhone/Duo) and replaced it with an opt-in Quick Skill button assignable via right-click or the ⋯ menu.",
