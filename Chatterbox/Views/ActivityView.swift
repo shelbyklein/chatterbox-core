@@ -366,6 +366,9 @@ struct ActivitySidebar: View {
                         .padding(.top, 2)
                     }
                 } else {
+                    let working = workingEntries
+                    let replies = replyEntries
+                    let queued = queuedEntries
                     if activeCount == 0 {
                         HStack(spacing: 7) {
                             Image(systemName: "checkmark.circle.fill")
@@ -375,37 +378,41 @@ struct ActivitySidebar: View {
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                             Spacer(minLength: 0)
+                            DesktopOverviewControls(compact: true)
                         }
                         .padding(.horizontal, 4)
                         .padding(.top, 2)
                     }
 
-                    if !workingEntries.isEmpty {
+                    if !working.isEmpty {
                         sectionView(
                             title: "Working",
-                            count: workingEntries.count,
+                            count: working.count,
                             spinning: true,
-                            entries: workingEntries
+                            showLayoutToggle: true,
+                            entries: working
                         )
                     }
 
-                    if !replyEntries.isEmpty {
+                    if !replies.isEmpty {
                         sectionView(
                             title: "New replies",
-                            count: replyEntries.count,
+                            count: replies.count,
                             dotColor: .blue,
                             trailingAction: ("Mark read", { markAllRead() }),
-                            entries: replyEntries
+                            showLayoutToggle: working.isEmpty,
+                            entries: replies
                         )
                     }
 
-                    if !queuedEntries.isEmpty {
+                    if !queued.isEmpty {
                         sectionView(
                             title: "Queued",
-                            count: queuedEntries.count,
+                            count: queued.count,
                             icon: "clock",
                             iconColor: appearance.style.queuedColor,
-                            entries: queuedEntries
+                            showLayoutToggle: working.isEmpty && replies.isEmpty,
+                            entries: queued
                         )
                     }
 
@@ -603,6 +610,7 @@ struct ActivitySidebar: View {
         icon: String? = nil,
         iconColor: Color = .secondary,
         trailingAction: (String, () -> Void)? = nil,
+        showLayoutToggle: Bool = false,
         entries: [Entry]
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -631,6 +639,9 @@ struct ActivitySidebar: View {
                         .font(.caption2.weight(.medium))
                         .foregroundStyle(.blue)
                         .help("Mark every unseen reply as read")
+                }
+                if showLayoutToggle {
+                    DesktopOverviewControls(compact: true)
                 }
             }
             .padding(.horizontal, 4)

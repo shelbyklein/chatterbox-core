@@ -564,7 +564,7 @@ struct FlowLayout: Layout {
             let raw = view.sizeThatFits(.unspecified)
             let w = maxWidth.isFinite ? min(raw.width, maxWidth) : raw.width
             let h = raw.height
-            if x > 0, x + w > maxWidth { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            if x > 0, x + w > maxWidth + 0.5 { x = 0; y += rowHeight + spacing; rowHeight = 0 }
             x += w + spacing
             rowHeight = max(rowHeight, h)
             widest = max(widest, x - spacing)

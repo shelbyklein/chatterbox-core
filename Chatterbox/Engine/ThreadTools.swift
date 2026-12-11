@@ -8,6 +8,9 @@ import Observation
 final class ThreadTools {
     static let shared = ThreadTools()
     private var entries: [String: [Companion.ToolChip]] = [:]
+    /// Keeps the last resolved chips per session so Tools never flashes empty while a fresh
+    /// lookup runs after a tool or scope change.
+    private var lastBySession: [UUID: [Companion.ToolChip]] = [:]
     @ObservationIgnored private var checkedAt: [String: Date] = [:]
     @ObservationIgnored private var loading: Set<String> = []
     static let lifetime: TimeInterval = 60
@@ -18,7 +21,7 @@ final class ThreadTools {
         let key = Self.key(session)
         let cached = entries[key]
         if checkedAt[key].map({ Date().timeIntervalSince($0) > Self.lifetime }) ?? true { refresh(session, key: key) }
-        return cached
+        return cached ?? lastBySession[session.id]
     }
 
     #if DEBUG
@@ -26,6 +29,7 @@ final class ThreadTools {
     func seed(_ chips: [Companion.ToolChip], for session: ChatSession) {
         let key = Self.key(session)
         entries[key] = chips
+        lastBySession[session.id] = chips
         checkedAt[key] = .distantFuture
     }
     #endif
@@ -36,6 +40,7 @@ final class ThreadTools {
 
     private func refresh(_ session: ChatSession, key: String) {
         guard loading.insert(key).inserted else { return }
+        let sessionID = session.id
         let backend = session.record.backend, folder = session.record.boundFolder
         let tools = ToolScopes.effective(for: session)
         Task {
@@ -46,6 +51,9 @@ final class ThreadTools {
             self.checkedAt[key] = Date()
             if self.entries[key] != chips {
                 self.entries[key] = chips
+            }
+            if self.lastBySession[sessionID] != chips {
+                self.lastBySession[sessionID] = chips
             }
         }
     }

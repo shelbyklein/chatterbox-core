@@ -120,12 +120,6 @@ struct ContentView: View {
                 #if DEBUG
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.search = $0 }
                 #endif
-                if !model.showingAgentsSidebar && !model.showingHubs {
-                    DesktopOverviewControls().fixedSize()
-                        #if DEBUG
-                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.viewToggle = $0 }
-                        #endif
-                }
             }
             .padding(12)
             if let status = model.sessionLoadStatus {
@@ -940,6 +934,10 @@ extension ContentView {
                 .accessibilityHint(collapsed ? "Shows the section" : "Collapses the section")
             }
             Spacer()
+            DesktopOverviewControls(compact: true)
+                #if DEBUG
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.viewToggle = $0 }
+                #endif
             switch section {
             case .projects:
                 tagFilterMenu(.projects)
@@ -1002,7 +1000,7 @@ extension ContentView {
                 if sidebarCards {
                     row(session, number: nil, card: true, draggable: false)
                 } else {
-                    familyCard(session, draggable: false)
+                    familyRowsContent(session, draggable: false)
                 }
             }
             .accessibilityLabel(section.title)
@@ -1101,6 +1099,20 @@ extension ContentView {
     /// A thread family in list view, as one card: the thread on top, then its Sidechats and
     /// work threads (at most three until "Show N more"), then a project's worktrees with theirs.
     private func familyCard(_ root: ChatSession, draggable: Bool = true) -> some View {
+        familyRowsContent(root, draggable: draggable)
+            .padding(4)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.09)))
+            #if DEBUG
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.families[root.id] = $0 }
+            #endif
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+    }
+
+    /// The rows inside a thread family (used inside `familyCard` and directly inside Chat Category cards).
+    private func familyRowsContent(_ root: ChatSession, draggable: Bool = true) -> some View {
         let children = model.sidechats(of: root).filter(isShown)
         let expansion = FamilyExpansion.shared
         let visible = expansion.visible(children, of: root.id)
@@ -1145,15 +1157,6 @@ extension ContentView {
                 ForEach(model.sidechats(of: branch).filter(isShown)) { familyRow($0, depth: 2, under: branch) }
             }
         }
-        .padding(4)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.045)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.09)))
-        #if DEBUG
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.families[root.id] = $0 }
-        #endif
-        .listRowSeparator(.hidden)
-        .listRowBackground(Color.clear)
-        .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
     }
 
     /// One thread's row inside a family card; children indented, smaller, with their kind's mark.

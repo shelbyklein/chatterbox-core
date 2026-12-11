@@ -62,16 +62,18 @@ struct ThreadSidebar: View {
     @State private var showingToolsPopover = false
 
     var body: some View {
+        let currentChips = ThreadTools.shared.chips(for: session) ?? []
+        let sections = visibleSections(chips: currentChips)
         VStack(spacing: 0) {
             header
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    ForEach(visibleSections) { section in
+                    ForEach(sections) { section in
                         ThreadSidebarFold(section: section, open: isOpen(section), toggle: { toggle(section) }) {
-                            summary(section)
+                            summary(section, chips: currentChips)
                         } detail: {
-                            detail(section)
+                            detail(section, chips: currentChips)
                         } always: {
                             always(section)
                         }
@@ -133,14 +135,14 @@ struct ThreadSidebar: View {
 
     // MARK: - Which sections
 
-    private var visibleSections: [ThreadSidebarSection] {
+    private func visibleSections(chips: [Companion.ToolChip]) -> [ThreadSidebarSection] {
         ThreadSidebarSection.allCases.filter { section in
             switch section {
             case .status, .place: true
             case .work: hasWork
             case .outputs: !outputs.isEmpty
             case .skills: !skills.isEmpty
-            case .tools: !(ThreadTools.shared.chips(for: session) ?? []).isEmpty
+            case .tools: !chips.isEmpty
             }
         }
     }
@@ -151,25 +153,25 @@ struct ThreadSidebar: View {
         withAnimation(.smooth(duration: 0.18)) { openSections = open.sorted().joined(separator: ",") }
     }
 
-    @ViewBuilder private func summary(_ section: ThreadSidebarSection) -> some View {
+    @ViewBuilder private func summary(_ section: ThreadSidebarSection, chips: [Companion.ToolChip]) -> some View {
         switch section {
         case .status: statusSummary
         case .place: Text(placeSummary)
         case .work: Text(workSummary)
         case .outputs: Text(outputsSummary)
         case .skills: Text(skillsSummary)
-        case .tools: Text(toolsSummary)
+        case .tools: Text(toolsSummary(chips: chips))
         }
     }
 
-    @ViewBuilder private func detail(_ section: ThreadSidebarSection) -> some View {
+    @ViewBuilder private func detail(_ section: ThreadSidebarSection, chips: [Companion.ToolChip]) -> some View {
         switch section {
         case .status: statusDetail
         case .place: placeDetail
         case .work: workDetail
         case .outputs: outputsDetail
         case .skills: skillsDetail
-        case .tools: toolsDetail
+        case .tools: toolsDetail(chips: chips)
         }
     }
 
@@ -471,17 +473,13 @@ struct ThreadSidebar: View {
 
     // MARK: - Tools
 
-    private var chips: [Companion.ToolChip] { ThreadTools.shared.chips(for: session) ?? [] }
-    private var toolsSummary: String {
+    private func toolsSummary(chips: [Companion.ToolChip]) -> String {
         let on = chips.filter(\.isOn).count, off = chips.count - on
         return "\(on) on" + (off > 0 ? " \u{00B7} \(off) off" : "")
     }
-    private var toolsDetail: some View {
+    private func toolsDetail(chips: [Companion.ToolChip]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            FlowLayout(spacing: 4) {
-                ForEach(chips) { chip in ToolChipView(chip: chip) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            ToolChipsGrid(chips: chips).equatable()
             SidebarRowButton(icon: "slider.horizontal.3", title: "Manage Tools\u{2026}",
                              help: "Tools: MCP servers, connectors and skills for this thread. Click to inspect or change them.") {
                 showingToolsPopover = true
@@ -722,6 +720,16 @@ private struct StartActions: View {
         .controlSize(.small)
         .help(help)
         .accessibilityLabel(title == "Work Thread" ? "Start a Work Thread" : title)
+    }
+}
+
+private struct ToolChipsGrid: View, Equatable {
+    let chips: [Companion.ToolChip]
+    var body: some View {
+        FlowLayout(spacing: 4) {
+            ForEach(chips) { chip in ToolChipView(chip: chip) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

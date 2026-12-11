@@ -644,6 +644,7 @@ enum HomeThreads {
 }
 
 struct DesktopOverviewControls: View {
+    var compact = false
     @Environment(AppModel.self) private var model
     @AppStorage("macActivitySidebarCards") private var activityCards = true
     @AppStorage("macProjectsSidebarCards") private var projectsCards = true
@@ -654,11 +655,21 @@ struct DesktopOverviewControls: View {
                 set: { if model.showingActivity { activityCards = $0 } else if model.studioSidebarID != nil { studioCards = $0 } else if model.showingChatsSidebar { chatsCards = $0 } else { projectsCards = $0 } })
     }
     var body: some View {
-        HStack(spacing: 8) {
+        if compact {
             Picker("Sidebar view", selection: cards) {
                 Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
                 Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Cards")
-            }.pickerStyle(.segmented).labelsHidden().frame(width: 86).help("List or cards")
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .controlSize(.small)
+            .help("List or cards")
+        } else {
+            HStack(spacing: 8) {
+                Picker("Sidebar view", selection: cards) {
+                    Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
+                    Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Cards")
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 86).help("List or cards")
+            }
         }
     }
 }

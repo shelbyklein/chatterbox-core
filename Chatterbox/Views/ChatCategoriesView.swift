@@ -119,7 +119,7 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: 8) {
                 headerContent()
                 ForEach(model.orderedChatCategories) { category in
                     let groupChats = chats(in: category.id)
@@ -131,6 +131,19 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
                 if model.orderedChatCategories.isEmpty {
                     if !uncategorized.isEmpty {
                         groupRows(uncategorized, in: nil)
+                            .padding(cardMode ? 0 : 4)
+                            .background {
+                                if !cardMode {
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .fill(Color.primary.opacity(0.04))
+                                }
+                            }
+                            .overlay {
+                                if !cardMode {
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                                }
+                            }
                     }
                 } else if !uncategorized.isEmpty || draggingChatID != nil {
                     uncategorizedSection(groupChats: uncategorized)
@@ -169,7 +182,7 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
         let needsAttention = collapsed && groupChats.contains(where: \.isWaitingOnYou)
         let hasManualOrder = !model.chatCategories.chatOrder(for: category.id).isEmpty
 
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             ChatCategoryHeaderRow(
                 title: category.name,
                 color: Color(chatCategoryHex: category.colorHex),
@@ -224,33 +237,44 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
             }
 
             if !collapsed {
-                if groupChats.isEmpty {
-                    Text("Drag chats here")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(isTargeted ? Color.accentColor : Color.primary.opacity(0.08),
-                                              style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        )
-                        .onDrop(of: [.plainText], delegate: ChatCategoryHeaderDropDelegate(
-                            targetCategoryID: category.id,
-                            headerKey: headerKey,
-                            model: model,
-                            draggingCategoryID: $draggingCategoryID,
-                            draggingChatID: $draggingChatID,
-                            dropTargetHeaderKey: $dropTargetHeaderKey,
-                            dropTargetChatID: $dropTargetChatID
-                        ))
-                } else {
-                    groupRows(groupChats, in: category.id)
+                Divider()
+                    .opacity(0.35)
+                    .padding(.horizontal, 8)
+                Group {
+                    if groupChats.isEmpty {
+                        Text("Drag chats here")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                            .onDrop(of: [.plainText], delegate: ChatCategoryHeaderDropDelegate(
+                                targetCategoryID: category.id,
+                                headerKey: headerKey,
+                                model: model,
+                                draggingCategoryID: $draggingCategoryID,
+                                draggingChatID: $draggingChatID,
+                                dropTargetHeaderKey: $dropTargetHeaderKey,
+                                dropTargetChatID: $dropTargetChatID
+                            ))
+                    } else {
+                        groupRows(groupChats, in: category.id)
+                    }
                 }
+                .padding(.horizontal, cardMode ? 6 : 4)
+                .padding(.vertical, cardMode ? 6 : 4)
             }
         }
-        .padding(.bottom, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(isTargeted ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(isTargeted ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.09), lineWidth: 1)
+        )
+        .opacity(draggingCategoryID == category.id ? 0.45 : 1.0)
     }
 
     // MARK: Uncategorized Section
@@ -263,7 +287,7 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
         let needsAttention = collapsed && groupChats.contains(where: \.isWaitingOnYou)
         let hasManualOrder = !model.chatCategories.chatOrder(for: nil).isEmpty
 
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             ChatCategoryHeaderRow(
                 title: "Uncategorized",
                 color: .secondary,
@@ -295,32 +319,43 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
             }
 
             if !collapsed {
-                if groupChats.isEmpty {
-                    Text("Drop here to remove category")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(isTargeted ? Color.accentColor : Color.primary.opacity(0.08),
-                                              style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        )
-                        .onDrop(of: [.plainText], delegate: ChatCategoryHeaderDropDelegate(
-                            targetCategoryID: nil,
-                            headerKey: headerKey,
-                            model: model,
-                            draggingCategoryID: $draggingCategoryID,
-                            draggingChatID: $draggingChatID,
-                            dropTargetHeaderKey: $dropTargetHeaderKey,
-                            dropTargetChatID: $dropTargetChatID
-                        ))
-                } else {
-                    groupRows(groupChats, in: nil)
+                Divider()
+                    .opacity(0.35)
+                    .padding(.horizontal, 8)
+                Group {
+                    if groupChats.isEmpty {
+                        Text("Drop here to remove category")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                            .onDrop(of: [.plainText], delegate: ChatCategoryHeaderDropDelegate(
+                                targetCategoryID: nil,
+                                headerKey: headerKey,
+                                model: model,
+                                draggingCategoryID: $draggingCategoryID,
+                                draggingChatID: $draggingChatID,
+                                dropTargetHeaderKey: $dropTargetHeaderKey,
+                                dropTargetChatID: $dropTargetChatID
+                            ))
+                    } else {
+                        groupRows(groupChats, in: nil)
+                    }
                 }
+                .padding(.horizontal, cardMode ? 6 : 4)
+                .padding(.vertical, cardMode ? 6 : 4)
             }
         }
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(isTargeted ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.035))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(isTargeted ? Color.accentColor.opacity(0.75) : Color.primary.opacity(0.08), lineWidth: 1)
+        )
     }
 
     // MARK: Chat Rows inside a Group
@@ -329,11 +364,11 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
     private func groupRows(_ groupChats: [ChatSession], in categoryID: UUID?) -> some View {
         let groupIDs = groupChats.map(\.id)
         if cardMode {
-            CardRows(items: groupChats) { session in
+            CardRows(items: groupChats, spacing: 6) { session in
                 draggableChatCell(session, categoryID: categoryID, groupIDs: groupIDs)
             }
         } else {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(groupChats) { session in
                     draggableChatCell(session, categoryID: categoryID, groupIDs: groupIDs)
                 }
@@ -446,17 +481,13 @@ private struct ChatCategoryHeaderRow: View {
                 .accessibilityLabel("New chat in \(title)")
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 4)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
         .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isTargeted ? Color.accentColor.opacity(0.18) : (hovered ? Color.primary.opacity(0.04) : .clear))
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(hovered && !isTargeted ? Color.primary.opacity(0.035) : .clear)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(isTargeted ? Color.accentColor.opacity(0.7) : .clear, lineWidth: 1)
-        )
-        .opacity(isDragging ? 0.35 : 1.0)
+        .opacity(isDragging ? 0.5 : 1.0)
         .onHover { hovered = $0 }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(count) chats")

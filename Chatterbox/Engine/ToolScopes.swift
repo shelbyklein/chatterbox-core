@@ -108,9 +108,36 @@ struct EffectiveTools: Equatable {
 enum ToolScopes {
     static var file: URL { RuntimePaths.data.appendingPathComponent("ToolScopes.json") }
 
+    private static let loadLock = NSLock()
+    private static var loadCache: (path: String, inode: UInt64, mtime: TimeInterval, size: UInt64, sets: [String: ToolSet])?
+
     static func load() -> [String: ToolSet] {
-        guard let data = try? Data(contentsOf: file) else { return [:] }
-        return (try? JSONDecoder().decode([String: ToolSet].self, from: data)) ?? [:]
+        let url = file
+        let path = url.path
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+
+        loadLock.lock()
+        if let cached = loadCache, cached.path == path, cached.inode == inode, cached.mtime == mtime, cached.size == size {
+            let result = cached.sets
+            loadLock.unlock()
+            return result
+        }
+        loadLock.unlock()
+
+        let decoded: [String: ToolSet]
+        if let data = try? Data(contentsOf: url) {
+            decoded = (try? JSONDecoder().decode([String: ToolSet].self, from: data)) ?? [:]
+        } else {
+            decoded = [:]
+        }
+
+        loadLock.lock()
+        loadCache = (path, inode, mtime, size, decoded)
+        loadLock.unlock()
+        return decoded
     }
 
     static func save(_ sets: [String: ToolSet]) throws {
@@ -119,6 +146,9 @@ enum ToolScopes {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try encoder.encode(kept).write(to: file, options: .atomic)
+        loadLock.lock()
+        loadCache = nil
+        loadLock.unlock()
     }
 
     /// Optional lookup injected by the daemon/app so multi-scope Agent sessions inherit tools
@@ -263,7 +293,11 @@ enum ToolScopes {
     @MainActor static func fingerprint(for session: ChatSession) -> String {
         let tools = effective(for: session)
         guard !tools.isEmpty else { return "" }
-        let data = (try? JSONEncoder().encode(Fingerprinted(tools))) ?? Data()
+        // Deterministic encoding: ToolServer.env/secretEnv and skillFolderAgents are Dictionaries,
+        // which serialize in random hash order without .sortedKeys (causing keys to thrash every call).
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = (try? encoder.encode(Fingerprinted(tools))) ?? Data()
         return SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -271,7 +305,12 @@ enum ToolScopes {
         var servers: [ToolServer]
         var off: [String]
         var skillFolders: [String]
-        var skillFolderAgents: [String: [Backend]]
-        init(_ t: EffectiveTools) { servers = t.servers; off = t.off.sorted(); skillFolders = t.skillFolders; skillFolderAgents = t.skillFolderAgents }
+        var skillFolderAgents: [String: [String]]
+        init(_ t: EffectiveTools) {
+            servers = t.servers
+            off = t.off.sorted()
+            skillFolders = t.skillFolders
+            skillFolderAgents = t.skillFolderAgents.mapValues { $0.map(\.rawValue).sorted() }
+        }
     }
 }
