@@ -43,22 +43,42 @@ struct ToolSet: Codable, Equatable {
     var off: [String] = []
     /// What this level turns back on when a broader level turned it off: same keys as `off`.
     var on: [String] = []
-    /// Skill folders this level adds (each holds <name>/SKILL.md).
+    /// Canonical skill slugs from `~/Chatterbox/Skills/<slug>` selected at this level.
+    var skills: [String] = []
+    /// Optional per-skill provider filter for `skills`; missing means all providers (Claude, Codex, Gemini).
+    var skillAgents: [String: [Backend]] = [:]
+    /// Legacy/custom skill folders this level adds (each holds <name>/SKILL.md).
     var skillFolders: [String] = []
     /// A folder only some agents get ("Share with Codex" on a Claude-only skill); missing: all.
     var skillFolderAgents: [String: [Backend]] = [:]
 
-    var isEmpty: Bool { servers.isEmpty && off.isEmpty && on.isEmpty && skillFolders.isEmpty }
+    var isEmpty: Bool { servers.isEmpty && off.isEmpty && on.isEmpty && skills.isEmpty && skillFolders.isEmpty }
 
-    init(servers: [ToolServer] = [], off: [String] = [], on: [String] = [], skillFolders: [String] = [], skillFolderAgents: [String: [Backend]] = [:]) {
-        self.servers = servers; self.off = off; self.on = on; self.skillFolders = skillFolders; self.skillFolderAgents = skillFolderAgents
+    init(
+        servers: [ToolServer] = [],
+        off: [String] = [],
+        on: [String] = [],
+        skills: [String] = [],
+        skillAgents: [String: [Backend]] = [:],
+        skillFolders: [String] = [],
+        skillFolderAgents: [String: [Backend]] = [:]
+    ) {
+        self.servers = servers
+        self.off = off
+        self.on = on
+        self.skills = skills
+        self.skillAgents = skillAgents
+        self.skillFolders = skillFolders
+        self.skillFolderAgents = skillFolderAgents
     }
-    // Older files have no `on` or `skillFolderAgents`.
+    // Older files have no `on`, `skills`, `skillAgents`, or `skillFolderAgents`.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         servers = try c.decodeIfPresent([ToolServer].self, forKey: .servers) ?? []
         off = try c.decodeIfPresent([String].self, forKey: .off) ?? []
         on = try c.decodeIfPresent([String].self, forKey: .on) ?? []
+        skills = try c.decodeIfPresent([String].self, forKey: .skills) ?? []
+        skillAgents = try c.decodeIfPresent([String: [Backend]].self, forKey: .skillAgents) ?? [:]
         skillFolders = try c.decodeIfPresent([String].self, forKey: .skillFolders) ?? []
         skillFolderAgents = try c.decodeIfPresent([String: [Backend]].self, forKey: .skillFolderAgents) ?? [:]
     }
@@ -96,10 +116,13 @@ enum ToolScope: Hashable, Identifiable {
 struct EffectiveTools: Equatable {
     var servers: [ToolServer] = []
     var off: Set<String> = []
+    var skills: [String] = []
+    var skillAgents: [String: [Backend]] = [:]
     var skillFolders: [String] = []
     var skillFolderAgents: [String: [Backend]] = [:]
 
-    var isEmpty: Bool { servers.isEmpty && off.isEmpty && skillFolders.isEmpty }
+    var isEmpty: Bool { servers.isEmpty && off.isEmpty && skills.isEmpty && skillFolders.isEmpty }
+    func skills(for backend: Backend) -> [String] { skills.filter { skillAgents[$0]?.contains(backend) ?? true } }
     func skillFolders(for backend: Backend) -> [String] { skillFolders.filter { skillFolderAgents[$0]?.contains(backend) ?? true } }
     func servers(for backend: Backend) -> [ToolServer] { servers.filter { $0.agents.contains(backend) } }
     func isOff(_ key: String) -> Bool { off.contains(key) }
@@ -261,6 +284,16 @@ enum ToolScopes {
                 result.servers.removeAll { $0.name == server.name }
                 result.servers.append(server)
             }
+            for skillID in set.skills {
+                result.off.remove(ToolKey.skill(skillID))
+                result.skills.removeAll { $0 == skillID }
+                result.skills.append(skillID)
+                if let agents = set.skillAgents[skillID] {
+                    result.skillAgents[skillID] = agents
+                } else {
+                    result.skillAgents.removeValue(forKey: skillID)
+                }
+            }
             result.off.formUnion(set.off)
             result.skillFolders += set.skillFolders.filter { !result.skillFolders.contains($0) }
             result.skillFolderAgents.merge(set.skillFolderAgents) { $1 }
@@ -304,11 +337,15 @@ enum ToolScopes {
     private struct Fingerprinted: Encodable {
         var servers: [ToolServer]
         var off: [String]
+        var skills: [String]
+        var skillAgents: [String: [String]]
         var skillFolders: [String]
         var skillFolderAgents: [String: [String]]
         init(_ t: EffectiveTools) {
             servers = t.servers
             off = t.off.sorted()
+            skills = t.skills
+            skillAgents = t.skillAgents.mapValues { $0.map(\.rawValue).sorted() }
             skillFolders = t.skillFolders
             skillFolderAgents = t.skillFolderAgents.mapValues { $0.map(\.rawValue).sorted() }
         }

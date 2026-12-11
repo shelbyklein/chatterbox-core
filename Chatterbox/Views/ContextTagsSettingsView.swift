@@ -11,6 +11,7 @@ struct ContextTagsSettingsView: View {
     @State private var isEditingNew = false
     @State private var removing: ContextTag?
     @State private var editingMarkdownFile: EditableMarkdownFile?
+    @State private var editingToolsTag: ContextTag?
     @State private var statusMessage: String?
 
     private var activeTags: [ContextTag] { registry.activeTags }
@@ -104,6 +105,10 @@ struct ContextTagsSettingsView: View {
                                 .truncationMode(.middle)
                         }
                         Spacer()
+                        Button("Skills & Tools") {
+                            editingToolsTag = tag
+                        }
+                        .help("Choose Skills and MCP servers for \(tag.name)")
                         Button("CONTEXT.md") {
                             tag.ensureFolderAndContextFile()
                             editingMarkdownFile = EditableMarkdownFile(
@@ -232,6 +237,15 @@ struct ContextTagsSettingsView: View {
         }
         .sheet(item: $editingMarkdownFile) { file in
             MarkdownFileEditorSheet(file: file)
+        }
+        .sheet(item: $editingToolsTag) { tag in
+            ToolsSheet(
+                scope: .tag(tag.id),
+                folder: tag.folder,
+                name: "\(tag.name) Playbook",
+                parentScopes: [.chatterbox]
+            )
+            .environment(model)
         }
         .alert("Remove \(removing?.name ?? "") Playbook?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("Remove", role: .destructive) {

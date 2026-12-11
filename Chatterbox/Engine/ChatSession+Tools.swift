@@ -81,11 +81,19 @@ extension ChatSession {
         return root.path
     }
 
-    /// Active skills from added skill folders for `backend`, deduplicated by name (narrower
-    /// scopes win) and excluding skills turned off at an effective level.
+    /// Active skills from the canonical Skills Directory (`tools.skills`) plus any legacy/custom
+    /// `skillFolders` for `backend`, deduplicated by slug and excluding skills turned off at an effective level.
     static func activeSkillPaths(_ tools: EffectiveTools, for backend: Backend) -> [(String, String)] {
         var result: [(String, String)] = []
+        var catalogNames = Set<String>()
+        for id in tools.skills(for: backend) where !tools.isOff(ToolKey.skill(id)) {
+            guard let path = SkillCatalog.resolvePath(id: id) else { continue }
+            result.removeAll { $0.0 == id }
+            result.append((id, path))
+            catalogNames.insert(id)
+        }
         for (name, path) in skillPaths(tools.skillFolders(for: backend)) where !tools.isOff(ToolKey.skill(name)) {
+            guard !catalogNames.contains(name) else { continue }
             result.removeAll { $0.0 == name }
             result.append((name, path))
         }

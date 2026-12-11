@@ -377,7 +377,18 @@ struct ToolsPanel: View {
     @State private var outside: [DiscoveredTool] = []
     @State private var libraryPacks: [(name: String, path: String, skillCount: Int)] = []
     @State private var editing: ToolServer?
+    @State private var showingSkillPicker = false
+    @State private var editingSkillFile: EditableMarkdownFile?
+    @State private var activeTab: ToolsTab = .skills
     @State private var problem: String?
+    private var catalog: SkillCatalogModel { .shared }
+
+    private enum ToolsTab: String, CaseIterable, Identifiable {
+        case skills = "Skills"
+        case mcp = "MCP Servers"
+        case connectors = "Connectors"
+        var id: String { rawValue }
+    }
 
     private var resolvedParentScopes: [ToolScope] {
         parentScopes ?? (scope == .chatterbox ? [] : [.chatterbox])
@@ -404,6 +415,23 @@ struct ToolsPanel: View {
         }
         return order.compactMap { seen[$0] }
     }
+    private var inheritedSkills: [(id: String, source: String, agents: [Backend])] {
+        let own = Set(set.skills)
+        var seen: [String: (String, [Backend])] = [:]
+        var order: [String] = []
+        for parent in resolvedParentScopes {
+            guard let parentSet = ToolScopes.set(parent, in: sets) else { continue }
+            let label = scopeLabel(parent)
+            for id in parentSet.skills where !own.contains(id) {
+                if seen[id] == nil { order.append(id) }
+                seen[id] = (label, parentSet.skillAgents[id] ?? Backend.allCases)
+            }
+        }
+        return order.compactMap { id in
+            guard let info = seen[id] else { return nil }
+            return (id, info.0, info.1)
+        }
+    }
     private var inheritedSkillFolders: [(folder: String, source: String, agents: [Backend])] {
         let ownFolders = Set(set.skillFolders)
         var seen = Set<String>()
@@ -425,7 +453,12 @@ struct ToolsPanel: View {
         return names.count
     }
     private var activeSkillCount: Int {
-        var names = Set(ChatSession.skillPaths(currentEffective.skillFolders).map(\.0).filter { !currentEffective.isOff(ToolKey.skill($0)) })
+        var names = Set(currentEffective.skills.filter {
+            SkillCatalog.resolvePath(id: $0) != nil && !currentEffective.isOff(ToolKey.skill($0))
+        })
+        for (name, _) in ChatSession.skillPaths(currentEffective.skillFolders) where !currentEffective.isOff(ToolKey.skill(name)) {
+            names.insert(name)
+        }
         for item in outside where item.kind == .skill && item.enabledThere && !currentEffective.isOff(item.offKey) {
             names.insert(item.name)
         }
@@ -465,12 +498,28 @@ struct ToolsPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             confirmationHeader
+            Picker("", selection: $activeTab) {
+                ForEach(ToolsTab.allCases) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 20)
+            .padding(.bottom, 10)
             Divider()
             Form {
-                serversSection(kind: .command, title: "MCP servers",
-                               note: "Servers agents run on this Mac. On here applies to \(levelName).")
-                connectorsSection
-                skillsSection
+                switch activeTab {
+                case .skills:
+                    skillsSection
+                case .mcp:
+                    serversSection(kind: .command, title: "Local MCP servers",
+                                   note: "Servers agents run on this Mac. On here applies to \(levelName).")
+                    serversSection(kind: .url, title: "Remote MCP servers",
+                                   note: "Remote MCP servers by URL. On here applies to \(levelName).")
+                case .connectors:
+                    connectorsOnlySection
+                }
                 if let problem { Text(problem).foregroundStyle(.orange).font(.callout) }
             }
             .formStyle(.grouped)
@@ -484,6 +533,27 @@ struct ToolsPanel: View {
             } onDelete: {
                 change { $0.servers.removeAll { $0.id == server.id } }
             }
+        }
+        .sheet(isPresented: $showingSkillPicker) {
+            let inheritedMap = Dictionary(uniqueKeysWithValues: inheritedSkills.map { ($0.id, $0.source) })
+            SkillPickerSheet(
+                scopeTitle: title ?? scopeLabel(scope),
+                inherited: inheritedMap,
+                selected: Set(set.skills)
+            ) { chosen in
+                change { s in
+                    let sorted = chosen.sorted()
+                    s.skills = sorted
+                    s.skillAgents = s.skillAgents.filter { chosen.contains($0.key) }
+                    for id in sorted {
+                        s.off.removeAll { $0 == ToolKey.skill(id) }
+                    }
+                }
+            }
+        }
+        .sheet(item: $editingSkillFile) { file in
+            MarkdownFileEditorSheet(file: file)
+                .onDisappear { catalog.reload() }
         }
     }
 
@@ -548,29 +618,60 @@ struct ToolsPanel: View {
         }
     }
 
-    private var connectorsSection: some View {
-        Group {
-            serversSection(kind: .url, title: "Connectors and remote servers",
-                           note: "Remote MCP servers by URL, and your claude.ai and ChatGPT account connectors (added on claude.ai or chatgpt.com; here you can only allow or block them).")
-            let accounts = outside.filter { $0.kind == .connector }
-            if !accounts.isEmpty {
-                Section("Account connectors") {
-                    ForEach(accounts) { item in
-                        toggleRow(item.name, detail: item.detail, source: item.source == .codex ? "ChatGPT" : "claude.ai", agents: item.agents, key: item.offKey)
-                    }
+    private var connectorsOnlySection: some View {
+        let accounts = outside.filter { $0.kind == .connector }
+        return Section {
+            if accounts.isEmpty {
+                Text("No account connectors discovered yet. Connect accounts on claude.ai or chatgpt.com and start a Claude or Codex chat.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(accounts) { item in
+                    toggleRow(item.name, detail: item.detail, source: item.source == .codex ? "ChatGPT" : "claude.ai", agents: item.agents, key: item.offKey)
                 }
             }
+        } header: {
+            Text("Account connectors")
+        } footer: {
+            Text("Connected on claude.ai or chatgpt.com; allow or block each connector for \(levelName).")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private var skillsSection: some View {
-        let alreadyAttached = Set(set.skillFolders + inheritedSkillFolders.map(\.folder))
-        let availablePacks = libraryPacks.filter { !alreadyAttached.contains($0.path) }
+        let managedIDs = Set(set.skills + inheritedSkills.map(\.id))
+        let externalSkills = outside.filter { $0.kind == .skill && !managedIDs.contains(SkillCatalog.normalizeSlug($0.name)) }
+        let hasAnything = !set.skills.isEmpty || !inheritedSkills.isEmpty || !set.skillFolders.isEmpty || !inheritedSkillFolders.isEmpty || !externalSkills.isEmpty
         return Section {
+            if !hasAnything {
+                HStack {
+                    Text("No skills selected for \(levelName).")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Select Skills\u{2026}") { showingSkillPicker = true }
+                }
+            }
+            ForEach(set.skills, id: \.self) { id in
+                catalogSkillRow(
+                    id: id,
+                    source: "Added here",
+                    agents: set.skillAgents[id] ?? Backend.allCases,
+                    removable: true
+                )
+            }
+            ForEach(inheritedSkills, id: \.id) { item in
+                catalogSkillRow(
+                    id: item.id,
+                    source: item.source,
+                    agents: item.agents,
+                    removable: false
+                )
+            }
             ForEach(set.skillFolders, id: \.self) { folder in
                 skillPackRows(
                     folder: folder,
-                    source: "Added here",
+                    source: "Custom folder",
                     agents: set.skillFolderAgents[folder] ?? Backend.allCases,
                     removable: true
                 )
@@ -583,34 +684,104 @@ struct ToolsPanel: View {
                     removable: false
                 )
             }
-            ForEach(outside.filter { $0.kind == .skill }) { item in
+            ForEach(externalSkills) { item in
                 skillRow(item)
             }
         } header: {
-            HStack {
+            HStack(spacing: 8) {
                 Text("Skills")
                 Spacer()
-                if availablePacks.isEmpty {
-                    Button("Add Skill Folder", systemImage: "plus") { addSkillFolder() }.buttonStyle(.borderless)
-                } else {
-                    Menu {
-                        ForEach(availablePacks, id: \.path) { pack in
-                            Button("\(pack.name) (\(pack.skillCount))") {
-                                change { if !$0.skillFolders.contains(pack.path) { $0.skillFolders.append(pack.path) } }
-                            }
-                        }
-                        Divider()
-                        Button("Choose Folder\u{2026}") { addSkillFolder() }
-                    } label: {
-                        Label("Add Skills", systemImage: "plus")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+                Button("Select Skills\u{2026}", systemImage: "plus") {
+                    catalog.reload()
+                    showingSkillPicker = true
                 }
+                .buttonStyle(.borderless)
+                Menu {
+                    Button("Open Skills Directory\u{2026}") {
+                        AppPreferences.defaults.set("skills", forKey: "settingsPage")
+                        model.showingSettings = true
+                    }
+                    Divider()
+                    Button("Add Custom Skill Folder\u{2026}") { addSkillFolder() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
             }
         } footer: {
-            Text("Scoped skill packs load identically across Claude, Codex, and Gemini. Toggle any individual skill on or off for \(levelName).")
+            Text("Skills from your Skills Directory (\(SkillCatalog.directory.lastPathComponent)/) load identically across Claude, Codex, and Gemini. Toggle any skill on or off for \(levelName).")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func catalogSkillRow(id: String, source: String, agents: [Backend], removable: Bool) -> some View {
+        let entry = catalog.entry(id: id)
+        let missing = entry == nil
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(entry?.name ?? id)
+                        .foregroundStyle(currentEffective.isOff(ToolKey.skill(id)) ? .secondary : .primary)
+                    if let cats = entry?.categories, !cats.isEmpty {
+                        ForEach(cats.prefix(2), id: \.self) { cat in
+                            Text(cat)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(Capsule().fill(Color.primary.opacity(0.07)))
+                        }
+                    }
+                    if missing {
+                        Text("Missing from Skills/")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                if let desc = entry?.description, !desc.isEmpty {
+                    Text(desc)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                } else {
+                    Text(id)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            agentBadges(agents)
+            badge(source)
+            if let entry {
+                Button {
+                    editingSkillFile = EditableMarkdownFile(
+                        title: "\(entry.name) \u{00B7} SKILL.md",
+                        subtitle: "Skill (\(entry.id))",
+                        path: entry.skillFilePath
+                    )
+                } label: {
+                    Image(systemName: "doc.text")
+                }
+                .buttonStyle(.borderless)
+                .help("Edit SKILL.md")
+            }
+            if removable {
+                Button {
+                    change {
+                        $0.skills.removeAll { $0 == id }
+                        $0.skillAgents[id] = nil
+                    }
+                } label: {
+                    Image(systemName: "minus.circle")
+                }
+                .buttonStyle(.borderless)
+                .help("Remove skill from this level")
+            }
+            offSwitch(ToolKey.skill(id), offThere: false)
         }
     }
 
@@ -726,6 +897,14 @@ struct ToolsPanel: View {
             Spacer()
             agentBadges(shared ? Backend.allCases : item.agents)
             badge("From \(item.source.rawValue)")
+            if FileManager.default.fileExists(atPath: item.detail + "/SKILL.md"),
+               SkillCatalog.resolvePath(id: SkillCatalog.normalizeSlug(item.name)) == nil {
+                Button("Import to Skills") {
+                    importExternalSkill(item)
+                }
+                .buttonStyle(.borderless)
+                .help("Copy into \(SkillCatalog.directory.lastPathComponent)/ and attach here")
+            }
             if let shareLabel, !item.drift {
                 if shared {
                     Button("Stop Sharing") {
@@ -825,6 +1004,7 @@ struct ToolsPanel: View {
         }
         sets = ToolScopes.load()
         onSetsChanged?(sets)
+        catalog.reload()
         libraryPacks = ToolScopes.skillLibraryPacks()
         let folder = projectFolder
         Task.detached(priority: .userInitiated) {
@@ -853,6 +1033,21 @@ struct ToolsPanel: View {
         copy.id = UUID()
         change { $0.servers.append(copy) }
         editing = copy
+    }
+
+    private func importExternalSkill(_ item: DiscoveredTool) {
+        let url = URL(fileURLWithPath: item.detail, isDirectory: true)
+        do {
+            let imported = try SkillCatalog.importFolder(from: url)
+            catalog.reload()
+            if let first = imported.first {
+                change { s in
+                    if !s.skills.contains(first.id) { s.skills.append(first.id) }
+                }
+            }
+        } catch {
+            problem = "Couldn't import skill: \(error.localizedDescription)"
+        }
     }
 
     private func addSkillFolder() {

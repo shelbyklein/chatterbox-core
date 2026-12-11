@@ -39,7 +39,7 @@ struct SettingsView: View {
 
     /// Settings' pages, listed down the left of the window.
     enum Page: String, CaseIterable, Identifiable {
-        case notifications, pins, models, newChats, behavior, appearance, instructions, contextTags, secrets, tools, plugins, iPhone, usage, diagnostics, agents, whatsNew
+        case notifications, pins, models, newChats, behavior, appearance, instructions, contextTags, skills, mcpServers, connectors, secrets, plugins, iPhone, usage, diagnostics, agents, whatsNew
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -51,8 +51,10 @@ struct SettingsView: View {
             case .appearance: "Appearance"
             case .instructions: "Instructions"
             case .contextTags: "Playbooks"
+            case .skills: "Skills"
+            case .mcpServers: "MCP Servers"
+            case .connectors: "Connectors"
             case .secrets: "Secrets"
-            case .tools: "Tools"
             case .plugins: "Plugins"
             case .iPhone: "iPhone"
             case .usage: "Usage"
@@ -71,8 +73,10 @@ struct SettingsView: View {
             case .appearance: "textformat.size"
             case .instructions: "text.book.closed"
             case .contextTags: "books.vertical"
+            case .skills: "wand.and.stars"
+            case .mcpServers: "wrench.and.screwdriver"
+            case .connectors: "link.circle"
             case .secrets: "key"
-            case .tools: "wrench.and.screwdriver"
             case .plugins: "puzzlepiece.extension"
             case .iPhone: "iphone"
             case .usage: "chart.bar.xaxis"
@@ -84,12 +88,15 @@ struct SettingsView: View {
         /// Grouped in the list: everyday settings, then integrations, then the technical ones.
         static var groups: [(String?, [Page])] {
             let everyday: [Page] = [.notifications, .models, .newChats, .behavior, .appearance, .instructions]
-            return [(nil, everyday), ("Connections", [.contextTags, .secrets, .tools, .plugins, .iPhone]), ("Advanced", [.usage, .agents, .diagnostics]), (nil, [.whatsNew])]
+            return [(nil, everyday), ("Connections", [.contextTags, .skills, .mcpServers, .connectors, .secrets, .plugins, .iPhone]), ("Advanced", [.usage, .agents, .diagnostics]), (nil, [.whatsNew])]
         }
     }
     @AppStorage("settingsPage") private var pageName = Page.notifications.rawValue
     @AppStorage(Theme.backgroundKey) private var themeBackground = "standard"
-    private var page: Page { Page(rawValue: pageName) ?? .notifications }
+    private var page: Page {
+        if pageName == "tools" { return .mcpServers }
+        return Page(rawValue: pageName) ?? .notifications
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -134,7 +141,8 @@ struct SettingsView: View {
     @ViewBuilder private var pageView: some View {
         switch page {
         case .pins: PinsSettingsView()
-        case .tools: ToolsSettingsView()
+        case .mcpServers: MCPServersSettingsView()
+        case .connectors: ConnectorsSettingsView()
         case .whatsNew: ChangelogList()
         case .notifications: notificationsPane
         case .models: modelsPane
@@ -143,6 +151,7 @@ struct SettingsView: View {
         case .appearance: AppearanceSettingsView()
         case .instructions: InstructionsSettingsView()
         case .contextTags: ContextTagsSettingsView()
+        case .skills: SkillsDirectoryView()
         case .secrets: SecretsSettingsView()
         case .plugins: PluginsSettingsView()
         case .iPhone: CompanionSettingsView()

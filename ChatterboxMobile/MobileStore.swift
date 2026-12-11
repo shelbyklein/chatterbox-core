@@ -43,6 +43,7 @@ final class MobileStore {
         didSet { MobileWidgetSync.update(chatList, macName: connection?.macName ?? "") }
     }
     private(set) var hubList: Companion.HubList?
+    private(set) var skills: [Companion.SkillSummary] = []
     @ObservationIgnored private var hubsRefresh: Task<Void, Never>?
     /// Why the last call failed, shown until one works again.
     private(set) var problem: String?
@@ -1434,10 +1435,18 @@ final class MobileStore {
         try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)", method: "DELETE") }
     }
 
+    func loadSkills() async {
+        guard connection != nil else { return }
+        if let loaded: [Companion.SkillSummary] = try? await call("/v1/skills") {
+            skills = loaded
+        }
+    }
+
     @discardableResult
-    func runDeskAgent(_ id: UUID, automationID: UUID? = nil) async throws -> Companion.Desk {
+    func runDeskAgent(_ id: UUID, automationID: UUID? = nil, skillID: String? = nil) async throws -> Companion.Desk {
         var dict: [String: String] = [:]
         if let automationID { dict["automationID"] = automationID.uuidString }
+        if let skillID, !skillID.isEmpty { dict["skillID"] = skillID }
         let body = try JSONEncoder().encode(dict)
         return try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)/run", method: "POST", body: body) }
     }

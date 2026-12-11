@@ -740,6 +740,11 @@ enum Companion {
         var avatarUpdatedAt: Date? = nil
         /// Per-Agent background watchers (email, Assigned Threads, etc.) with custom parameters.
         var watchers: [DeskAgentWatcher]? = nil
+        /// Optional canonical skill slug assigned to the Agent card's one-tap quick-action button.
+        /// When nil, no resting "Check now" button is shown on the card.
+        var quickSkillID: String? = nil
+        /// Live display name for `quickSkillID` (resolved from SkillCatalog; not persisted in desk.json).
+        var quickSkillName: String? = nil
 
         /// Resolved assigned scopes (falls back to legacy single `scopeKind`/`scopeID`/`scopeLabel`).
         var effectiveScopes: [DeskAgentScope] {
@@ -814,6 +819,15 @@ enum Companion {
         var enabled: Bool? = nil
         var instructions: String? = nil
         var watchers: [DeskAgentWatcher]? = nil
+        /// Set to a skill slug to assign the quick-action button, or "" to clear and hide it.
+        var quickSkillID: String? = nil
+    }
+
+    struct SkillSummary: Codable, Identifiable, Equatable, Hashable, Sendable {
+        var id: String
+        var name: String
+        var description: String
+        var categories: [String]
     }
 
     struct DeskAgentMemoryFile: Codable, Identifiable, Hashable {

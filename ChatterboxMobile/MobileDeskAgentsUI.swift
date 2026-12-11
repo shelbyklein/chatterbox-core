@@ -845,11 +845,15 @@ struct MobileAgentsList: View {
             if cachedPlaces.isEmpty, let places = try? await store.deskPlaces() {
                 cachedPlaces = places
             }
+            if store.skills.isEmpty {
+                await store.loadSkills()
+            }
         }
         .refreshable {
             await store.loadChats(force: true)
             _ = try? await store.desk()
             if let places = try? await store.deskPlaces() { cachedPlaces = places }
+            await store.loadSkills()
         }
         .sheet(isPresented: $adding) {
             MobileDeskAgentEditorSheet(existing: nil, initialPlace: nil, places: cachedPlaces) { actionProblem = $0 }
@@ -944,7 +948,6 @@ struct MobileAgentsList: View {
         let showScopeSubtitle = !displayScope.isEmpty
             && displayScope.caseInsensitiveCompare(agent.name) != .orderedSame
         let finding = inlineFinding(for: agent, waiting: waiting)
-        let lastChecked = latestCheckedAt(for: agent)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -995,67 +998,74 @@ struct MobileAgentsList: View {
                 }
                 .buttonStyle(.plain)
 
-                // Interactive status chip: Needs you opens chat, Checking shows progress, resting chip runs Check now.
-                Button {
-                    if waiting {
+                // Status / assigned Quick Skill chip: Needs you opens chat, Working shows progress,
+                // and an assigned Quick Skill runs that skill on tap. Otherwise hidden (no Check Now clutter).
+                if waiting {
+                    Button {
                         if let summary { open(summary) } else { openByID(agent.sessionID) }
-                    } else {
-                        runningIDs.insert(agent.id)
-                        Task { @MainActor in
-                            defer { runningIDs.remove(agent.id) }
-                            do { _ = try await store.runDeskAgent(agent.id) }
-                            catch { actionProblem = error.localizedDescription }
-                        }
+                    } label: {
+                        Text("Needs you")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.orange)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(Capsule().fill(Color.orange.opacity(0.16)))
+                            .contentShape(Capsule())
                     }
-                } label: {
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityLabel("\(agent.name) needs you")
+                    .accessibilityIdentifier("agent-status-\(agent.id.uuidString)")
+                } else if running {
                     HStack(spacing: 4) {
-                        if waiting {
-                            Text("Needs you")
-                        } else if running {
-                            Text("Checking\u{2026}")
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(Color.blue)
-                        } else {
-                            Text(lastChecked.map(Self.compactAge(since:)) ?? "Check")
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption2.weight(.semibold))
-                        }
+                        Text("Working\u{2026}")
+                        ProgressView()
+                            .controlSize(.mini)
+                            .tint(Color.blue)
                     }
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(waiting ? Color.orange : running ? Color.blue : .secondary)
+                    .foregroundStyle(Color.blue)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(
-                        Capsule().fill(
-                            waiting ? Color.orange.opacity(0.16)
-                                : running ? Color.blue.opacity(0.16)
-                                : Color.primary.opacity(0.07)
-                        )
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(running)
-                .fixedSize()
-                .accessibilityLabel(waiting ? "\(agent.name) needs you" : running ? "Checking \(agent.name)" : "Check \(agent.name) now")
-                .accessibilityIdentifier("agent-status-\(agent.id.uuidString)")
-
-                Menu {
-                    Button { viewingMemoryFor = agent } label: {
-                        Label("Memory", systemImage: "brain")
-                    }
+                    .background(Capsule().fill(Color.blue.opacity(0.16)))
+                    .fixedSize()
+                    .accessibilityLabel("\(agent.name) is working")
+                    .accessibilityIdentifier("agent-status-\(agent.id.uuidString)")
+                } else if let skillID = agent.quickSkillID, !skillID.isEmpty {
+                    let skillLabel = agent.quickSkillName ?? skillID
                     Button {
                         runningIDs.insert(agent.id)
                         Task { @MainActor in
                             defer { runningIDs.remove(agent.id) }
-                            do { _ = try await store.runDeskAgent(agent.id) }
+                            do { _ = try await store.runDeskAgent(agent.id, skillID: skillID) }
                             catch { actionProblem = error.localizedDescription }
                         }
                     } label: {
-                        Label("Check now", systemImage: "arrow.clockwise")
+                        HStack(spacing: 4) {
+                            Image(systemName: "wand.and.stars")
+                                .font(.caption2.weight(.semibold))
+                            Text(skillLabel)
+                                .lineLimit(1)
+                        }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Color.primary.opacity(0.07)))
+                        .contentShape(Capsule())
                     }
-                    .disabled(running)
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityLabel("Run \(skillLabel) with \(agent.name)")
+                    .accessibilityIdentifier("agent-status-\(agent.id.uuidString)")
+                }
+
+                Menu {
+                    quickSkillMenu(for: agent)
+                    Divider()
+                    Button { viewingMemoryFor = agent } label: {
+                        Label("Memory", systemImage: "brain")
+                    }
                     Button { editing = agent } label: {
                         Label("Edit", systemImage: "slider.horizontal.3")
                     }
@@ -1120,8 +1130,95 @@ struct MobileAgentsList: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(waiting ? Color.orange.opacity(0.6) : isSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: waiting || isSelected ? 1.5 : 1)
         )
+        .contextMenu {
+            quickSkillMenu(for: agent)
+            Button { viewingMemoryFor = agent } label: {
+                Label("Memory", systemImage: "brain")
+            }
+            Button { editing = agent } label: {
+                Label("Edit", systemImage: "slider.horizontal.3")
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-card-\(agent.id.uuidString)")
+    }
+
+    @ViewBuilder
+    private func quickSkillMenu(for agent: Companion.DeskAgent) -> some View {
+        let allSkills = store.skills
+        let categories: [String] = {
+            var seen: [String] = []
+            for s in allSkills {
+                for c in s.categories where !seen.contains(c) { seen.append(c) }
+            }
+            return seen
+        }()
+        Menu {
+            Button {
+                assignQuickSkill("", to: agent)
+            } label: {
+                if agent.quickSkillID == nil {
+                    Label("None (hide button)", systemImage: "checkmark")
+                } else {
+                    Text("None (hide button)")
+                }
+            }
+            if !allSkills.isEmpty {
+                Divider()
+                if allSkills.count > 12, !categories.isEmpty {
+                    ForEach(categories, id: \.self) { category in
+                        let inCat = allSkills.filter { $0.categories.contains(category) }
+                        if !inCat.isEmpty {
+                            Menu(category) {
+                                ForEach(inCat) { skill in
+                                    quickSkillMenuItem(skill, agent: agent)
+                                }
+                            }
+                        }
+                    }
+                    let uncategorized = allSkills.filter(\.categories.isEmpty)
+                    if !uncategorized.isEmpty {
+                        Menu("Other") {
+                            ForEach(uncategorized) { skill in
+                                quickSkillMenuItem(skill, agent: agent)
+                            }
+                        }
+                    }
+                } else {
+                    ForEach(allSkills) { skill in
+                        quickSkillMenuItem(skill, agent: agent)
+                    }
+                }
+            }
+        } label: {
+            Label(
+                agent.quickSkillName.map { "Quick Skill (\($0))" } ?? "Assign Quick Skill",
+                systemImage: "wand.and.stars"
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func quickSkillMenuItem(_ skill: Companion.SkillSummary, agent: Companion.DeskAgent) -> some View {
+        Button {
+            assignQuickSkill(skill.id, to: agent)
+        } label: {
+            if agent.quickSkillID == skill.id {
+                Label(skill.name, systemImage: "checkmark")
+            } else {
+                Text(skill.name)
+            }
+        }
+    }
+
+    private func assignQuickSkill(_ skillID: String, to agent: Companion.DeskAgent) {
+        Task { @MainActor in
+            do {
+                _ = try await store.updateDeskAgent(agent.id, .init(quickSkillID: skillID))
+            } catch {
+                actionProblem = error.localizedDescription
+            }
+        }
     }
 
     private func agentChildRow(_ child: Companion.ChatSummary) -> some View {

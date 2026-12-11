@@ -314,13 +314,14 @@ final class DeskModel {
         } catch { note(error, "remove the Agent") }
     }
 
-    func runAgent(_ id: UUID, automationID: UUID? = nil) async {
+    func runAgent(_ id: UUID, automationID: UUID? = nil, skillID: String? = nil) async {
         guard !runningAgents.contains(id) else { return }
         runningAgents.insert(id)
         defer { runningAgents.remove(id) }
         do {
             var body: [String: JSON] = ["action": "runAgent", "id": .string(id.uuidString)]
             if let automationID { body["automationID"] = .string(automationID.uuidString) }
+            if let skillID, !skillID.isEmpty { body["skillID"] = .string(skillID) }
             load(try await send(body).decode(Companion.Desk.self))
             problem = nil
         } catch { note(error, "run the Agent") }

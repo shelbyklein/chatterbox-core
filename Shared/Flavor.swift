@@ -59,13 +59,14 @@ enum Flavor: String, Sendable {
     var agentBrowserDirectory: URL { dataDirectory.appendingPathComponent("AgentBrowser", isDirectory: true) }
     /// Built-in L3 capability manuals written on disk and pulled on demand from the L0 index.
     var capabilitiesDirectory: URL { dataDirectory.appendingPathComponent("Capabilities", isDirectory: true) }
-    /// ~/Chatterbox (Dev: ~/Chatterbox Dev): Studios, Hubs, Tags, Chats, and the PC's file copies.
+    /// ~/Chatterbox (Dev: ~/Chatterbox Dev): Studios, Hubs, Tags, Skills, Chats, and the PC's file copies.
     var homeFolder: URL {
         URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(appName, isDirectory: true)
     }
     var studiosDirectory: URL { homeFolder.appendingPathComponent("Studios", isDirectory: true) }
     var tagsDirectory: URL { homeFolder.appendingPathComponent("Tags", isDirectory: true) }
     var hubsDirectory: URL { homeFolder.appendingPathComponent("Hubs", isDirectory: true) }
+    var skillsDirectory: URL { homeFolder.appendingPathComponent("Skills", isDirectory: true) }
     var chatsDirectory: URL { homeFolder.appendingPathComponent("Chats", isDirectory: true) }
     var pcMirrorDirectory: URL { homeFolder.appendingPathComponent("PC", isDirectory: true) }
 

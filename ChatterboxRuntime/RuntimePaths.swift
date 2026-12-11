@@ -21,6 +21,9 @@ enum RuntimePaths {
     static var hubsDirectory: URL {
         isIsolatedDataDir ? data.appendingPathComponent("Hubs", isDirectory: true) : Flavor.current.hubsDirectory
     }
+    static var skillsDirectory: URL {
+        isIsolatedDataDir ? data.appendingPathComponent("Skills", isDirectory: true) : Flavor.current.skillsDirectory
+    }
     static var chatsDirectory: URL {
         isIsolatedDataDir ? data.appendingPathComponent("Chats", isDirectory: true) : Flavor.current.chatsDirectory
     }

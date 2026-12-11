@@ -1550,7 +1550,8 @@ final class DeskStore {
             guard !agent else { throw Failure(status: 403, message: "Only Shelby can trigger an Agent run directly.") }
             let id = try Self.requestID(body)
             let automationID = body["automationID"]?.string.flatMap(UUID.init(uuidString:))
-            try runAgent(id, automationID: automationID)
+            let skillID = body["skillID"]?.string
+            try runAgent(id, automationID: automationID, skillID: skillID)
             return try .value(snapshot())
         case "checkAgentWatchers":
             guard !agent else { throw Failure(status: 403, message: "Only Shelby can trigger Agent watchers directly.") }
@@ -2172,6 +2173,7 @@ final class DeskStore {
             copy.automationCount = nil
             copy.instructions = nil
             copy.avatarUpdatedAt = nil
+            copy.quickSkillName = nil
             if var watchers = copy.watchers {
                 for i in watchers.indices {
                     watchers[i].lastCheckedAt = nil
@@ -2222,6 +2224,11 @@ final class DeskStore {
             let text = memory.read("instructions.md").trimmingCharacters(in: .whitespacesAndNewlines)
             copy.instructions = text.isEmpty ? nil : text
             copy.avatarUpdatedAt = memory.avatarUpdatedAt
+            if let qid = deskAgent.quickSkillID, !qid.isEmpty {
+                copy.quickSkillName = SkillCatalog.entry(id: qid)?.name ?? SkillCatalog.humanizeSlug(qid)
+            } else {
+                copy.quickSkillName = nil
+            }
             if var watchers = copy.watchers {
                 for i in watchers.indices {
                     let st = watcherPoints.watchers[watchers[i].id.uuidString]
@@ -2801,6 +2808,10 @@ final class DeskStore {
         if let modelName = request.model { agents[index].model = Self.clean(modelName) }
         if let effort = request.effort { agents[index].effort = Self.clean(effort) }
         if let enabled = request.enabled { agents[index].enabled = enabled }
+        if let rawQuickSkill = request.quickSkillID {
+            let slug = SkillCatalog.normalizeSlug(rawQuickSkill)
+            agents[index].quickSkillID = slug.isEmpty ? nil : slug
+        }
         if let instructions = request.instructions {
             DeskMemory.forAgent(id).writeInstructions(instructions)
         }
@@ -3142,8 +3153,8 @@ final class DeskStore {
     }
 
     /// Triggers an immediate run for an Agent: one specific automation, its enabled automations,
-    /// or an ad-hoc check run using the Agent's standing instructions.
-    func runAgent(_ id: UUID, automationID: UUID? = nil) throws {
+    /// or an ad-hoc check run using the Agent's standing instructions (or a specific quick Skill).
+    func runAgent(_ id: UUID, automationID: UUID? = nil, skillID: String? = nil) throws {
         guard let deskAgent = agents.first(where: { $0.id == id }) else {
             throw Failure(status: 404, message: "That Agent is gone.")
         }
@@ -3157,7 +3168,23 @@ final class DeskStore {
         let all = ProjectAutomations.load()
         let owned = ProjectAutomations.routines(in: all).filter { $0.first?.agentID == id }
         let target: ProjectAutomation
-        if let automationID {
+        if let rawSkill = skillID.map(SkillCatalog.normalizeSlug), !rawSkill.isEmpty {
+            let entry = SkillCatalog.entry(id: rawSkill)
+            let skillName = entry?.name ?? SkillCatalog.humanizeSlug(rawSkill)
+            let skillPrompt: String
+            if let entry {
+                skillPrompt = "Run the \u{201C}\(skillName)\u{201D} skill from `\(entry.skillFilePath)`. Read that SKILL.md first and carry out its procedure for \(deskAgent.displayScopeLabel), then summarize what you did and update the Desk if needed."
+            } else {
+                skillPrompt = "Run the \u{201C}\(skillName)\u{201D} skill for \(deskAgent.displayScopeLabel), then summarize what you did and update the Desk if needed."
+            }
+            target = ProjectAutomation(
+                id: UUID(), projectFolder: nil, reportSessionID: deskAgent.sessionID,
+                reportSessionTitle: deskAgent.name, agentID: deskAgent.id,
+                title: skillName, template: .custom,
+                instructions: skillPrompt,
+                backend: deskAgent.backend, model: deskAgent.model, effort: deskAgent.effort
+            )
+        } else if let automationID {
             guard let match = owned.first(where: { $0.contains { $0.id == automationID } })?.first else {
                 throw Failure(status: 404, message: "That automation doesn't belong to \(deskAgent.name).")
             }
