@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Polished Hubs, thread menus, and the right-hand thread sidebar on Mac: pinned Hub threads now sit cleanly above Spaces; replaced Make Project with a Move to Space… dialog; added a Sidequest to… menu supporting Claude, Codex, and Gemini; cleaned up the right sidebar by showing Hub/Space under Where (with Move to Space…), removing Task, Presets, Notes, and Runs here, and fixing the Tools chip wrapping glitch.",
             "Eliminated lag when working inside large Hubs (like USA Archery) on Mac and in the background service: cached path normalization, added O(1) Hub and Space session indexing, stopped live streaming tokens from redrawing the entire Hubs sidebar, removed disk scans from thread context menus, and restored lazy row rendering for Spaces and Threads.",
             "Added collapsible Categories in the Mac Chats sidebar (create color-coded categories, drag chats into categories or reorder both categories and chats by dragging, and collapse sections to hide them) plus automatic per-chat folders under ~/Chatterbox/Chats/ created on each new chat's first message so generated files stay tidy without adding any prompt context.",
             "Added Hub Space Playbook assignments to Settings → Playbooks (grouped by Hub, with each Space's custom icon and one-click Playbook pills) plus a right-click Playbooks submenu on every Space card in Hubs.",

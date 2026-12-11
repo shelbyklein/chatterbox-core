@@ -32,6 +32,8 @@ struct ContentView: View {
     @State private var toolsFor: ChatSession?
     @State private var sidequestFrom: ChatSession?
     @State private var sidequestTask = ""
+    @State private var sidequestBackend: Backend = .claude
+    @State private var movingToSpace: ChatSession?
     @State private var errandFrom: ChatSession?
     /// "Start a Work Thread…" from a session's menu: the front thread it starts from.
     @State private var workFrom: ChatSession?
@@ -284,10 +286,13 @@ struct ContentView: View {
         .sheet(item: $model.namingNewSession) { request in NewSessionSheet(request: request).environment(model) }
         .sheet(item: $model.pinSheet) { AddPinSheet(request: $0) }
         .sheet(item: $sidequestFrom) { parent in
-            SidequestForm(agent: parent.record.backend.other.label, from: parent.record.backend.label, task: $sidequestTask) {
-                model.newSidequest(of: parent, task: sidequestTask)
+            SidequestForm(agent: sidequestBackend.label, from: parent.record.backend.label, task: $sidequestTask) {
+                model.newSidequest(of: parent, task: sidequestTask, backend: sidequestBackend)
                 sidequestFrom = nil
             }
+        }
+        .sheet(item: $movingToSpace) { session in
+            MoveToSpaceSheet(session: session).environment(model)
         }
         .sheet(item: $model.feedbackShot) { shot in
             let window = (NSApp.mainWindow ?? NSApp.keyWindow)?.contentLayoutRect.size ?? NSSize(width: 1200, height: 800)
@@ -701,9 +706,10 @@ extension ContentView {
             renamingChat = session
         }
         RestartThreadControl(session: session)
-        // A plain chat becomes a project: same conversation, now working in a folder you choose.
-        if ChatPromotion.eligible(session) {
-            Button("Make Project\u{2026}", systemImage: "folder.badge.plus") { makeProject(session) }
+        if session.record.archivedAt == nil, session.record.agentID == nil, session.record.sidechatOf == nil, session.record.worktreeOf == nil,
+           !model.activeHubs.filter({ $0.kind == .vertical }).isEmpty {
+            Button("Move to Space\u{2026}", systemImage: "arrow.right.square") { movingToSpace = session }
+                .disabled(session.isRunning)
         }
         if session.record.projectFolder == nil, session.hasMessages {
             Button("Fork Session", systemImage: "arrow.triangle.branch") { model.fork(session) }
@@ -774,8 +780,14 @@ extension ContentView {
             }
             ThreadTaskMenu(session: session)
             if !session.isSidequest {
-                Button("Sidequest to \(session.record.backend.other.label)\u{2026}", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
-                    sidequestTask = ""; sidequestFrom = session
+                Menu("Sidequest to\u{2026}", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
+                    ForEach(Backend.allCases.filter { $0 != session.record.backend }) { backend in
+                        Button(backend.label) {
+                            sidequestBackend = backend
+                            sidequestTask = ""
+                            sidequestFrom = session
+                        }
+                    }
                 }
             }
             Button(session.record.automationID != nil ? "End Automation Thread" : session.record.sidechatOf != nil ? "End Sidechat" : "Archive Session",

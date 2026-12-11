@@ -249,8 +249,11 @@ struct HubsSidebarView: View {
                 || entry.sourceName.localizedCaseInsensitiveContains(query)
                 || StudioSessionSummary.note(entry.session, limit: 120).localizedCaseInsensitiveContains(query)
         }
+        let pinnedThreads = searched.filter { model.isPinnedThread($0.session) }
+        let unpinnedThreads = searched.filter { !model.isPinnedThread($0.session) }
+        let pinnedRows = chunkPairs(pinnedThreads, columns: 2)
         let limit = 20
-        let visible = showAllThreads ? searched : Array(searched.prefix(limit))
+        let visible = showAllThreads ? unpinnedThreads : Array(unpinnedThreads.prefix(limit))
         let threadRows = chunkPairs(visible, columns: 2)
         let activeFilterLabel: String? = activeFilter.flatMap { key in
             if key == "hub" { return "Hub" }
@@ -266,6 +269,38 @@ struct HubsSidebarView: View {
                     agentsSection(hub: hub, agents: agents)
                         .padding(.bottom, 6)
                     Divider().opacity(0.45).padding(.vertical, 2)
+
+                    if !pinnedThreads.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: "pin.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                            Text("Pinned")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text("\(pinnedThreads.count)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 4)
+
+                        ForEach(pinnedRows) { row in
+                            HStack(alignment: .top, spacing: 8) {
+                                ForEach(row.items) { entry in
+                                    threadCardItem(entry, in: hub, hubSubfolders: hubSubfolders)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                                }
+                                ForEach(0..<(2 - row.items.count), id: \.self) { _ in
+                                    Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                                }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            .environment(\.threadCardFills, true)
+                        }
+
+                        Divider().opacity(0.45).padding(.vertical, 6)
+                    }
 
                     spacesHeader(hub, count: spokes.count)
                     if spacesExpanded {
@@ -295,9 +330,9 @@ struct HubsSidebarView: View {
 
                     Divider().opacity(0.45).padding(.vertical, 6)
 
-                    threadsHeader(count: searched.count, activeFilterLabel: activeFilterLabel)
-                    if searched.isEmpty {
-                        Text(query.isEmpty ? "No active threads yet." : "No matching threads.")
+                    threadsHeader(count: unpinnedThreads.count, activeFilterLabel: activeFilterLabel)
+                    if unpinnedThreads.isEmpty {
+                        Text(query.isEmpty ? (pinnedThreads.isEmpty ? "No active threads yet." : "All active threads are pinned above.") : "No matching threads.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
@@ -316,8 +351,8 @@ struct HubsSidebarView: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .environment(\.threadCardFills, true)
                         }
-                        if searched.count > limit {
-                            Button(showAllThreads ? "Show fewer" : "Show all \(searched.count)") {
+                        if unpinnedThreads.count > limit {
+                            Button(showAllThreads ? "Show fewer" : "Show all \(unpinnedThreads.count)") {
                                 showAllThreads.toggle()
                             }
                             .font(.caption)
@@ -2062,5 +2097,214 @@ private struct HubSpokePickerSheet: View {
             .padding(16)
         }
         .frame(width: 460, height: 480)
+    }
+}
+
+/// Dialog for moving any thread into a Hub Space (or Hub root), replacing "Make Project…".
+struct MoveToSpaceSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let session: ChatSession
+
+    @State private var selectedHubID: UUID?
+    @State private var selectedSpaceFolder: String = ""
+    @State private var newSpaceName = ""
+    @State private var creatingNewSpace = false
+
+    private var verticalHubs: [Hub] {
+        model.activeHubs.filter { $0.kind == .vertical }
+    }
+
+    private var selectedHub: Hub? {
+        verticalHubs.first { $0.id == selectedHubID } ?? verticalHubs.first
+    }
+
+    private struct SpaceChoice: Identifiable, Hashable {
+        let folder: String
+        let name: String
+        let icon: String
+        var id: String { folder }
+    }
+
+    private var spacesForSelectedHub: [SpaceChoice] {
+        guard let hub = selectedHub else { return [] }
+        let icons = SpaceIcons.shared
+        var seen: Set<String> = []
+        return hub.spokes.compactMap { spoke in
+            guard spoke.kind == .project else { return nil }
+            let norm = spoke.normalizedTarget
+            guard seen.insert(norm).inserted else { return nil }
+            let key = SpaceIcons.key(studioID: nil, projectFolder: norm)
+            let name = icons.name(forKey: key)
+                ?? spoke.trimmedLabel
+                ?? URL(fileURLWithPath: norm).lastPathComponent
+            let icon = icons.symbol(forKey: key) ?? "folder"
+            return SpaceChoice(folder: norm, name: name, icon: icon)
+        }
+    }
+
+    private var trimmedNewSpaceName: String {
+        newSpaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var canMove: Bool {
+        guard selectedHub != nil, !session.isRunning else { return false }
+        if creatingNewSpace { return !trimmedNewSpaceName.isEmpty }
+        return true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Move to Space")
+                    .font(.headline)
+                Text("Choose a Hub and Space for \u{201C}\(session.title)\u{201D}. Your conversation history stays intact.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 16)
+            .padding(.bottom, 10)
+
+            Divider()
+
+            Form {
+                if verticalHubs.isEmpty {
+                    Text("No Hubs yet. Create a Hub first.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Section("Hub") {
+                        Picker("Hub", selection: Binding(
+                            get: { selectedHub?.id ?? verticalHubs.first!.id },
+                            set: { next in
+                                selectedHubID = next
+                                selectedSpaceFolder = ""
+                                creatingNewSpace = false
+                            }
+                        )) {
+                            ForEach(verticalHubs) { hub in
+                                Label(hub.name, systemImage: "atom").tag(hub.id)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    if let hub = selectedHub {
+                        Section("Space in \(hub.name)") {
+                            spaceOptionRow(
+                                title: "\(hub.name) (Hub root)",
+                                icon: "atom",
+                                selected: !creatingNewSpace && selectedSpaceFolder.isEmpty
+                            ) {
+                                creatingNewSpace = false
+                                selectedSpaceFolder = ""
+                            }
+
+                            ForEach(spacesForSelectedHub) { space in
+                                spaceOptionRow(
+                                    title: space.name,
+                                    icon: space.icon,
+                                    selected: !creatingNewSpace && selectedSpaceFolder == space.folder
+                                ) {
+                                    creatingNewSpace = false
+                                    selectedSpaceFolder = space.folder
+                                }
+                            }
+
+                            spaceOptionRow(
+                                title: "New Space\u{2026}",
+                                icon: "folder.badge.plus",
+                                selected: creatingNewSpace
+                            ) {
+                                creatingNewSpace = true
+                            }
+
+                            if creatingNewSpace {
+                                TextField("Space name (e.g. Website, Marketing)", text: $newSpaceName)
+                                    .padding(.leading, 22)
+                            }
+                        }
+                    }
+                }
+            }
+            .formStyle(WideFormStyle())
+
+            Divider()
+
+            HStack {
+                if session.isRunning {
+                    Text("Wait for the current reply to finish before moving.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Spacer()
+                Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Move") { performMove() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canMove)
+            }
+            .padding(16)
+        }
+        .frame(width: 440, height: 420)
+        .onAppear {
+            if let currentHubID = session.record.hubID, verticalHubs.contains(where: { $0.id == currentHubID }) {
+                selectedHubID = currentHubID
+                if let tf = session.record.threadFolder {
+                    let normTF = RuntimePaths.normalize(tf)
+                    if let matched = spacesForSelectedHub.first(where: { normTF == $0.folder || normTF.hasPrefix($0.folder + "/") }) {
+                        selectedSpaceFolder = matched.folder
+                    }
+                }
+            } else {
+                selectedHubID = verticalHubs.first?.id
+            }
+        }
+    }
+
+    private func spaceOptionRow(title: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .frame(width: 18)
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func performMove() {
+        guard let hub = selectedHub else { return }
+        if creatingNewSpace {
+            let name = trimmedNewSpaceName
+            guard !name.isEmpty else { return }
+            let slug = ContextTag.normalizeSlug(name)
+            let safeSlug = slug.isEmpty ? "space" : slug
+            let folder = RuntimePaths.normalize((hub.folder as NSString).appendingPathComponent(safeSlug))
+            hub.ensureFolderStructure()
+            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+            let spoke = HubSpoke(kind: .project, target: folder, label: name, role: nil)
+            if let idx = model.hubs.firstIndex(where: { $0.id == hub.id }) {
+                if !model.hubs[idx].spokes.contains(where: { $0.id == spoke.id }) {
+                    model.hubs[idx].spokes.append(spoke)
+                    model.saveHubs()
+                }
+                _ = model.hubs[idx].ensureSpaceContextFile(for: spoke, displayName: name)
+            }
+            model.move(session, toHub: hub, spaceFolder: folder)
+        } else {
+            let folder = selectedSpaceFolder.isEmpty ? nil : selectedSpaceFolder
+            model.move(session, toHub: hub, spaceFolder: folder)
+        }
+        dismiss()
     }
 }

@@ -188,6 +188,7 @@ struct PlaceSlot: View {
     @State private var editingMarkdownFile: EditableMarkdownFile?
     @State private var creatingFolderName = ""
     @State private var showingCreateFolder = false
+    @State private var showingMoveToSpace = false
 
     var body: some View {
         Group {
@@ -203,6 +204,11 @@ struct PlaceSlot: View {
         }
         .sheet(item: $editingMarkdownFile) { file in
             MarkdownFileEditorSheet(file: file)
+        }
+        .sheet(isPresented: $showingMoveToSpace) {
+            if let session = bridge.session {
+                MoveToSpaceSheet(session: session).environment(model)
+            }
         }
         .alert("Thread Folder & CONTEXT.md", isPresented: $showingCreateFolder) {
             TextField("Folder name (e.g. Banner Fall)", text: $creatingFolderName)
@@ -226,9 +232,15 @@ struct PlaceSlot: View {
     }
 
     private func projectButton(_ session: ChatSession) -> some View {
-        Menu {
-            Button(session.record.projectFolder == nil ? "Bind to Folder\u{2026}" : "Change Folder\u{2026}") { bridge.chooseProject() }
+        let hasHubs = !model.activeHubs.filter({ $0.kind == .vertical }).isEmpty
+        return Menu {
+            if hasHubs, session.record.agentID == nil, session.record.sidechatOf == nil, session.record.worktreeOf == nil {
+                Button("Move to Space\u{2026}") { showingMoveToSpace = true }
+                    .disabled(session.isRunning)
+                Divider()
+            }
             if let folder = session.record.projectFolder {
+                Button("Change Folder\u{2026}") { bridge.chooseProject() }
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
                 Button("Open Terminal Here  \u{2325}\u{2318}T") { model.openTerminal() }
                 Divider()
@@ -240,33 +252,47 @@ struct PlaceSlot: View {
                 }
                 Divider()
                 Button("Unbind from Folder") { session.unbindProject() }
+            } else {
+                Button("Bind to Folder\u{2026}") { bridge.chooseProject() }
             }
         } label: {
-            let title = session.record.projectFolder == nil ? "No Project" : session.projectName
-            let icon = session.record.projectFolder == nil ? "folder.badge.plus" : "folder.fill"
+            let title = session.record.projectFolder == nil ? "No Hub" : session.projectName
+            let icon = session.record.projectFolder == nil ? "atom" : "folder.fill"
             if style == .row { SidebarRowLabel(icon: icon, title: title, chevron: true) } else { ToolbarLabel(title, systemImage: icon) }
         }
         .modifier(RowMenuStyle(enabled: style == .row))
         .help(session.record.projectFolder.map { "This session is bound to \($0). Claude and Codex work in this folder." }
-              ?? "Bind this chat to a project folder so Claude or Codex can work in it. Each folder gets one chat.")
+              ?? "Not in a Hub yet. Click to move this thread into a Hub Space.")
     }
 
     private func hubButton(_ hub: Hub, _ session: ChatSession) -> some View {
         let threadFolder = session.record.threadFolder
-        let threadFolderName = session.record.threadFolderName
+        let resolvedSpaceName: String? = threadFolder.map { tf in
+            let normTF = RuntimePaths.normalize(tf)
+            if let spoke = hub.spokes.first(where: { $0.kind == .project && (normTF == $0.normalizedTarget || normTF.hasPrefix($0.normalizedTarget + "/")) }) {
+                let key = SpaceIcons.key(studioID: nil, projectFolder: spoke.normalizedTarget)
+                return SpaceIcons.shared.name(forKey: key) ?? spoke.trimmedLabel ?? URL(fileURLWithPath: spoke.normalizedTarget).lastPathComponent
+            }
+            return URL(fileURLWithPath: normTF).lastPathComponent
+        }
         let existingFolders = Studio.existingSubfolders(in: hub.folder)
 
         return Menu {
-            if let folder = threadFolder, let folderName = threadFolderName {
-                Button("Edit Thread CONTEXT.md") {
+            if session.record.agentID == nil, session.record.sidechatOf == nil, session.record.worktreeOf == nil {
+                Button("Move to Space\u{2026}") { showingMoveToSpace = true }
+                    .disabled(session.isRunning)
+                Divider()
+            }
+            if let folder = threadFolder, let folderName = resolvedSpaceName {
+                Button("Edit Space CONTEXT.md") {
                     let ctx = Studio.ensureThreadFolder(at: folder, name: session.title, parentName: hub.name)
                     editingMarkdownFile = EditableMarkdownFile(
                         title: "\(folderName) · CONTEXT.md",
-                        subtitle: "Thread folder in \(hub.name)",
+                        subtitle: "Space folder in \(hub.name)",
                         path: ctx
                     )
                 }
-                Button("Show Thread Folder in Finder") {
+                Button("Show Space Folder in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
                 }
                 Button("Detach Thread Folder") { model.detachThreadFolder(for: session) }
@@ -303,16 +329,16 @@ struct PlaceSlot: View {
             Button("Show Hub in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: hub.folder)]) }
             Button("Open Terminal Here  \u{2325}\u{2318}T") { model.openTerminal() }
         } label: {
-            if let folderName = threadFolderName {
-                if style == .row { SidebarRowLabel(icon: "folder", title: "\(hub.name) · \(folderName)", chevron: true) }
-                else { ToolbarLabel("\(hub.name) / \(folderName)", systemImage: "folder") }
+            if let folderName = resolvedSpaceName {
+                if style == .row { SidebarRowLabel(icon: "atom", title: "\(hub.name) · \(folderName)", chevron: true) }
+                else { ToolbarLabel("\(hub.name) / \(folderName)", systemImage: "atom") }
             } else {
                 if style == .row { SidebarRowLabel(icon: "atom", title: "Hub: \(hub.name)", chevron: true) }
                 else { ToolbarLabel(hub.name, systemImage: "atom") }
             }
         }
         .modifier(RowMenuStyle(enabled: style == .row))
-        .help(threadFolder.map { "Thread folder in \(hub.name) (\($0))." }
+        .help(threadFolder.map { "Space folder in \(hub.name) (\($0))." }
               ?? "Hub thread in \(hub.name) (\(hub.folder)).")
     }
 

@@ -631,6 +631,35 @@ final class AppModel {
         selectedID = session.id
         return session
     }
+
+    /// Moves an existing session into `hub` (at Hub root when `spaceFolder` is nil, or inside a Space folder),
+    /// keeping its visible history and syncing metadata cleanly to the background service.
+    func move(_ session: ChatSession, toHub hub: Hub, spaceFolder: String?) {
+        guard !session.isRunning else { return }
+        hub.ensureFolderStructure()
+        let oldFolder = session.record.boundFolder
+        let workingFolder: String
+        if let spaceFolder, !spaceFolder.isEmpty {
+            let norm = Self.normalize(spaceFolder)
+            session.record.studioWorkingFolder = norm
+            workingFolder = norm
+        } else {
+            session.record.studioWorkingFolder = nil
+            workingFolder = hub.folder
+        }
+        session.record.hubID = hub.id
+        session.record.hubFolder = hub.folder
+        session.record.projectFolder = nil
+        session.record.studioID = nil
+        session.record.studioFolder = nil
+        session.record.chatCategoryID = nil
+        session.record.codex?.folder = workingFolder
+        if oldFolder != session.record.boundFolder {
+            session.claudeWorkingFolderChanged()
+        }
+        session.onChange?(session)
+        sessionIndexRevision += 1
+    }
     /// Dedicated Agent sessions, kept separate from Projects, Studios, and Chats.
     var sidebarAgents: [ChatSession] {
         let agents = activeSessions.filter { session in
@@ -741,16 +770,21 @@ final class AppModel {
         return chat
     }
 
-    /// Sends `task` from `parent` to the other agent as a sidequest. You stay in `parent`; the
-    /// sidequest floats in its corner (SidequestWindows). Its answer
+    /// Sends `task` from `parent` to `backend` (defaulting to the other agent) as a sidequest.
+    /// You stay in `parent`; the sidequest floats in its corner (SidequestWindows). Its answer
     /// comes back to `parent` by itself (see ChatSession+Sidequest).
-    func newSidequest(of parent: ChatSession, task: String) {
+    func newSidequest(of parent: ChatSession, task: String, backend: Backend? = nil) {
         let task = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !task.isEmpty else { return }
+        let target = backend ?? parent.record.backend.other
         if RuntimeClient.usesDaemon {
             Task {
                 do {
-                    _ = try await RuntimeClient.shared.request("sidequest", body: ["chatID": .string(parent.id.uuidString), "task": .string(task)])
+                    _ = try await RuntimeClient.shared.request("sidequest", body: [
+                        "chatID": .string(parent.id.uuidString),
+                        "task": .string(task),
+                        "agent": .string(target.rawValue),
+                    ])
                 } catch { Diagnostics.note("Sidequest didn't start: \(error.localizedDescription)") }
             }
             return
@@ -758,7 +792,7 @@ final class AppModel {
         let anchor = parent.record.sidechatOf.flatMap { id in sessions.first { $0.id == id } } ?? parent
         let number = sessions.filter { $0.record.sidechatOf == anchor.id }.count + 1
         let quest = insertSession(ChatSession.sidequestRecord(of: parent, anchor: anchor, number: number,
-                                                              backend: parent.record.backend.other, task: task))
+                                                              backend: target, task: task))
         quest.beginSidequest(from: parent)
     }
 

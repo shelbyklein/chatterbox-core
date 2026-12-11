@@ -7,8 +7,8 @@ import Observation
 @MainActor @Observable
 final class ThreadTools {
     static let shared = ThreadTools()
-    private struct Entry { var chips: [Companion.ToolChip]; var at: Date }
-    private var entries: [String: Entry] = [:]
+    private var entries: [String: [Companion.ToolChip]] = [:]
+    @ObservationIgnored private var checkedAt: [String: Date] = [:]
     @ObservationIgnored private var loading: Set<String> = []
     static let lifetime: TimeInterval = 60
 
@@ -16,20 +16,22 @@ final class ThreadTools {
     /// fresh look when the last one is over a minute old.
     func chips(for session: ChatSession) -> [Companion.ToolChip]? {
         let key = Self.key(session)
-        let entry = entries[key]
-        if entry.map({ Date().timeIntervalSince($0.at) > Self.lifetime }) ?? true { refresh(session, key: key) }
-        return entry?.chips
+        let cached = entries[key]
+        if checkedAt[key].map({ Date().timeIntervalSince($0) > Self.lifetime }) ?? true { refresh(session, key: key) }
+        return cached
     }
 
     #if DEBUG
     /// For render tests: these chips, as if just looked up, so no real agent config is read.
     func seed(_ chips: [Companion.ToolChip], for session: ChatSession) {
-        entries[Self.key(session)] = Entry(chips: chips, at: .distantFuture)
+        let key = Self.key(session)
+        entries[key] = chips
+        checkedAt[key] = .distantFuture
     }
     #endif
 
     private static func key(_ session: ChatSession) -> String {
-        "\(session.record.backend.rawValue)|\(session.record.boundFolder ?? "")|\(session.record.studioID?.uuidString ?? "")|\(session.record.agentID?.uuidString ?? "")|\(ToolScopes.fingerprint(for: session))"
+        "\(session.record.backend.rawValue)|\(session.record.boundFolder ?? "")|\(session.record.hubID?.uuidString ?? "")|\(session.record.studioID?.uuidString ?? "")|\(session.record.agentID?.uuidString ?? "")|\(ToolScopes.fingerprint(for: session))"
     }
 
     private func refresh(_ session: ChatSession, key: String) {
@@ -41,10 +43,9 @@ final class ThreadTools {
                 Self.chips(ToolDiscovery.loadedServers(backend, projectFolder: folder, tools: tools), off: tools.off)
             }.value
             self.loading.remove(key)
-            if self.entries[key]?.chips != chips || self.entries[key] == nil {
-                self.entries[key] = Entry(chips: chips, at: Date())
-            } else {
-                self.entries[key]?.at = Date()
+            self.checkedAt[key] = Date()
+            if self.entries[key] != chips {
+                self.entries[key] = chips
             }
         }
     }

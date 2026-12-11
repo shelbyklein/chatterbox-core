@@ -19,7 +19,7 @@ struct ThreadSidebarActions {
 
 /// The sidebar's sections, in order.
 enum ThreadSidebarSection: String, CaseIterable, Identifiable {
-    case status, place, work, outputs, skills, notes, tools, runs
+    case status, place, work, outputs, skills, tools
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -28,9 +28,7 @@ enum ThreadSidebarSection: String, CaseIterable, Identifiable {
         case .work: "Task & work"
         case .outputs: "Outputs"
         case .skills: "Skills used"
-        case .notes: "Notes"
         case .tools: "Tools"
-        case .runs: "Runs here"
         }
     }
     var icon: String {
@@ -40,9 +38,7 @@ enum ThreadSidebarSection: String, CaseIterable, Identifiable {
         case .work: "checklist"
         case .outputs: "photo.on.rectangle.angled"
         case .skills: "sparkles"
-        case .notes: "note.text"
         case .tools: "puzzlepiece.extension"
-        case .runs: "clock.arrow.circlepath"
         }
     }
     /// Open until you close them: what's happening, what it's doing, what it made.
@@ -63,7 +59,7 @@ struct ThreadSidebar: View {
     @AppStorage("threadSidebarSections") private var openSections = ThreadSidebarSection.openByDefault
     @State private var outputs: [ThreadOutput] = []
     @State private var skills: [ThreadSkillUse] = []
-    @State private var automations: [ProjectAutomation] = []
+    @State private var showingToolsPopover = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -103,11 +99,6 @@ struct ThreadSidebar: View {
             guard !Task.isCancelled else { return }
             outputs = collected.0
             skills = collected.1
-        }
-        .task(id: session.record.projectFolder) {
-            guard let folder = session.record.projectFolder else { automations = []; return }
-            automations = await Task.detached(priority: .utility) { ProjectAutomations.load() }.value
-                .filter { $0.projectFolder == folder }
         }
     }
 
@@ -149,9 +140,7 @@ struct ThreadSidebar: View {
             case .work: hasWork
             case .outputs: !outputs.isEmpty
             case .skills: !skills.isEmpty
-            case .notes: true
             case .tools: !(ThreadTools.shared.chips(for: session) ?? []).isEmpty
-            case .runs: !runs.isEmpty || !automations.isEmpty
             }
         }
     }
@@ -169,9 +158,7 @@ struct ThreadSidebar: View {
         case .work: Text(workSummary)
         case .outputs: Text(outputsSummary)
         case .skills: Text(skillsSummary)
-        case .notes: Text(notesSummary)
         case .tools: Text(toolsSummary)
-        case .runs: Text(runsSummary)
         }
     }
 
@@ -182,9 +169,7 @@ struct ThreadSidebar: View {
         case .work: workDetail
         case .outputs: outputsDetail
         case .skills: skillsDetail
-        case .notes: notesDetail
         case .tools: toolsDetail
-        case .runs: runsDetail
         }
     }
 
@@ -284,7 +269,23 @@ struct ThreadSidebar: View {
     }
 
     private var placeSummary: String {
-        let place = studio?.name ?? (session.record.projectFolder != nil ? session.projectName : URL(fileURLWithPath: session.workingFolder).lastPathComponent)
+        let place: String
+        if let hubID = session.record.hubID, let hub = model.hub(hubID) {
+            if let tf = session.record.threadFolder {
+                let normTF = RuntimePaths.normalize(tf)
+                if let spoke = hub.spokes.first(where: { $0.kind == .project && (normTF == $0.normalizedTarget || normTF.hasPrefix($0.normalizedTarget + "/")) }) {
+                    let key = SpaceIcons.key(studioID: nil, projectFolder: spoke.normalizedTarget)
+                    let spaceName = SpaceIcons.shared.name(forKey: key) ?? spoke.trimmedLabel ?? URL(fileURLWithPath: spoke.normalizedTarget).lastPathComponent
+                    place = "\(hub.name) · \(spaceName)"
+                } else {
+                    place = "\(hub.name) · \(URL(fileURLWithPath: normTF).lastPathComponent)"
+                }
+            } else {
+                place = hub.name
+            }
+        } else {
+            place = studio?.name ?? (session.record.projectFolder != nil ? session.projectName : URL(fileURLWithPath: session.workingFolder).lastPathComponent)
+        }
         return [place, git?.branch, session.runMachine?.name].compactMap { $0 }.joined(separator: " \u{00B7} ")
     }
 
@@ -442,30 +443,6 @@ struct ThreadSidebar: View {
         }
     }
 
-    // MARK: - Notes
-
-    private var noteScope: String { PinnedNotesStore.scope(for: session.record) }
-    private var notes: [PinnedNote] { PinnedNotesStore.shared.notes[noteScope] ?? [] }
-    private var pins: [PinnedMessage] { PinnedMessagesStore.shared.pins(for: session.id) }
-    private var brief: String { session.record.brief ?? "" }
-
-    private var notesSummary: String {
-        if let line = brief.split(whereSeparator: \.isNewline).first { return "Brief: " + line }
-        let parts = [notes.isEmpty ? nil : "\(notes.count) note\(notes.count == 1 ? "" : "s")",
-                     pins.isEmpty ? nil : "\(pins.count) pinned"].compactMap { $0 }
-        return parts.isEmpty ? "Add a brief or a note" : parts.joined(separator: " \u{00B7} ")
-    }
-
-    private var notesDetail: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            BriefRow(session: session)
-            ChatNotes(scope: noteScope, project: session.record.projectFolder != nil, panelWidth: Self.width - 32)
-                .id(noteScope)
-            ChatPins(chat: session.id, agentName: session.record.backend.label,
-                     panelWidth: Self.width - 32, jump: actions.jumpToPin)
-        }
-    }
-
     // MARK: - Skills used
 
     /// "concept-to-indesign, vispix +2": the newest first.
@@ -500,40 +477,17 @@ struct ThreadSidebar: View {
         return "\(on) on" + (off > 0 ? " \u{00B7} \(off) off" : "")
     }
     private var toolsDetail: some View {
-        ToolsButton(session: session, label: AnyView(
+        VStack(alignment: .leading, spacing: 8) {
             FlowLayout(spacing: 4) {
                 ForEach(chips) { chip in ToolChipView(chip: chip) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        ))
-        .help("Tools: MCP servers, connectors and skills for this thread. Click for details and to change them.")
-    }
-
-    // MARK: - Runs here
-
-    /// Sidechats and sidequests started from this thread, still open.
-    private var runs: [ChatSession] {
-        model.activeSessions.filter { ($0.record.sidechatOf == session.id || $0.record.sidequestOf == session.id) && !$0.isWorkThread }
-            .sorted { $0.lastActivity > $1.lastActivity }
-    }
-    private var runsSummary: String {
-        [runs.isEmpty ? nil : "\(runs.count) sidechat\(runs.count == 1 ? "" : "s")",
-         automations.isEmpty ? nil : "\(automations.count) automation\(automations.count == 1 ? "" : "s")"]
-            .compactMap { $0 }.joined(separator: " \u{00B7} ")
-    }
-    private var runsDetail: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(runs) { run in
-                let state = WorkThreadState(run)
-                SidebarRowButton(icon: run.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath" : "bubble.left.and.bubble.right",
-                                 title: run.title, trailing: state.label, trailingTint: state.color,
-                                 help: "\(run.title): \(state.label). Click to peek at it beside this thread.") { model.peek(run.id, from: session.id) }
+            SidebarRowButton(icon: "slider.horizontal.3", title: "Manage Tools\u{2026}",
+                             help: "Tools: MCP servers, connectors and skills for this thread. Click to inspect or change them.") {
+                showingToolsPopover = true
             }
-            ForEach(automations) { automation in
-                SidebarRowButton(icon: "clock.arrow.circlepath", title: automation.title,
-                                 trailing: automation.enabled ? ProjectAutomations.scheduleText(automation) : "Off",
-                                 help: "An automation of this project. Click to see and change automations.", action: actions.openAutomations)
+            .popover(isPresented: $showingToolsPopover, arrowEdge: .leading) {
+                SessionToolsSummary(session: session).padding(16).frame(width: 320, height: 360)
             }
         }
     }
@@ -712,15 +666,15 @@ struct WorkThreadRow: View {
     }
 }
 
-/// Starting something from this thread: each opens the form its column button used to.
+/// Starting something from this thread: Work Thread, Sidequest (to any other agent), or Sidechat.
 private struct StartActions: View {
     let session: ChatSession
     @Environment(AppModel.self) private var model
     @State private var startingWork = false
     @State private var sidequest = false
+    @State private var sidequestBackend: Backend = .claude
     @State private var sidequestTask = ""
-    @State private var presets = false
-    private var other: Backend { session.record.backend.other }
+    private var otherBackends: [Backend] { Backend.allCases.filter { $0 != session.record.backend } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -729,29 +683,30 @@ private struct StartActions: View {
                     action("Work Thread", "arrow.triangle.branch", "Start a work thread: a fresh thread in this folder for one piece of work, from a brief; its result comes back here") { startingWork = true }
                         .popover(isPresented: $startingWork, arrowEdge: .leading) { WorkThreadForm(front: session) { startingWork = false } }
                 }
-                action("Sidequest", "point.topleft.down.to.point.bottomright.curvepath", "Sidequest: send a task to \(other.label), and its answer comes back here") { sidequest = true }
-                    .popover(isPresented: $sidequest, arrowEdge: .leading) {
-                        SidequestForm(agent: other.label, from: session.record.backend.label, task: $sidequestTask) {
-                            model.newSidequest(of: session, task: sidequestTask)
-                            sidequestTask = ""; sidequest = false
+                Menu {
+                    ForEach(otherBackends) { backend in
+                        Button("Sidequest to \(backend.label)\u{2026}") {
+                            sidequestBackend = backend
+                            sidequestTask = ""
+                            sidequest = true
                         }
                     }
+                } label: {
+                    Label("Sidequest", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .menuStyle(.borderedButton)
+                .controlSize(.small)
+                .help("Sidequest: send a task to another agent (Claude, Codex, or Gemini), and its answer comes back here")
+                .popover(isPresented: $sidequest, arrowEdge: .leading) {
+                    SidequestForm(agent: sidequestBackend.label, from: session.record.backend.label, task: $sidequestTask) {
+                        model.newSidequest(of: session, task: sidequestTask, backend: sidequestBackend)
+                        sidequestTask = ""; sidequest = false
+                    }
+                }
                 action("Sidechat", "bubble.left.and.bubble.right", "New Sidechat: a separate thread with a context handoff from this session, in the same folder") {
                     model.newSidechat(of: session)
-                }
-                action("Presets", "bolt", session.isRunning ? "Prompt presets are available once the reply finishes" : "Prompt presets: send a saved prompt to this thread") { presets = true }
-                    .disabled(session.isRunning)
-                    .popover(isPresented: $presets, arrowEdge: .leading) {
-                        QuickPromptList { prompt in presets = false; session.send(prompt.prompt) }
-                    }
-                if DeskModel.shared.hasTasks, session.record.sidequestOf == nil, session.record.automationID == nil {
-                    Menu { ThreadTaskMenu(session: session) } label: {
-                        Label(DeskModel.shared.task(of: session.id) == nil ? "Task" : "Task", systemImage: "checklist")
-                    }
-                    .menuStyle(.borderlessButton)
-                    .controlSize(.small)
-                    .fixedSize()
-                    .help("Make this a task on the Desk, link it to one, or unlink it")
                 }
             }
         }
@@ -767,34 +722,6 @@ private struct StartActions: View {
         .controlSize(.small)
         .help(help)
         .accessibilityLabel(title == "Work Thread" ? "Start a Work Thread" : title)
-    }
-}
-
-/// The Brief: its first lines, and the editor behind Edit.
-private struct BriefRow: View {
-    let session: ChatSession
-    @State private var editing = false
-    private var brief: String { session.record.brief ?? "" }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Label("Brief", systemImage: brief.isEmpty ? "doc.text" : "doc.text.fill").font(.callout.weight(.medium))
-                Spacer()
-                Button(brief.isEmpty ? "Add" : "Edit") { editing = true }
-                    .buttonStyle(.link).font(.caption)
-                    .popover(isPresented: $editing, arrowEdge: .leading) { BriefEditor(session: session) { editing = false } }
-            }
-            if brief.isEmpty {
-                Text("What this thread is for, the tools to use, the key files. Both agents get it.")
-                    .font(.caption).foregroundStyle(Color.metadata).fixedSize(horizontal: false, vertical: true)
-            } else {
-                Text(brief).font(.caption).lineLimit(4).foregroundStyle(.primary)
-                    .help(brief).textSelection(.enabled)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(brief.isEmpty ? "Brief, not set" : "Brief: \(brief)")
     }
 }
 

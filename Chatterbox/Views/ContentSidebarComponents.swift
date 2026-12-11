@@ -558,26 +558,31 @@ struct FlowLayout: Layout {
     var spacing: CGFloat = 4
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? .infinity
+        let maxWidth = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0, widest: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > width { x = 0; y += rowHeight + spacing; rowHeight = 0 }
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+            let raw = view.sizeThatFits(.unspecified)
+            let w = maxWidth.isFinite ? min(raw.width, maxWidth) : raw.width
+            let h = raw.height
+            if x > 0, x + w > maxWidth { x = 0; y += rowHeight + spacing; rowHeight = 0 }
+            x += w + spacing
+            rowHeight = max(rowHeight, h)
             widest = max(widest, x - spacing)
         }
-        return CGSize(width: min(widest, width), height: y + rowHeight)
+        let finalWidth = maxWidth.isFinite ? maxWidth : widest
+        return CGSize(width: finalWidth, height: y + rowHeight)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, rowHeight: CGFloat = 0
         for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > bounds.minX, x + size.width > bounds.maxX { x = bounds.minX; y += rowHeight + spacing; rowHeight = 0 }
-            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-            x += size.width + spacing
-            rowHeight = max(rowHeight, size.height)
+            let raw = view.sizeThatFits(.unspecified)
+            let w = min(raw.width, bounds.width)
+            let h = raw.height
+            if x > bounds.minX, x + w > bounds.maxX + 0.5 { x = bounds.minX; y += rowHeight + spacing; rowHeight = 0 }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: w, height: h))
+            x += w + spacing
+            rowHeight = max(rowHeight, h)
         }
     }
 }
