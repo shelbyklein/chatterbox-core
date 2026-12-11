@@ -15,15 +15,50 @@ struct ContextTagsSettingsView: View {
 
     private var activeTags: [ContextTag] { registry.activeTags }
 
+    private struct HubSpaceGroup: Identifiable {
+        let id: UUID
+        let hubName: String
+        let spaces: [(name: String, folder: String, icon: String)]
+    }
+
+    private var hubSpaceGroups: [HubSpaceGroup] {
+        let icons = SpaceIcons.shared
+        return model.activeHubs
+            .filter { $0.kind == .vertical }
+            .compactMap { hub in
+                var seen: Set<String> = []
+                let items: [(name: String, folder: String, icon: String)] = hub.spokes.compactMap { spoke in
+                    guard spoke.kind == .project else { return nil }
+                    let norm = spoke.normalizedTarget
+                    guard seen.insert(norm).inserted else { return nil }
+                    let key = SpaceIcons.key(studioID: nil, projectFolder: norm)
+                    let name = icons.name(forKey: key)
+                        ?? spoke.trimmedLabel
+                        ?? URL(fileURLWithPath: norm).lastPathComponent
+                    let icon = icons.symbol(forKey: key) ?? "folder"
+                    return (name: name, folder: norm, icon: icon)
+                }
+                guard !items.isEmpty else { return nil }
+                return HubSpaceGroup(id: hub.id, hubName: hub.name, spaces: items)
+            }
+    }
+
+    private var hubOwnedFolders: Set<String> {
+        Set(hubSpaceGroups.flatMap { $0.spaces.map(\.folder) })
+    }
+
     private var projectItems: [(name: String, folder: String)] {
+        let owned = hubOwnedFolders
         var byNorm: [String: (String, String)] = [:]
         for session in model.sidebarProjects {
             guard let folder = session.record.projectFolder else { continue }
             let norm = RuntimePaths.normalize(folder)
+            guard !owned.contains(norm) else { continue }
             byNorm[norm] = (session.projectName, norm)
         }
         for folder in registry.projectTags.keys {
             let norm = RuntimePaths.normalize(folder)
+            guard !owned.contains(norm) else { continue }
             if byNorm[norm] == nil {
                 byNorm[norm] = (URL(fileURLWithPath: norm).lastPathComponent, norm)
             }
@@ -123,22 +158,38 @@ struct ContextTagsSettingsView: View {
             }
 
             if !activeTags.isEmpty {
-                Section {
-                    if projectItems.isEmpty {
-                        Text("No projects yet.").foregroundStyle(.secondary)
-                    }
-                    ForEach(projectItems, id: \.folder) { project in
-                        assignmentRow(
-                            title: project.name,
-                            icon: "folder",
-                            assigned: Set(registry.slugs(forProject: project.folder))
-                        ) { slug in
-                            registry.toggleTag(slug, forProject: project.folder)
-                            saveRegistry()
+                ForEach(hubSpaceGroups) { group in
+                    Section {
+                        ForEach(group.spaces, id: \.folder) { space in
+                            assignmentRow(
+                                title: space.name,
+                                icon: space.icon,
+                                assigned: Set(registry.slugs(forProject: space.folder))
+                            ) { slug in
+                                registry.toggleTag(slug, forProject: space.folder)
+                                saveRegistry()
+                            }
                         }
+                    } header: {
+                        Label(group.hubName, systemImage: "atom")
                     }
-                } header: {
-                    Text("Project Assignments")
+                }
+
+                if !projectItems.isEmpty {
+                    Section {
+                        ForEach(projectItems, id: \.folder) { project in
+                            assignmentRow(
+                                title: project.name,
+                                icon: "folder",
+                                assigned: Set(registry.slugs(forProject: project.folder))
+                            ) { slug in
+                                registry.toggleTag(slug, forProject: project.folder)
+                                saveRegistry()
+                            }
+                        }
+                    } header: {
+                        Text("Standalone Projects")
+                    }
                 }
             }
 

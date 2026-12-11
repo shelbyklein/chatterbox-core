@@ -55,6 +55,9 @@ struct HubsSidebarView: View {
             if model.selectedHubID == nil { model.selectedHubID = model.activeHubs.first?.id }
             if desk.snapshot == nil { desk.refresh() }
         }
+        .onChange(of: model.showingSettings) { _, showing in
+            if !showing { tagRegistry = ContextTags.load() }
+        }
         .sheet(item: $editingHub) { hub in
             HubEditorSheet(hub: hub, isNew: isCreatingNew, tags: tagRegistry.activeTags) { saved in
                 saved.ensureFolderStructure()
@@ -594,6 +597,22 @@ struct HubsSidebarView: View {
                         .contextMenu {
                             Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke, in: hub) }
                             Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
+                            if let folder = spoke.projectFolder, !tagRegistry.activeTags.isEmpty {
+                                Menu("Playbooks") {
+                                    ForEach(tagRegistry.activeTags) { tag in
+                                        let assigned = tagRegistry.slugs(forProject: folder).contains(tag.id)
+                                        Button {
+                                            togglePlaybook(tag.id, forProjectFolder: folder)
+                                        } label: {
+                                            if assigned {
+                                                Label(tag.name, systemImage: "checkmark")
+                                            } else {
+                                                Text(tag.name)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             Button("Rename Space\u{2026}") {
                                 renamingSpace = RenameSpaceTarget(
                                     hubID: hub.id,
@@ -1186,6 +1205,12 @@ struct HubsSidebarView: View {
         if model.selectedHubID == hub.id {
             model.selectedHubID = model.activeHubs.first?.id
         }
+    }
+
+    private func togglePlaybook(_ slug: String, forProjectFolder folder: String) {
+        tagRegistry.toggleTag(slug, forProject: folder)
+        try? ContextTags.save(tagRegistry)
+        tagRegistry = ContextTags.load()
     }
 
     private func scanAndImportHubs() {
