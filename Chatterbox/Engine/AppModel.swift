@@ -452,6 +452,36 @@ final class AppModel {
         let projects = activeSessions.filter { $0.record.agentID == nil && $0.record.projectFolder != nil && $0.record.worktreeOf == nil }
         return ordered(projects, by: ProjectSort.current, name: \.projectName)
     }
+
+    /// Chatterbox itself — the single docked project at the bottom of the Mac sidebar (and under Activity on mobile).
+    var chatterboxProject: ChatSession? {
+        let projects = sidebarProjects
+        return projects.first {
+            $0.projectName.caseInsensitiveCompare("Chatterbox") == .orderedSame
+                || $0.record.projectFolder?.hasSuffix("/Chatterbox") == true
+        } ?? projects.first
+    }
+
+    /// Opens a session (such as Chatterbox or one of its sidechats/work threads from the bottom dock)
+    /// in the right pane without switching away from the current sidebar tab.
+    func openInCurrentSidebar(_ session: ChatSession) {
+        let keepChats = showingChatsSidebar
+        let keepAgents = showingAgentsSidebar
+        let keepActivity = showingActivity
+        let keepHubs = showingHubs
+        selectedID = session.id
+        if keepChats {
+            showingChatsSidebar = true
+            showingAgentsSidebar = false
+        } else if keepAgents {
+            showingAgentsSidebar = true
+            showingChatsSidebar = false
+        } else if keepActivity {
+            showingActivity = true
+        } else if keepHubs {
+            showingHubs = true
+        }
+    }
     /// Threads in a sort's order; ties go by name.
     private func ordered(_ threads: [ChatSession], by sort: ProjectSort, name: @escaping (ChatSession) -> String) -> [ChatSession] {
         let byName: (ChatSession, ChatSession) -> Bool = { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
@@ -1620,6 +1650,11 @@ final class AppModel {
         let session = saved.flatMap { id in sessions.first { $0.id == id && $0.record.archivedAt == nil } }
             ?? activeSessions.first
         let home = showingHome; selectedID = session?.id; showingHome = home
+        // Projects tab is retired: when the restored session is a project (Chatterbox), open Activity
+        // on the left so Chatterbox sits neatly in the bottom sidebar dock instead of an orphaned Projects tab.
+        if RuntimeClient.usesDaemon, !showingHome, !showingActivity, !showingHubs, !showingChatsSidebar, !showingAgentsSidebar, studioSidebarID == nil {
+            showingActivity = true
+        }
     }
 
     private func wantsTranscript(_ id: UUID) -> Bool { selectedID == id || (transcriptReaders[id] ?? 0) > 0 }

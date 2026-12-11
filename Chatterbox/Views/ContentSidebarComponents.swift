@@ -1076,3 +1076,302 @@ struct NewSessionSheet: View {
         dismiss()
     }
 }
+
+// MARK: - Chatterbox Sidebar Bottom Dock
+
+/// The single docked project (Chatterbox) pinned at the bottom of the left sidebar above Archived.
+/// Collapsed by default to one compact line with a `^` chevron that expands upward into the full
+/// Chatterbox family card (main thread + sidechats, work threads, and worktrees).
+struct ChatterboxProjectDock: View {
+    @Environment(AppModel.self) private var model
+    let menu: (ChatSession) -> AnyView
+    var onDelete: ((ChatSession) -> Void)? = nil
+
+    @AppStorage("chatterboxDockExpanded") private var expanded = false
+    @State private var hoveredHeader = false
+
+    private let appearance = ReaderStyleSettings()
+
+    private var root: ChatSession? { model.chatterboxProject }
+
+    private func children(of root: ChatSession) -> [ChatSession] {
+        var result: [ChatSession] = []
+        result += model.sidechats(of: root)
+        for branch in model.worktrees(of: root) {
+            result.append(branch)
+            result += model.sidechats(of: branch)
+        }
+        return result
+    }
+
+    var body: some View {
+        if let root {
+            let kids = children(of: root)
+            let family = [root] + kids
+            let anyWorking = family.contains(where: \.isRunning)
+            let anyWaiting = family.contains(where: \.isWaitingOnYou)
+            let anyUnread = family.contains { Attention.shared.unread.contains($0.id) }
+            let anySelected = family.contains { $0.id == model.selectedID }
+
+            VStack(alignment: .leading, spacing: 0) {
+                if expanded {
+                    expandedCard(root: root, kids: kids, anyWaiting: anyWaiting, anyWorking: anyWorking, anyUnread: anyUnread)
+                } else {
+                    collapsedBar(root: root, kidsCount: kids.count, anyWaiting: anyWaiting, anyWorking: anyWorking, anyUnread: anyUnread, anySelected: anySelected)
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Color.primary.opacity(expanded ? 0.055 : 0.045))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(
+                        anyWaiting ? Color.attention.opacity(0.65)
+                        : anySelected ? Color.accentColor.opacity(0.45)
+                        : Color.primary.opacity(0.11),
+                        lineWidth: 1
+                    )
+            )
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chatterbox-project-dock")
+        }
+    }
+
+    private func collapsedBar(root: ChatSession, kidsCount: Int, anyWaiting: Bool, anyWorking: Bool, anyUnread: Bool, anySelected: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button { model.openInCurrentSidebar(root) } label: {
+                HStack(spacing: 7) {
+                    statusGlyph(waiting: anyWaiting, working: anyWorking, unread: anyUnread, session: root)
+                    Image(root.record.backend.iconName)
+                        .resizable().scaledToFit()
+                        .frame(width: 13, height: 13)
+                    Text(root.title)
+                        .font(.callout.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if !root.queuedItems.isEmpty {
+                        HStack(spacing: 2) {
+                            Image(systemName: "clock").font(.system(size: 9))
+                            Text("\(root.queuedItems.count)").font(.caption2.monospacedDigit())
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    }
+                    if kidsCount > 0 {
+                        Text("\(kidsCount)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    }
+                }
+                .padding(.vertical, 7)
+                .padding(.leading, 9)
+                .padding(.trailing, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu { menu(root) }
+            .help("Open \(root.title)")
+
+            Button {
+                withAnimation(.smooth(duration: 0.2)) { expanded = true }
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(hoveredHeader ? 0.11 : 0.06)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.trailing, 6)
+            .onHover { hoveredHeader = $0 }
+            .help("Expand Chatterbox threads")
+            .accessibilityLabel("Expand Chatterbox")
+            .accessibilityIdentifier("chatterbox-dock-expand")
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(anySelected ? SessionMarks.selectedFill.opacity(0.6) : Color.clear)
+        )
+    }
+
+    private func expandedCard(root: ChatSession, kids: [ChatSession], anyWaiting: Bool, anyWorking: Bool, anyUnread: Bool) -> some View {
+        let rootSelected = model.selectedID == root.id
+        return VStack(alignment: .leading, spacing: 0) {
+            // Header row: main Chatterbox thread + Quick Sidechat + Collapse button
+            HStack(spacing: 6) {
+                Button { model.openInCurrentSidebar(root) } label: {
+                    HStack(spacing: 7) {
+                        statusGlyph(waiting: root.isWaitingOnYou, working: root.isRunning, unread: Attention.shared.unread.contains(root.id), session: root)
+                        Image(root.record.backend.iconName)
+                            .resizable().scaledToFit()
+                            .frame(width: 14, height: 14)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 5) {
+                                Text(root.title)
+                                    .font(.callout.weight(.semibold))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(ShortAge.string(since: root.lastActivity))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                            if let subtitle = subtitle(for: root) {
+                                Text(subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(rootSelected ? SessionMarks.selectedFill : Color.clear)
+                            .needsYouBar(root.isWaitingOnYou)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .contextMenu { menu(root) }
+
+                Button { model.newSidechat(of: root) } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.06)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("New Sidechat in \(root.title)")
+                .accessibilityLabel("New Sidechat in \(root.title)")
+
+                Button {
+                    withAnimation(.smooth(duration: 0.2)) { expanded = false }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(hoveredHeader ? 0.11 : 0.06)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hoveredHeader = $0 }
+                .help("Collapse Chatterbox to a single line")
+                .accessibilityLabel("Collapse Chatterbox")
+                .accessibilityIdentifier("chatterbox-dock-collapse")
+            }
+            .padding(4)
+
+            if !kids.isEmpty {
+                Divider()
+                    .opacity(0.3)
+                    .padding(.horizontal, 8)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(kids) { child in
+                            childRow(child, under: root)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 4)
+                }
+                .frame(maxHeight: min(220, CGFloat(kids.count) * 30 + 10))
+                .scrollIndicators(.automatic)
+            }
+        }
+    }
+
+    private func childRow(_ session: ChatSession, under root: ChatSession) -> some View {
+        let selected = model.selectedID == session.id
+        let isTemporary = session.record.sidechatOf != nil && session.record.workOf == nil && session.record.automationID == nil && session.record.archivedAt == nil
+        let badge: String? = session.record.workOf != nil ? "Work" : isTemporary ? "Temporary" : session.record.worktreeOf != nil ? "Branch" : nil
+        let glyph = session.record.worktreeOf != nil ? "arrow.triangle.branch"
+            : session.record.workOf != nil ? "arrow.turn.down.right"
+            : session.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath"
+            : "bubble.left.and.bubble.right"
+
+        return HStack(spacing: 6) {
+            Image(systemName: glyph)
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .frame(width: 12)
+            if session.isWaitingOnYou {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.attention)
+            } else if session.isRunning {
+                ActivitySpinner(color: appearance.style.color(for: session))
+                    .frame(width: 10, height: 10)
+            } else if Attention.shared.unread.contains(session.id) {
+                Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+            } else {
+                Image(session.record.backend.iconName)
+                    .resizable().scaledToFit()
+                    .frame(width: 11, height: 11)
+                    .opacity(0.85)
+            }
+            Text(session.title)
+                .font(.caption.weight(selected ? .semibold : .regular))
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if let badge {
+                Text(badge)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(selected ? SessionMarks.selectedFill : Color.clear)
+                .needsYouBar(session.isWaitingOnYou)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { model.openInCurrentSidebar(session) }
+        .modifier(TemporaryRowActions(
+            enabled: isTemporary && onDelete != nil,
+            id: session.id,
+            archive: { withAnimation(.smooth(duration: 0.2)) { model.archive(session) } },
+            delete: { onDelete?(session) }
+        ))
+        .contextMenu { menu(session) }
+    }
+
+    @ViewBuilder
+    private func statusGlyph(waiting: Bool, working: Bool, unread: Bool, session: ChatSession) -> some View {
+        if waiting {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.attention)
+        } else if working {
+            ActivitySpinner(color: appearance.style.color(for: session))
+                .frame(width: 11, height: 11)
+        } else if unread {
+            Circle().fill(Color.accentColor).frame(width: 7, height: 7)
+        } else {
+            Circle().fill(Color.green.opacity(0.85)).frame(width: 7, height: 7)
+        }
+    }
+
+    private func subtitle(for session: ChatSession) -> String? {
+        if session.isWaitingOnYou { return "Needs you" }
+        if session.isRunning, let step = session.lastActionSummary, !step.isEmpty {
+            return DeskStore.short(step, limit: 60)
+        }
+        if let branch = GitStatusStore.shared.status(for: session.record.projectFolder)?.branch {
+            return "Ready \u{00B7} \(branch)"
+        }
+        return nil
+    }
+}

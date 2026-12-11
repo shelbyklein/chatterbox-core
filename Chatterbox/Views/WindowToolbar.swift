@@ -137,10 +137,11 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     private var recentReinstalls: [Date] = []
     private var lastViewCounts: Attention.ViewCounts?
     /// The view button apply() last highlighted; a click changes one, which tells pickView which.
-    private var viewIndex = 1
-    /// Activity, Projects, Hubs, Chats, Agents, then Command Center. Automations has its own button, on the right.
-    private static let viewSymbols = ["waveform.path", "folder", "atom", "bubble.left", "person.2", "rectangle.split.2x2"]
-    private static let viewLabels = ["Activity", "Projects", "Hubs", "Chats", "Agents", "Command Center"]
+    private var viewIndex = 0
+    /// Activity, Hubs, Chats, Agents, then Command Center. Automations has its own button, on the right.
+    /// Chatterbox (the only remaining project) is docked at the bottom of the left sidebar on every tab.
+    private static let viewSymbols = ["waveform.path", "atom", "bubble.left", "person.2", "rectangle.split.2x2"]
+    private static let viewLabels = ["Activity", "Hubs", "Chats", "Agents", "Command Center"]
 
     /// Fixed-size icons reserve badge space even when the count is zero.
     private static func viewImage(_ symbol: String, count: Int) -> NSImage {
@@ -215,28 +216,28 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         if let views = items[ID.views] as? NSToolbarItemGroup {
             let index = model.showingArchive || model.showingSettings || model.showingAutomations || desk || model.showingHome ? -1
                 : model.showingActivity ? 0
-                : model.showingCommandCenter ? 5
-                : model.showingAgentsSidebar ? 4
-                : model.showingHubs ? 2
-                : model.showingChatsSidebar ? 3 : 1
+                : model.showingCommandCenter ? 4
+                : model.showingAgentsSidebar ? 3
+                : model.showingHubs ? 1
+                : model.showingChatsSidebar ? 2 : 0
             // Set here, one or none (Settings, Automations): a select-one group always keeps one.
             viewIndex = index
             for i in views.subitems.indices where views.isSelected(at: i) != (i == index) { views.setSelected(i == index, at: i) }
             let counts = Attention.shared.viewCounts(in: model)
             if counts != lastViewCounts {
                 lastViewCounts = counts
-                let values = [counts.activity, counts.projects, counts.hubs, counts.chats, counts.agents, 0]
+                let values = [counts.activity, counts.hubs, counts.chats, counts.agents, 0]
                 for (i, subitem) in views.subitems.enumerated() {
-                    guard i < 5 else { continue }
+                    guard i < 4 else { continue }
                     subitem.image = Self.viewImage(Self.viewSymbols[i], count: values[i])
                     if i == 0 {
                         subitem.toolTip = "Activity (⌘1)" + (values[i] > 0 ? " · \(values[i]) sessions need you or have new replies" : " · Working sessions and new replies")
-                    } else if i == 2 {
-                        subitem.toolTip = "Hubs (⌘3)" + (values[i] > 0 ? " · \(values[i]) Hub threads need you or have new replies" : " · Hubs, Spaces, and Playbooks")
-                    } else if i == 4 {
-                        subitem.toolTip = "Agents (⌘5)" + (values[i] > 0 ? " · \(values[i]) agents need you or have new replies" : " · Scoped Desk Agents")
+                    } else if i == 1 {
+                        subitem.toolTip = "Hubs (⌘2)" + (values[i] > 0 ? " · \(values[i]) Hub threads need you or have new replies" : " · Hubs, Spaces, and Playbooks")
+                    } else if i == 3 {
+                        subitem.toolTip = "Agents (⌘4)" + (values[i] > 0 ? " · \(values[i]) agents need you or have new replies" : " · Scoped Desk Agents")
                     } else {
-                        subitem.toolTip = Self.viewLabels[i] + (values[i] > 0 ? " · \(values[i]) sessions need you (unseen replies or pending requests)" : " · Nothing waiting for you")
+                        subitem.toolTip = Self.viewLabels[i] + " (⌘3)" + (values[i] > 0 ? " · \(values[i]) sessions need you (unseen replies or pending requests)" : " · Nothing waiting for you")
                     }
                 }
             }
@@ -387,18 +388,18 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         switch clicked {
         case 0:
             model.showActivity()
-        case 2:
+        case 1:
             model.showHubs()
-        case 3:
+        case 2:
             AppPreferences.defaults.set(false, forKey: "sidebarChatsCollapsed")
             model.showView(.chats)
-        case 4:
+        case 3:
             model.showView(.agents)
-        case 5:
+        case 4:
             model.showingHome = false; model.showingHubs = false; model.showingActivity = false; model.showingSettings = false; model.showingAutomations = false
             model.showingCommandCenter = true
         default:
-            model.showView(.projects)
+            model.showActivity()
         }
         apply()
     }

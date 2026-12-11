@@ -170,6 +170,7 @@ struct MobileNewReplies: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(MobileStore.self) private var store
     @AppStorage("mobileActivityExpanded") private var expanded = true
+    @AppStorage("mobileChatterboxExpanded") private var chatterboxExpanded = false
     @State private var pending: ManagementAction?
     @State private var problem: String?
     @State private var busy = Set<UUID>()
@@ -319,7 +320,9 @@ struct MobileNewReplies: View {
                 && !activeFamilyIDs.contains($0.id)
                 && matches($0)
         }.sorted { ($0.pinnedRank ?? 0) < ($1.pinnedRank ?? 0) } : []
-        let excludedFromRecent = activeFamilyIDs.union(pinned.map(\.id)).union(agentSessionIDs)
+        let chatterbox = dedicated ? chatterboxFamily : nil
+        let chatterboxIDs: Set<UUID> = chatterbox.map { Set([$0.root.id] + $0.children.map(\.id)) } ?? []
+        let excludedFromRecent = activeFamilyIDs.union(pinned.map(\.id)).union(agentSessionIDs).union(chatterboxIDs)
         let recentChats = dedicated ? MobileSeenReplies.shared.recent(
             in: chats.filter { !isAgentSession($0) && matches($0) },
             excluding: excludedFromRecent
@@ -333,6 +336,7 @@ struct MobileNewReplies: View {
                     workingEntries: workingEntries,
                     replyEntries: replyEntries,
                     queuedEntries: queuedEntries,
+                    chatterbox: chatterbox,
                     pinned: pinned,
                     recent: recentChats,
                     pressure: pressure
@@ -605,14 +609,59 @@ struct MobileNewReplies: View {
         }
     }
 
+    /// Chatterbox itself (the only remaining standalone project) and its sidechats, work threads,
+    /// and worktrees, living under Activity now that the dedicated Projects tab is retired.
+    private var chatterboxFamily: (root: Companion.ChatSummary, children: [Companion.ChatSummary])? {
+        let projectChats: [Companion.ChatSummary] = (store.chatList?.groups ?? [])
+            .filter { $0.kind == .projects }
+            .flatMap(\.chats)
+        let roots = projectChats.filter { chat in
+            chat.workOf == nil && chat.sidechatOf == nil && chat.sidequestOf == nil && chat.worktreeBranch == nil && chat.worktreeOf == nil
+        }
+        let preferred = roots.first { chat in
+            let byProject = chat.project?.caseInsensitiveCompare("Chatterbox") == .orderedSame
+            let byTitle = chat.title.caseInsensitiveCompare("Chatterbox") == .orderedSame
+            return byProject || byTitle
+        }
+        guard let root = preferred ?? roots.first else { return nil }
+        var seen = Set<UUID>([root.id])
+        let directKids = chats.filter { chat in
+            guard chat.id != root.id else { return false }
+            return chat.sidechatOf == root.id || chat.sidequestOf == root.id || chat.workOf == root.id || chat.worktreeOf == root.id
+        }
+        var branchIDs = Set<UUID>()
+        for kid in directKids where kid.worktreeOf == root.id || kid.worktreeBranch != nil {
+            branchIDs.insert(kid.id)
+        }
+        let grandKids = chats.filter { chat in
+            guard let parent = chat.sidechatOf ?? chat.sidequestOf ?? chat.workOf else { return false }
+            return branchIDs.contains(parent)
+        }
+        let allKids = (directKids + grandKids)
+            .filter { seen.insert($0.id).inserted }
+            .sorted { a, b in
+                if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
+                if a.isRunning != b.isRunning { return a.isRunning }
+                return a.updatedAt > b.updatedAt
+            }
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            let matchingKids = allKids.filter { matches($0) }
+            if !matches(root) && matchingKids.isEmpty { return nil }
+            return (root, matchingKids.isEmpty ? allKids : matchingKids)
+        }
+        return (root, allKids)
+    }
+
     /// The dedicated Activity page mirrors Mac's Activity sidebar: Agents circle grid at top,
-    /// then separated Working, New replies (+ Mark read), Queued, Pinned, and cross-device Recent.
+    /// then separated Working, New replies (+ Mark read), Queued, Chatterbox, Pinned, and cross-device Recent.
     @ViewBuilder
     private func dedicatedContent(
         agents: [ActivityAgentItem],
         workingEntries: [MobileActivityEntry],
         replyEntries: [MobileActivityEntry],
         queuedEntries: [MobileActivityEntry],
+        chatterbox: (root: Companion.ChatSummary, children: [Companion.ChatSummary])?,
         pinned: [Companion.ChatSummary],
         recent: [Companion.ChatSummary],
         pressure: Companion.Pressure?
@@ -621,7 +670,7 @@ struct MobileNewReplies: View {
         let replyCount = MobileActivityGroup.flattened(replyEntries, chats: chats).count
         let queuedCount = MobileActivityGroup.flattened(queuedEntries, chats: chats).count
         let activeCount = workingCount + replyCount + queuedCount
-        let hasAnything = !agents.isEmpty || activeCount > 0 || !pinned.isEmpty || !recent.isEmpty
+        let hasAnything = !agents.isEmpty || activeCount > 0 || chatterbox != nil || !pinned.isEmpty || !recent.isEmpty
         if !hasAnything {
             VStack(alignment: .leading, spacing: 16) {
                 pressureRow(pressure).padding(.horizontal, 16)
@@ -682,8 +731,13 @@ struct MobileNewReplies: View {
                         .accessibilityIdentifier("activity-cards")
                     }
 
-                    if !pinned.isEmpty {
+                    if let chatterbox {
                         if activeCount > 0 { Divider().opacity(0.45) }
+                        chatterboxCardSection(root: chatterbox.root, children: chatterbox.children)
+                    }
+
+                    if !pinned.isEmpty {
+                        if activeCount > 0 || chatterbox != nil { Divider().opacity(0.45) }
                         VStack(alignment: .leading, spacing: 8) {
                             sectionHeader(title: "Pinned", count: pinned.count, icon: "pin.fill", iconColor: .orange)
                             LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
@@ -764,6 +818,15 @@ struct MobileNewReplies: View {
                     }
                 }
 
+                if let chatterbox {
+                    Section {
+                        chatterboxListRows(root: chatterbox.root, children: chatterbox.children)
+                    } header: {
+                        sectionHeader(title: "Chatterbox", count: chatterbox.children.count + 1, icon: "sparkle", iconColor: .accentColor)
+                            .textCase(nil)
+                    }
+                }
+
                 if !pinned.isEmpty {
                     Section {
                         ForEach(pinned) { chat in
@@ -796,6 +859,183 @@ struct MobileNewReplies: View {
             }
             .listStyle(.insetGrouped)
             .accessibilityIdentifier("activity-list")
+        }
+    }
+
+    @ViewBuilder
+    private func chatterboxCardSection(root: Companion.ChatSummary, children: [Companion.ChatSummary]) -> some View {
+        let family = [root] + children
+        let anyWorking = !store.isStale && family.contains(where: \.isRunning)
+        let anyWaiting = family.contains(where: \.isWaitingOnYou)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                Button { open(root) } label: {
+                    HStack(spacing: 9) {
+                        chatterboxStatusMark(waiting: anyWaiting, working: anyWorking)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(root.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(Self.shortRelativeFormatter.localizedString(for: root.updatedAt, relativeTo: Date()))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let subtitle = root.subtitle, !subtitle.isEmpty {
+                                Text(subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if !children.isEmpty {
+                    Button {
+                        withAnimation(.smooth(duration: 0.2)) { chatterboxExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(children.count)")
+                                .font(.caption2.weight(.semibold).monospacedDigit())
+                            Image(systemName: chatterboxExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(chatterboxExpanded ? "Collapse Chatterbox threads" : "Expand \(children.count) Chatterbox threads")
+                }
+            }
+            .padding(12)
+
+            if chatterboxExpanded && !children.isEmpty {
+                Divider().padding(.horizontal, 12)
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(children) { child in
+                        chatterboxChildButton(child)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+            }
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
+        .overlay(shape.strokeBorder(anyWaiting ? Color.attention.opacity(0.65) : Color.primary.opacity(0.08), lineWidth: 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("activity-chatterbox-card")
+    }
+
+    @ViewBuilder
+    private func chatterboxListRows(root: Companion.ChatSummary, children: [Companion.ChatSummary]) -> some View {
+        let family = [root] + children
+        let anyWorking = !store.isStale && family.contains(where: \.isRunning)
+        let anyWaiting = family.contains(where: \.isWaitingOnYou)
+        HStack(spacing: 10) {
+            Button { open(root) } label: {
+                HStack(spacing: 9) {
+                    chatterboxStatusMark(waiting: anyWaiting, working: anyWorking)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(root.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        if let subtitle = root.subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !children.isEmpty {
+                Button {
+                    withAnimation(.smooth(duration: 0.2)) { chatterboxExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("\(children.count)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                        Image(systemName: chatterboxExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(chatterboxExpanded ? "Collapse Chatterbox threads" : "Expand \(children.count) Chatterbox threads")
+            }
+        }
+        .padding(.vertical, 4)
+        .accessibilityIdentifier("activity-chatterbox-row")
+
+        if chatterboxExpanded {
+            ForEach(children) { child in
+                chatterboxChildButton(child)
+                    .padding(.leading, 8)
+            }
+        }
+    }
+
+    private func chatterboxChildButton(_ child: Companion.ChatSummary) -> some View {
+        let glyph = child.worktreeBranch != nil ? "arrow.triangle.branch"
+            : child.workOf != nil ? "arrow.turn.down.right"
+            : child.sidequestOf != nil ? "point.topleft.down.to.point.bottomright.curvepath"
+            : "bubble.left.and.bubble.right"
+        let badge: String? = child.workOf != nil ? "Work" : child.sidechatOf != nil ? "Temp" : child.worktreeBranch != nil ? "Branch" : nil
+        return Button { open(child) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: glyph)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14)
+                if child.isWaitingOnYou {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Color.attention)
+                } else if !store.isStale && child.isRunning {
+                    ProgressView().controlSize(.mini)
+                }
+                Text(child.title)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if let badge {
+                    Text(badge)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func chatterboxStatusMark(waiting: Bool, working: Bool) -> some View {
+        if waiting {
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.subheadline)
+                .foregroundStyle(Color.attention)
+        } else if working {
+            ProgressView().controlSize(.small)
+        } else {
+            Circle().fill(Color.green.opacity(0.85)).frame(width: 8, height: 8)
         }
     }
 

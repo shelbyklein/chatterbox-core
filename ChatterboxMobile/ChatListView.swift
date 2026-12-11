@@ -36,7 +36,7 @@ struct ChatListView: View {
         /// The tab a session of this kind lives on.
         static func home(for kind: Companion.ChatGroup.Kind?) -> Page {
             switch kind {
-            case .projects: .projects
+            case .projects: .activity
             case .studio: .hubs
             case .agents: .agents
             case .chats, nil: .chats
@@ -69,8 +69,8 @@ struct ChatListView: View {
     }
     @AppStorage("mobileChatListSort") private var sortName = Sort.recent.rawValue
     private var sort: Sort { Sort(rawValue: sortName) ?? .recent }
-    @AppStorage("mobileChatListPage") private var pageName = Page.projects.rawValue
-    private var page: Page { fixedPage ?? Page(rawValue: pageName) ?? .projects }
+    @AppStorage("mobileChatListPage") private var pageName = Page.activity.rawValue
+    private var page: Page { fixedPage ?? Page(rawValue: pageName) ?? .activity }
     @Environment(\.scenePhase) private var scenePhase
     /// Reliable foreground state from UIApplication (scenePhase can go stale on the Duo).
     private var isAppActive: Bool {

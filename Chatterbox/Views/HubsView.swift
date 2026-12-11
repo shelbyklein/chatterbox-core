@@ -9,6 +9,7 @@ import SwiftUI
 struct HubsSidebarView: View {
     var search: String = ""
     var menu: (ChatSession) -> AnyView = { _ in AnyView(EmptyView()) }
+    var onDeleteSession: ((ChatSession) -> Void)? = nil
     @Environment(AppModel.self) private var model
     private let appearance = ReaderStyleSettings()
     private var desk: DeskModel { .shared }
@@ -45,11 +46,14 @@ struct HubsSidebarView: View {
             hubRail
                 .frame(width: ChatColumns.studioRailWidth)
             Divider()
-            if let hub = selectedHub {
-                hubColumn(hub)
-                    .id(hub.id)
-            } else {
-                emptyColumn
+            VStack(spacing: 0) {
+                if let hub = selectedHub {
+                    hubColumn(hub)
+                        .id(hub.id)
+                } else {
+                    emptyColumn
+                }
+                ChatterboxProjectDock(menu: menu, onDelete: onDeleteSession)
             }
         }
         .onAppear {
