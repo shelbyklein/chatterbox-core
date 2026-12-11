@@ -276,6 +276,11 @@ struct ConversationRecord: Codable {
     /// or `~/Chatterbox/Tags/<slug>`). Spoke threads leave these nil and resolve their Hub dynamically.
     var hubID: UUID?
     var hubFolder: String?
+    /// Dedicated folder for a standalone Chat (`~/Chatterbox/Chats/<YYYY-MM-DD-slug>/`), created lazily
+    /// on its first message so generated files stay tidy without injecting any Hub/Tag prompts.
+    var chatFolder: String?
+    /// Superficial sidebar category ID for grouping standalone Chats visually (nil = Uncategorized).
+    var chatCategoryID: UUID?
     /// "owner/name" of the GitHub repo the project folder's remote points to. Read from
     /// git, not set by hand; kept here so the sidebar and "From GitHub" can find it.
     var githubRepo: String?
@@ -338,8 +343,8 @@ struct ConversationRecord: Codable {
         return backend
     }
 
-    /// The folder this chat is tied to: its project's, its dedicated thread folder, its Studio's, or its Hub's.
-    var boundFolder: String? { sidechatFolder ?? projectFolder ?? studioWorkingFolder ?? studioFolder ?? hubFolder }
+    /// The folder this chat is tied to: its project's, its dedicated thread folder, its Studio's, its Hub's, or its standalone Chat folder.
+    var boundFolder: String? { sidechatFolder ?? projectFolder ?? studioWorkingFolder ?? studioFolder ?? hubFolder ?? chatFolder }
 
     /// The dedicated subfolder owned by a Studio or Hub thread (e.g. `playcase-arcade/banner-fall`
     /// or `PlayCase/meta-ads-christmas-2026`), each with its own `CONTEXT.md`.
@@ -379,11 +384,13 @@ struct ConversationRecord: Codable {
         var hubID: UUID?
         var agentID: UUID?
         var automationID: UUID?
+        var chatCategoryID: UUID?
     }
     var place: Place {
         Place(archived: archivedAt != nil, sidechatOf: sidechatOf, sidequestOf: sidequestOf, worktreeOf: worktreeOf,
               projectFolder: projectFolder, convertedProjectFolder: convertedProjectFolder, studioID: studioID,
-              studioWorkingFolder: studioWorkingFolder, hubID: hubID, agentID: agentID, automationID: automationID)
+              studioWorkingFolder: studioWorkingFolder, hubID: hubID, agentID: agentID, automationID: automationID,
+              chatCategoryID: chatCategoryID)
     }
 
     /// The agent processes this chat has in the background host, so a relaunch can pick up
@@ -409,7 +416,7 @@ struct ConversationRecord: Codable {
         case workOf, workReported, workReportedAt, workTurnEndedAt, workPendingSince
         case pressureHold, pendingAutomaticMessages, autoResumeQueued, autoResumePausedReason
         case sidechatFolder, sidechatProjectFolder, convertedProjectFolder
-        case studioID, studioFolder, studioWorkingFolder, hubID, hubFolder, githubRepo, gitRemote, currentIssue
+        case studioID, studioFolder, studioWorkingFolder, hubID, hubFolder, chatFolder, chatCategoryID, githubRepo, gitRemote, currentIssue
         case projectNickname, tags, claudeCanEdit, claudeMode
         case claudeSeenThrough, codexSeenThrough, geminiSeenThrough, pendingHandoff
         case turnStartedAt, turnDates, turnCompletions, savedContext

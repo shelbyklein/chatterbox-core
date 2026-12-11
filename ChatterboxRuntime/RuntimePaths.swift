@@ -21,6 +21,9 @@ enum RuntimePaths {
     static var hubsDirectory: URL {
         isIsolatedDataDir ? data.appendingPathComponent("Hubs", isDirectory: true) : Flavor.current.hubsDirectory
     }
+    static var chatsDirectory: URL {
+        isIsolatedDataDir ? data.appendingPathComponent("Chats", isDirectory: true) : Flavor.current.chatsDirectory
+    }
     private final class NormalizeCache: @unchecked Sendable {
         private let lock = NSLock()
         private var entries: [String: String] = [:]

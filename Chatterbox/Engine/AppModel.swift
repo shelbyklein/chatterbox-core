@@ -16,6 +16,8 @@ final class AppModel {
     var studios: [Studio] = []
     /// Top-level ICM Hubs (Vertical brand Hubs + Tag-Backed Hubs; see Hub.swift).
     var hubs: [Hub] = []
+    /// Superficial sidebar categories and optional manual ordering for standalone Chats (see ChatCategory.swift).
+    var chatCategories = ChatCategoryConfig()
     /// The Studio whose instructions are open for editing.
     var editingStudioInstructions: UUID?
     /// A Studio whose Tools sheet is open.
@@ -493,6 +495,93 @@ final class AppModel {
         return ordered(chats, by: ProjectSort.currentForChats, name: \.title)
     }
 
+    var orderedChatCategories: [ChatCategory] { chatCategories.orderedCategories }
+    func chatCategory(_ id: UUID?) -> ChatCategory? { chatCategories.category(id) }
+
+    /// Orders a group of Chats by manual drag order (if set) with any newly created/unlisted chats
+    /// floating ahead in the active sidebar sort order.
+    func orderedChats(_ chats: [ChatSession], in categoryID: UUID?) -> [ChatSession] {
+        let manual = chatCategories.chatOrder(for: categoryID)
+        guard !manual.isEmpty else { return chats }
+        var rank: [UUID: Int] = [:]
+        for (idx, id) in manual.enumerated() { rank[id] = idx }
+        let unlisted = chats.filter { rank[$0.id] == nil }
+        let listed = chats.filter { rank[$0.id] != nil }.sorted { (rank[$0.id] ?? 0) < (rank[$1.id] ?? 0) }
+        return unlisted + listed
+    }
+
+    @discardableResult
+    func createChatCategory(name: String, colorHex: String? = nil) -> ChatCategory? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let nextOrder = (chatCategories.categories.map(\.sortOrder).max() ?? -1) + 1
+        let color = colorHex ?? ChatCategory.defaultPalette[chatCategories.categories.count % ChatCategory.defaultPalette.count]
+        let category = ChatCategory(name: trimmed, colorHex: color, sortOrder: nextOrder)
+        chatCategories.categories.append(category)
+        saveChatCategories()
+        return category
+    }
+
+    func renameChatCategory(_ id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = chatCategories.categories.firstIndex(where: { $0.id == id }) else { return }
+        chatCategories.categories[idx].name = trimmed
+        saveChatCategories()
+    }
+
+    func recolorChatCategory(_ id: UUID, to colorHex: String?) {
+        guard let idx = chatCategories.categories.firstIndex(where: { $0.id == id }) else { return }
+        chatCategories.categories[idx].colorHex = colorHex
+        saveChatCategories()
+    }
+
+    func deleteChatCategory(_ id: UUID) {
+        guard chatCategories.categories.contains(where: { $0.id == id }) else { return }
+        for session in sessions where session.record.chatCategoryID == id {
+            session.setChatCategory(nil)
+        }
+        chatCategories.categories.removeAll { $0.id == id }
+        let ordered = chatCategories.orderedCategories
+        chatCategories.categories = ordered.enumerated().map { idx, cat in
+            var copy = cat; copy.sortOrder = idx; return copy
+        }
+        saveChatCategories()
+    }
+
+    @discardableResult
+    func moveChatCategory(from sourceID: UUID, to targetID: UUID) -> Bool {
+        guard chatCategories.moveCategory(from: sourceID, to: targetID) else { return false }
+        saveChatCategories()
+        return true
+    }
+
+    func setChatCategory(_ session: ChatSession, to categoryID: UUID?) {
+        guard session.isStandaloneChat else { return }
+        let validID = categoryID.flatMap { id in chatCategories.categories.contains(where: { $0.id == id }) ? id : nil }
+        if session.record.chatCategoryID != validID {
+            session.setChatCategory(validID)
+            chatCategories.removeChatFromAllOrders(session.id)
+            saveChatCategories()
+        }
+    }
+
+    /// Moves `chatID` into `categoryID` (nil = Uncategorized) and places it before `targetChatID` (or at the end).
+    func reorderChat(_ chatID: UUID, in categoryID: UUID?, before targetChatID: UUID?, currentGroupIDs: [UUID]) {
+        guard let session = sessions.first(where: { $0.id == chatID }), session.isStandaloneChat else { return }
+        let validID = categoryID.flatMap { id in chatCategories.categories.contains(where: { $0.id == id }) ? id : nil }
+        if session.record.chatCategoryID != validID {
+            session.setChatCategory(validID)
+        }
+        chatCategories.reorderChat(chatID, in: validID, before: targetChatID, currentGroupIDs: currentGroupIDs)
+        saveChatCategories()
+    }
+
+    func resetChatOrder(in categoryID: UUID?) {
+        guard !chatCategories.chatOrder(for: categoryID).isEmpty else { return }
+        chatCategories.setChatOrder([], for: categoryID)
+        saveChatCategories()
+    }
+
     var activeHubs: [Hub] { Hub.ordered(hubs.filter { $0.archivedAt == nil }) }
     func hub(_ id: UUID?) -> Hub? { id.flatMap { id in hubs.first { $0.id == id } } }
 
@@ -825,6 +914,7 @@ final class AppModel {
         #endif
         loadStudios()
         loadHubs()
+        loadChatCategories()
         // Studios made before design.md existed get one (never overwriting).
         for studio in studios where studio.archivedAt == nil { studio.ensureDesignFile() }
         defer {
@@ -878,14 +968,16 @@ final class AppModel {
         var backend: Backend?
         /// A project's new session: a Sidechat of this one.
         var sidechatOf: UUID? = nil
+        /// Optional superficial category for a new standalone Chat.
+        var chatCategoryID: UUID? = nil
     }
     var namingNewSession: NewSessionRequest?
     /// Threads put on the Desk as they were made: never reused as an empty New Chat.
     @ObservationIgnored private var deskThreads: Set<UUID> = []
 
     /// What New Chat and the + buttons do: ask for a name first (it can be left empty).
-    func askNewChat(in studio: Studio? = nil, backend: Backend? = nil) {
-        namingNewSession = NewSessionRequest(studio: studio?.id, backend: backend)
+    func askNewChat(in studio: Studio? = nil, backend: Backend? = nil, categoryID: UUID? = nil) {
+        namingNewSession = NewSessionRequest(studio: studio?.id, backend: backend, chatCategoryID: categoryID)
     }
 
     /// A project's new session (New Sidechat), asked for the same way.
@@ -904,6 +996,9 @@ final class AppModel {
         }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { session.setTitle(trimmed) }
+        if let catID = request.chatCategoryID, session.isStandaloneChat {
+            setChatCategory(session, to: catID)
+        }
         if putOnDesk {
             deskThreads.insert(session.id)
             let id = session.id
@@ -1268,6 +1363,22 @@ final class AppModel {
         hubs = Hubs.load(from: directory.deletingLastPathComponent())
     }
 
+    func saveChatCategories() {
+        if RuntimeClient.usesDaemon {
+            RuntimeOutbox.shared.enqueue(nil, op: "chatCategories", value: (try? .value(chatCategories)) ?? [:])
+            return
+        }
+        do {
+            try ChatCategories.save(chatCategories, to: directory.deletingLastPathComponent())
+        } catch {
+            NSLog("Chatterbox: failed to save ChatCategories: \(error)")
+        }
+    }
+
+    private func loadChatCategories() {
+        chatCategories = ChatCategories.load(from: directory.deletingLastPathComponent())
+    }
+
     private func fileURL(_ id: UUID) -> URL {
         directory.appendingPathComponent("\(id.uuidString).json")
     }
@@ -1276,7 +1387,7 @@ final class AppModel {
     /// a project or Studio, a name, tags, an archive, or an agent, model, effort or mode that
     /// differs from what a new chat starts with. An untouched "New chat" isn't kept.
     private func carriesUserIntent(_ record: ConversationRecord) -> Bool {
-        if record.projectFolder != nil || record.studioID != nil || record.hubID != nil || record.worktreeOf != nil || record.sidechatOf != nil || record.agentID != nil || record.archivedAt != nil { return true }
+        if record.projectFolder != nil || record.studioID != nil || record.hubID != nil || record.chatFolder != nil || record.chatCategoryID != nil || record.worktreeOf != nil || record.sidechatOf != nil || record.agentID != nil || record.archivedAt != nil { return true }
         if deskThreads.contains(record.id) { return true }
         if record.title != "New chat" || !(record.tags ?? []).isEmpty { return true }
         let defaults = AppPreferences.defaults
@@ -1713,6 +1824,10 @@ final class AppModel {
             if let remoteHubs = try? await RuntimeClient.shared.request("getHubs").decode([Hub].self),
                !RuntimeOutbox.shared.has(nil, op: "hubs") {
                 hubs = remoteHubs
+            }
+            if let remoteCategories = try? await RuntimeClient.shared.request("getChatCategories").decode(ChatCategoryConfig.self),
+               !RuntimeOutbox.shared.has(nil, op: "chatCategories") {
+                chatCategories = remoteCategories
             }
             let summaries = RuntimeClient.shared.supportsNavigationSummaries
             if !loadedSessionList {
