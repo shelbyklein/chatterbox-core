@@ -311,6 +311,14 @@ final class ChatSession: Identifiable {
         return Prompts.studioInstructionsUpdate(studio: studio)
     }
 
+    func takeContextTagsUpdate() -> String? {
+        let tags = ContextTags.resolvedTags(for: self)
+        let current = ContextTags.noteKey(for: tags)
+        guard current != (record.sentTagsKey ?? "") else { return nil }
+        record.sentTagsKey = current
+        return Prompts.contextTagsUpdate(tags)
+    }
+
     nonisolated let id: UUID
     @ObservationIgnored var thumbnailLookupKey: String?
     /// Messages sent through the service that it hasn't shown back yet (see echoSent).
@@ -425,6 +433,7 @@ final class ChatSession: Identifiable {
         merged.pendingAutomaticMessages = merged.pendingAutomaticMessages ?? disk.pendingAutomaticMessages
         merged.sentUserInstructions = merged.sentUserInstructions ?? disk.sentUserInstructions
         merged.sentStudioInstructions = merged.sentStudioInstructions ?? disk.sentStudioInstructions
+        merged.sentTagsKey = merged.sentTagsKey ?? disk.sentTagsKey
         self.record = merged
         self.historyLoaded = true
         self.historyLoader = nil

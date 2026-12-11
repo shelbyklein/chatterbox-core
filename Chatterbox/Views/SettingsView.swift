@@ -39,7 +39,7 @@ struct SettingsView: View {
 
     /// Settings' pages, listed down the left of the window.
     enum Page: String, CaseIterable, Identifiable {
-        case notifications, pins, models, newChats, behavior, appearance, instructions, secrets, tools, plugins, iPhone, usage, diagnostics, agents, whatsNew
+        case notifications, pins, models, newChats, behavior, appearance, instructions, contextTags, secrets, tools, plugins, iPhone, usage, diagnostics, agents, whatsNew
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -50,6 +50,7 @@ struct SettingsView: View {
             case .behavior: "Behavior"
             case .appearance: "Appearance"
             case .instructions: "Instructions"
+            case .contextTags: "Context Tags"
             case .secrets: "Secrets"
             case .tools: "Tools"
             case .plugins: "Plugins"
@@ -69,6 +70,7 @@ struct SettingsView: View {
             case .behavior: "switch.2"
             case .appearance: "textformat.size"
             case .instructions: "text.book.closed"
+            case .contextTags: "tag"
             case .secrets: "key"
             case .tools: "wrench.and.screwdriver"
             case .plugins: "puzzlepiece.extension"
@@ -82,7 +84,7 @@ struct SettingsView: View {
         /// Grouped in the list: everyday settings, then integrations, then the technical ones.
         static var groups: [(String?, [Page])] {
             let everyday: [Page] = [.notifications, .models, .newChats, .behavior, .appearance, .instructions]
-            return [(nil, everyday), ("Connections", [.secrets, .tools, .plugins, .iPhone]), ("Advanced", [.usage, .agents, .diagnostics]), (nil, [.whatsNew])]
+            return [(nil, everyday), ("Connections", [.contextTags, .secrets, .tools, .plugins, .iPhone]), ("Advanced", [.usage, .agents, .diagnostics]), (nil, [.whatsNew])]
         }
     }
     @AppStorage("settingsPage") private var pageName = Page.notifications.rawValue
@@ -140,6 +142,7 @@ struct SettingsView: View {
         case .behavior: behaviorPane
         case .appearance: AppearanceSettingsView()
         case .instructions: InstructionsSettingsView()
+        case .contextTags: ContextTagsSettingsView()
         case .secrets: SecretsSettingsView()
         case .plugins: PluginsSettingsView()
         case .iPhone: CompanionSettingsView()
@@ -1145,6 +1148,7 @@ struct SecretsSection: View {
         }
         .sheet(item: $editing) { entry in
             SecretEditor(entry: entry, isNew: !vault.entries.contains { $0.id == entry.id },
+                         tags: ContextTags.load().activeTags,
                          projects: model.sidebarProjects.compactMap { session in
                              session.record.projectFolder.map { (name: session.projectName, folder: $0) }
                          },
@@ -1172,9 +1176,10 @@ struct SecretsSection: View {
 
     private func scope(_ entry: SecretEntry) -> String {
         if entry.isEverywhere { return "all sessions" }
+        let tags = entry.tags.map { "#\(ContextTag.normalizeSlug($0))" }
         let projects = entry.projects.map { folder in model.session(boundTo: folder)?.projectName ?? URL(fileURLWithPath: folder).lastPathComponent }
         let studios = entry.studios.map { id in model.studios.first { $0.id == id }.map { "\($0.name) Studio" } ?? "a removed Studio" }
-        return (projects + studios).joined(separator: ", ")
+        return (tags + projects + studios).joined(separator: ", ")
     }
 
     /// Claude Code reads its environment at launch: idle chats restart into the new one.
@@ -1222,6 +1227,7 @@ struct SecretEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State var entry: SecretEntry
     let isNew: Bool
+    var tags: [ContextTag] = []
     let projects: [(name: String, folder: String)]
     let studios: [(name: String, id: UUID)]
     let onSave: (SecretEntry, String?) throws -> Void
@@ -1261,7 +1267,21 @@ struct SecretEditor: View {
                 Section("Available to") {
                     Toggle("All sessions", isOn: $everywhere)
                     if !everywhere {
-                        // Pick any mix; a Studio covers every session in it, new ones too.
+                        // Pick any mix; Context Tags, Projects, or Studios.
+                        if !tags.isEmpty {
+                            Text("Context Tags").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(tags) { tag in
+                                Toggle("#\(tag.id) (\(tag.name))", isOn: Binding(
+                                    get: { entry.tags.contains { ContextTag.normalizeSlug($0) == tag.id } },
+                                    set: { on in
+                                        if on {
+                                            if !entry.tags.contains(tag.id) { entry.tags.append(tag.id) }
+                                        } else {
+                                            entry.tags.removeAll { ContextTag.normalizeSlug($0) == tag.id }
+                                        }
+                                    }))
+                            }
+                        }
                         Text("Projects").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         ForEach(projects, id: \.folder) { project in
                             Toggle(project.name, isOn: Binding(
@@ -1309,7 +1329,7 @@ struct SecretEditor: View {
         var saved = entry
         saved.name = saved.name.trimmingCharacters(in: .whitespaces)
         if !isAccount { saved.username = "" }
-        if everywhere { saved.projects = []; saved.studios = [] }
+        if everywhere { saved.projects = []; saved.studios = []; saved.tags = [] }
         do {
             try onSave(saved, value.isEmpty ? nil : value)
             value = ""

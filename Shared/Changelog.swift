@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-11", changes: [
+            "Added Context Tags (Settings → Context Tags) so Studios and Projects can pull domain playbooks (like #wordpress, #oxygen, and #ios-app) plus scoped Tools and Secrets on demand, and trimmed Chatterbox's built-in CLI manuals onto an on-disk Capabilities shelf to cut per-session prompt overhead.",
+        ]),
         Day(id: "2026-12-10", changes: [
             "Agents can now request adding or removing a Studio or Project from their scopes right in chat (`desk scope add` / `remove`), showing a mandatory Allow/Deny approval card (no \"Allow for Session\") on Mac, phone, and the Desk — nothing changes until you tap Allow.",
             "Agents can now be assigned to multiple Studios and Projects at once (checkboxes in Agent Settings on Mac and phone, with a Primary pick for default folder and Desk placement); threads, Desk cards, watchers, tool inheritance, and Agent Desk filters all span every assigned scope.",

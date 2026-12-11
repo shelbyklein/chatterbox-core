@@ -57,11 +57,15 @@ enum Flavor: String, Sendable {
     var hostDirectory: URL { dataDirectory.appendingPathComponent("Host", isDirectory: true) }
     /// Persistent isolated Chrome profile, downloads, state.json, and sites.json for agent-browser.
     var agentBrowserDirectory: URL { dataDirectory.appendingPathComponent("AgentBrowser", isDirectory: true) }
-    /// ~/Chatterbox (Dev: ~/Chatterbox Dev): Studios and the PC's file copies.
+    /// Built-in L3 capability manuals written on disk and pulled on demand from the L0 index.
+    var capabilitiesDirectory: URL { dataDirectory.appendingPathComponent("Capabilities", isDirectory: true) }
+    /// ~/Chatterbox (Dev: ~/Chatterbox Dev): Studios, Hubs, Tags, and the PC's file copies.
     var homeFolder: URL {
         URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(appName, isDirectory: true)
     }
     var studiosDirectory: URL { homeFolder.appendingPathComponent("Studios", isDirectory: true) }
+    var tagsDirectory: URL { homeFolder.appendingPathComponent("Tags", isDirectory: true) }
+    var hubsDirectory: URL { homeFolder.appendingPathComponent("Hubs", isDirectory: true) }
     var pcMirrorDirectory: URL { homeFolder.appendingPathComponent("PC", isDirectory: true) }
 
     // MARK: Preferences

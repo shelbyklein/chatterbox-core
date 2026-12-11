@@ -206,6 +206,7 @@ extension ChatSession {
                 record.sentUserInstructions = user
             }
             if let studioUpdate = takeStudioInstructionsUpdate() { input.append(Self.textInput(studioUpdate)) }
+            if let tagsUpdate = takeContextTagsUpdate() { input.append(Self.textInput(tagsUpdate)) }
             if let brief = takeBriefUpdate() { input.append(Self.textInput(brief)) }
             if let secrets = takeSecretsUpdate() { input.append(Self.textInput(secrets)) }
             if let computer = takeComputerUpdate() { input.append(Self.textInput(computer)) }
@@ -293,6 +294,7 @@ extension ChatSession {
         record.sentPersonality = record.personality
         record.sentUserInstructions = Prompts.userInstructions
         record.sentStudioInstructions = studio?.noteKey ?? ""
+        record.sentTagsKey = ContextTags.noteKey(for: runMachine == nil ? ContextTags.resolvedTags(for: self) : [])
         record.sentBrief = record.brief ?? ""
         record.instructionsVersion = Prompts.instructionsVersion
         codexRegisterHandler(id)
@@ -309,7 +311,8 @@ extension ChatSession {
             "approvalPolicy": approvalPolicy(settings),
             "sandbox": .string(["readOnly": "read-only", "fullAccess": "danger-full-access"][settings.modeID] ?? "workspace-write"),
             "developerInstructions": .string(Prompts.fullInstructions(record.personality, backend: .codex, projectFolder: runMachine == nil ? record.boundFolder : nil,
-                                                                         studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID) + pcInstructions(workspace: codexFolder(settings))),
+                                                                         studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
+                                                                         contextTags: runMachine == nil ? ContextTags.resolvedTags(for: self) : []) + pcInstructions(workspace: codexFolder(settings))),
         ]
         if let model = codexTurnModel(settings).model { params["model"] = .string(model) }
         // Always explicit, so a thread that used another connection switches cleanly.

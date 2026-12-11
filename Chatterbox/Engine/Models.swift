@@ -182,6 +182,8 @@ struct ConversationRecord: Codable {
     var bedrockModel: String?
     /// The Studio's instructions as last given to this chat's agent.
     var sentStudioInstructions: String?
+    /// Snapshot key of the Context Tags catalog last sent to this session.
+    var sentTagsKey: String?
     /// The session's Brief: its assignment, the tools to use, the key files. Both agents get
     /// it (see Prompts.brief); `sentBrief` is the version the agent answering now has.
     var brief: String?
@@ -368,7 +370,7 @@ struct ConversationRecord: Codable {
         case id, title, createdAt, archivedAt, updatedAt, model, effort, claudeFastMode, personality
         case sentPersonality, instructionsVersion, sentUserInstructions, sentSecretsKey
         case useComputer, sentComputerNote, runOn, remoteFolder, openModel, bedrockModel
-        case sentStudioInstructions, brief, sentBrief, claudeForkPending, forkedFrom
+        case sentStudioInstructions, sentTagsKey, brief, sentBrief, claudeForkPending, forkedFrom
         case remoteControl, claudeTasks, items, claudeSessionID, codex, gemini, activeBackend
         case projectFolder, worktreeOf, worktreeBranch, sidechatOf, parentContext
         case sidequestOf, sidequestTask, sidequestReturned, pcErrand, automationID
@@ -394,7 +396,7 @@ struct ConversationRecord: Codable {
         copy.parentContext = nil
         copy.sentPersonality = nil; copy.instructionsVersion = nil
         copy.sentUserInstructions = nil; copy.sentSecretsKey = nil
-        copy.sentStudioInstructions = nil; copy.sentBrief = nil; copy.brief = nil
+        copy.sentStudioInstructions = nil; copy.sentTagsKey = nil; copy.sentBrief = nil; copy.brief = nil
         copy.sentComputerNote = nil
         copy.claudeTasks = nil; copy.sidequestTask = nil
         return copy
@@ -412,6 +414,7 @@ struct ConversationRecord: Codable {
         copy.parentContext = nil
         copy.sentUserInstructions = nil
         copy.sentStudioInstructions = nil
+        copy.sentTagsKey = nil
         return copy
     }
 }

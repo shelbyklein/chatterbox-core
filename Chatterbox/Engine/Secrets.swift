@@ -19,15 +19,16 @@ struct SecretEntry: Codable, Identifiable, Hashable {
     var note: String = ""
     /// For an account: the user name (not secret; agents get it as <VARIABLE>_USER).
     var username: String = ""
-    /// Both empty: every session. Otherwise, only sessions in these project folders or
-    /// Studios (every session in the Studio). Sidechats, sidequests and automation runs
-    /// carry their parent's project and Studio, so they get what it gets.
+    /// All empty: every session. Otherwise, only sessions in these project folders,
+    /// Studios (every session in the Studio), or Context Tags (e.g. "wordpress", "ios-app").
+    /// Sidechats, sidequests and automation runs carry their parent's scope, so they get what it gets.
     var projects: [String] = []
     var studios: [UUID] = []
+    var tags: [String] = []
     var created = Date()
 
     var isAccount: Bool { !username.isEmpty }
-    var isEverywhere: Bool { projects.isEmpty && studios.isEmpty }
+    var isEverywhere: Bool { projects.isEmpty && studios.isEmpty && tags.isEmpty }
 
     /// Letters, digits, and underscores, starting with a letter.
     static func variableName(from text: String) -> String {
@@ -53,6 +54,7 @@ extension SecretEntry {
         username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
         projects = try c.decodeIfPresent([String].self, forKey: .projects) ?? []
         studios = try c.decodeIfPresent([UUID].self, forKey: .studios) ?? []
+        tags = (try c.decodeIfPresent([String].self, forKey: .tags) ?? []).map(ContextTag.normalizeSlug).filter { !$0.isEmpty }
         created = try c.decodeIfPresent(Date.self, forKey: .created) ?? Date()
     }
 }
@@ -196,10 +198,12 @@ final class SecretVault {
     private func inScope(of session: ChatSession) -> [SecretEntry] {
         let folder = (session.record.sidechatProjectFolder ?? session.convertedProjectScope ?? session.record.worktreeOf ?? session.record.projectFolder).map(RuntimePaths.normalize)
         let studio = session.record.studioID
+        let activeTags = Set(ContextTags.resolvedSlugs(for: session))
         return entries.filter { entry in
             entry.isEverywhere
                 || folder.map { f in entry.projects.contains { RuntimePaths.normalize($0) == f } } == true
                 || studio.map(entry.studios.contains) == true
+                || (!activeTags.isEmpty && entry.tags.contains { activeTags.contains(ContextTag.normalizeSlug($0)) })
         }
     }
 

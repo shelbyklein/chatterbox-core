@@ -76,6 +76,7 @@ extension ChatSession {
                 record.sentUserInstructions = user
             }
             if let studioUpdate = takeStudioInstructionsUpdate() { content.append(.text(studioUpdate)) }
+            if let tagsUpdate = takeContextTagsUpdate() { content.append(.text(tagsUpdate)) }
             if let brief = takeBriefUpdate() { content.append(.text(brief)) }
             if let secrets = takeSecretsUpdate() { content.append(.text(secrets)) }
             if let computer = takeComputerUpdate() { content.append(.text(computer)) }
@@ -186,6 +187,8 @@ extension ChatSession {
             if record.openModel != nil || nonClaudeBedrock { return "" }
             return record.effort
         }()
+        let resolvedTags = machine == nil ? ContextTags.resolvedTags(for: self) : []
+        let capabilitiesDir = machine == nil ? Prompts.ensureCapabilitiesShelf().path : nil
         // A fresh id per process: a relaunch only ever reattaches to the one this chat recorded.
         try process.start(ClaudeCodeProcess.Config(
             cwd: cwd,
@@ -193,11 +196,15 @@ extension ChatSession {
             effort: claudeEffort,
             permissionMode: claudePermissionMode,
             appendSystemPrompt: Prompts.fullInstructions(record.personality, backend: .claude, projectFolder: machine == nil ? record.boundFolder : nil,
-                                                         studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID)
+                                                         studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
+                                                         contextTags: resolvedTags)
                 + pcInstructions(workspace: cwd),
             resumeSessionID: record.claudeSessionID,
             extraDirectories: machine == nil
-                ? [Attachments.directory.path] + (record.agentID.map { [DeskMemory.forAgent($0).directory.path] } ?? [])
+                ? ([Attachments.directory.path]
+                   + (capabilitiesDir.map { [$0] } ?? [])
+                   + (record.agentID.map { [DeskMemory.forAgent($0).directory.path] } ?? [])
+                   + resolvedTags.map(\.folder).filter { FileManager.default.fileExists(atPath: $0) })
                 : [],
             forkSession: record.claudeForkPending == true,
             toolsMCPConfig: local ? claudeToolsMCPConfigFile(tools) : nil,
@@ -212,6 +219,7 @@ extension ChatSession {
             record.sentPersonality = record.personality
             record.sentUserInstructions = Prompts.userInstructions
             record.sentStudioInstructions = studio?.noteKey ?? ""
+            record.sentTagsKey = ContextTags.noteKey(for: resolvedTags)
             record.sentBrief = record.brief ?? ""
             record.instructionsVersion = Prompts.instructionsVersion
         }

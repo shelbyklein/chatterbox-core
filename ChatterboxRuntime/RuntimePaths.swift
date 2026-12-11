@@ -3,8 +3,23 @@ import Foundation
 /// Shared identities stay stable when a UI is replaced or a daemon is restarted.
 enum RuntimePaths {
     static var data: URL {
-        if let path = ProcessInfo.processInfo.environment["CHATTERBOX_DATA_DIR"] { return URL(fileURLWithPath: path, isDirectory: true) }
+        if let path = ProcessInfo.processInfo.environment["CHATTERBOX_DATA_DIR"], !path.isEmpty {
+            return URL(fileURLWithPath: path, isDirectory: true)
+        }
         return Flavor.current.dataDirectory
+    }
+    static var isIsolatedDataDir: Bool {
+        data.resolvingSymlinksInPath().standardizedFileURL.path
+            != Flavor.current.dataDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+    }
+    static var capabilitiesDirectory: URL {
+        data.appendingPathComponent("Capabilities", isDirectory: true)
+    }
+    static var tagsDirectory: URL {
+        isIsolatedDataDir ? data.appendingPathComponent("Tags", isDirectory: true) : Flavor.current.tagsDirectory
+    }
+    static var hubsDirectory: URL {
+        isIsolatedDataDir ? data.appendingPathComponent("Hubs", isDirectory: true) : Flavor.current.hubsDirectory
     }
     static func normalize(_ folder: String) -> String { URL(fileURLWithPath: folder).standardizedFileURL.resolvingSymlinksInPath().path }
     static func effortLabel(_ effort: String) -> String { EffortNames.label(effort) }

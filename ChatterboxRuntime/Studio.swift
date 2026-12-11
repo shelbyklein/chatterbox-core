@@ -16,6 +16,9 @@ struct Studio: Codable, Identifiable, Equatable, Hashable {
     /// What the Studio is for and where to look (sites, brand guides, tools), given to every
     /// chat in it.
     var instructions: String?
+    /// Curated Context Tag slugs assigned to this Studio (e.g. "wordpress", "ios-app").
+    /// Optional so older Studios.json files decode untouched.
+    var tags: [String]? = nil
 
     /// Orders Studios by their saved custom order, with unordered Studios alphabetically after them.
     static func ordered(_ studios: [Studio]) -> [Studio] {
