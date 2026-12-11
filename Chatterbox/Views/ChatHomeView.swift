@@ -105,6 +105,7 @@ struct ThreadCard: View {
     var iconOnly = false
     var selected = false
     var showsThumbnail = false
+    var onOpenContext: (() -> Void)? = nil
     let open: () -> Void
     @State private var hovered = false
     @Environment(\.threadCardScale) private var scale
@@ -185,6 +186,15 @@ struct ThreadCard: View {
             }
             Spacer(minLength: 0)
             HStack(spacing: 5) {
+                if let onOpenContext {
+                    Button(action: onOpenContext) {
+                        Image(systemName: "doc.text")
+                            .font(.system(size: 11 * scale))
+                            .foregroundStyle(hovered ? .primary : .secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Edit CONTEXT.md")
+                }
                 if !session.queuedItems.isEmpty {
                     QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.queuedColor, scale: scale)
                 }

@@ -609,7 +609,8 @@ struct HubsSidebarView: View {
                         expanded: false,
                         iconOnly: false,
                         selected: model.selectedID == entry.session.id,
-                        showsThumbnail: false
+                        showsThumbnail: false,
+                        onOpenContext: { openThreadContext(entry, in: hub) }
                     ) {
                         model.selectedID = entry.session.id
                         Attention.shared.markSeen(entry.session.id)
@@ -877,6 +878,49 @@ struct HubsSidebarView: View {
             let ra = rank(a.summary.status), rb = rank(b.summary.status)
             if ra != rb { return ra < rb }
             return a.summary.lastActivity > b.summary.lastActivity
+        }
+    }
+
+    private func openThreadContext(_ entry: HubThreadEntry, in hub: Hub) {
+        let session = entry.session
+        if let folder = session.record.threadFolder, let name = session.record.threadFolderName {
+            let parentName = model.studio(for: session)?.name ?? hub.name
+            let ctx = Studio.ensureThreadFolder(at: folder, name: session.title, parentName: parentName)
+            editingMarkdownFile = EditableMarkdownFile(
+                title: "\(name) · CONTEXT.md",
+                subtitle: "Thread folder in \(parentName)",
+                path: ctx
+            )
+            return
+        }
+        if let folder = session.record.projectFolder {
+            let fm = FileManager.default
+            for candidate in ["CONTEXT.md", "AGENTS.md", "CLAUDE.md"] {
+                let path = (folder as NSString).appendingPathComponent(candidate)
+                if fm.fileExists(atPath: path) {
+                    editingMarkdownFile = EditableMarkdownFile(
+                        title: "\(session.projectName) · \(candidate)",
+                        subtitle: "Project guide",
+                        path: path
+                    )
+                    return
+                }
+            }
+            let ctx = Studio.ensureThreadFolder(at: folder, name: session.projectName, parentName: hub.name)
+            editingMarkdownFile = EditableMarkdownFile(
+                title: "\(session.projectName) · CONTEXT.md",
+                subtitle: "Project guide",
+                path: ctx
+            )
+            return
+        }
+        if !session.isRunning, let ctx = model.createThreadFolder(for: session) {
+            let parentName = model.studio(for: session)?.name ?? hub.name
+            editingMarkdownFile = EditableMarkdownFile(
+                title: "\(session.record.threadFolderName ?? session.title) · CONTEXT.md",
+                subtitle: "Thread folder in \(parentName)",
+                path: ctx
+            )
         }
     }
 
