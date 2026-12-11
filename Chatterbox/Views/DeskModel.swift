@@ -1019,7 +1019,7 @@ final class DeskModel {
     /// The places to choose from, and a loose session last when the service lists none.
     var placeOptions: [Companion.DeskPlace] {
         guard !places.contains(where: { $0.kind == "loose" }) else { return places }
-        return places + [Companion.DeskPlace(kind: "loose", id: nil, name: "Loose session", detail: "Not in a Studio or project")]
+        return places + [Companion.DeskPlace(kind: "loose", id: nil, name: "Loose session", detail: "Not in a Hub or project")]
     }
 
     /// The started session's id from start's reply: a ChatDetail (its summary's id), or

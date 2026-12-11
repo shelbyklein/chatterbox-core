@@ -182,7 +182,7 @@ struct CommandCenterView: View {
                 #if DEBUG
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { CommandCenterDebug.add = $0 }
                 #endif
-            Button("Studios", systemImage: "paintpalette") { model.showStudiosOverview() }
+            Button("Hubs", systemImage: "atom") { model.showHubs() }
         }
     }
 }
@@ -265,7 +265,7 @@ struct CommandCenterThreadChooser: View {
                 Spacer()
                 Button("Cancel") { dismiss() }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
             }
-            TextField("Search projects, Studios and sessions", text: $search).textFieldStyle(.roundedBorder)
+            TextField("Search projects, Hubs and sessions", text: $search).textFieldStyle(.roundedBorder)
             List {
                 let groups = HomeThreads.groups(model, search: search)
                 if groups.isEmpty { Text("No matching projects or threads").foregroundStyle(.secondary) }

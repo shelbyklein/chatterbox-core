@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Removed Studios from the Mac UI: dropped the Studios tab from the top toolbar, mapped Go → Hubs to ⌘3, updated Command Center, session context menus, Settings (Playbooks, Secrets, Instructions, New Sessions), Agents, and the Desk to focus cleanly on Hubs and Projects.",
             "Renamed Kits to Playbooks (Settings → Playbooks, Tools, and Secrets) and Smart Hubs to By Playbook in the Hubs sidebar.",
             "Improved the Add Space sheet inside Hubs: you can now create a brand-new Space (folder + CONTEXT.md) directly at the top, Spaces already owned by other Hubs no longer clutter the Projects list, the empty Studios section hides automatically, and the Hubs refresh button reloads Space names and icons live.",
             "Folder Spaces inside a vertical Hub now create native Hub threads instead of standalone Projects — keeping your Projects tab clear while preserving each Space's working folder, CONTEXT.md, Kits, Tools, Secrets, and Hub Agent visibility.",

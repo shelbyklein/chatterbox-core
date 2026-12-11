@@ -124,23 +124,6 @@ struct ContextTagsSettingsView: View {
 
             if !activeTags.isEmpty {
                 Section {
-                    if model.activeStudios.isEmpty {
-                        Text("No Studios yet.").foregroundStyle(.secondary)
-                    }
-                    ForEach(model.activeStudios) { studio in
-                        assignmentRow(
-                            title: studio.name,
-                            icon: "paintpalette",
-                            assigned: Set((studio.tags ?? []).map(ContextTag.normalizeSlug))
-                        ) { slug in
-                            toggleStudioTag(slug, studioID: studio.id)
-                        }
-                    }
-                } header: {
-                    Text("Studio Assignments")
-                }
-
-                Section {
                     if projectItems.isEmpty {
                         Text("No projects yet.").foregroundStyle(.secondary)
                     }
@@ -207,7 +190,7 @@ struct ContextTagsSettingsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes \(removing?.name ?? "") from your Playbooks list and unassigns it from Projects and Studios. Its folder on disk is kept intact.")
+            Text("Removes \(removing?.name ?? "") from your Playbooks list and unassigns it from Projects. Its folder on disk is kept intact.")
         }
     }
 

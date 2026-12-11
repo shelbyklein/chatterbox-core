@@ -50,22 +50,23 @@ struct DeskView: View {
     static let columnWidth: CGFloat = 320
     static let collapsedColumnWidth: CGFloat = 46
 
-    /// Known Studios & projects from the service (falling back to the Mac's own list before places load).
+    /// Known Hubs & projects from the service (falling back to the Mac's own list before places load).
     private var knownPlaces: [Companion.DeskPlace] {
         if !desk.places.isEmpty { return desk.places }
-        let studios = model.activeStudios.map { Companion.DeskPlace(kind: "studio", id: $0.id, name: $0.name, detail: $0.trimmedInstructions) }
+        let hubs = model.activeHubs.map { Companion.DeskPlace(kind: "hub", id: $0.id, name: $0.name, detail: $0.summary) }
         let projects = model.activeSessions
             .filter { $0.record.agentID == nil && $0.record.projectFolder != nil && $0.record.worktreeOf == nil && $0.record.sidechatOf == nil && $0.record.workOf == nil && $0.record.sidequestOf == nil && $0.record.automationID == nil }
             .map { Companion.DeskPlace(kind: "project", id: $0.id, name: $0.projectName, detail: $0.record.brief) }
-        return studios + projects
+        return hubs + projects
     }
 
-    /// Tag applied when submitting from the ask box: explicit pick, else the active filter's Studio/project.
+    /// Tag applied when submitting from the ask box: explicit pick, else the active filter's Hub/project.
     private var effectiveAskPlace: Companion.DeskPlace? {
         if let askPlace { return askPlace }
         if case .place(let name) = tagFilter {
             return knownPlaces.first { $0.kind != "loose" && $0.name.caseInsensitiveCompare(name) == .orderedSame }
-                ?? Companion.DeskPlace(kind: "studio", id: nil, name: name, detail: nil)
+                ?? model.activeHubs.first { $0.name.caseInsensitiveCompare(name) == .orderedSame }.map { Companion.DeskPlace(kind: "hub", id: $0.id, name: $0.name, detail: $0.summary) }
+                ?? Companion.DeskPlace(kind: "hub", id: nil, name: name, detail: nil)
         }
         return nil
     }
@@ -291,7 +292,7 @@ struct DeskView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(desk.adding)
-                .help(selectedPlace.map { "Tagged to \($0.name). Click to change Studio or project." } ?? "Tag to a Studio or project (or let the Desk suggest one)")
+                .help(selectedPlace.map { "Tagged to \($0.name). Click to change Hub or project." } ?? "Tag to a Hub or project (or let the Desk suggest one)")
                 .popover(isPresented: $pickingAskPlace, arrowEdge: .bottom) {
                     DeskAskPlacePicker(current: selectedPlace, desk: desk, fallbackPlaces: knownPlaces) { picked in
                         askPlace = picked
@@ -330,7 +331,7 @@ struct DeskView: View {
             }
         }
         .padding(9).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-        .help("Type what needs doing, optionally define our combined goal, and tag it to a Studio or project.")
+        .help("Type what needs doing, optionally define our combined goal, and tag it to a Hub or project.")
         .deskFrame("ask")
     }
 
@@ -440,7 +441,9 @@ struct DeskView: View {
         } else {
             HStack(spacing: 8) {
                 Button {
-                    creatingAgentForPlace = matchedPlace ?? Companion.DeskPlace(kind: "studio", id: nil, name: placeName, detail: nil)
+                    creatingAgentForPlace = matchedPlace
+                        ?? model.activeHubs.first { $0.name.caseInsensitiveCompare(placeName) == .orderedSame }.map { Companion.DeskPlace(kind: "hub", id: $0.id, name: $0.name, detail: $0.summary) }
+                        ?? Companion.DeskPlace(kind: "hub", id: nil, name: placeName, detail: nil)
                 } label: {
                     Label("Add an Agent for \(placeName)…", systemImage: "person.badge.plus")
                         .font(.caption)

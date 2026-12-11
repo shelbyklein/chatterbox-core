@@ -192,7 +192,7 @@ struct SettingsView: View {
             } header: {
                 Text("Default models")
             } footer: {
-                Text("What a new session starts with until you've picked a model in that kind of session (Chats, Studios, projects); after that, each starts on what you last used there.")
+                Text("What a new session starts with until you've picked a model in that kind of session (Chats, Hubs, projects); after that, each starts on what you last used there.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -801,14 +801,11 @@ struct InstructionsSettingsView: View {
             }
 
             Section {
-                ForEach(model.activeStudios) { studio in
-                    DisclosureGroup("Studio: \(studio.name)") { preview(Prompts.studioNote(studio)) }
-                }
                 DisclosureGroup("A session's Brief") { preview(Prompts.briefBlock("(The session's Brief, as set in its toolbar.)")) }
             } header: {
                 Text("Also sent, when it applies")
             } footer: {
-                Text("After the block above, in this order: the Studio's note (Studio sessions only), the session's Brief (when it has one), your instructions below, then the project file meant for the other agent. Studio notes point to the Studio's design.md; the agent reads it itself.")
+                Text("After the block above, in this order: any matching Hub, Space, or Playbook pointers, the session's Brief (when it has one), your instructions below, then the project file meant for the other agent.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -1312,15 +1309,6 @@ struct SecretEditor: View {
                                 }))
                         }
                         if projects.isEmpty { Text("No projects yet.").foregroundStyle(.secondary) }
-                        Text("Studios").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        ForEach(studios, id: \.id) { studio in
-                            Toggle(studio.name, isOn: Binding(
-                                get: { entry.studios.contains(studio.id) },
-                                set: { on in
-                                    if on { entry.studios.append(studio.id) } else { entry.studios.removeAll { $0 == studio.id } }
-                                }))
-                        }
-                        if studios.isEmpty { Text("No Studios yet.").foregroundStyle(.secondary) }
                     }
                 }
                 if let error {

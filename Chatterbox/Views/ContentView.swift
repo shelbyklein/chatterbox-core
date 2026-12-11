@@ -168,7 +168,7 @@ struct ContentView: View {
                         availableProjects: model.sidebarProjects.compactMap { session in
                             session.record.projectFolder.map { (name: session.projectName, folder: $0) }
                         },
-                        availableStudios: model.studios.map { (name: $0.name, id: $0.id) }
+                        availableStudios: []
                     ) { model.showingAgentBrowser = false }
                     if let session = model.selected {
                         FloatingChat(session: session, storageKey: "agentBrowserFloatingChatCollapsed") {
@@ -684,7 +684,6 @@ extension ContentView {
                 .disabled(!model.canFork(session))
         }
         if let folder = session.record.projectFolder {
-            ProjectStudioLinkMenu(folder: folder)
             if session.record.worktreeOf == nil {
                 Button("New Worktree\u{2026}", systemImage: "arrow.triangle.branch") { worktreeName = ""; worktreeParent = session }
             } else {
@@ -702,10 +701,6 @@ extension ContentView {
             if ProjectIcons.shared.hasCustom(folder) {
                 Button("Remove Project Icon", systemImage: "photo.badge.minus") { ProjectIcons.shared.remove(for: folder) }
             }
-            if session.record.worktreeOf == nil, session.record.archivedAt == nil {
-                Button("Convert to Studio\u{2026}", systemImage: "paintpalette") { beginNewStudio(from: session) }
-                    .disabled(session.isRunning || session.isRestartingThread)
-            }
             Divider()
             Button("Show in Finder", systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
             Button("Unbind from Folder", systemImage: "folder.badge.minus") { session.unbindProject() }
@@ -717,21 +712,6 @@ extension ContentView {
             }
             if !model.allTags.isEmpty { Divider() }
             Button("New Tag\u{2026}", systemImage: "plus") { newTag = ""; taggingSession = session }
-        }
-        if session.record.archivedAt == nil, session.record.projectFolder == nil, session.record.sidechatOf == nil {
-            Menu("Move to Studio", systemImage: "paintpalette") {
-                ForEach(model.activeStudios) { studio in
-                    Button(studio.name) { beginNewStudio(from: session, destination: studio.id) }
-                        .disabled(studio.id == session.record.studioID)
-                }
-                if !model.activeStudios.isEmpty { Divider() }
-                Button("New Studio\u{2026}", systemImage: "plus") { beginNewStudio(from: session) }
-                if model.studio(for: session) != nil {
-                    Divider()
-                    Button("Remove from Studio", systemImage: "minus.circle") { model.move(session, to: nil) }
-                }
-            }
-            .disabled(session.isRunning)
         }
         if session.record.archivedAt == nil {
             NewSidechatControl(parent: session)
@@ -1019,7 +999,7 @@ extension ContentView {
                 if showsTagPills, !model.allTags.isEmpty { tagPills.listRowSeparator(.hidden) }
                 ForEach(chats) { session in familyCard(session) }
                 if chats.isEmpty {
-                    Text(isFiltering || chatActivity != .all ? "No matching chats" : "Chats that aren't in a project or a Studio.")
+                    Text(isFiltering || chatActivity != .all ? "No matching chats" : "Chats that aren't in a Hub or project.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

@@ -224,19 +224,6 @@ struct DeskAgentEditorSheet: View {
                                 }
                             }
                         }
-                        if !studioPlaces.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Studios")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                ForEach(studioPlaces) { place in
-                                    if let sid = place.id?.uuidString {
-                                        let scope = Companion.DeskAgentScope(kind: "studio", scopeID: sid, label: place.name)
-                                        scopeCheckboxRow(scope: scope, icon: "paintpalette")
-                                    }
-                                }
-                            }
-                        }
                         if !projectFolders.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Projects")
@@ -249,7 +236,7 @@ struct DeskAgentEditorSheet: View {
                             }
                         }
                         if selectedScopes.isEmpty {
-                            Text("Select a Hub, Studio, or Project, or turn on General.")
+                            Text("Select a Hub or Project, or turn on General.")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         } else if selectedScopes.count == 1 {
@@ -826,9 +813,9 @@ struct AgentsSidebar: View {
 
     private var knownPlaces: [Companion.DeskPlace] {
         if !desk.places.isEmpty { return desk.places }
-        let studios = model.activeStudios.map { Companion.DeskPlace(kind: "studio", id: $0.id, name: $0.name, detail: $0.trimmedInstructions) }
+        let hubs = model.activeHubs.map { Companion.DeskPlace(kind: "hub", id: $0.id, name: $0.name, detail: $0.summary) }
         let projects = model.sidebarProjects.map { Companion.DeskPlace(kind: "project", id: $0.id, name: $0.projectName, detail: $0.record.brief) }
-        return studios + projects
+        return hubs + projects
     }
 
     private var canMigrateLegacyUSAA: Bool {

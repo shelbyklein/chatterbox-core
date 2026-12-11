@@ -138,9 +138,9 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     private var lastViewCounts: Attention.ViewCounts?
     /// The view button apply() last highlighted; a click changes one, which tells pickView which.
     private var viewIndex = 1
-    /// Activity, Projects, Studios, Hubs, Chats, Agents, then Command Center. Automations has its own button, on the right.
-    private static let viewSymbols = ["waveform.path", "folder", "paintpalette", "atom", "bubble.left", "person.2", "rectangle.split.2x2"]
-    private static let viewLabels = ["Activity", "Projects", "Studios", "Hubs", "Chats", "Agents", "Command Center"]
+    /// Activity, Projects, Hubs, Chats, Agents, then Command Center. Automations has its own button, on the right.
+    private static let viewSymbols = ["waveform.path", "folder", "atom", "bubble.left", "person.2", "rectangle.split.2x2"]
+    private static let viewLabels = ["Activity", "Projects", "Hubs", "Chats", "Agents", "Command Center"]
 
     /// Fixed-size icons reserve badge space even when the count is zero.
     private static func viewImage(_ symbol: String, count: Int) -> NSImage {
@@ -213,28 +213,27 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
 
         // Which of the left-hand views is showing; none while Settings is.
         if let views = items[ID.views] as? NSToolbarItemGroup {
-            let index = model.showingArchive || model.showingSettings || model.showingAutomations || desk ? -1
+            let index = model.showingArchive || model.showingSettings || model.showingAutomations || desk || model.showingHome ? -1
                 : model.showingActivity ? 0
-                : model.showingCommandCenter ? 6
-                : model.showingAgentsSidebar ? 5
-                : model.showingHubs ? 3
-                : (model.showingHome || model.showingStudiosSidebar) ? 2
-                : model.showingChatsSidebar ? 4 : 1
+                : model.showingCommandCenter ? 5
+                : model.showingAgentsSidebar ? 4
+                : model.showingHubs ? 2
+                : model.showingChatsSidebar ? 3 : 1
             // Set here, one or none (Settings, Automations): a select-one group always keeps one.
             viewIndex = index
             for i in views.subitems.indices where views.isSelected(at: i) != (i == index) { views.setSelected(i == index, at: i) }
             let counts = Attention.shared.viewCounts(in: model)
             if counts != lastViewCounts {
                 lastViewCounts = counts
-                let values = [counts.activity, counts.projects, counts.studios, counts.hubs, counts.chats, counts.agents, 0]
+                let values = [counts.activity, counts.projects, counts.hubs, counts.chats, counts.agents, 0]
                 for (i, subitem) in views.subitems.enumerated() {
-                    guard i < 6 else { continue }
+                    guard i < 5 else { continue }
                     subitem.image = Self.viewImage(Self.viewSymbols[i], count: values[i])
                     if i == 0 {
                         subitem.toolTip = "Activity (⌘1)" + (values[i] > 0 ? " · \(values[i]) sessions need you or have new replies" : " · Working sessions and new replies")
-                    } else if i == 3 {
-                        subitem.toolTip = "Hubs" + (values[i] > 0 ? " · \(values[i]) Hub threads need you or have new replies" : " · Hubs, Spaces, and Playbooks")
-                    } else if i == 5 {
+                    } else if i == 2 {
+                        subitem.toolTip = "Hubs (⌘3)" + (values[i] > 0 ? " · \(values[i]) Hub threads need you or have new replies" : " · Hubs, Spaces, and Playbooks")
+                    } else if i == 4 {
                         subitem.toolTip = "Agents (⌘5)" + (values[i] > 0 ? " · \(values[i]) agents need you or have new replies" : " · Scoped Desk Agents")
                     } else {
                         subitem.toolTip = Self.viewLabels[i] + (values[i] > 0 ? " · \(values[i]) sessions need you (unseen replies or pending requests)" : " · Nothing waiting for you")
@@ -280,7 +279,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         case ID.sidebar:
             item = button(id, "sidebar.left", "Chats", "The session view with its sidebar; from there, shows or hides the sidebar (\u{2303}\u{2318}S)", #selector(showChats))
         case ID.home:
-            item = button(id, "square.grid.2x2", "Home", "Home: your projects, Studios and sessions", #selector(showHome))
+            item = button(id, "square.grid.2x2", "Home", "Home: your Hubs, projects and sessions", #selector(showHome))
         case ID.studios:
             item = button(id, "paintpalette", "Studios", "Your Studios, as thumbnails", #selector(showStudios))
         case ID.commandCenter:
@@ -301,7 +300,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
                                            target: self, action: #selector(pickView(_:)))
             group.label = "View"
             group.paletteLabel = "View"
-            let tips = ["Activity: working sessions and new replies (⌘1)", "Projects and their sessions", "Your Studios, as thumbnails", "Hubs: your brands, Spaces, and Playbooks", "Standalone chat sessions", "Scoped Desk Agents (⌘5)", "Several live sessions in one window"]
+            let tips = ["Activity: working sessions and new replies (⌘1)", "Projects and their sessions (⌘2)", "Hubs: your brands, Spaces, and Playbooks (⌘3)", "Standalone chat sessions (⌘4)", "Scoped Desk Agents (⌘5)", "Several live sessions in one window (⌘6)"]
             for (sub, tip) in zip(group.subitems, tips) { sub.toolTip = tip }
             group.selectedIndex = 1
             item = group
@@ -389,15 +388,13 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         case 0:
             model.showActivity()
         case 2:
-            model.showView(.studios)
-        case 3:
             model.showHubs()
-        case 4:
+        case 3:
             AppPreferences.defaults.set(false, forKey: "sidebarChatsCollapsed")
             model.showView(.chats)
-        case 5:
+        case 4:
             model.showView(.agents)
-        case 6:
+        case 5:
             model.showingHome = false; model.showingHubs = false; model.showingActivity = false; model.showingSettings = false; model.showingAutomations = false
             model.showingCommandCenter = true
         default:

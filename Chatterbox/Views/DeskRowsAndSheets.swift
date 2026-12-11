@@ -701,10 +701,10 @@ struct DeskAskPlacePicker: View {
     var body: some View {
         let places = options
         VStack(alignment: .leading, spacing: 0) {
-            Text("Tag to Studio or project").font(.headline).padding(.horizontal, 14).padding(.top, 12)
+            Text("Tag to Hub or project").font(.headline).padding(.horizontal, 14).padding(.top, 12)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Filter Studios & projects", text: $filter).textFieldStyle(.plain)
+                TextField("Filter Hubs & projects", text: $filter).textFieldStyle(.plain)
             }
             .padding(7).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
             .padding(10)
@@ -717,7 +717,7 @@ struct DeskAskPlacePicker: View {
                                 Image(systemName: "sparkles").frame(width: 18).foregroundStyle(.secondary)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Auto-detect").font(.body.weight(.medium))
-                                    Text("Let the Desk suggest a Studio or project").font(.caption).foregroundStyle(.secondary)
+                                    Text("Let the Desk suggest a Hub or project").font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer(minLength: 6)
                                 if current == nil { Image(systemName: "checkmark").foregroundStyle(.tint) }
@@ -732,7 +732,7 @@ struct DeskAskPlacePicker: View {
                     if desk.loadingPlaces && places.isEmpty {
                         ProgressView().frame(maxWidth: .infinity).padding(24)
                     } else if places.isEmpty {
-                        Text("No matching Studios or projects").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(24)
+                        Text("No matching Hubs or projects").foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(24)
                     } else {
                         ForEach(places, id: \.self) { place in
                             DeskPlaceOption(place: place, selected: place.name.caseInsensitiveCompare(current?.name ?? "") == .orderedSame && (current?.id == nil || place.id == current?.id)) {
@@ -1553,7 +1553,7 @@ struct DeskHeldRow: View {
             }
             if item.chatID == nil {
                 Divider()
-                Menu("Tag Studio or Project", systemImage: "tag") {
+                Menu("Tag Hub or Project", systemImage: "tag") {
                     ForEach(desk.places.filter { $0.kind != "loose" }, id: \.self) { place in
                         Button {
                             Task { await desk.persistPlace(place, for: item.id) }
