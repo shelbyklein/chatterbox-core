@@ -28,6 +28,7 @@ struct HubsSidebarView: View {
     @State private var selectedSpaceFilter: String? = nil
     @State private var showAllThreads = false
     @State private var spacesExpanded = true
+    @AppStorage("hubsSpacesCompactPills") private var spacesAsPills = true
     @State private var cachedHubSubfolders: (folder: String, items: [(name: String, path: String)]) = ("", [])
 
     private var verticalHubs: [Hub] { model.activeHubs.filter { $0.kind == .vertical } }
@@ -255,9 +256,12 @@ struct HubsSidebarView: View {
         let limit = 20
         let visible = showAllThreads ? unpinnedThreads : Array(unpinnedThreads.prefix(limit))
         let threadRows = chunkPairs(visible, columns: 2)
+        let activeFilterSpoke: DisplaySpoke? = activeFilter.flatMap { key in
+            spokes.first(where: { $0.id == key })
+        }
         let activeFilterLabel: String? = activeFilter.flatMap { key in
             if key == "hub" { return "Hub" }
-            return spokes.first(where: { $0.id == key })?.displayLabel
+            return activeFilterSpoke?.displayLabel
         }
         let hubSubfolders = cachedHubSubfolders.folder == hub.folder ? cachedHubSubfolders.items : []
 
@@ -312,6 +316,15 @@ struct HubsSidebarView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 4)
+                        } else if spacesAsPills {
+                            FlowLayout(spacing: 6) {
+                                ForEach(spokes) { spoke in
+                                    spacePillItem(spoke, in: hub, count: spaceCounts[spoke.id] ?? 0)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 2)
+                            .padding(.top, 2)
                         } else {
                             ForEach(spaceRows) { row in
                                 HStack(alignment: .top, spacing: 8) {
@@ -330,7 +343,7 @@ struct HubsSidebarView: View {
 
                     Divider().opacity(0.45).padding(.vertical, 6)
 
-                    threadsHeader(count: unpinnedThreads.count, activeFilterLabel: activeFilterLabel)
+                    threadsHeader(count: unpinnedThreads.count, activeFilterLabel: activeFilterLabel, activeSpoke: activeFilterSpoke, in: hub)
                     if unpinnedThreads.isEmpty {
                         Text(query.isEmpty ? (pinnedThreads.isEmpty ? "No active threads yet." : "All active threads are pinned above.") : "No matching threads.")
                             .font(.caption)
@@ -689,6 +702,35 @@ struct HubsSidebarView: View {
             }
             .buttonStyle(.plain)
             Spacer(minLength: 4)
+            if spacesExpanded, count > 0 {
+                HStack(spacing: 2) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { spacesAsPills = true }
+                    } label: {
+                        Image(systemName: "capsule")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(spacesAsPills ? .primary : .tertiary)
+                            .frame(width: 20, height: 18)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(spacesAsPills ? Color.primary.opacity(0.10) : Color.clear))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show Spaces as compact filter pills")
+                    .accessibilityLabel("Compact Space pills")
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { spacesAsPills = false }
+                    } label: {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(!spacesAsPills ? .primary : .tertiary)
+                            .frame(width: 20, height: 18)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(!spacesAsPills ? Color.primary.opacity(0.10) : Color.clear))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Show Spaces as full cards")
+                    .accessibilityLabel("Full Space cards")
+                }
+            }
             if hub.kind == .vertical {
                 Button { linkingHub = hub } label: {
                     Image(systemName: "plus").font(.caption)
@@ -705,7 +747,6 @@ struct HubsSidebarView: View {
         let kitLabel = spoke.tags.first.map { tagRegistry.tag(for: $0)?.name ?? $0 }
         let iconKey = SpaceIcons.key(studioID: spoke.studio?.id, projectFolder: spoke.projectFolder)
         let iconFolder = spoke.projectFolder ?? spoke.studio?.folder
-        let assignedSet = Set(spoke.tags)
         return HubSpaceCard(
             name: spoke.name,
             kind: spoke.kind,
@@ -722,49 +763,71 @@ struct HubsSidebarView: View {
             onOpenContext: { openSpaceContext(spoke, in: hub) },
             onNewThread: { startThreadInSpoke(spoke, in: hub) }
         )
-        .contextMenu {
-            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke, in: hub) }
-            Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
-            if let folder = spoke.projectFolder, !tagRegistry.activeTags.isEmpty {
-                Menu("Playbooks") {
-                    ForEach(tagRegistry.activeTags) { tag in
-                        let assigned = assignedSet.contains(tag.id)
-                        Button {
-                            togglePlaybook(tag.id, forProjectFolder: folder)
-                        } label: {
-                            if assigned {
-                                Label(tag.name, systemImage: "checkmark")
-                            } else {
-                                Text(tag.name)
-                            }
+        .contextMenu { spaceContextMenu(spoke, in: hub, iconKey: iconKey, iconFolder: iconFolder) }
+    }
+
+    private func spacePillItem(_ spoke: DisplaySpoke, in hub: Hub, count: Int) -> some View {
+        let iconKey = SpaceIcons.key(studioID: spoke.studio?.id, projectFolder: spoke.projectFolder)
+        let iconFolder = spoke.projectFolder ?? spoke.studio?.folder
+        return HubSpacePill(
+            name: spoke.name,
+            kind: spoke.kind,
+            iconKey: iconKey,
+            iconFolder: iconFolder,
+            threadCount: count,
+            selected: selectedSpaceFilter == spoke.id,
+            onSelect: {
+                selectedSpaceFilter = selectedSpaceFilter == spoke.id ? nil : spoke.id
+                showAllThreads = false
+            }
+        )
+        .contextMenu { spaceContextMenu(spoke, in: hub, iconKey: iconKey, iconFolder: iconFolder) }
+    }
+
+    @ViewBuilder
+    private func spaceContextMenu(_ spoke: DisplaySpoke, in hub: Hub, iconKey: String, iconFolder: String?) -> some View {
+        let assignedSet = Set(spoke.tags)
+        Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke, in: hub) }
+        Button("Edit CONTEXT.md") { openSpaceContext(spoke, in: hub) }
+        if let folder = spoke.projectFolder, !tagRegistry.activeTags.isEmpty {
+            Menu("Playbooks") {
+                ForEach(tagRegistry.activeTags) { tag in
+                    let assigned = assignedSet.contains(tag.id)
+                    Button {
+                        togglePlaybook(tag.id, forProjectFolder: folder)
+                    } label: {
+                        if assigned {
+                            Label(tag.name, systemImage: "checkmark")
+                        } else {
+                            Text(tag.name)
                         }
                     }
                 }
             }
-            Button("Rename Space\u{2026}") {
-                renamingSpace = RenameSpaceTarget(
-                    hubID: hub.id,
-                    isVerticalHub: hub.kind == .vertical,
-                    rawSpokeID: spoke.rawSpoke?.id,
-                    iconKey: iconKey,
-                    currentName: spoke.name,
-                    defaultName: spoke.defaultName,
-                    currentRole: spoke.role ?? ""
-                )
-            }
-            Button("Change Icon\u{2026}") {
-                pickingIconFor = SpaceIconTarget(
-                    name: spoke.name,
-                    kind: spoke.kind,
-                    iconKey: iconKey,
-                    iconFolder: iconFolder
-                )
-            }
-            Button("Open \(spoke.kind == .studio ? "Studio" : (hub.kind == .vertical ? "Space" : "Project"))") { openSpoke(spoke, in: hub) }
-            if hub.kind == .vertical, let raw = spoke.rawSpoke {
-                Divider()
-                Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
-            }
+        }
+        Button("Rename Space\u{2026}") {
+            renamingSpace = RenameSpaceTarget(
+                hubID: hub.id,
+                isVerticalHub: hub.kind == .vertical,
+                rawSpokeID: spoke.rawSpoke?.id,
+                iconKey: iconKey,
+                currentName: spoke.name,
+                defaultName: spoke.defaultName,
+                currentRole: spoke.role ?? ""
+            )
+        }
+        Button("Change Icon\u{2026}") {
+            pickingIconFor = SpaceIconTarget(
+                name: spoke.name,
+                kind: spoke.kind,
+                iconKey: iconKey,
+                iconFolder: iconFolder
+            )
+        }
+        Button("Open \(spoke.kind == .studio ? "Studio" : (hub.kind == .vertical ? "Space" : "Project"))") { openSpoke(spoke, in: hub) }
+        if hub.kind == .vertical, let raw = spoke.rawSpoke {
+            Divider()
+            Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
         }
     }
 
@@ -778,7 +841,7 @@ struct HubsSidebarView: View {
         var sourceIcon: String
     }
 
-    private func threadsHeader(count: Int, activeFilterLabel: String?) -> some View {
+    private func threadsHeader(count: Int, activeFilterLabel: String?, activeSpoke: DisplaySpoke?, in hub: Hub) -> some View {
         HStack(spacing: 6) {
             Text("Threads")
                 .font(.subheadline.weight(.semibold))
@@ -806,6 +869,21 @@ struct HubsSidebarView: View {
                 .help("Show threads from all Spaces")
             }
             Spacer(minLength: 4)
+            if let spoke = activeSpoke {
+                Button { openSpaceContext(spoke, in: hub) } label: {
+                    Image(systemName: "doc.text").font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("Edit \(spoke.name) CONTEXT.md")
+
+                Button { startThreadInSpoke(spoke, in: hub) } label: {
+                    Image(systemName: "plus").font(.caption)
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .help("New thread in \(spoke.name)")
+            }
         }
         .padding(.horizontal, 4)
     }
@@ -1556,6 +1634,73 @@ struct MarkdownFileEditorSheet: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+}
+
+/// Compact filter-pill representation of a Space inside the Hubs sidebar.
+private struct HubSpacePill: View {
+    let name: String
+    let kind: HubSpoke.Kind
+    let iconKey: String
+    let iconFolder: String?
+    let threadCount: Int
+    let selected: Bool
+    let onSelect: () -> Void
+
+    @State private var hovered = false
+
+    private var customSymbol: String? {
+        SpaceIcons.shared.symbol(forKey: iconKey)
+    }
+
+    private var folderImage: NSImage? {
+        iconFolder.flatMap { ProjectIcons.shared.icons[$0] }
+    }
+
+    private var fill: Color {
+        if selected { return SessionMarks.selectedFill }
+        return Color.primary.opacity(hovered ? 0.11 : 0.055)
+    }
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 5) {
+                if let sym = customSymbol {
+                    Image(systemName: sym)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(selected ? .primary : .secondary)
+                } else if let icon = folderImage {
+                    Image(nsImage: icon).resizable().scaledToFit()
+                        .frame(width: 13, height: 13)
+                        .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                } else {
+                    Image(systemName: kind == .studio ? "paintpalette" : "folder")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(selected ? .primary : .secondary)
+                }
+                Text(name)
+                    .font(.caption.weight(selected ? .semibold : .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if threadCount > 0 {
+                    Text("\(threadCount)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(Color.metadata)
+                        .fixedSize()
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(fill))
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(selected ? 0.28 : (hovered ? 0.16 : 0.10)), lineWidth: 0.75)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("Filter threads by \(name) (right-click for CONTEXT.md, New Thread, Playbooks, or Rename)")
     }
 }
 
