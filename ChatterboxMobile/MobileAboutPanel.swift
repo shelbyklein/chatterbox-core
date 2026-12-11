@@ -95,8 +95,9 @@ enum MobileAboutOutputs {
             guard item.kind == .assistant, !item.isCommentary else { continue }
             for link in links(in: item.text) { add(.init(id: link.absoluteString, kind: .link(link), item: item.id, title: link.lastPathComponent.isEmpty || link.lastPathComponent == "/" ? (link.host ?? link.absoluteString) : link.lastPathComponent)) }
             for draft in drafts(in: item.text) {
-                let first = draft.split(separator: "\n").first.map(String.init) ?? draft
-                add(.init(id: "draft:" + draft, kind: .draft(draft), item: item.id, title: first))
+                let outgoing = DraftCard.strippingOriginal(draft)
+                let first = outgoing.split(separator: "\n").first.map(String.init) ?? outgoing
+                add(.init(id: "draft:" + draft, kind: .draft(outgoing), item: item.id, title: first))
             }
         }
         return found

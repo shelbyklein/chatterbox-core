@@ -459,9 +459,6 @@ struct SidebarRow: View {
             } else if session.record.workOf != nil {
                 Text("Work").font(.caption2).foregroundStyle(.secondary)
                     .help("A work thread: it reports back to its front thread when it's done.")
-            } else if session.record.sidechatOf != nil {
-                Text("Temporary").font(.caption2).foregroundStyle(.secondary)
-                    .help("A sidechat sharing its parent's folder. End Sidechat archives its history.")
             }
             Spacer(minLength: 0)
             if !session.queuedItems.isEmpty {
@@ -1331,7 +1328,7 @@ struct ChatterboxProjectDock: View {
     private func childRow(_ session: ChatSession, under root: ChatSession) -> some View {
         let selected = model.selectedID == session.id
         let isTemporary = session.record.sidechatOf != nil && session.record.workOf == nil && session.record.automationID == nil && session.record.archivedAt == nil
-        let badge: String? = session.record.workOf != nil ? "Work" : isTemporary ? "Temporary" : session.record.worktreeOf != nil ? "Branch" : nil
+        let badge: String? = session.record.workOf != nil ? "Work" : session.record.worktreeOf != nil ? "Branch" : nil
         let glyph = session.record.worktreeOf != nil ? "arrow.triangle.branch"
             : session.record.workOf != nil ? "arrow.turn.down.right"
             : session.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath"

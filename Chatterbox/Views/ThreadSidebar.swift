@@ -865,8 +865,9 @@ enum ThreadOutputs {
                 found.append(.init(id: link.absoluteString, kind: .link, title: link.host.map { $0 + link.path } ?? link.absoluteString, url: link))
             }
             for draft in drafts(in: item.text) where seen.insert("draft:" + draft).inserted {
-                let first = draft.split(whereSeparator: \.isNewline).first.map(String.init) ?? draft
-                found.append(.init(id: "draft:\(item.id):\(found.count)", kind: .draft, title: first.replacingOccurrences(of: "Subject: ", with: ""), url: nil, text: draft))
+                let outgoing = DraftCard.strippingOriginal(draft)
+                let first = outgoing.split(whereSeparator: \.isNewline).first.map(String.init) ?? outgoing
+                found.append(.init(id: "draft:\(item.id):\(found.count)", kind: .draft, title: first.replacingOccurrences(of: "Subject: ", with: ""), url: nil, text: outgoing))
             }
             ChatSession.referencedImages(in: item.text, folder: folder).forEach(addFile)
             PathLinks.referencedFiles(in: item.text, folder: folder).forEach { addFile(URL(fileURLWithPath: $0)) }

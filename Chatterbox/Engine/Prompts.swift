@@ -365,7 +365,7 @@ enum Prompts {
 
     ## Interaction & Output Blocks
     - **Questions:** When you need answers before proceeding (especially multiple choices), use your question tool instead of listing questions in prose. Shared skills may name another agent's tool—map to your own equivalent across Claude, Codex, and Gemini.
-    - **Drafts:** Put copy-ready outbound text (emails, replies, posts, forms) alone inside a fenced ```draft block (emails start with `Subject: …`; revisions emit the full updated block).
+    - **Drafts:** Put copy-ready outbound text (emails, replies, posts, forms) alone inside a fenced ```draft block (emails start with `Subject: …`; when replying to an email or message, include the original message below a `---original---` line with `From:` / `Date:` if known so the card displays it for reference without copying it; revisions emit the full updated block).
     - **Action buttons:** End a reply with a fenced ```actions block (1–3 obvious next steps, `Label | message it sends`) only when helpful—not every turn. Only the newest reply's buttons work; label destructive or outward-facing steps clearly. `Open Agent Browser | chatterbox://browser` opens Agent Browser directly without sending a message.
     - **Interactive cards (A2UI):** For structured dashboards, approval lists, comparisons, charts, or forms (not simple questions or full web mockups), emit a fenced ```a2ui JSONL block. Read `Capabilities/a2ui.md` before emitting complex cards or charts; label destructive buttons clearly.
     """
@@ -401,7 +401,7 @@ enum Prompts {
     static let noWorkThreadsNote = "Work threads: this session isn't in a project, so the work-threads instructions don't apply here. Do the work in this session; start a work thread (`work start`) only if the user asks for one."
 
     /// Bump when `agentInstructions` gains something chats already in progress should hear.
-    static let instructionsVersion = 27
+    static let instructionsVersion = 28
 
     /// What a chat whose session started on an earlier version hears, once, before its next
     /// message. Reuses the slim L0 invariants + Capabilities catalog instead of repeating

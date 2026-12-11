@@ -157,7 +157,6 @@ struct ThreadCard: View {
     private var relation: String? {
         if session.record.automationID != nil { return "Automation" }
         if session.record.workOf != nil { return "Work" }
-        if session.record.sidechatOf != nil { return "Temporary" }
         if let branch = session.record.worktreeBranch { return branch }
         return nil
     }

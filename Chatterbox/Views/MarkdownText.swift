@@ -769,6 +769,17 @@ enum ActiveDraftEditors {
 /// and, for an email, its subject on its own and Open in Mail.
 struct DraftCard: View {
     static let languages: Set<String> = ["draft", "email"]
+
+    /// The incoming message this draft is replying to (parsed from below a `---original---` line).
+    struct OriginalMessage: Equatable {
+        var from: String?
+        var date: String?
+        var subject: String?
+        var body: String
+        /// Raw text after the separator, preserved verbatim when the reply is edited in place.
+        var raw: String
+    }
+
     let draft: String
     var closed = true
     var draftIndex = 0
@@ -781,14 +792,86 @@ struct DraftCard: View {
     @State private var hasSubject = false
     @State private var editingSubject = ""
     @State private var editingBody = ""
+    @State private var editingOriginal: String? = nil
+    @State private var showOriginal = true
 
-    /// An email's "Subject:" first line, apart from its body.
-    var parts: (subject: String?, body: String) {
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    nonisolated private static func isOriginalSeparator(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("---") else { return false }
+        let inner = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "- \t")).lowercased()
+        return inner == "original" || inner == "original message"
+    }
+
+    nonisolated private static func cleanHeaderValue(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("**"), s.hasSuffix("**"), s.count > 4 {
+            s = String(s.dropFirst(2).dropLast(2)).trimmingCharacters(in: .whitespaces)
+        }
+        return s
+    }
+
+    nonisolated private static func splitOriginal(_ text: String) -> (reply: String, original: OriginalMessage?) {
         let lines = text.components(separatedBy: "\n")
-        guard let first = lines.first, first.lowercased().hasPrefix("subject:") else { return (nil, text) }
+        guard let sepIndex = lines.firstIndex(where: isOriginalSeparator) else {
+            return (text, nil)
+        }
+        let reply = lines[..<sepIndex].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawOriginal = lines[(sepIndex + 1)...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawOriginal.isEmpty else { return (reply, nil) }
+
+        var from: String?
+        var date: String?
+        var subject: String?
+        var bodyStart = 0
+        let origLines = rawOriginal.components(separatedBy: "\n")
+        while bodyStart < origLines.count {
+            let line = origLines[bodyStart].trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                if from != nil || date != nil || subject != nil {
+                    bodyStart += 1
+                    break
+                }
+                bodyStart += 1
+                continue
+            }
+            let lower = line.lowercased()
+            if from == nil, lower.hasPrefix("from:") {
+                from = cleanHeaderValue(String(line.dropFirst("from:".count)))
+                bodyStart += 1
+            } else if date == nil, lower.hasPrefix("date:") {
+                date = cleanHeaderValue(String(line.dropFirst("date:".count)))
+                bodyStart += 1
+            } else if date == nil, lower.hasPrefix("sent:") {
+                date = cleanHeaderValue(String(line.dropFirst("sent:".count)))
+                bodyStart += 1
+            } else if subject == nil, lower.hasPrefix("subject:") {
+                subject = cleanHeaderValue(String(line.dropFirst("subject:".count)))
+                bodyStart += 1
+            } else {
+                break
+            }
+        }
+        let body = origLines[bodyStart...].joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return (reply, OriginalMessage(from: from, date: date, subject: subject, body: body, raw: rawOriginal))
+    }
+
+    /// Returns just the outgoing draft (subject + body), excluding any `---original---` section.
+    nonisolated static func strippingOriginal(_ raw: String) -> String {
+        splitOriginal(raw.trimmingCharacters(in: .whitespacesAndNewlines)).reply
+    }
+
+    /// An email's "Subject:" first line, apart from its outgoing reply body (never includes the original message).
+    var parts: (subject: String?, body: String) {
+        let reply = Self.splitOriginal(draft.trimmingCharacters(in: .whitespacesAndNewlines)).reply
+        let lines = reply.components(separatedBy: "\n")
+        guard let first = lines.first, first.lowercased().hasPrefix("subject:") else { return (nil, reply) }
         let subject = Self.plain(String(first.dropFirst("subject:".count))).trimmingCharacters(in: .whitespaces)
         return (subject, lines.dropFirst().joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The incoming message this draft replies to, when present below `---original---`.
+    var originalMessage: OriginalMessage? {
+        Self.splitOriginal(draft.trimmingCharacters(in: .whitespacesAndNewlines)).original
     }
 
     private var canSave: Bool {
@@ -810,6 +893,7 @@ struct DraftCard: View {
 
     var body: some View {
         let (subject, text) = parts
+        let original = originalMessage
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Label(
@@ -844,7 +928,7 @@ struct DraftCard: View {
                         .accessibilityIdentifier("draft-save")
                 } else if closed {
                     if onEditDraft != nil {
-                        Button("Edit") { beginEditing(subject: subject, body: text) }
+                        Button("Edit") { beginEditing(subject: subject, body: text, original: original?.raw) }
                             .buttonStyle(.borderless)
                             .font(.caption)
                             .lineLimit(1)
@@ -890,6 +974,9 @@ struct DraftCard: View {
                         .foregroundStyle(.tertiary)
                 }
                 #endif
+                if let original {
+                    originalMessageSection(original)
+                }
             } else {
                 if let subject {
                     (Text("Subject: ").foregroundStyle(.secondary) + Text(subject).bold())
@@ -898,6 +985,9 @@ struct DraftCard: View {
                 }
                 MarkdownText(text: text)
                     .environment(\.onEditDraft, nil)
+                if let original {
+                    originalMessageSection(original)
+                }
             }
         }
         .padding(14)
@@ -915,15 +1005,80 @@ struct DraftCard: View {
         .onDisappear { ActiveDraftEditors.unregister(editorID) }
     }
 
+    @ViewBuilder
+    private func originalMessageSection(_ original: OriginalMessage) -> some View {
+        let meta = [original.from, original.date]
+            .compactMap { value -> String? in
+                guard let value, !value.isEmpty else { return nil }
+                return value
+            }
+            .joined(separator: " \u{00B7} ")
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().opacity(0.6)
+            Button {
+                withAnimation(.smooth(duration: 0.18)) { showOriginal.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrowshape.turn.up.left")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text("Original message")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                    if !meta.isEmpty {
+                        Text(meta)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    Spacer(minLength: 4)
+                    Image(systemName: showOriginal ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("draft-original-toggle")
+
+            if showOriginal {
+                HStack(alignment: .top, spacing: 10) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(Color.secondary.opacity(0.32))
+                        .frame(width: 2.5)
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let origSubject = original.subject, !origSubject.isEmpty {
+                            Text(origSubject)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                        if !original.body.isEmpty {
+                            MarkdownText(text: original.body)
+                                .environment(\.onEditDraft, nil)
+                                .opacity(0.76)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.vertical, 2)
+                .accessibilityIdentifier("draft-original-body")
+            }
+        }
+    }
+
     private func syncEditorRegistration() {
         let commit = saveEdits
         ActiveDraftEditors.register(editorID) { commit() }
     }
 
-    private func beginEditing(subject: String?, body: String) {
+    private func beginEditing(subject: String?, body: String, original: String?) {
         hasSubject = subject != nil
         editingSubject = subject ?? ""
         editingBody = body
+        editingOriginal = original
         isEditing = true
         syncEditorRegistration()
     }
@@ -931,18 +1086,33 @@ struct DraftCard: View {
     private func saveEdits() {
         ActiveDraftEditors.unregister(editorID)
         guard isEditing, canSave else { return }
-        let updated = Self.compose(subject: hasSubject ? editingSubject : nil, body: editingBody)
+        let updated = Self.compose(subject: hasSubject ? editingSubject : nil, body: editingBody, original: editingOriginal)
         isEditing = false
         onEditDraft?(draftIndex, updated)
     }
 
-    static func compose(subject: String?, body: String) -> String {
+    static func compose(subject: String?, body: String, original: String? = nil) -> String {
         let cleanBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let subject else { return cleanBody }
-        let cleanSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleanSubject.isEmpty { return cleanBody }
-        if cleanBody.isEmpty { return "Subject: \(cleanSubject)" }
-        return "Subject: \(cleanSubject)\n\n\(cleanBody)"
+        let reply: String
+        if let subject {
+            let cleanSubject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cleanSubject.isEmpty {
+                reply = cleanBody
+            } else if cleanBody.isEmpty {
+                reply = "Subject: \(cleanSubject)"
+            } else {
+                reply = "Subject: \(cleanSubject)\n\n\(cleanBody)"
+            }
+        } else {
+            reply = cleanBody
+        }
+        if let original {
+            let cleanOriginal = original.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanOriginal.isEmpty {
+                return reply.isEmpty ? "---original---\n\(cleanOriginal)" : "\(reply)\n\n---original---\n\(cleanOriginal)"
+            }
+        }
+        return reply
     }
 
     /// Replaces the Nth closed ```draft / ```email fenced block inside a reply's Markdown text,
