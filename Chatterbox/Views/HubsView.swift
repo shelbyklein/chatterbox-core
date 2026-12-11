@@ -16,6 +16,8 @@ struct HubsView: View {
     @State private var creatingWorkFolderFor: Hub?
     @State private var newWorkFolderName = ""
     @State private var statusBanner: String?
+    @State private var threadFilterKey = "all"
+    @State private var showAllThreads = false
 
     private var verticalHubs: [Hub] {
         model.activeHubs.filter { $0.kind == .vertical }
@@ -176,11 +178,15 @@ struct HubsView: View {
     }
 
     private func hubRailRow(_ hub: Hub, selected: Bool) -> some View {
-        let spokeCount = resolvedSpokes(for: hub).count
-        let threadCount = model.chats(in: hub).count
-        let needsAttention = model.chats(in: hub).contains { Attention.shared.needsAttention($0) }
+        let spokes = resolvedSpokes(for: hub)
+        let spokeCount = spokes.count
+        let threads = allHubThreads(for: hub, spokes: spokes)
+        let threadCount = threads.count
+        let needsAttention = threads.contains { Attention.shared.needsAttention($0.session) }
         return Button {
             model.selectedHubID = hub.id
+            threadFilterKey = "all"
+            showAllThreads = false
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: hub.kind == .tagBacked ? "tag.circle" : "circle.hexagongrid")
@@ -229,7 +235,7 @@ struct HubsView: View {
 
     private func hubOverview(_ hub: Hub) -> some View {
         let spokes = resolvedSpokes(for: hub)
-        let threads = model.chats(in: hub)
+        let threads = allHubThreads(for: hub, spokes: spokes)
         let hubTasks = openDeskTasks(for: hub)
         let initiatives = hub.workInitiatives()
 
@@ -237,7 +243,7 @@ struct HubsView: View {
             VStack(alignment: .leading, spacing: 20) {
                 factoryHeader(hub)
                 spokesSection(hub, spokes: spokes)
-                hubThreadsSection(hub, threads: threads)
+                hubThreadsSection(hub, spokes: spokes, threads: threads)
                 if !hubTasks.isEmpty {
                     deskTasksSection(hubTasks)
                 }
@@ -343,11 +349,21 @@ struct HubsView: View {
         var rawSpoke: HubSpoke?
         var kind: HubSpoke.Kind
         var name: String
+        var displayLabel: String
         var role: String?
         var tags: [String]
         var studio: Studio?
         var projectFolder: String?
         var projectSession: ChatSession?
+    }
+
+    private struct HubThreadEntry: Identifiable {
+        var id: UUID { session.id }
+        var session: ChatSession
+        var sourceKey: String
+        var sourceName: String
+        var sourceIcon: String
+        var summary: StudioSessionSummary
     }
 
     private func spokesSection(_ hub: Hub, spokes: [DisplaySpoke]) -> some View {
@@ -453,25 +469,54 @@ struct HubsView: View {
         )
     }
 
-    private func hubThreadsSection(_ hub: Hub, threads: [ChatSession]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func hubThreadsSection(_ hub: Hub, spokes: [DisplaySpoke], threads: [HubThreadEntry]) -> some View {
+        let countsByKey = Dictionary(grouping: threads, by: \.sourceKey).mapValues(\.count)
+        let hubCount = countsByKey["hub"] ?? 0
+        let activeFilterKey = (threadFilterKey == "all" || countsByKey[threadFilterKey] != nil) ? threadFilterKey : "all"
+        let filtered = activeFilterKey == "all" ? threads : threads.filter { $0.sourceKey == activeFilterKey }
+        let limit = 15
+        let visible = showAllThreads ? filtered : Array(filtered.prefix(limit))
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Threads")
                     .font(.headline)
-                Text("\(threads.count)")
+                Text("\(filtered.count)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(Capsule().fill(Color.primary.opacity(0.07)))
                 Spacer()
-                Text("Saves to this Hub")
+                Text("Hub threads save to this Hub")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
             }
 
-            if threads.isEmpty {
-                Text("No Hub threads yet. Start one for cross-project planning, launches, or shared work.")
+            if !threads.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        threadFilterChip(key: "all", label: "All", icon: nil, count: threads.count, active: activeFilterKey == "all")
+                        if hubCount > 0 {
+                            threadFilterChip(key: "hub", label: "Hub", icon: "circle.hexagongrid", count: hubCount, active: activeFilterKey == "hub")
+                        }
+                        ForEach(spokes) { spoke in
+                            if let count = countsByKey[spoke.id], count > 0 {
+                                threadFilterChip(
+                                    key: spoke.id,
+                                    label: spoke.displayLabel,
+                                    icon: spoke.kind == .studio ? "paintpalette" : "folder",
+                                    count: count,
+                                    active: activeFilterKey == spoke.id
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if filtered.isEmpty {
+                Text("No active threads across this Hub or its Spaces yet. Start a Hub thread or open a Space to begin.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .padding(12)
@@ -479,26 +524,43 @@ struct HubsView: View {
                     .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.03)))
             } else {
                 VStack(spacing: 6) {
-                    ForEach(threads) { session in
-                        let summary = StudioSessionSummary(session)
+                    ForEach(visible) { entry in
                         Button {
-                            model.selectedID = session.id
+                            model.selectedID = entry.session.id
                         } label: {
                             HStack(spacing: 10) {
                                 Circle()
-                                    .fill(summary.status.color)
+                                    .fill(entry.summary.status.color)
                                     .frame(width: 8, height: 8)
+                                SessionProviderIcon(session: entry.session, size: 15)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(session.title)
-                                        .font(.callout.weight(.medium))
-                                        .lineLimit(1)
-                                    Text(summary.note)
+                                    HStack(spacing: 6) {
+                                        Text(entry.session.title)
+                                            .font(.callout.weight(.medium))
+                                            .lineLimit(1)
+                                        HStack(spacing: 3) {
+                                            Image(systemName: entry.sourceIcon)
+                                                .font(.system(size: 9))
+                                            Text(entry.sourceName)
+                                                .font(.caption2)
+                                        }
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(Capsule().fill(entry.sourceKey == "hub" ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.07)))
+                                        .foregroundStyle(entry.sourceKey == "hub" ? Color.accentColor : .secondary)
+                                        if entry.summary.status == .needsYou || entry.summary.status == .working {
+                                            Text(entry.summary.status.rawValue)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(entry.summary.status.color)
+                                        }
+                                    }
+                                    Text(entry.summary.note)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
                                 }
                                 Spacer()
-                                Text(summary.lastActivity, style: .relative)
+                                Text(entry.summary.lastActivity, style: .relative)
                                     .font(.caption2)
                                     .foregroundStyle(.tertiary)
                             }
@@ -512,8 +574,40 @@ struct HubsView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                if filtered.count > limit {
+                    Button(showAllThreads ? "Show fewer" : "Show all \(filtered.count) threads") {
+                        showAllThreads.toggle()
+                    }
+                    .controlSize(.small)
+                    .padding(.top, 2)
+                }
             }
         }
+    }
+
+    private func threadFilterChip(key: String, label: String, icon: String?, count: Int, active: Bool) -> some View {
+        Button {
+            threadFilterKey = key
+            showAllThreads = false
+        } label: {
+            HStack(spacing: 4) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.caption2)
+                }
+                Text(label)
+                    .font(.caption.weight(active ? .semibold : .regular))
+                Text("\(count)")
+                    .font(.caption2.monospacedDigit())
+                    .opacity(0.75)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(active ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.06)))
+            .overlay(Capsule().strokeBorder(active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.1), lineWidth: 1))
+            .foregroundStyle(active ? Color.accentColor : .secondary)
+        }
+        .buttonStyle(.plain)
     }
 
     private func deskTasksSection(_ tasks: [Companion.DeskRequest]) -> some View {
@@ -651,22 +745,23 @@ struct HubsView: View {
 
     private func resolvedSpokes(for hub: Hub) -> [DisplaySpoke] {
         let projects = projectCatalog()
+        let rawList: [DisplaySpoke]
         switch hub.kind {
         case .vertical:
-            return hub.spokes.map { spoke in
+            rawList = hub.spokes.map { spoke in
                 switch spoke.kind {
                 case .studio:
                     let id = UUID(uuidString: spoke.target)
                     let studio = id.flatMap { model.studio($0) }
                     let name = studio?.name ?? "Studio \(spoke.target.prefix(8))"
                     let tags = (studio?.tags ?? []).map(ContextTag.normalizeSlug).sorted()
-                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .studio, name: name, role: spoke.role, tags: tags, studio: studio, projectFolder: nil, projectSession: nil)
+                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .studio, name: name, displayLabel: name, role: spoke.role, tags: tags, studio: studio, projectFolder: nil, projectSession: nil)
                 case .project:
                     let norm = spoke.normalizedTarget
                     let match = projects.first { $0.folder == norm }
                     let name = match?.name ?? URL(fileURLWithPath: norm).lastPathComponent
                     let tags = tagRegistry.slugs(forProject: norm)
-                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .project, name: name, role: spoke.role, tags: tags, studio: nil, projectFolder: norm, projectSession: match?.session)
+                    return DisplaySpoke(id: spoke.id, rawSpoke: spoke, kind: .project, name: name, displayLabel: name, role: spoke.role, tags: tags, studio: nil, projectFolder: norm, projectSession: match?.session)
                 }
             }
         case .tagBacked:
@@ -678,6 +773,7 @@ struct HubsView: View {
                     rawSpoke: nil,
                     kind: .studio,
                     name: studio.name,
+                    displayLabel: studio.name,
                     role: "Studio",
                     tags: (studio.tags ?? []).map(ContextTag.normalizeSlug).sorted(),
                     studio: studio,
@@ -691,6 +787,7 @@ struct HubsView: View {
                     rawSpoke: nil,
                     kind: .project,
                     name: project.name,
+                    displayLabel: project.name,
                     role: "Project",
                     tags: tagRegistry.slugs(forProject: project.folder),
                     studio: nil,
@@ -698,7 +795,85 @@ struct HubsView: View {
                     projectSession: project.session
                 ))
             }
-            return list
+            rawList = list
+        }
+
+        // Disambiguate when a Hub links both a Project and a Studio with the same name (e.g. PlayCase Arcade).
+        let nameCounts = Dictionary(grouping: rawList, by: { $0.name.lowercased() }).mapValues(\.count)
+        return rawList.map { spoke in
+            var copy = spoke
+            if (nameCounts[spoke.name.lowercased()] ?? 0) > 1 {
+                let suffix = spoke.kind == .studio ? "Studio" : "Project"
+                copy.displayLabel = "\(spoke.name) (\(suffix))"
+            }
+            return copy
+        }
+    }
+
+    private func allHubThreads(for hub: Hub, spokes: [DisplaySpoke]) -> [HubThreadEntry] {
+        var seen = Set<UUID>()
+        var entries: [HubThreadEntry] = []
+
+        func appendSession(_ session: ChatSession, key: String, name: String, icon: String) {
+            guard session.record.archivedAt == nil,
+                  session.record.agentID == nil,
+                  session.record.sidequestOf == nil,
+                  session.record.automationID == nil,
+                  seen.insert(session.id).inserted else { return }
+            entries.append(HubThreadEntry(
+                session: session,
+                sourceKey: key,
+                sourceName: name,
+                sourceIcon: icon,
+                summary: StudioSessionSummary(session)
+            ))
+        }
+
+        for session in model.chats(in: hub) {
+            appendSession(session, key: "hub", name: "Hub", icon: "circle.hexagongrid")
+        }
+
+        for spoke in spokes {
+            if let studio = spoke.studio {
+                for session in model.chats(in: studio) {
+                    appendSession(session, key: spoke.id, name: spoke.displayLabel, icon: "paintpalette")
+                }
+            } else if let folder = spoke.projectFolder {
+                let norm = RuntimePaths.normalize(folder)
+                if let main = spoke.projectSession {
+                    appendSession(main, key: spoke.id, name: spoke.displayLabel, icon: "folder")
+                    for child in model.sidechats(of: main) {
+                        appendSession(child, key: spoke.id, name: spoke.displayLabel, icon: "folder")
+                    }
+                    for wt in model.worktrees(of: main) {
+                        appendSession(wt, key: spoke.id, name: spoke.displayLabel, icon: "folder")
+                        for child in model.sidechats(of: wt) {
+                            appendSession(child, key: spoke.id, name: spoke.displayLabel, icon: "folder")
+                        }
+                    }
+                } else {
+                    for session in model.activeSessions where session.record.studioID == nil {
+                        let pf = (session.record.worktreeOf ?? session.record.projectFolder).map(RuntimePaths.normalize)
+                        if pf == norm {
+                            appendSession(session, key: spoke.id, name: spoke.displayLabel, icon: "folder")
+                        }
+                    }
+                }
+            }
+        }
+
+        func rank(_ status: StudioSessionStatus) -> Int {
+            switch status {
+            case .needsYou: 0
+            case .working: 1
+            case .review: 2
+            case .idle: 3
+            }
+        }
+        return entries.sorted { a, b in
+            let ra = rank(a.summary.status), rb = rank(b.summary.status)
+            if ra != rb { return ra < rb }
+            return a.summary.lastActivity > b.summary.lastActivity
         }
     }
 
