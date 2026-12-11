@@ -762,21 +762,45 @@ struct MobileAgentsList: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private func childChats(for agent: Companion.DeskAgent) -> [Companion.ChatSummary] {
+        let all = (store.chatList?.groups ?? []).flatMap(\.chats)
+        var seen = Set<UUID>([agent.sessionID])
+        var kids: [Companion.ChatSummary] = []
+        for chat in agentChats + all where chat.id != agent.sessionID {
+            let belongs = chat.sidechatOf == agent.sessionID
+                || chat.workOf == agent.sessionID
+                || chat.sidequestOf == agent.sessionID
+                || chat.agentID == agent.id
+            guard belongs, seen.insert(chat.id).inserted else { continue }
+            kids.append(chat)
+        }
+        return kids.sorted { a, b in
+            if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
+            if a.isRunning != b.isRunning { return a.isRunning }
+            return a.updatedAt > b.updatedAt
+        }
+    }
+
     private var filteredAgents: [Companion.DeskAgent] {
         guard !needle.isEmpty else { return agents }
         return agents.filter { agent in
             let summaryTitle = agentChats.first(where: { $0.id == agent.sessionID })?.title ?? ""
+            let childMatch = childChats(for: agent).contains { $0.title.localizedCaseInsensitiveContains(needle) }
             return agent.name.localizedCaseInsensitiveContains(needle)
                 || agent.allScopesLabel.localizedCaseInsensitiveContains(needle)
                 || (agent.lastSummary?.localizedCaseInsensitiveContains(needle) ?? false)
                 || summaryTitle.localizedCaseInsensitiveContains(needle)
+                || childMatch
         }
     }
 
     private var fallbackChats: [Companion.ChatSummary] {
-        let known = Set(agents.map(\.sessionID))
+        let knownSessions = Set(agents.map(\.sessionID))
+        let knownAgentIDs = Set(agents.map(\.id))
         return agentChats.filter { chat in
-            guard !known.contains(chat.id) else { return false }
+            guard !knownSessions.contains(chat.id) else { return false }
+            if let aid = chat.agentID, knownAgentIDs.contains(aid) { return false }
+            if let parent = chat.sidechatOf ?? chat.workOf ?? chat.sidequestOf, knownSessions.contains(parent) { return false }
             guard !needle.isEmpty else { return true }
             return chat.title.localizedCaseInsensitiveContains(needle)
         }
@@ -1075,6 +1099,16 @@ struct MobileAgentsList: View {
                 .accessibilityLabel(scopeCounts.openTotal > 0 ? "Open \(agent.allScopesLabel) Desk, \(scopeCounts.summary)" : "Open \(agent.allScopesLabel) Desk")
                 .accessibilityIdentifier("agent-desk-\(agent.id.uuidString)")
             }
+
+            let children = childChats(for: agent)
+            if !children.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(children) { child in
+                        agentChildRow(child)
+                    }
+                }
+                .padding(.top, 2)
+            }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1088,6 +1122,57 @@ struct MobileAgentsList: View {
         )
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("agent-card-\(agent.id.uuidString)")
+    }
+
+    private func agentChildRow(_ child: Companion.ChatSummary) -> some View {
+        let isChildSelected = selectedID == child.id
+        let glyph = child.workOf != nil ? "arrow.turn.down.right"
+            : child.sidequestOf != nil ? "point.topleft.down.to.point.bottomright.curvepath"
+            : "bubble.left.and.bubble.right"
+        let tag: String? = child.workOf != nil ? "Work" : child.sidechatOf != nil ? "Temp" : nil
+        return Button { open(child) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: glyph)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(child.title)
+                        .font(.subheadline.weight(isChildSelected ? .semibold : .regular))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if let sub = child.subtitle, !sub.isEmpty {
+                        Text(sub)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                if let tag {
+                    Text(tag)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+                if child.isWaitingOnYou {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
+                } else if !store.isStale && child.isRunning {
+                    ProgressView().controlSize(.mini)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isChildSelected ? Color.accentColor.opacity(0.18) : Color.primary.opacity(0.04))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("agent-child-\(child.id.uuidString)")
     }
 
     private func fallbackChatCard(_ chat: Companion.ChatSummary) -> some View {

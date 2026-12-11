@@ -824,22 +824,46 @@ struct AgentsSidebar: View {
 
     private var needle: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
+    private func childSessions(for agent: Companion.DeskAgent) -> [ChatSession] {
+        var seen = Set<UUID>([agent.sessionID])
+        var kids: [ChatSession] = []
+        for session in model.activeSessions where session.id != agent.sessionID {
+            let belongs = session.record.sidechatOf == agent.sessionID
+                || session.record.workOf == agent.sessionID
+                || session.record.sidequestOf == agent.sessionID
+                || session.record.agentID == agent.id
+            guard belongs, seen.insert(session.id).inserted else { continue }
+            kids.append(session)
+        }
+        return kids.sorted { a, b in
+            if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
+            if a.isRunning != b.isRunning { return a.isRunning }
+            return a.lastActivity > b.lastActivity
+        }
+    }
+
     private var visibleAgents: [Companion.DeskAgent] {
         guard !needle.isEmpty else { return desk.agents }
         return desk.agents.filter { agent in
             let sessionTitle = model.sessions.first(where: { $0.id == agent.sessionID })?.title ?? ""
+            let childMatch = childSessions(for: agent).contains { $0.title.localizedCaseInsensitiveContains(needle) }
             return agent.name.localizedCaseInsensitiveContains(needle)
                 || agent.allScopesLabel.localizedCaseInsensitiveContains(needle)
                 || (agent.lastSummary?.localizedCaseInsensitiveContains(needle) ?? false)
                 || sessionTitle.localizedCaseInsensitiveContains(needle)
+                || childMatch
         }
     }
 
     /// Fallback for Agent sessions present in AppModel before the Desk snapshot has loaded (or in unit tests).
     private var unlistedSessions: [ChatSession] {
         let knownSessionIDs = Set(desk.agents.map(\.sessionID))
+        let knownAgentIDs = Set(desk.agents.map(\.id))
         return model.sidebarAgents.filter { session in
             guard !knownSessionIDs.contains(session.id) else { return false }
+            if let aid = session.record.agentID, knownAgentIDs.contains(aid) { return false }
+            if let parent = session.record.sidechatOf ?? session.record.workOf ?? session.record.sidequestOf,
+               knownSessionIDs.contains(parent) { return false }
             guard !needle.isEmpty else { return true }
             return session.title.localizedCaseInsensitiveContains(needle)
         }
@@ -968,35 +992,65 @@ struct AgentsSidebar: View {
         let waiting = session?.isWaitingOnYou == true
         let unread = Attention.shared.unread.contains(agent.sessionID) && !running
 
-        return DeskAgentCardRow(
-            agent: agent,
-            session: session,
-            desk: desk,
-            selected: selected,
-            running: running,
-            waiting: waiting,
-            unread: unread,
-            onOpen: {
-                if model.sessions.contains(where: { $0.id == agent.sessionID }) {
-                    model.selectedID = agent.sessionID
-                } else {
-                    Task { await desk.openWhenListed(agent.sessionID, in: model) }
+        let children = childSessions(for: agent)
+        return VStack(alignment: .leading, spacing: 2) {
+            DeskAgentCardRow(
+                agent: agent,
+                session: session,
+                desk: desk,
+                selected: selected,
+                running: running,
+                waiting: waiting,
+                unread: unread,
+                onOpen: {
+                    if model.sessions.contains(where: { $0.id == agent.sessionID }) {
+                        model.selectedID = agent.sessionID
+                    } else {
+                        Task { await desk.openWhenListed(agent.sessionID, in: model) }
+                    }
+                },
+                onCheck: { Task { await desk.runAgent(agent.id) } },
+                onMemory: { viewingMemoryFor = agent },
+                onAutomations: { managingAutomationsFor = agent },
+                onEdit: { editing = agent }
+            )
+            .contextMenu {
+                Button("Check Now") { Task { await desk.runAgent(agent.id) } }
+                    .disabled(running)
+                Button("Memory\u{2026}") { viewingMemoryFor = agent }
+                Button("Automations\u{2026}") { managingAutomationsFor = agent }
+                Button("Edit Agent\u{2026}") { editing = agent }
+                if let session {
+                    Divider()
+                    menu(session)
                 }
-            },
-            onCheck: { Task { await desk.runAgent(agent.id) } },
-            onMemory: { viewingMemoryFor = agent },
-            onAutomations: { managingAutomationsFor = agent },
-            onEdit: { editing = agent }
-        )
-        .contextMenu {
-            Button("Check Now") { Task { await desk.runAgent(agent.id) } }
-                .disabled(running)
-            Button("Memory\u{2026}") { viewingMemoryFor = agent }
-            Button("Automations\u{2026}") { managingAutomationsFor = agent }
-            Button("Edit Agent\u{2026}") { editing = agent }
-            if let session {
-                Divider()
-                menu(session)
+            }
+            ForEach(children) { child in
+                let childSelected = model.selectedID == child.id
+                SidebarRow(session: child, shortcut: nil, compact: true)
+                    .padding(.vertical, 3)
+                    .padding(.leading, 24)
+                    .padding(.trailing, 8)
+                    .overlay(alignment: .leading) {
+                        Image(systemName: child.record.workOf != nil ? "arrow.turn.down.right"
+                              : child.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath"
+                              : "bubble.left.and.bubble.right")
+                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                            .padding(.leading, 8)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(childSelected ? SessionMarks.selectedFill : Color.primary.opacity(0.03))
+                            .needsYouBar(child.isWaitingOnYou)
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        Attention.shared.markSeen(child.id)
+                        model.selectedID = child.id
+                    }
+                    .contextMenu { menu(child) }
+                    .padding(.leading, 8)
             }
         }
         .accessibilityIdentifier("agent-sidebar-\(agent.id.uuidString)")

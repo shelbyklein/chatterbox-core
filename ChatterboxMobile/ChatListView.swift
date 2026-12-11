@@ -6,14 +6,19 @@ struct ChatListView: View {
     enum Page: String, CaseIterable, Identifiable {
         /// In this order in the tab bar. Activity: live sessions and unread replies. All:
         /// every non-Agent session at once, newest first.
-        case activity, projects, hubs, chats, agents, all
+        case activity, hubs, chats, projects, agents, all
         var id: String { rawValue }
-        var title: String { rawValue.capitalized }
+        var title: String {
+            switch self {
+            case .projects: "Chatterbox"
+            default: rawValue.capitalized
+            }
+        }
         var icon: String {
             switch self {
             case .all: "tray.full"
             case .activity: "waveform.path"
-            case .projects: "star.square.fill"
+            case .projects: "apple.terminal"
             case .hubs: "atom"
             case .chats: "bubble.left.and.bubble.right"
             case .agents: "person.2"
@@ -36,7 +41,7 @@ struct ChatListView: View {
         /// The tab a session of this kind lives on.
         static func home(for kind: Companion.ChatGroup.Kind?) -> Page {
             switch kind {
-            case .projects: .activity
+            case .projects: .projects
             case .studio: .hubs
             case .agents: .agents
             case .chats, nil: .chats

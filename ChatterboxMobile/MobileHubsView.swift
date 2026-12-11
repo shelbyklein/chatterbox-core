@@ -507,22 +507,23 @@ struct MobileHubsView: View {
                     let selected = sizeClass == .regular && selectedChatID == chat.id
                     let displayChat: Companion.ChatSummary = {
                         var copy = chat
-                        if showSpacePill, copy.project == nil, let space = chat.spaceName, !space.isEmpty {
-                            copy.project = space
-                        }
+                        // Keep `project` nil on Hub thread cards so `ChatCard` shows the actual
+                        // thread title instead of overwriting every thread with its Space name.
+                        copy.project = nil
                         if family.children.contains(where: \.isRunning) { copy.isRunning = true }
                         if !copy.isRunning, family.children.contains(where: \.isWaitingOnYou) { copy.isWaitingOnYou = true }
                         return copy
                     }()
+                    let spaceLabel = showSpacePill ? chat.spaceName : nil
                     if family.children.isEmpty {
-                        ChatCard(chat: displayChat, showsThumbnail: true, selected: selected,
-                                 isNew: isNewReply(chat)) { open(chat) }
+                        ChatCard(chat: displayChat, showsThumbnail: false, selected: selected,
+                                 isNew: isNewReply(chat), status: spaceLabel) { open(chat) }
                             .contextMenu { chatActions(chat) }
                     } else {
                         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
                         VStack(alignment: .leading, spacing: 0) {
-                            ChatCard(chat: displayChat, showsThumbnail: true, selected: selected,
-                                     isNew: isNewReply(chat), embedded: true) { open(chat) }
+                            ChatCard(chat: displayChat, showsThumbnail: false, selected: selected,
+                                     isNew: isNewReply(chat), status: spaceLabel, embedded: true) { open(chat) }
                                 .contextMenu { chatActions(chat) }
                             MobileSidequestIcons(quests: family.children, fullWidth: true, open: open)
                                 .padding(.horizontal, 9)
