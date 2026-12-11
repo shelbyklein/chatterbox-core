@@ -22,7 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
-            "Added top-level Hubs on the Mac (brand Hubs like PlayCase and Smart Hubs like iPhone Apps & WordPress Sites): a 2-tiered monochrome sidebar matching Studios (Hubs rail + selected Hub's Agent, Spaces with per-Space CONTEXT.md, rolled-up active threads, and Work folders) with the wide right view reserved for your open thread, plus shared brand guides and Hub-scoped Tools, Secrets, and Desk tasks across Claude, Codex, and Gemini.",
+            "Added top-level Hubs on the Mac (brand Hubs like PlayCase and Smart Hubs like iPhone Apps & WordPress Sites): a 2-tiered monochrome sidebar matching Studios and Activity (Hubs rail + Agents circles, Space & Thread cards, per-Space CONTEXT.md, and Work folders) with the wide right view reserved for your open thread, an in-app Markdown editor modal for Hub, Space, and Kit guides, plus shared brand guides and Hub-scoped Tools, Secrets, and Desk tasks across Claude, Codex, and Gemini.",
             "Added Kits (Settings → Kits) so Studios and Projects can pull reusable guides (like WordPress, Oxygen, and iOS App) plus scoped Tools and Secrets on demand, and moved Chatterbox's built-in CLI guides onto disk to cut per-session prompt overhead.",
         ]),
         Day(id: "2026-12-10", changes: [
