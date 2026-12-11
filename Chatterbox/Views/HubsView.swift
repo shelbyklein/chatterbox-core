@@ -8,9 +8,12 @@ import SwiftUI
 /// Clicking any thread or Agent opens it in the wide right pane (`mainDetail`).
 struct HubsSidebarView: View {
     var search: String = ""
+    var menu: (ChatSession) -> AnyView = { _ in AnyView(EmptyView()) }
     @Environment(AppModel.self) private var model
+    private let appearance = ReaderStyleSettings()
     private var desk: DeskModel { .shared }
     @State private var tagRegistry = ContextTags.load()
+    @State private var agentsWidth: CGFloat = 0
     @State private var editingHub: Hub?
     @State private var isCreatingNew = false
     @State private var linkingHub: Hub?
@@ -22,7 +25,6 @@ struct HubsSidebarView: View {
     @State private var showAllThreads = false
     @State private var spacesExpanded = true
     @State private var workExpanded = false
-    @State private var hoveredSpaceID: String? = nil
 
     private var verticalHubs: [Hub] { model.activeHubs.filter { $0.kind == .vertical } }
     private var smartHubs: [Hub] { model.activeHubs.filter { $0.kind == .tagBacked } }
@@ -211,12 +213,15 @@ struct HubsSidebarView: View {
             hubHeader(hub)
             Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if !agents.isEmpty {
                         agentsSection(agents)
+                        Divider().opacity(0.45).padding(.vertical, 2)
                     }
                     spacesSection(hub, spokes: spokes, threads: threads)
+                    Divider().opacity(0.45).padding(.vertical, 2)
                     threadsSection(hub, spokes: spokes, threads: threads)
+                    Divider().opacity(0.45).padding(.vertical, 2)
                     workSection(hub, initiatives: initiatives)
                 }
                 .padding(.horizontal, 10)
@@ -312,52 +317,123 @@ struct HubsSidebarView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Agent Section
+    // MARK: - Agents Section (matches ActivitySidebar Agents circles)
 
     private func agentsSection(_ agents: [Companion.DeskAgent]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(agents.count == 1 ? "AGENT" : "AGENTS")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
+        let grid = ActivitySidebar.agentGrid(width: max(0, agentsWidth - 3))
+        let columns = Array(repeating: GridItem(.fixed(grid.cell), spacing: 10, alignment: .topLeading), count: grid.columns)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("Agents")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                Text("\(agents.count)")
+                    .font(.caption2.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 4)
 
-            ForEach(agents) { agent in
-                let isSelected = model.selectedID == agent.sessionID
-                let session = model.sessions.first { $0.id == agent.sessionID }
-                let attention = session.map { Attention.shared.needsAttention($0) } ?? false
-                Button {
-                    model.selectedID = agent.sessionID
-                } label: {
-                    HStack(spacing: 8) {
-                        DeskAgentAvatar(agent: agent, size: 22)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(agent.name)
-                                .font(.callout.weight(.medium))
-                                .lineLimit(1)
-                            Text(agent.displayScopeLabel)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        if attention {
-                            Circle().fill(Color.orange).frame(width: 7, height: 7)
-                        } else if session?.isRunning == true {
-                            ActivitySpinner(color: .secondary).frame(width: 11, height: 11)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .background(isSelected ? SessionMarks.selectedFill : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
-                    .contentShape(Rectangle())
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                ForEach(agents) { agent in
+                    agentCircle(agent, size: grid.cell)
                 }
-                .buttonStyle(.plain)
-                .help("Open \(agent.name)")
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { agentsWidth = $0 }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private func agentCircle(_ agent: Companion.DeskAgent, size: CGFloat) -> some View {
+        let avatar = max(32, size - 8)
+        let session = model.sessions.first { $0.id == agent.sessionID }
+        let selected = model.selectedID == agent.sessionID
+        let modelColor = session.map { appearance.style.color(for: $0) } ?? Color.accentColor
+        let running = session?.isRunning == true || agent.isRunning == true || desk.runningAgents.contains(agent.id)
+        let waiting = session?.isWaitingOnYou == true
+        let unread = Attention.shared.unread.contains(agent.sessionID)
+        let hasQueued = !(session?.queuedItems.isEmpty ?? true)
+        let modelLabel = session?.record.provider.label ?? session?.record.backend.label ?? ""
+        let helpParts = [
+            agent.name,
+            (!agent.displayScopeLabel.isEmpty && agent.displayScopeLabel.caseInsensitiveCompare(agent.name) != .orderedSame) ? agent.displayScopeLabel : nil,
+            modelLabel.isEmpty ? nil : modelLabel
+        ].compactMap { $0 }
+
+        return Button {
+            if let session {
+                model.selectedID = session.id
+                Attention.shared.markSeen(session.id)
+            } else {
+                Task { await desk.openWhenListed(agent.sessionID, in: model) }
+            }
+        } label: {
+            ZStack(alignment: .bottomTrailing) {
+                DeskAgentAvatar(agent: agent, size: avatar)
+                    .padding(3.5)
+                    .background(
+                        Circle()
+                            .fill(selected ? modelColor.opacity(0.16) : Color.clear)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(modelColor.opacity(selected ? 1.0 : 0.85), lineWidth: selected ? 3 : 2.25)
+                    )
+                    .contentShape(Circle())
+
+                if waiting {
+                    Circle()
+                        .fill(Color.attention)
+                        .frame(width: 15, height: 15)
+                        .overlay {
+                            Image(systemName: "exclamationmark")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+                } else if running {
+                    Circle()
+                        .fill(Color(nsColor: .controlBackgroundColor))
+                        .frame(width: 16, height: 16)
+                        .overlay {
+                            ActivitySpinner(color: modelColor)
+                                .frame(width: 10, height: 10)
+                        }
+                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
+                } else if unread {
+                    Circle()
+                        .fill(Color.blue)
+                        .frame(width: 11, height: 11)
+                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+                } else if hasQueued {
+                    Circle()
+                        .fill(appearance.style.queuedColor)
+                        .frame(width: 11, height: 11)
+                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .help(helpParts.joined(separator: " \u{00B7} "))
+        .accessibilityLabel(helpParts.joined(separator: ", "))
+        .contextMenu {
+            if unread {
+                Button { Attention.shared.markSeen(agent.sessionID) } label: {
+                    Label("Mark as Read", systemImage: "checkmark.circle")
+                }
+            }
+            Button("Check Now") { Task { await desk.runAgent(agent.id) } }
+                .disabled(running)
+            if let session {
+                Divider()
+                menu(session)
             }
         }
     }
 
-    // MARK: - Spaces Section (list with CONTEXT.md + quick new thread)
+    // MARK: - Spaces Section (2-column cards matching ThreadCard design)
 
     private struct DisplaySpoke: Identifiable {
         var id: String
@@ -374,26 +450,27 @@ struct HubsSidebarView: View {
 
     private func spacesSection(_ hub: Hub, spokes: [DisplaySpoke], threads: [HubThreadEntry]) -> some View {
         let counts = Dictionary(grouping: threads, by: \.sourceKey).mapValues(\.count)
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) { spacesExpanded.toggle() }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: spacesExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 10)
-                        Text("SPACES")
-                            .font(.caption2.weight(.semibold))
+                        Text("Spaces")
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.isHeader)
                         Text("\(spokes.count)")
-                            .font(.caption2.monospacedDigit())
+                            .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.tertiary)
                     }
                 }
                 .buttonStyle(.plain)
-                Spacer()
+                Spacer(minLength: 4)
                 if hub.kind == .vertical {
                     Button { linkingHub = hub } label: {
                         Image(systemName: "plus").font(.caption)
@@ -412,12 +489,34 @@ struct HubsSidebarView: View {
                          : "No Spaces added yet.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 4)
                 } else {
-                    VStack(spacing: 2) {
-                        ForEach(spokes) { spoke in
-                            spaceRow(hub, spoke: spoke, threadCount: counts[spoke.id] ?? 0)
+                    CardRows(items: spokes, columns: 2, spacing: 8) { spoke in
+                        let kitLabel = spoke.tags.first.map { tagRegistry.tag(for: $0)?.name ?? $0 }
+                        HubSpaceCard(
+                            name: spoke.name,
+                            kind: spoke.kind,
+                            role: spoke.role,
+                            kitLabel: kitLabel,
+                            projectFolder: spoke.projectFolder,
+                            threadCount: counts[spoke.id] ?? 0,
+                            selected: selectedSpaceFilter == spoke.id,
+                            onSelect: {
+                                selectedSpaceFilter = selectedSpaceFilter == spoke.id ? nil : spoke.id
+                                showAllThreads = false
+                            },
+                            onOpenContext: { openSpaceContext(spoke, in: hub) },
+                            onNewThread: { startThreadInSpoke(spoke) }
+                        )
+                        .contextMenu {
+                            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
+                            Button("Open CONTEXT.md") { openSpaceContext(spoke, in: hub) }
+                            Button("Open \(spoke.kind == .studio ? "Studio" : "Project")") { openSpoke(spoke) }
+                            if hub.kind == .vertical, let raw = spoke.rawSpoke {
+                                Divider()
+                                Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
+                            }
                         }
                     }
                 }
@@ -425,91 +524,7 @@ struct HubsSidebarView: View {
         }
     }
 
-    private func spaceRow(_ hub: Hub, spoke: DisplaySpoke, threadCount: Int) -> some View {
-        let isFiltered = selectedSpaceFilter == spoke.id
-        let isHovered = hoveredSpaceID == spoke.id
-        let kitLabel = spoke.tags.first.map { tagRegistry.tag(for: $0)?.name ?? $0 }
-
-        return HStack(spacing: 6) {
-            Button {
-                selectedSpaceFilter = isFiltered ? nil : spoke.id
-                showAllThreads = false
-            } label: {
-                HStack(spacing: 7) {
-                    Image(systemName: spoke.kind == .studio ? "paintpalette" : "folder")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 14)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(spoke.name)
-                            .font(.callout)
-                            .lineLimit(1)
-                        HStack(spacing: 4) {
-                            if let role = spoke.role, !role.isEmpty {
-                                Text(role)
-                            }
-                            if let kitLabel {
-                                if let role = spoke.role, !role.isEmpty { Text("·") }
-                                Text(kitLabel)
-                            }
-                        }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            // Per-Space CONTEXT.md + New Thread micro-actions
-            HStack(spacing: 4) {
-                Button {
-                    openSpaceContext(spoke, in: hub)
-                } label: {
-                    Image(systemName: "doc.text")
-                        .font(.caption)
-                        .foregroundStyle(isHovered ? .primary : .secondary)
-                }
-                .buttonStyle(.borderless)
-                .help("Open \(spoke.name) CONTEXT.md")
-
-                Button {
-                    startThreadInSpoke(spoke)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.caption)
-                        .foregroundStyle(isHovered ? .primary : .secondary)
-                }
-                .buttonStyle(.borderless)
-                .help("New thread in \(spoke.name)")
-
-                if threadCount > 0 {
-                    Text("\(threadCount)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                        .frame(minWidth: 14, alignment: .trailing)
-                }
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(isFiltered ? SessionMarks.selectedFill : (isHovered ? Color.primary.opacity(0.04) : .clear),
-                    in: RoundedRectangle(cornerRadius: 6))
-        .onHover { hovering in hoveredSpaceID = hovering ? spoke.id : (hoveredSpaceID == spoke.id ? nil : hoveredSpaceID) }
-        .contextMenu {
-            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
-            Button("Open CONTEXT.md") { openSpaceContext(spoke, in: hub) }
-            Button("Open \(spoke.kind == .studio ? "Studio" : "Project")") { openSpoke(spoke) }
-            if hub.kind == .vertical, let raw = spoke.rawSpoke {
-                Divider()
-                Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
-            }
-        }
-    }
-
-    // MARK: - Threads Section (opens in wide right view)
+    // MARK: - Threads Section (reuses ThreadCard + CardRows matching Activity/Projects/Studios)
 
     private struct HubThreadEntry: Identifiable {
         var id: UUID { session.id }
@@ -538,13 +553,14 @@ struct HubsSidebarView: View {
             return spokes.first(where: { $0.id == key })?.displayLabel
         }
 
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                Text("THREADS")
-                    .font(.caption2.weight(.semibold))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Threads")
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
                 Text("\(searched.count)")
-                    .font(.caption2.monospacedDigit())
+                    .font(.caption2.weight(.semibold).monospacedDigit())
                     .foregroundStyle(.tertiary)
                 if let label = activeFilterLabel {
                     Button {
@@ -564,7 +580,7 @@ struct HubsSidebarView: View {
                     .buttonStyle(.plain)
                     .help("Show threads from all Spaces")
                 }
-                Spacer()
+                Spacer(minLength: 4)
             }
             .padding(.horizontal, 4)
 
@@ -572,13 +588,21 @@ struct HubsSidebarView: View {
                 Text(query.isEmpty ? "No active threads yet." : "No matching threads.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 6)
             } else {
-                VStack(spacing: 2) {
-                    ForEach(visible) { entry in
-                        threadRow(entry, showSpacePill: activeFilter == nil)
+                CardRows(items: visible, columns: 2, spacing: 8) { entry in
+                    ThreadCard(
+                        session: entry.session,
+                        expanded: false,
+                        iconOnly: false,
+                        selected: model.selectedID == entry.session.id,
+                        showsThumbnail: false
+                    ) {
+                        model.selectedID = entry.session.id
+                        Attention.shared.markSeen(entry.session.id)
                     }
+                    .contextMenu { menu(entry.session) }
                 }
                 if searched.count > limit {
                     Button(showAllThreads ? "Show fewer" : "Show all \(searched.count)") {
@@ -587,83 +611,37 @@ struct HubsSidebarView: View {
                     .font(.caption)
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.top, 4)
-                }
-            }
-        }
-    }
-
-    private func threadRow(_ entry: HubThreadEntry, showSpacePill: Bool) -> some View {
-        let isSelected = model.selectedID == entry.session.id
-        return Button {
-            model.selectedID = entry.session.id
-        } label: {
-            HStack(alignment: .top, spacing: 7) {
-                SessionProviderIcon(session: entry.session, size: 14)
+                    .padding(.horizontal, 6)
                     .padding(.top, 2)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(entry.session.title)
-                            .font(.callout.weight(isSelected ? .medium : .regular))
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        if entry.summary.status == .needsYou {
-                            Image(systemName: "exclamationmark.circle.fill")
-                                .font(.caption2)
-                                .foregroundStyle(Color.attention)
-                        } else if entry.summary.status == .working {
-                            ActivitySpinner(color: .secondary).frame(width: 10, height: 10)
-                        } else if entry.summary.status == .review {
-                            Circle().fill(Color.primary.opacity(0.5)).frame(width: 6, height: 6)
-                        }
-                    }
-                    HStack(spacing: 5) {
-                        if showSpacePill {
-                            Text(entry.sourceName)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            Text("·").font(.caption2).foregroundStyle(.tertiary)
-                        }
-                        Text(entry.summary.note)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(isSelected ? SessionMarks.selectedFill : .clear, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
     }
 
     // MARK: - Work Section
 
     private func workSection(_ hub: Hub, initiatives: [(name: String, path: String, modified: Date)]) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.15)) { workExpanded.toggle() }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: workExpanded ? "chevron.down" : "chevron.right")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 10)
-                        Text("WORK")
-                            .font(.caption2.weight(.semibold))
+                        Text("Work")
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.secondary)
+                            .accessibilityAddTraits(.isHeader)
                         Text("\(initiatives.count)")
-                            .font(.caption2.monospacedDigit())
+                            .font(.caption2.weight(.semibold).monospacedDigit())
                             .foregroundStyle(.tertiary)
                     }
                 }
                 .buttonStyle(.plain)
-                Spacer()
+                Spacer(minLength: 4)
                 Button {
                     creatingWorkFolderFor = hub
                 } label: {
@@ -687,7 +665,7 @@ struct HubsSidebarView: View {
                     Text("No work folders yet.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
+                        .padding(.horizontal, 6)
                         .padding(.vertical, 4)
                 } else {
                     VStack(spacing: 2) {
@@ -844,9 +822,12 @@ struct HubsSidebarView: View {
         var seen = Set<UUID>()
         var entries: [HubThreadEntry] = []
 
+        let agentSessionIDs = Set(desk.agents.map(\.sessionID))
         func appendSession(_ session: ChatSession, key: String, name: String, icon: String) {
             guard session.record.archivedAt == nil,
                   session.record.agentID == nil,
+                  !agentSessionIDs.contains(session.id),
+                  !model.showsInsideParentCard(session),
                   session.record.sidequestOf == nil,
                   session.record.automationID == nil,
                   seen.insert(session.id).inserted else { return }
@@ -1020,6 +1001,113 @@ struct HubsSidebarView: View {
 
 /// Alias kept for previews and tests.
 typealias HubsView = HubsSidebarView
+
+/// Space card matching ThreadCard's exact corner radius, fill, stroke, padding, and icon header.
+private struct HubSpaceCard: View {
+    let name: String
+    let kind: HubSpoke.Kind
+    let role: String?
+    let kitLabel: String?
+    let projectFolder: String?
+    let threadCount: Int
+    let selected: Bool
+    let onSelect: () -> Void
+    let onOpenContext: () -> Void
+    let onNewThread: () -> Void
+
+    @State private var hovered = false
+
+    private var projectIcon: NSImage? {
+        projectFolder.flatMap { ProjectIcons.shared.icons[$0] }
+    }
+
+    private var subtitle: String {
+        [role, kitLabel]
+            .compactMap { value -> String? in
+                guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+                return trimmed
+            }
+            .joined(separator: " · ")
+    }
+
+    private var cardBackground: Color {
+        if selected { return SessionMarks.selectedFill }
+        return Color.primary.opacity(hovered ? 0.10 : 0.055)
+    }
+
+    var body: some View {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 5) {
+                    if let icon = projectIcon {
+                        Image(nsImage: icon).resizable().scaledToFit()
+                            .frame(width: 22, height: 22)
+                            .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 5.5, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                    } else {
+                        Image(systemName: kind == .studio ? "paintpalette" : "folder")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22, alignment: .leading)
+                    }
+                    Spacer(minLength: 0)
+                    HStack(spacing: 5) {
+                        Button(action: onOpenContext) {
+                            Image(systemName: "doc.text")
+                                .font(.system(size: 11))
+                                .foregroundStyle(hovered ? .primary : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open \(name) CONTEXT.md")
+
+                        Button(action: onNewThread) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(hovered ? .primary : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("New thread in \(name)")
+
+                        if threadCount > 0 {
+                            Text("\(threadCount)")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(Color.metadata)
+                                .fixedSize()
+                        }
+                    }
+                }
+                .frame(height: 22)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(Color.metadata)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 9)
+            .padding(.bottom, 11)
+            .frame(maxWidth: .infinity, minHeight: 68, maxHeight: .infinity, alignment: .topLeading)
+            .background(cardBackground, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color.primary.opacity(hovered || selected ? 0.28 : 0.12), lineWidth: 1)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .task(id: projectFolder) { ProjectIcons.shared.load(projectFolder) }
+    }
+}
 
 private struct HubEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
