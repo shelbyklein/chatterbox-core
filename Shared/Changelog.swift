@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-10", changes: [
+            "Agents can now request adding or removing a Studio or Project from their scopes right in chat (`desk scope add` / `remove`), showing a mandatory Allow/Deny approval card (no \"Allow for Session\") on Mac, phone, and the Desk — nothing changes until you tap Allow.",
             "Agents can now be assigned to multiple Studios and Projects at once (checkboxes in Agent Settings on Mac and phone, with a Primary pick for default folder and Desk placement); threads, Desk cards, watchers, tool inheritance, and Agent Desk filters all span every assigned scope.",
             "Agents can now watch their own assigned threads: an Assigned Threads watcher (under Agent Settings → Watchers) batches compact diffs from settled or archived threads in the Agent's scope, silently keeps its memory and Desk cards in sync without pinging you, and only asks you when an external follow-up or cross-thread handoff comes up.",
             "On open iPhone Duo and iPad, the Agents tab now shows the Desk right beside your Agents list (instead of an empty \"Choose a Session\" screen), and tapping the Desk button or any Agent's Desk bar filters and shows the Desk directly in the right pane.",

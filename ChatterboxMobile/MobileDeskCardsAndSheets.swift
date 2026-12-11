@@ -18,7 +18,7 @@ struct DeskWaitingCard: View {
     var completeChat: () -> Void = {}
     var editGoal: (() -> Void)? = nil
 
-    private var decides: Bool { item.kind == "approval" || item.kind == "plan" }
+    private var decides: Bool { item.kind == "approval" || item.kind == "plan" || item.kind == "scope" }
     /// Where it is shows as the tag above, so the title line names only the session (its own
     /// subtitle when the session is the project itself, named as the tag is).
     private var context: String {
@@ -40,7 +40,8 @@ struct DeskWaitingCard: View {
         return VStack(alignment: .leading, spacing: 12) {
             if let place = item.place { DeskPlaceTag(name: place) }
             if decides {
-                ApprovalPanel(context: context, ask: item.text, command: item.detail, isPlan: item.kind == "plan", busy: busy,
+                ApprovalPanel(context: context, ask: item.text, command: item.detail, isPlan: item.kind == "plan",
+                              isScope: item.kind == "scope", allowForSessionOption: item.kind != "scope", busy: busy,
                               identifier: { $0 == "open-card" ? "desk-waiting-\(id)" : "desk-\($0)-\(id)" },
                               decide: decide, taps: { taps($0) }, open: open)
                     .accessibilityAction(named: "Silence", silence)

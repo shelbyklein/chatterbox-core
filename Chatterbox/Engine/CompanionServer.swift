@@ -1971,7 +1971,10 @@ enum CompanionMapper {
                      isQueued: item.queued == true,
                      sendNext: item.sendNext == true ? true : nil,
                      approval: item.kind == .approval
-                        ? .init(isPlan: item.approvalStyle == .plan, state: (item.approvalState ?? .expired).rawValue) : nil,
+                        ? .init(isPlan: item.approvalStyle == .plan,
+                                state: (item.approvalState ?? .expired).rawValue,
+                                isScope: item.approvalStyle == .scope ? true : nil,
+                                allowForSession: item.approvalStyle == .scope ? false : nil) : nil,
                      questions: item.questions?.map { q in
                          .init(id: q.id, header: q.header, question: q.question,
                                options: q.options.map { .init(label: $0.label, detail: $0.detail) },

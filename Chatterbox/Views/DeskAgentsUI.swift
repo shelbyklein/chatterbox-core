@@ -1064,7 +1064,7 @@ struct DeskAgentCardRow: View {
             if let pending = session?.pendingRequests.last {
                 switch pending.kind {
                 case .questions: return "Question"
-                case .approval: return pending.approvalStyle == .plan ? "Plan ready" : "Permission"
+                case .approval: return pending.approvalStyle == .plan ? "Plan ready" : pending.approvalStyle == .scope ? "Scope request" : "Permission"
                 default: break
                 }
             }

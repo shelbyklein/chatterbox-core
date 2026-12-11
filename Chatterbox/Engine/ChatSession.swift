@@ -1049,11 +1049,35 @@ final class ChatSession: Identifiable {
     func resolveApproval(_ itemID: UUID, _ decision: DisplayItem.ApprovalState) {
         if let remoteCommand {remoteCommand("approve",["itemID":.string(itemID.uuidString),"decision":.string(decision.rawValue)]);return}
         ensureHistory()
+        if let item = record.items.first(where: { $0.id == itemID }),
+           item.approvalState == .pending,
+           item.isChatterboxApproval,
+           let payload = item.requestID {
+            resolveChatterboxApproval(itemID, payload: payload, decision: decision)
+            return
+        }
         switch record.backend {
         case .codex: codexResolveApproval(itemID, decision)
         case .claude: claudeResolveApproval(itemID, decision)
         case .gemini: geminiResolveApproval(itemID, decision)
         }
+    }
+
+    private func resolveChatterboxApproval(_ itemID: UUID, payload: JSON, decision: DisplayItem.ApprovalState) {
+        if decision == .approved || decision == .approvedForSession {
+            do {
+                let summary = try RuntimeHooks.applyScopeApproval(payload)
+                updateItem(itemID) { $0.approvalState = .approved }
+                notice(summary)
+            } catch {
+                updateItem(itemID) { $0.approvalState = .expired }
+                notice("Couldn't update scopes: \(error.localizedDescription)")
+            }
+        } else {
+            updateItem(itemID) { $0.approvalState = .denied }
+            notice("Scope change declined.")
+        }
+        onChange?(self)
     }
 
     /// Stamps the turn's final reply with how long it took, when that was long enough to matter.
@@ -1533,7 +1557,7 @@ final class ChatSession: Identifiable {
     }
 
     func expirePendingApprovals() {
-        for index in record.items.indices where record.items[index].approvalState == .pending {
+        for index in record.items.indices where record.items[index].approvalState == .pending && !record.items[index].isChatterboxApproval {
             record.items[index].approvalState = .expired
         }
     }

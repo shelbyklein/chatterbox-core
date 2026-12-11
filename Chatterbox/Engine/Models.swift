@@ -125,7 +125,13 @@ struct DisplayItem: Identifiable, Codable, Equatable {
     /// when the reply doesn't name them. Web media are local copies in the Reply Media cache.
     var made: [String]?
 
-    enum ApprovalStyle: String, Codable { case plan }
+    enum ApprovalStyle: String, Codable { case plan, scope }
+
+    /// Approvals owned by Chatterbox itself (e.g. Agent scope changes) rather than a live provider
+    /// subprocess pipe: they stay pending across turn boundaries until Shelby clicks Allow or Deny.
+    var isChatterboxApproval: Bool {
+        approvalStyle == .scope || requestID?["chatterboxApproval"]?.string != nil
+    }
 }
 
 /// Bounded display data for navigation. Never used as provider history or saved over a chat.

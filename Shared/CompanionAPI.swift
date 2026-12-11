@@ -1742,6 +1742,10 @@ enum Companion {
         var isPlan: Bool
         /// "pending", "approved", "approvedForSession", "denied", or "expired".
         var state: String
+        /// An Agent scope-change approval (mandatory single Allow / Deny).
+        var isScope: Bool? = nil
+        /// False when "Allow for Session" is disallowed (e.g. scope-change approvals).
+        var allowForSession: Bool? = nil
     }
 
     struct Question: Codable, Hashable, Identifiable {

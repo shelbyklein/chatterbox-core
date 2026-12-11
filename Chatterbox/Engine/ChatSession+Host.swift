@@ -186,7 +186,7 @@ extension ChatSession {
             changed = true
         }
         for index in record.items.indices {
-            if record.items[index].approvalState == .pending {
+            if record.items[index].approvalState == .pending && !record.items[index].isChatterboxApproval {
                 record.items[index].approvalState = .expired
                 changed = true
             }

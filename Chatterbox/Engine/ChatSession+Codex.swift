@@ -442,7 +442,7 @@ extension ChatSession {
                !carriedOn.contains(record.items[index].id) {
                 record.items[index].toolState = .failed
             }
-            if record.items[index].approvalState == .pending {
+            if record.items[index].approvalState == .pending && !record.items[index].isChatterboxApproval {
                 record.items[index].approvalState = .expired
             }
         }

@@ -9,7 +9,7 @@ struct DeskNeed: Identifiable, Equatable {
     var detail: String? = nil
     var id: UUID { waiting.id }
     /// Approvals and plans are answered here; questions and replies open the session.
-    var canDecide: Bool { waiting.kind == "approval" || waiting.kind == "plan" }
+    var canDecide: Bool { waiting.kind == "approval" || waiting.kind == "plan" || waiting.kind == "scope" }
     /// What silencing it hides: the item, or for a reply (its id is the session's) the question it asks.
     var silenceKey: String { Self.silenceKey(chatID: waiting.chatID, id: waiting.id, reply: waiting.kind == "reply" ? waiting.text : nil) }
     static func silenceKey(chatID: UUID, id: UUID, reply text: String? = nil) -> String {
@@ -580,7 +580,7 @@ final class DeskModel {
 
     /// A pending approval, plan or questions card, as the Desk says it.
     static func need(_ item: DisplayItem, in session: ChatSession, model: AppModel) -> DeskNeed {
-        let kind = item.kind == .questions ? "questions" : item.approvalStyle == .plan ? "plan" : "approval"
+        let kind = item.kind == .questions ? "questions" : item.approvalStyle == .plan ? "plan" : item.approvalStyle == .scope ? "scope" : "approval"
         var text = item.text
         var detail: String?
         switch kind {
@@ -1046,6 +1046,7 @@ enum DeskText {
     static func icon(kind: String) -> String {
         switch kind {
         case "plan": "list.bullet.clipboard"
+        case "scope": "square.stack"
         case "questions": "questionmark.bubble.fill"
         case "reply": "text.bubble.fill"
         default: "hand.raised.fill"
@@ -1056,6 +1057,7 @@ enum DeskText {
     static func label(kind: String) -> String {
         switch kind {
         case "plan": "Plan"
+        case "scope": "Scope Change"
         case "questions", "reply": "Question"
         default: "Permission"
         }

@@ -1589,6 +1589,19 @@ final class DeskStore {
             guard let request = try? body.decode(Companion.DeskSuggestDoneRequest.self) else { throw Failure(status: 400, message: "Give a reason for suggesting Done.") }
             try suggestDone(id, reason: request.reason, agentID: request.agentID)
             return try .value(snapshot())
+        case "agentScopes":
+            guard let agentID = (body["agentID"]?.string ?? body["assistantID"]?.string).flatMap(UUID.init(uuidString:)) else {
+                throw Failure(status: 400, message: "Give agentID (CHATTERBOX_AGENT_ID).")
+            }
+            return try agentScopesInfo(agentID: agentID)
+        case "requestScopeChange":
+            guard let agentID = (body["agentID"]?.string ?? body["assistantID"]?.string).flatMap(UUID.init(uuidString:)) else {
+                throw Failure(status: 400, message: "Give agentID (CHATTERBOX_AGENT_ID).")
+            }
+            let op = (body["operation"]?.string ?? "").lowercased()
+            let place = body["place"]?.string ?? ""
+            let reason = body["reason"]?.string
+            return try requestAgentScopeChange(agentID: agentID, operation: op, place: place, reason: reason)
         default:
             throw RuntimeFailure("unsupported_operation")
         }
@@ -1860,7 +1873,8 @@ final class DeskStore {
                     return Waiting(date: date, item: item(id: request.id, kind: "questions", text: Self.short(text), questions: questions), itemID: request.id)
                 }
                 let isPlan = request.approvalStyle == .plan
-                var waiting = item(id: request.id, kind: isPlan ? "plan" : "approval", text: Self.short(request.text))
+                let isScope = request.approvalStyle == .scope
+                var waiting = item(id: request.id, kind: isPlan ? "plan" : isScope ? "scope" : "approval", text: Self.short(request.text))
                 // The exact command or files, so it can be allowed from the Desk without opening it.
                 if !isPlan, let detail = request.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
                     waiting.detail = detail.count > 4000 ? String(detail.prefix(3999)) + "\u{2026}" : detail
@@ -2637,6 +2651,195 @@ final class DeskStore {
             agents[index].watchers = Self.sanitizeWatchers(watchers)
         }
         changed()
+    }
+
+    /// Read-only listing of an Agent's current scopes plus available Studios and Projects.
+    func agentScopesInfo(agentID: UUID) throws -> JSON {
+        guard let deskAgent = agents.first(where: { $0.id == agentID }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
+        }
+        var available: [Companion.DeskAgentScope] = []
+        if let model {
+            for studio in model.activeStudios.sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
+                available.append(.init(kind: "studio", scopeID: studio.id.uuidString, label: studio.name))
+            }
+            var seenFolders = Set<String>()
+            for project in model.sidebarProjects.sorted(by: { $0.projectName.localizedCaseInsensitiveCompare($1.projectName) == .orderedAscending }) {
+                guard let folder = project.record.projectFolder, seenFolders.insert(folder).inserted else { continue }
+                available.append(.init(kind: "project", scopeID: folder, label: project.projectName))
+            }
+        }
+        return [
+            "agentID": .string(deskAgent.id.uuidString),
+            "agentName": .string(deskAgent.name),
+            "isGeneral": .bool(deskAgent.isGeneralScope),
+            "scopes": try .value(deskAgent.effectiveScopes),
+            "available": try .value(available)
+        ]
+    }
+
+    private static func sameScope(_ a: Companion.DeskAgentScope, _ b: Companion.DeskAgentScope) -> Bool {
+        guard a.kind == b.kind else { return false }
+        if let aid = a.scopeID, let bid = b.scopeID {
+            return aid.caseInsensitiveCompare(bid) == .orderedSame
+        }
+        return a.label.caseInsensitiveCompare(b.label) == .orderedSame
+    }
+
+    /// Creates a mandatory Allow/Deny approval card in the Agent's chat requesting to add or
+    /// remove one Studio or Project from the Agent's scopes. Nothing changes until Shelby taps Allow.
+    @discardableResult
+    func requestAgentScopeChange(agentID: UUID, operation: String, place: String, reason: String?) throws -> JSON {
+        guard let deskAgent = agents.first(where: { $0.id == agentID }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
+        }
+        let op = operation.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard op == "add" || op == "remove" else {
+            throw Failure(status: 400, message: "Operation must be add or remove.")
+        }
+        let rawPlace = place.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawPlace.isEmpty else {
+            throw Failure(status: 400, message: "Name the Studio or Project to \(op).")
+        }
+        if rawPlace.caseInsensitiveCompare("general") == .orderedSame || rawPlace.caseInsensitiveCompare("all") == .orderedSame {
+            throw Failure(status: 400, message: "Switching an Agent to General (all scopes) must be done in Agent Settings.")
+        }
+        guard let session = model?.sessions.first(where: { $0.id == deskAgent.sessionID }) else {
+            throw Failure(status: 404, message: "\(deskAgent.name)'s chat session wasn't found.")
+        }
+
+        let current = deskAgent.effectiveScopes
+        let targetScope: Companion.DeskAgentScope
+        let afterScopes: [Companion.DeskAgentScope]
+
+        if op == "add" {
+            if deskAgent.isGeneralScope {
+                throw Failure(status: 409, message: "\(deskAgent.name) is already set to General (all studios & projects).")
+            }
+            if let studio = model?.activeStudios.first(where: {
+                $0.id.uuidString.caseInsensitiveCompare(rawPlace) == .orderedSame
+                    || $0.name.caseInsensitiveCompare(rawPlace) == .orderedSame
+            }) {
+                targetScope = .init(kind: "studio", scopeID: studio.id.uuidString, label: studio.name)
+            } else if let project = model?.sidebarProjects.first(where: {
+                $0.projectName.caseInsensitiveCompare(rawPlace) == .orderedSame
+                    || $0.record.projectFolder?.caseInsensitiveCompare(rawPlace) == .orderedSame
+                    || $0.id.uuidString.caseInsensitiveCompare(rawPlace) == .orderedSame
+            }), let folder = project.record.projectFolder {
+                targetScope = .init(kind: "project", scopeID: folder, label: project.projectName)
+            } else {
+                let names = (model?.activeStudios.map(\.name) ?? []) + (model?.sidebarProjects.map(\.projectName) ?? [])
+                let hint = names.isEmpty ? "" : " Available: \(names.joined(separator: ", "))."
+                throw Failure(status: 404, message: "No Studio or Project named \u{201C}\(rawPlace)\u{201D}.\(hint)")
+            }
+            if current.contains(where: { Self.sameScope($0, targetScope) }) {
+                throw Failure(status: 409, message: "\u{201C}\(targetScope.label)\u{201D} is already in \(deskAgent.name)'s scopes.")
+            }
+            afterScopes = current + [targetScope]
+        } else {
+            if deskAgent.isGeneralScope {
+                throw Failure(status: 400, message: "\(deskAgent.name) is set to General (all scopes). Switch it to specific scopes in Agent Settings first.")
+            }
+            guard let matched = current.first(where: {
+                $0.label.caseInsensitiveCompare(rawPlace) == .orderedSame
+                    || $0.scopeID?.caseInsensitiveCompare(rawPlace) == .orderedSame
+            }) else {
+                throw Failure(status: 404, message: "\u{201C}\(rawPlace)\u{201D} isn't in \(deskAgent.name)'s scopes (\(deskAgent.allScopesLabel)).")
+            }
+            guard current.count > 1 else {
+                throw Failure(status: 400, message: "Can't remove \(deskAgent.name)'s last remaining scope (switching to General must be done in Agent Settings).")
+            }
+            targetScope = matched
+            afterScopes = current.filter { !Self.sameScope($0, matched) }
+        }
+
+        session.ensureHistory()
+        let alreadyPending = session.record.items.contains { item in
+            item.kind == .approval
+                && item.approvalState == .pending
+                && item.requestID?["chatterboxApproval"]?.string == "agentScopeChange"
+                && item.requestID?["agentID"]?.string == deskAgent.id.uuidString
+                && item.requestID?["operation"]?.string == op
+                && (try? item.requestID?["scope"]?.decode(Companion.DeskAgentScope.self)).map { Self.sameScope($0, targetScope) } == true
+        }
+        if alreadyPending {
+            throw Failure(status: 409, message: "An approval card to \(op) \u{201C}\(targetScope.label)\u{201D} is already waiting on Shelby.")
+        }
+
+        let kindWord = targetScope.kind == "studio" ? "Studio" : "Project"
+        let ask = op == "add"
+            ? "Add \(kindWord) \u{201C}\(targetScope.label)\u{201D} to \(deskAgent.name)'s scopes?"
+            : "Remove \(kindWord) \u{201C}\(targetScope.label)\u{201D} from \(deskAgent.name)'s scopes?"
+        let cleanReason = Self.clean(reason).map { String($0.prefix(400)) }
+        var detailLines = [
+            "Current: \(deskAgent.allScopesLabel)",
+            "After: \(afterScopes.map(\.label).joined(separator: ", "))"
+        ]
+        if let cleanReason { detailLines.append("Reason: \(cleanReason)") }
+        let payload: JSON = [
+            "chatterboxApproval": "agentScopeChange",
+            "agentID": .string(deskAgent.id.uuidString),
+            "operation": .string(op),
+            "scope": try JSON.value(targetScope),
+            "reason": cleanReason.map(JSON.string) ?? .null
+        ]
+        let approvalItem = DisplayItem(
+            kind: .approval,
+            text: ask,
+            detail: detailLines.joined(separator: "\n"),
+            requestID: payload,
+            approvalState: .pending,
+            approvalStyle: .scope
+        )
+        session.record.items.append(approvalItem)
+        session.record.updatedAt = Date()
+        session.onChange?(session)
+        changed()
+
+        return [
+            "itemID": .string(approvalItem.id.uuidString),
+            "agentName": .string(deskAgent.name),
+            "operation": .string(op),
+            "scope": try .value(targetScope),
+            "afterScopes": try .value(afterScopes),
+            "message": .string("Requested approval from Shelby to \(op) \(kindWord) \u{201C}\(targetScope.label)\u{201D} \(op == "add" ? "to" : "from") \(deskAgent.name)'s scopes. Wait for Shelby to tap Allow or Deny — nothing has changed yet.")
+        ]
+    }
+
+    /// Applies an approved Chatterbox scope-change card after Shelby taps Allow.
+    func applyApprovedScopeChange(_ payload: JSON) throws -> String {
+        guard payload["chatterboxApproval"]?.string == "agentScopeChange",
+              let agentID = payload["agentID"]?.string.flatMap(UUID.init(uuidString:)),
+              let op = payload["operation"]?.string,
+              let scope = try? payload["scope"]?.decode(Companion.DeskAgentScope.self) else {
+            throw Failure(status: 400, message: "Invalid scope approval payload.")
+        }
+        guard let index = agents.firstIndex(where: { $0.id == agentID }) else {
+            throw Failure(status: 404, message: "That Agent is gone.")
+        }
+        var current = agents[index].effectiveScopes
+        if op == "add" {
+            if !current.contains(where: { Self.sameScope($0, scope) }) {
+                current.append(scope)
+            }
+        } else if op == "remove" {
+            current.removeAll { Self.sameScope($0, scope) }
+            guard !current.isEmpty else {
+                throw Failure(status: 400, message: "Can't remove the Agent's last remaining scope.")
+            }
+        } else {
+            throw Failure(status: 400, message: "Unsupported scope operation.")
+        }
+        let cleaned = sanitizeScopes(current)
+        guard let primary = cleaned.first else {
+            throw Failure(status: 400, message: "No valid scopes remained.")
+        }
+        agents[index].scopeKind = primary.kind
+        agents[index].scopeID = primary.scopeID
+        agents[index].scopeLabel = cleaned.count == 1 ? primary.label : cleaned.map(\.label).joined(separator: ", ")
+        agents[index].scopes = cleaned
+        changed()
+        return "\(agents[index].name)'s scopes updated: \(agents[index].allScopesLabel)"
     }
 
     func deleteAgent(_ id: UUID) throws {

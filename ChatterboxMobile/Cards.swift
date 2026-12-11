@@ -21,6 +21,7 @@ enum WaitingKind {
     static func title(_ kind: String) -> String {
         switch kind {
         case "plan": "Plan"
+        case "scope": "Scope Change"
         case "questions", "reply": "Question"
         default: "Permission"
         }
@@ -28,6 +29,7 @@ enum WaitingKind {
     static func icon(_ kind: String) -> String {
         switch kind {
         case "plan": "list.bullet.clipboard"
+        case "scope": "square.stack"
         case "questions": "questionmark.bubble.fill"
         case "reply": "text.bubble.fill"
         default: "hand.raised.fill"
@@ -46,6 +48,8 @@ struct ApprovalPanel: View {
     /// The command or files; nil for a plan.
     var command: String?
     var isPlan = false
+    var isScope = false
+    var allowForSessionOption = true
     /// A plan's text, to read before building (the session's card).
     var plan: String?
     /// Waiting for an answer; else `outcome` shows instead of the buttons.
@@ -86,7 +90,7 @@ struct ApprovalPanel: View {
                         ProgressView().controlSize(.small)
                         Text("Sending…").font(.footnote).foregroundStyle(Color.metadata)
                     }
-                } else {
+                } else if allowForSessionOption {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) { buttons }
                         VStack(alignment: .leading, spacing: 8) {
@@ -95,6 +99,8 @@ struct ApprovalPanel: View {
                         }
                         VStack(alignment: .leading, spacing: 8) { buttons }
                     }
+                } else {
+                    HStack(spacing: 8) { allow; deny }
                 }
             }
         }
@@ -103,7 +109,8 @@ struct ApprovalPanel: View {
     /// Its kind in one word, where it is, then what it asks.
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Label(isPlan ? "Plan" : "Permission", systemImage: isPlan ? "list.bullet.clipboard" : "hand.raised.fill")
+            Label(isScope ? "Scope Change" : isPlan ? "Plan" : "Permission",
+                  systemImage: isScope ? "square.stack" : isPlan ? "list.bullet.clipboard" : "hand.raised.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(pending ? Color.attention : Color.metadata)
             if let context {
@@ -183,6 +190,7 @@ struct ApprovalCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ApprovalPanel(context: context, ask: item.text, command: approval.isPlan ? nil : item.detail, isPlan: approval.isPlan,
+                          isScope: approval.isScope == true, allowForSessionOption: approval.allowForSession ?? true,
                           plan: approval.isPlan ? item.detail : nil, pending: pending, decide: decide)
             if !pending { outcome }
         }

@@ -353,6 +353,9 @@ struct ApprovalPanel: View {
     /// The command or files; nil for a plan.
     var command: String?
     var isPlan = false
+    /// An Agent scope-change approval (mandatory single Allow / Deny).
+    var isScope = false
+    var allowForSessionOption = true
     /// A plan's text, to read before building (the session's card).
     var plan: String?
     var pending = true
@@ -363,7 +366,8 @@ struct ApprovalPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label(isPlan ? "Plan" : "Permission", systemImage: isPlan ? "list.bullet.clipboard" : "hand.raised.fill")
+            Label(isScope ? "Scope Change" : isPlan ? "Plan" : "Permission",
+                  systemImage: isScope ? "square.stack" : isPlan ? "list.bullet.clipboard" : "hand.raised.fill")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(pending ? Color.attention : Color.metadata)
             if let context {
@@ -381,11 +385,16 @@ struct ApprovalPanel: View {
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.6)))
             }
             if pending {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { allow; allowForSession; deny }
-                    VStack(alignment: .leading, spacing: 6) { HStack(spacing: 8) { allow; allowForSession }; deny }
+                if allowForSessionOption {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { allow; allowForSession; deny }
+                        VStack(alignment: .leading, spacing: 6) { HStack(spacing: 8) { allow; allowForSession }; deny }
+                    }
+                    .padding(.top, 2)
+                } else {
+                    HStack(spacing: 8) { allow; deny }
+                        .padding(.top, 2)
                 }
-                .padding(.top, 2)
             }
         }
     }
@@ -447,11 +456,13 @@ private struct ApprovalCard: View {
     @Environment(\.approvalContext) private var context
 
     private var isPlan: Bool { item.approvalStyle == .plan }
+    private var isScope: Bool { item.approvalStyle == .scope }
     private var pending: Bool { (item.approvalState ?? .expired) == .pending }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ApprovalPanel(context: context, ask: item.text, command: isPlan ? nil : item.detail, isPlan: isPlan,
+                          isScope: isScope, allowForSessionOption: !isScope,
                           plan: isPlan ? item.detail : nil, pending: pending, decide: decide)
             switch item.approvalState ?? .expired {
             case .pending:

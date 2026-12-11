@@ -27,6 +27,7 @@ struct DeskNeedRow: View {
             if let place = waiting.place { DeskScopeTag(name: place) }
             if need.canDecide {
                 ApprovalPanel(context: context, ask: waiting.text, command: need.detail, isPlan: waiting.kind == "plan",
+                              isScope: waiting.kind == "scope", allowForSessionOption: waiting.kind != "scope",
                               frame: { name, rect in
                                   #if DEBUG
                                   DeskDebug.frames["\(name):\(need.id)"] = rect

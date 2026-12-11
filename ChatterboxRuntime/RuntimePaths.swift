@@ -22,6 +22,11 @@ enum RuntimePaths {
     /// Validates an Agent's `tell` delegation against its scope and returns its persistent
     /// Agent name & chat ID (so replies reach the live Agent rather than an archived run).
     static var agentTell: (UUID, ChatSession) throws -> (name: String, sessionID: UUID)? = { _, _ in nil }
+    /// Applies a Chatterbox-owned Agent scope-change approval after Shelby taps Allow, returning a
+    /// concise confirmation line for the transcript.
+    static var applyScopeApproval: (JSON) throws -> String = { _ in
+        throw RuntimeFailure("Scope approvals run in Chatterbox's background service.")
+    }
     static var note: (String) -> Void = { _ in }
     static var clearSuggestions: (ChatSession) -> Void = { _ in }
     static var turnEnded: (ChatSession) -> Void = { $0.automaticTurn = false }
