@@ -468,7 +468,7 @@ private struct ChatCategoryHeaderRow: View {
             }
             .buttonStyle(.plain)
 
-            if let onAddChat, hovered {
+            if let onAddChat {
                 Button(action: onAddChat) {
                     Image(systemName: "plus")
                         .font(.system(size: 10, weight: .semibold))
@@ -477,10 +477,13 @@ private struct ChatCategoryHeaderRow: View {
                         .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
                 }
                 .buttonStyle(.plain)
+                .opacity(hovered ? 1 : 0)
+                .allowsHitTesting(hovered)
                 .help("New chat in \(title)")
                 .accessibilityLabel("New chat in \(title)")
             }
         }
+        .frame(minHeight: 18)
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(

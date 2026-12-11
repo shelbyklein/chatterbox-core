@@ -274,7 +274,7 @@ struct HubsSidebarView: View {
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    agentsSection(hub: hub, agents: agents)
+                    agentsSection(hub: hub, agents: agents, threadSessions: threads.map(\.session))
                         .padding(.bottom, 6)
                     Divider().opacity(0.45).padding(.vertical, 2)
 
@@ -483,7 +483,7 @@ struct HubsSidebarView: View {
 
     // MARK: - Agents Section (matches ActivitySidebar Agents circles)
 
-    private func agentsSection(hub: Hub, agents: [Companion.DeskAgent]) -> some View {
+    private func agentsSection(hub: Hub, agents: [Companion.DeskAgent], threadSessions: [ChatSession]) -> some View {
         let grid = ActivitySidebar.agentGrid(width: max(0, agentsWidth - 3))
         let columns = Array(repeating: GridItem(.fixed(grid.cell), spacing: 10, alignment: .topLeading), count: grid.columns)
         return VStack(alignment: .leading, spacing: 10) {
@@ -551,6 +551,20 @@ struct HubsSidebarView: View {
                     .contentShape(RoundedRectangle(cornerRadius: 10))
                 }
                 .buttonStyle(.plain)
+            } else if agents.count == 1, let singleAgent = agents.first {
+                HStack(alignment: .center, spacing: 10) {
+                    agentCircle(singleAgent, hub: hub, size: 64)
+                    HubAgentSpeechBubble(
+                        agent: singleAgent,
+                        hub: hub,
+                        session: model.sessions.first { $0.id == singleAgent.sessionID },
+                        threadSessions: threadSessions,
+                        desk: desk
+                    ) {
+                        openAgent(singleAgent)
+                    }
+                }
+                .padding(.horizontal, 4)
             } else {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                     ForEach(agents) { agent in
@@ -561,6 +575,15 @@ struct HubsSidebarView: View {
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { agentsWidth = $0 }
                 .padding(.horizontal, 4)
             }
+        }
+    }
+
+    private func openAgent(_ agent: Companion.DeskAgent) {
+        if let session = model.sessions.first(where: { $0.id == agent.sessionID }) {
+            Attention.shared.markSeen(session.id)
+            model.selectedID = session.id
+        } else {
+            Task { await desk.openWhenListed(agent.sessionID, in: model) }
         }
     }
 
@@ -2455,5 +2478,198 @@ struct MoveToSpaceSheet: View {
             model.move(session, toHub: hub, spaceFolder: folder)
         }
         dismiss()
+    }
+}
+
+// MARK: - Hub Agent Speech Bubble
+
+/// Speech bubble beside a single Hub Agent's avatar showing their latest check-in summary,
+/// recent reply, active step, or a quick pulse of the Hub's latest work.
+private struct HubAgentSpeechBubble: View {
+    let agent: Companion.DeskAgent
+    let hub: Hub
+    let session: ChatSession?
+    let threadSessions: [ChatSession]
+    let desk: DeskModel
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    private var isRunning: Bool {
+        session?.isRunning == true || agent.isRunning == true || desk.runningAgents.contains(agent.id)
+    }
+
+    private var isWaiting: Bool {
+        session?.isWaitingOnYou == true
+    }
+
+    private var messageInfo: (text: String, age: Date?, footer: String?) {
+        let activeHubThreads = threadSessions.filter { $0.isRunning || $0.isWaitingOnYou }
+        let workingCount = threadSessions.filter(\.isRunning).count
+        let waitingCount = threadSessions.filter(\.isWaitingOnYou).count
+
+        var hubFooterParts: [String] = []
+        if waitingCount > 0 { hubFooterParts.append("\(waitingCount) waiting") }
+        if workingCount > 0 { hubFooterParts.append("\(workingCount) working") }
+        if hubFooterParts.isEmpty, let latest = threadSessions.first {
+            hubFooterParts.append("Latest: \(DeskStore.short(latest.title, limit: 30)) \u{00B7} \(ShortAge.string(since: latest.lastActivity))")
+        }
+        let hubFooter = hubFooterParts.isEmpty ? nil : hubFooterParts.joined(separator: " \u{00B7} ")
+
+        // 1. Live step while actively working
+        if isRunning {
+            if let step = session?.lastActionSummary, !step.isEmpty {
+                return (Self.cleanSnippet(step, limit: 130), nil, hubFooter)
+            }
+            return ("Working on \(hub.name)\u{2026}", nil, hubFooter)
+        }
+
+        // 2. Compare Agent's watcher summary vs latest chat reply (prefer whichever is fresher & non-empty)
+        let summaryText = agent.lastSummary.map { Self.cleanSnippet($0, limit: 140) }.flatMap { $0.isEmpty ? nil : $0 }
+        let replyRaw = session?.listSummary?.reply
+            ?? session?.items.last(where: { $0.kind == .assistant && $0.phase == .final })?.text
+            ?? session?.listSummary?.preview
+        let replyText = replyRaw.map { Self.cleanSnippet($0, limit: 140) }.flatMap { $0.isEmpty ? nil : $0 }
+
+        let summaryDate = agent.lastCheckedAt
+        let replyDate = session?.lastActivity
+
+        if let summaryText, let replyText {
+            if (summaryDate ?? .distantPast) >= (replyDate ?? .distantPast) {
+                return (summaryText, summaryDate, hubFooter)
+            } else {
+                return (replyText, replyDate, hubFooter)
+            }
+        }
+        if let summaryText {
+            return (summaryText, summaryDate, hubFooter)
+        }
+        if let replyText {
+            return (replyText, replyDate, hubFooter)
+        }
+
+        // 3. Fallback: summarize live Hub work so the bubble is always useful
+        if !activeHubThreads.isEmpty {
+            let titles = activeHubThreads.prefix(2).map(\.title).joined(separator: ", ")
+            return ("Active in \(hub.name): \(titles)", activeHubThreads.first?.lastActivity, nil)
+        }
+        if let latest = threadSessions.first {
+            let detail = latest.listSummary?.reply.map { Self.cleanSnippet($0, limit: 90) }
+            if let detail, !detail.isEmpty {
+                return ("\(latest.title): \(detail)", latest.lastActivity, nil)
+            }
+            return ("Latest work: \(latest.title)", latest.lastActivity, nil)
+        }
+        return ("All caught up in \(hub.name). Click to chat.", nil, nil)
+    }
+
+    private static func cleanSnippet(_ raw: String, limit: Int) -> String {
+        let lines = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("```") && !$0.hasPrefix("![") }
+        let joined = lines.prefix(3).joined(separator: " ")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "## ", with: "")
+            .replacingOccurrences(of: "# ", with: "")
+            .replacingOccurrences(of: "  ", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return DeskStore.short(joined, limit: limit)
+    }
+
+    var body: some View {
+        let info = messageInfo
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Text(agent.name)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if isWaiting {
+                        Text("Needs you")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.attention)
+                    } else if isRunning {
+                        Text("Working")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    } else if let age = info.age {
+                        Text(ShortAge.string(since: age))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+
+                Text(info.text)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let footer = info.footer {
+                    Text(footer)
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .padding(.top, 1)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, 15)
+            .padding(.trailing, 10)
+            .padding(.vertical, 8)
+            .background(
+                HubSpeechBubbleShape()
+                    .fill(Color.primary.opacity(hovered ? 0.08 : 0.05))
+            )
+            .overlay(
+                HubSpeechBubbleShape()
+                    .stroke(isWaiting ? Color.attention.opacity(0.6) : Color.primary.opacity(hovered ? 0.16 : 0.10), lineWidth: 1)
+            )
+            .contentShape(HubSpeechBubbleShape())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help("Open \(agent.name)")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(agent.name): \(info.text)")
+    }
+}
+
+/// Rounded speech bubble with a subtle left-pointing tail facing the Hub Agent's avatar.
+private struct HubSpeechBubbleShape: Shape {
+    var cornerRadius: CGFloat = 10
+    var tailWidth: CGFloat = 6
+    var tailHeight: CGFloat = 10
+
+    func path(in rect: CGRect) -> Path {
+        let minX = rect.minX + tailWidth
+        let maxX = rect.maxX
+        let minY = rect.minY
+        let maxY = rect.maxY
+        let r = min(cornerRadius, min((maxX - minX) / 2, (maxY - minY) / 2))
+        let midY = min(max(rect.midY, minY + r + tailHeight / 2), maxY - r - tailHeight / 2)
+
+        var p = Path()
+        p.move(to: CGPoint(x: minX + r, y: minY))
+        p.addLine(to: CGPoint(x: maxX - r, y: minY))
+        p.addArc(center: CGPoint(x: maxX - r, y: minY + r), radius: r, startAngle: .degrees(-90), endAngle: .degrees(0), clockwise: false)
+        p.addLine(to: CGPoint(x: maxX, y: maxY - r))
+        p.addArc(center: CGPoint(x: maxX - r, y: maxY - r), radius: r, startAngle: .degrees(0), endAngle: .degrees(90), clockwise: false)
+        p.addLine(to: CGPoint(x: minX + r, y: maxY))
+        p.addArc(center: CGPoint(x: minX + r, y: maxY - r), radius: r, startAngle: .degrees(90), endAngle: .degrees(180), clockwise: false)
+        p.addLine(to: CGPoint(x: minX, y: midY + tailHeight / 2))
+        p.addLine(to: CGPoint(x: rect.minX, y: midY))
+        p.addLine(to: CGPoint(x: minX, y: midY - tailHeight / 2))
+        p.addLine(to: CGPoint(x: minX, y: minY + r))
+        p.addArc(center: CGPoint(x: minX + r, y: minY + r), radius: r, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        p.closeSubpath()
+        return p
     }
 }
