@@ -11,7 +11,7 @@ import SwiftUI
 
 /// What the About panel asks its session to do.
 enum MobileAboutAction: Equatable {
-    case settings, brief, sidequest, startWork, linkTask, makeTask, terminal
+    case settings, brief, sidequest, startSidechat, startWork, linkTask, makeTask, terminal
     case unlinkTask(UUID)
     case change(Companion.SettingsRequest)
     /// Scroll the transcript to a message (a file or draft it holds).
@@ -144,20 +144,12 @@ struct MobileAboutPanel: View {
     /// toolbar would only fold into a floating pill there.
     var sessionActions = false
     @Environment(MobileStore.self) private var store
-    @State private var browsing: String?
     @State private var viewing: ViewedImage?
     @State private var reviewingPDF: Companion.File?
     @State private var page: PageRequest?
     @State private var showingImages = false
     /// The project's issue board (MobileIssueBoard.swift).
     @State private var showingIssues = false
-    @State private var editingInstructions: StudioInstructions?
-    struct StudioInstructions: Identifiable { var id: UUID; var title: String; var text: String
-        init(title: String, id: UUID, text: String) { self.title = title; self.id = id; self.text = text } }
-    /// The Studio the session belongs to, from the list (its instructions are there).
-    private var studioGroup: Companion.ChatGroup? {
-        store.chatList?.groups.first { $0.kind == .studio && $0.studioID != nil && $0.chats.contains { $0.id == summary.id } }
-    }
 
     private struct ViewedImage: Identifiable { let id = UUID(); var fileID: UUID; var image: UIImage; var name: String }
     private var outputs: [MobileAboutOutputs.Output] { MobileAboutOutputs.collect(detail?.items ?? []) }
@@ -165,10 +157,8 @@ struct MobileAboutPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Shelby's order (2026-11-20): notes, what it made, actions, tools, where it works;
-            // then its status and runs.
+            // Outputs, actions, tools, where it works, status, and runs (Notes removed per Shelby).
             header
-            notes
             outputsSection
             work
             tools
@@ -198,7 +188,6 @@ struct MobileAboutPanel: View {
         .fullScreenCover(item: $reviewingPDF) { file in MobilePDFViewer(file: file, chat: summary.id) }
         .sheet(item: $page) { SafariView(url: $0.url).ignoresSafeArea() }
         .sheet(isPresented: $showingIssues) { MobileIssueBoardView(chat: summary.id).environment(store) }
-        .sheet(item: $editingInstructions) { StudioInstructionsEditor(title: $0.title, studio: $0.id, initial: $0.text).environment(store) }
         .sheet(isPresented: $showingImages) {
             MobileAboutImages(chat: summary.id, files: images) { file, image in showingImages = false; viewing = .init(fileID: file.id, image: image, name: file.name) }
         }
@@ -243,11 +232,6 @@ struct MobileAboutPanel: View {
             row(icon: state.1, tint: state.2) { Text(state.0).fontWeight(.semibold) }
                 .accessibilityIdentifier("about-state")
             if let options = detail?.options {
-                VStack(alignment: .leading, spacing: 8) {
-                    CompactModelPicker(options: options, browsing: $browsing) { perform(.change($0)) }
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("about-model-row")
                 Button { perform(.settings) } label: {
                     row(icon: "slider.horizontal.3") {
                         // Unrestricted access in the warning color, as Session Settings marks it.
@@ -413,6 +397,9 @@ struct MobileAboutPanel: View {
                 }
                 if canStartWork || (!summary.isSidequest && detail?.isArchived != true) || detail?.canFork == true {
                     chipGroup("Start") {
+                        if !summary.isSidequest, detail?.isArchived != true {
+                            actionChip("Sidechat", "Start a Sidechat", "bubble.left.and.bubble.right", "about-start-sidechat") { perform(.startSidechat) }
+                        }
                         if canStartWork { actionChip("Work Thread", "Start a Work Thread", "arrow.triangle.branch", "about-start-work") { perform(.startWork) } }
                         if !summary.isSidequest, detail?.isArchived != true {
                             actionChip("Sidequest", "Sidequest to \(summary.otherAgentLabel)", "point.topleft.down.to.point.bottomright.curvepath", "about-sidequest") { perform(.sidequest) }
@@ -534,38 +521,6 @@ struct MobileAboutPanel: View {
         case .file: "File"
         case .link: "Link"
         case .draft: "Draft"
-        }
-    }
-
-    @ViewBuilder private var notes: some View {
-        let brief = (summary.brief ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let pins = summary.pins ?? []
-        card(.notes, "Notes") {
-            // Just the note (Shelby, 2026-11-20): no label, no description.
-            Button { perform(.brief) } label: {
-                row(icon: brief.isEmpty ? "square.and.pencil" : "note.text") {
-                    Text(brief.isEmpty ? "Add a note" : brief)
-                        .lineLimit(3).foregroundStyle(brief.isEmpty ? Color.metadata : Color.primary)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(brief.isEmpty ? "Note, not set" : "Note: \(brief)")
-            .accessibilityIdentifier("about-brief")
-            // The instructions the session follows: its Studio's, readable and editable here.
-            if let studio = studioGroup, let id = studio.studioID {
-                Button { editingInstructions = .init(title: studio.title, id: id, text: studio.instructions ?? "") } label: {
-                    row(icon: "text.book.closed") {
-                        Text("\(studio.title) instructions").lineLimit(1)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("about-studio-instructions")
-            }
-            if !pins.isEmpty { MobilePinPills(pins: pins) }
         }
     }
 

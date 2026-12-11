@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Cleaned up the iPhone/Duo thread About panel: removed the Notes section and inline model picker, and added a Start Sidechat button (both in About → Actions → Start and the session ⋯ menu).",
             "Colored the primary Queue button in the composer with the session's provider accent color (e.g., purple for Gemini) whenever Queue is the default Return action, matching the composer border on Mac and iPhone/Duo.",
             "Kept action buttons, interactive cards, and Next Steps suggestions live when you queue a message: unsent queued prompts no longer disable the latest reply's buttons before you tap them (Mac and iPhone/Duo).",
             "Added selectable Queue animations on Mac (Settings → Behavior → Sending) and iPhone/Duo (Settings → Sending) with an interactive preview: choose between Ghost pill lift, Brief peek & tuck, Slot-in shimmer & checkmark, Ticket stub slide-aside, or None so prompts visibly enter the queue instead of vanishing.",

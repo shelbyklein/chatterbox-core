@@ -933,6 +933,17 @@ final class CompanionServer {
             guard let fork = model.fork(session) else { return .error(409, "This session can't be forked right now.") }
             if let shown { model.selectedID = shown }
             return .json(CompanionMapper.detail(fork, model: model))
+        case ("POST", 4) where parts[1] == "chats" && parts[3] == "sidechat":
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            let shown = model.selectedID
+            #if CHATTERBOX_HEADLESS
+            let sidechat: ChatSession
+            do { sidechat = try model.newSidechat(of: session) } catch { return .error(503, "Couldn't start the sidechat.") }
+            #else
+            let sidechat = model.newSidechat(of: session)
+            #endif
+            if let shown { model.selectedID = shown }
+            return .json(CompanionMapper.detail(sidechat, model: model))
         case ("POST", 4) where parts[1] == "pins" && parts[3] == "open":
             guard let id = UUID(uuidString: parts[2]), let pin = PinStore.shared.pins.first(where: { $0.id == id }) else {
                 return .error(404, "That pin is gone.")

@@ -896,6 +896,10 @@ struct ChatDetailView: View {
                 }
             }
             Button { newTitle = summary.title; renaming = true } label: { Label("Rename", systemImage: "pencil") }
+            if !summary.isSidequest, detail?.isArchived != true {
+                Button { startSidechat() } label: { Label("Start a Sidechat", systemImage: "bubble.left.and.bubble.right") }
+                    .accessibilityIdentifier("menu-start-sidechat")
+            }
             if !summary.isSidequest, summary.workOf == nil, detail?.isArchived != true {
                 Button { startingWork = true } label: { Label("Start a Work Thread\u{2026}", systemImage: "arrow.triangle.branch") }
                     .accessibilityIdentifier("menu-start-work")
@@ -960,6 +964,7 @@ struct ChatDetailView: View {
         case .settings: showingSettings = true
         case .brief: briefText = summary.brief ?? ""; editingBrief = true
         case .sidequest: sidequestTask = ""; askingSidequest = true
+        case .startSidechat: startSidechat()
         case .startWork: startingWork = true
         case .linkTask: linkingTask = true
         case .makeTask: deskChange { try await store.makeTask(chat.id) }
@@ -1050,6 +1055,16 @@ struct ChatDetailView: View {
         Task {
             do {
                 open(try await store.fork(chat.id).summary)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func startSidechat() {
+        Task {
+            do {
+                open(try await store.startSidechat(of: chat.id).summary)
             } catch {
                 self.error = error.localizedDescription
             }

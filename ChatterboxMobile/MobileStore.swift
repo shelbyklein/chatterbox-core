@@ -925,6 +925,12 @@ final class MobileStore {
         try await call("/v1/chats/\(chat.uuidString)/fork", method: "POST", body: Data("{}".utf8))
     }
 
+    func startSidechat(of chat: UUID) async throws -> Companion.ChatDetail {
+        let result: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/sidechat", method: "POST", body: Data("{}".utf8))
+        await loadChats()
+        return result
+    }
+
     /// Opens an app, file, or Shortcut pin on the Mac.
     func openOnMac(_ pin: Companion.Pin) async throws {
         _ = try await raw("/v1/pins/\(pin.id.uuidString)/open", method: "POST", body: Data("{}".utf8))
