@@ -258,8 +258,10 @@ struct ChatView: View {
     @State private var pendingTurnReveal = false
     /// Set while fetching earlier history to jump back to a specific dot in the left turn rail.
     @State private var pendingTurnJumpID: UUID? = nil
-    /// Token invalidating older delayed scroll-to-turn retries when the user clicks again.
+    /// Token invalidating older delayed scroll-to-turn retries when the user clicks again or scrolls manually.
     @State private var scrollJumpToken = UUID()
+    /// True while the transcript viewport is near the newest messages; false when scrolled up reading earlier history.
+    @State private var isNearBottom = true
     /// ⌘F: searching this chat (ChatFind.swift).
     @State private var find = ChatFind()
     /// Messages around a match far back in the history, drawn in place of the latest ones.
@@ -317,6 +319,8 @@ struct ChatView: View {
             pendingTurnJumpID = nil
             olderPageAnchor = nil
             findWindow = nil
+            isNearBottom = true
+            scrollJumpToken = UUID()
         }
         .onChange(of: model.showingAgentBrowser) { _, open in
             if open { dismissBrowserPiPImmediately() }
@@ -651,7 +655,7 @@ struct ChatView: View {
                     // on macOS 26 when offscreen web previews change size.
                     VStack(alignment: .leading, spacing: 0) {
                         if findWindow != nil {
-                            Button { findWindow = nil; keepBottom(proxy) } label: {
+                            Button { findWindow = nil; isNearBottom = true; keepBottom(proxy) } label: {
                                 Label("Showing messages around a match \u{00B7} Back to latest", systemImage: "arrow.down.to.line")
                                     .font(.callout)
                             }
@@ -675,14 +679,24 @@ struct ChatView: View {
                             Button {
                                 loadPreviousTurn(page: page, proxy: proxy)
                             } label: {
-                                Label(session.transcriptLoading ? "Loading earlier messages…" : "Load earlier messages", systemImage: "arrow.up.circle")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity, minHeight: 28)
-                                    .contentShape(Rectangle())
+                                HStack(spacing: 6) {
+                                    ZStack {
+                                        if session.loadingEarlierTranscript {
+                                            ProgressView().controlSize(.mini)
+                                        } else {
+                                            Image(systemName: "arrow.up.circle")
+                                        }
+                                    }
+                                    .frame(width: 14, height: 14)
+                                    Text(session.loadingEarlierTranscript ? "Loading earlier messages…" : "Load earlier messages")
+                                }
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .disabled(session.transcriptLoading)
+                            .disabled(session.loadingEarlierTranscript)
                             .frame(maxWidth: .infinity)
                             .padding(.bottom, 10)
                             .id("loadEarlierMessages")
@@ -749,6 +763,7 @@ struct ChatView: View {
                         items: session.items,
                         send: { [weak session] in
                             pinVisibleStartIfNeeded()
+                            isNearBottom = true
                             session?.send($0)
                         },
                         tint: appearance.style.agentColor(for: session),
@@ -770,6 +785,9 @@ struct ChatView: View {
                 }
             }
             .defaultScrollAnchor(.bottom)
+            .modifier(TranscriptScrollTracker(isNearBottom: $isNearBottom) {
+                scrollJumpToken = UUID()
+            })
             .overlay(alignment: .leading) {
                 if !compact, session.transcriptLoaded, findWindow == nil, allTurns.count >= 2 {
                     TurnDotsRail(
@@ -801,8 +819,9 @@ struct ChatView: View {
             }
             .onChange(of: session.isRunning) { _, running in
                 if !running { stopStatus = nil; requestingStop = false }
-                // The typing dots appear when the agent starts, after the message showed: keep them in view.
-                else if !find.isOpen { keepBottom(proxy) }
+                // The typing dots appear when the agent starts, after the message showed: keep them in view
+                // only when the reader is already following the bottom (never yank them away from earlier history).
+                else if !find.isOpen && isNearBottom && !pendingTurnReveal && pendingTurnJumpID == nil { keepBottom(proxy) }
             }
             .onChange(of: session.items.count) {
                 pinVisibleStartIfNeeded()
@@ -810,12 +829,12 @@ struct ChatView: View {
             }
             .onChange(of: session.items.last?.id) { oldID, newID in
                 guard !find.isOpen, oldID != nil, newID != nil, oldID != newID else { return }
-                if olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil {
+                if isNearBottom && olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil {
                     scrollToBottom(proxy)
                 }
             }
             .onChange(of: model.delayedPrompts[session.id]) { _, delayed in
-                if delayed != nil, !find.isOpen { scrollToBottom(proxy) }
+                if delayed != nil, !find.isOpen { isNearBottom = true; scrollToBottom(proxy) }
             }
             .onChange(of: session.historyPage) {
                 if !pendingTurnReveal, pendingTurnJumpID == nil, let anchor = olderPageAnchor {
@@ -851,7 +870,11 @@ struct ChatView: View {
             // The terminal takes room from the bottom: keep the newest messages in view above it.
             .onChange(of: showingTerminal) { keepBottom(proxy) }
             .onChange(of: terminalHeight) { keepBottom(proxy) }
-            .onChange(of: session.items.last?.text) { scrollToBottom(proxy) }
+            .onChange(of: session.items.last?.text) {
+                if isNearBottom && !find.isOpen && olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil {
+                    scrollToBottom(proxy)
+                }
+            }
         }
     }
 
@@ -912,6 +935,7 @@ struct ChatView: View {
         page: (rows: [TranscriptRow], agents: [UUID: Backend], start: Int, hasEarlier: Bool),
         proxy: ScrollViewProxy
     ) {
+        isNearBottom = false
         // Already held in memory: reveal back to the immediately preceding user prompt.
         if let prevIndex = TranscriptPaging.previousTurnStart(in: session.items, before: page.start) {
             let targetID = session.items[prevIndex].id
@@ -930,6 +954,7 @@ struct ChatView: View {
                 guard pendingTurnReveal else { return }
                 pendingTurnReveal = false
                 olderPageAnchor = nil
+                guard session.transcriptProblem == nil else { return }
                 let boundary = beforeFirstID.flatMap { id in session.items.firstIndex(where: { $0.id == id }) } ?? page.start
                 if let prevIndex = TranscriptPaging.previousTurnStart(in: session.items, before: boundary) {
                     let targetID = session.items[prevIndex].id
@@ -968,6 +993,7 @@ struct ChatView: View {
         proxy: ScrollViewProxy
     ) {
         findWindow = nil
+        isNearBottom = false
         if let idx = session.items.firstIndex(where: { $0.id == turn.id }) {
             let needsExpand = idx < page.start
             if needsExpand { shownStartID = turn.id }
@@ -1593,6 +1619,7 @@ struct ChatView: View {
         guard (!requiresActiveTile || tileActive), !isMainChat || (!switchingChats && model.selectedID == session.id) else { return }
         ActiveDraftEditors.commitAll()
         pinVisibleStartIfNeeded()
+        isNearBottom = true
         if !canSend {
             if now, model.delayedPrompts[session.id] != nil {
                 model.flushDelayedPrompt(for: session, now: session.isRunning)
@@ -2132,5 +2159,27 @@ private struct ComposerStatusLayout: Layout {
     }
 }
 
+
+private struct TranscriptScrollTracker: ViewModifier {
+    @Binding var isNearBottom: Bool
+    let onUserScroll: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    geo.contentSize.height <= geo.visibleRect.height + 40
+                        || geo.visibleRect.maxY >= geo.contentSize.height - 140
+                } action: { _, near in
+                    if isNearBottom != near { isNearBottom = near }
+                }
+                .onScrollPhaseChange { _, newPhase in
+                    if newPhase == .interacting { onUserScroll() }
+                }
+        } else {
+            content
+        }
+    }
+}
 
 /// A double-click on whatever it covers runs `action`; single clicks do nothing.

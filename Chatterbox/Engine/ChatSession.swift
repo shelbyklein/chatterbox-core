@@ -354,7 +354,9 @@ final class ChatSession: Identifiable {
     var transcriptStart = 0
     var transcriptTurns: [RuntimeTurnSummary] = []
     var transcriptLoaded = true
-    var transcriptLoading = false
+    var loadingInitialTranscript = false
+    var loadingEarlierTranscript = false
+    var transcriptLoading: Bool { loadingInitialTranscript || loadingEarlierTranscript }
     var transcriptProblem: String?
     var historyPage = 0
     var hasMessages: Bool { !items.isEmpty || (transcriptTotalCount ?? 0) > 0 }

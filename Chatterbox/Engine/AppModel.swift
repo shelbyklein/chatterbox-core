@@ -1619,6 +1619,7 @@ final class AppModel {
     @ObservationIgnored private var restoringNavigation = false
     @ObservationIgnored private var transcriptReaders: [UUID: Int] = [:]
     @ObservationIgnored private var historyTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var historyTaskTokens: [UUID: UUID] = [:]
     @ObservationIgnored private var navigationSave: Task<Void, Never>?
 
     private var navigationFile: URL {
@@ -1703,7 +1704,7 @@ final class AppModel {
               navigationStates[id] != nil else { return }
         session.record = session.record.navigationMetadata()
         session.transcriptLoaded = false; session.transcriptStart = 0; session.transcriptTurns = []
-        session.transcriptLoading = false; session.transcriptProblem = nil
+        session.loadingInitialTranscript = false; session.loadingEarlierTranscript = false; session.transcriptProblem = nil
         // Drafts typed on this Mac stay in the session until confirmed; they are never cached.
     }
 
@@ -1751,17 +1752,21 @@ final class AppModel {
             }
         }
         let id = session.id
-        session.transcriptLoading = true; session.transcriptProblem = nil
         let taskID = UUID()
+        historyTaskTokens[id] = taskID
+        session.loadingEarlierTranscript = true; session.transcriptProblem = nil
         historyTasks[id] = Task { [weak self, weak session] in
             guard let self, let session else { return }
             defer {
-                if !Task.isCancelled {
+                if historyTaskTokens[id] == taskID {
                     historyTasks[id] = nil
-                    session.transcriptLoading = false
+                    historyTaskTokens[id] = nil
+                    session.loadingEarlierTranscript = false
+                }
+                if !Task.isCancelled {
+                    onFinished?()
                 }
             }
-            _ = taskID
             do {
                 var foundTurnPrompt = false
                 repeat {
@@ -1777,7 +1782,7 @@ final class AppModel {
                     }
                     let body: JSON = ["chatID": .string(id.uuidString), "before": .string(first.uuidString), "limit": .number(Double(limit))]
                     let state = try await RuntimeClient.shared.request("get", body: body, timeout: .seconds(60)).decode(RuntimeChatState.self)
-                    guard wantsTranscript(id), session.items.first?.id == first else { return }
+                    guard !Task.isCancelled, wantsTranscript(id), session.items.first?.id == first else { return }
                     let existing = Set(session.items.map(\.id))
                     let earlier = state.record.items.filter { !existing.contains($0.id) }
                     guard !earlier.isEmpty || state.historyStart == 0 else { throw RuntimeFailure("Earlier history did not advance; try again.") }
@@ -1796,8 +1801,9 @@ final class AppModel {
                     if oneTurn && foundTurnPrompt { break }
                 } while (complete || oneTurn || untilTurnID != nil || untilIndex != nil) && session.hasEarlierTranscript && !Task.isCancelled
                 session.historyPage += 1
-                onFinished?()
-            } catch { session.transcriptProblem = error.localizedDescription }
+            } catch {
+                if !Task.isCancelled { session.transcriptProblem = error.localizedDescription }
+            }
         }
     }
 
@@ -1841,6 +1847,14 @@ final class AppModel {
             if let first = record.items.first?.id, let index = session.items.firstIndex(where: { $0.id == first }) {
                 record.items = Array(session.items.prefix(index)) + record.items
                 session.transcriptStart = min(session.transcriptStart, state.historyStart ?? 0)
+            } else if session.transcriptLoaded, !session.items.isEmpty,
+                      let overlap = record.items.firstIndex(where: { item in session.items.contains(where: { $0.id == item.id }) }),
+                      let existingIdx = session.items.firstIndex(where: { $0.id == record.items[overlap].id }) {
+                record.items = Array(session.items.prefix(existingIdx)) + Array(record.items[overlap...])
+                session.transcriptStart = min(session.transcriptStart, state.historyStart ?? 0)
+            } else if session.loadingEarlierTranscript, !session.items.isEmpty {
+                // Keep the user's loaded slice intact while an earlier-page request is in flight.
+                record.items = session.items
             } else { session.transcriptStart = state.historyStart ?? 0 }
             if let turns = state.turns { session.transcriptTurns = turns }
             session.transcriptLoaded = true
@@ -1872,7 +1886,8 @@ final class AppModel {
                 refreshAgain.remove(id)
                 let visible = wantsTranscript(id)
                 let session = sessions.first { $0.id == id }
-                if visible { session?.transcriptLoading = true; session?.transcriptProblem = nil }
+                let needsInitial = visible && session?.transcriptLoaded != true
+                if needsInitial { session?.loadingInitialTranscript = true; session?.transcriptProblem = nil }
                 do {
                     var body: [String: JSON] = ["chatID": .string(id.uuidString)]
                     if RuntimeClient.shared.supportsNavigationSummaries { body["limit"] = 40 }
@@ -1880,10 +1895,10 @@ final class AppModel {
                     let state = try await RuntimeClient.shared.request("get", body: .object(body)).decode(RuntimeChatState.self)
                     applyProjection(state)
                 } catch {
-                    if visible { session?.transcriptProblem = error.localizedDescription }
+                    if needsInitial { session?.transcriptProblem = error.localizedDescription }
                     Diagnostics.note(error.localizedDescription)
                 }
-                session?.transcriptLoading = false
+                if needsInitial { session?.loadingInitialTranscript = false }
             } while refreshAgain.contains(id) && RuntimeClient.shared.connected
             refreshTasks[id] = nil
         }
