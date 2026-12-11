@@ -215,23 +215,101 @@ struct ApprovalCard: View {
 struct QuestionsCard: View {
     let item: Companion.Item
     let questions: [Companion.Question]
+    /// When set (the pinned active question composer), the questions list scrolls inside the
+    /// card while the header and Send Answers / Skip buttons stay pinned above the keyboard.
+    var maxScrollHeight: CGFloat? = nil
+    var keyboardVisible: Bool = false
+    var onDismissKeyboard: (() -> Void)? = nil
     let answer: ([String: [String]]?) -> Void
     @State private var picked: [String: Set<String>] = [:]
     @State private var other: [String: String] = [:]
+    @State private var scrollContentHeight: CGFloat = 0
 
     private var isPending: Bool { item.isPending }
 
-    init(item: Companion.Item, questions: [Companion.Question], answer: @escaping ([String: [String]]?) -> Void) {
+    init(
+        item: Companion.Item,
+        questions: [Companion.Question],
+        maxScrollHeight: CGFloat? = nil,
+        keyboardVisible: Bool = false,
+        onDismissKeyboard: (() -> Void)? = nil,
+        answer: @escaping ([String: [String]]?) -> Void
+    ) {
         self.item = item
         self.questions = questions
+        self.maxScrollHeight = maxScrollHeight
+        self.keyboardVisible = keyboardVisible
+        self.onDismissKeyboard = onDismissKeyboard
         self.answer = answer
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label(isPending ? "Question" : "Answered", systemImage: isPending ? "questionmark.bubble.fill" : "checkmark.bubble")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isPending ? Color.attention : Color.metadata)
+                Spacer()
+                if isPending, keyboardVisible, let onDismissKeyboard {
+                    Button(action: onDismissKeyboard) {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Hide keyboard")
+                }
+            }
+            if let maxScrollHeight, isPending {
+                // Leave room for card padding, header, and pinned Send Answers / Skip bar.
+                let bodyCap = max(90, maxScrollHeight - 104)
+                ScrollView {
+                    questionsList
+                        .background {
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { scrollContentHeight = geo.size.height }
+                                    .onChange(of: geo.size.height) { _, h in scrollContentHeight = h }
+                            }
+                        }
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .frame(height: scrollContentHeight > 0 ? min(scrollContentHeight, bodyCap) : nil)
+                .frame(maxHeight: bodyCap)
+                Divider()
+                    .opacity(0.35)
+            } else {
+                questionsList
+            }
+            if isPending {
+                HStack(spacing: 10) {
+                    Button("Send Answers") {
+                        onDismissKeyboard?()
+                        answer(collected)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(collected.isEmpty)
+                    .accessibilityIdentifier("question-send-answers")
+                    Button("Skip") {
+                        onDismissKeyboard?()
+                        answer(nil)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("question-skip")
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.attention.opacity(isPending ? 0.10 : 0.03)))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.attention.opacity(isPending ? 0.7 : 0.2), lineWidth: isPending ? 1.5 : 1))
+    }
+
+    private var questionsList: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label(isPending ? "Question" : "Answered", systemImage: isPending ? "questionmark.bubble.fill" : "checkmark.bubble")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(isPending ? Color.attention : Color.metadata)
             ForEach(questions) { question in
                 VStack(alignment: .leading, spacing: 8) {
                     if !question.header.isEmpty {
@@ -254,20 +332,7 @@ struct QuestionsCard: View {
                     }
                 }
             }
-            if isPending {
-                HStack {
-                    Button("Send Answers") { answer(collected) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(collected.isEmpty)
-                    Button("Skip") { answer(nil) }
-                        .buttonStyle(.bordered)
-                }
-            }
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.attention.opacity(isPending ? 0.10 : 0.03)))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.attention.opacity(isPending ? 0.7 : 0.2), lineWidth: isPending ? 1.5 : 1))
     }
 
     private func optionRow(_ option: Companion.Question.Option, in question: Companion.Question) -> some View {

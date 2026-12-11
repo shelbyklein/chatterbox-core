@@ -147,6 +147,7 @@ struct ChatDetailView: View {
     @State private var retryingRateLimit = false
     @FocusState private var composing: Bool
     @State private var keyboardVisible = false
+    @State private var keyboardHeight: CGFloat = 0
     private var keyboardShown: Bool { composing || keyboardVisible }
     /// The sketch canvas, when open.
     @State private var sketch: SketchRequest?
@@ -182,7 +183,7 @@ struct ChatDetailView: View {
     @State private var revealRequest: UUID?
     @State private var chatHeight: CGFloat = 0
     @State private var queueCollapseToken = 0
-    @State private var questionContentHeight: CGFloat = 0
+    /// Keeps keyboard overlap subtracted from the active question composer height.
 
     private var pendingQuestion: Companion.Item? {
         detail?.items.first { $0.kind == .questions && $0.isPending && !($0.questions ?? []).isEmpty }
@@ -581,12 +582,18 @@ struct ChatDetailView: View {
                 scrollWork.generation += 1
                 scrollWork.dragging = false
                 keyboardVisible = false
+                keyboardHeight = 0
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { note in
                 keyboardVisible = true
+                updateKeyboardHeight(from: note)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                updateKeyboardHeight(from: note)
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                 keyboardVisible = false
+                keyboardHeight = 0
             }
             // Above the message box: a hide-keyboard pill while the keyboard is open.
             .overlay(alignment: .bottomTrailing) {
@@ -643,7 +650,17 @@ struct ChatDetailView: View {
     private func dismissKeyboard() {
         composing = false
         keyboardVisible = false
+        keyboardHeight = 0
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    private func updateKeyboardHeight(from notification: Notification) {
+        guard let endFrame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+        let windowHeight = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).first(where: \.isKeyWindow)?.bounds.height) ?? UIScreen.main.bounds.height
+        let overlap = max(0, windowHeight - endFrame.minY)
+        keyboardHeight = overlap
+        if overlap == 0 { keyboardVisible = false }
     }
 
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
@@ -1441,7 +1458,8 @@ struct ChatDetailView: View {
         // which shrinks as this grows (a cap from it kept shrinking and cut the card off).
         let windowHeight = (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows).first(where: \.isKeyWindow)?.bounds.height) ?? UIScreen.main.bounds.height
-        let maxQuestionHeight = max(180, windowHeight - 170)
+        let availableHeight = windowHeight - keyboardHeight
+        let maxQuestionHeight = max(160, availableHeight - (keyboardHeight > 0 ? 120 : 170))
         let hasBackgroundTasks = !(detail?.backgroundTasks ?? []).isEmpty
         return VStack(alignment: .leading, spacing: 8) {
             if let detail, pendingQuestion != nil,
@@ -1451,19 +1469,15 @@ struct ChatDetailView: View {
                 ChatStatusBar(detail: detail).padding(.horizontal, 4)
             }
             if let questionItem = pendingQuestion, let questions = questionItem.questions, !questions.isEmpty {
-                ScrollView {
-                    QuestionsCard(item: questionItem, questions: questions) { actions.answer(questionItem.id, $0) }
-                        .id(questionItem.id)
-                        .background {
-                            GeometryReader { geo in
-                                Color.clear
-                                    .onAppear { questionContentHeight = geo.size.height }
-                                    .onChange(of: geo.size.height) { _, h in questionContentHeight = h }
-                            }
-                        }
-                }
-                .frame(height: questionContentHeight > 0 ? min(questionContentHeight, maxQuestionHeight) : nil)
-                .frame(maxHeight: maxQuestionHeight)
+                QuestionsCard(
+                    item: questionItem,
+                    questions: questions,
+                    maxScrollHeight: maxQuestionHeight,
+                    keyboardVisible: keyboardVisible,
+                    onDismissKeyboard: { dismissKeyboard() }
+                ) { actions.answer(questionItem.id, $0) }
+                .id(questionItem.id)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("active-question-composer")
             } else {
                 if !pendingImages.isEmpty || preparingVideo { pendingTray }
@@ -1478,7 +1492,6 @@ struct ChatDetailView: View {
             }
         }
         .onChange(of: pendingQuestion?.id) { _, id in
-            questionContentHeight = 0
             if id != nil { composing = false }
         }
         .padding(.horizontal, 12)
