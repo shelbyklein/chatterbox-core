@@ -66,7 +66,7 @@ struct HubsSidebarView: View {
             HubSpokePickerSheet(
                 hub: hub,
                 studios: model.activeStudios,
-                projects: projectCatalog()
+                projects: linkableStandaloneProjects()
             ) { spoke in
                 addSpoke(spoke, to: hub.id)
             }
@@ -810,6 +810,25 @@ struct HubsSidebarView: View {
         return byNorm.values.sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
     }
 
+    /// Standalone Projects eligible to link into a Hub (excludes Spaces already owned by any vertical Hub).
+    private func linkableStandaloneProjects() -> [(name: String, folder: String, session: ChatSession?)] {
+        let hubsRoot = RuntimePaths.normalize(RuntimePaths.hubsDirectory.path)
+        var ownedFolders = Set<String>()
+        for hub in verticalHubs {
+            for spoke in hub.spokes where spoke.kind == .project {
+                ownedFolders.insert(spoke.normalizedTarget)
+            }
+        }
+        var byNorm: [String: (String, String, ChatSession?)] = [:]
+        for session in model.sidebarProjects {
+            guard let folder = session.record.projectFolder else { continue }
+            let norm = RuntimePaths.normalize(folder)
+            if ownedFolders.contains(norm) || norm.hasPrefix(hubsRoot + "/") { continue }
+            byNorm[norm] = (session.projectName, norm, session)
+        }
+        return byNorm.values.sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
+    }
+
     private func matchingAgents(for hub: Hub, spokes: [DisplaySpoke]) -> [Companion.DeskAgent] {
         let studioIDs = Set(spokes.compactMap { $0.studio?.id.uuidString.uppercased() })
         let projectPaths = Set(spokes.compactMap { $0.projectFolder.map(RuntimePaths.normalize) })
@@ -1171,6 +1190,7 @@ struct HubsSidebarView: View {
 
     private func scanAndImportHubs() {
         tagRegistry = ContextTags.load()
+        SpaceIcons.shared.reload()
         var added = 0
         let diskHubs = Hubs.discoverOnDisk()
         for candidate in diskHubs where !model.hubs.contains(where: { $0.folder == candidate.folder || $0.name.caseInsensitiveCompare(candidate.name) == .orderedSame }) {
@@ -1812,47 +1832,78 @@ private struct HubSpokePickerSheet: View {
     let studios: [Studio]
     let projects: [(name: String, folder: String, session: ChatSession?)]
     let onAdd: (HubSpoke) -> Void
+    @State private var newName = ""
     @State private var role = ""
 
     private var existingIDs: Set<String> { Set(hub.spokes.map(\.id)) }
+    private var trimmedNewName: String { newName.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var trimmedRole: String? {
+        let r = role.trimmingCharacters(in: .whitespacesAndNewlines)
+        return r.isEmpty ? nil : r
+    }
+
+    private func createNewSpace() {
+        guard !trimmedNewName.isEmpty else { return }
+        hub.ensureFolderStructure()
+        let baseSlug = Studio.threadFolderSlug(from: trimmedNewName)
+        let slug = baseSlug.isEmpty ? "space" : baseSlug
+        let fm = FileManager.default
+        var candidate = (hub.folder as NSString).appendingPathComponent(slug)
+        var n = 2
+        while fm.fileExists(atPath: candidate) && existingIDs.contains("project:\(RuntimePaths.normalize(candidate))") {
+            candidate = (hub.folder as NSString).appendingPathComponent("\(slug)-\(n)")
+            n += 1
+        }
+        _ = Studio.ensureThreadFolder(at: candidate, name: trimmedNewName, parentName: hub.name)
+        onAdd(HubSpoke(kind: .project, target: candidate, label: trimmedNewName, role: trimmedRole))
+        dismiss()
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Form {
-                Section {
-                    TextField("Optional role label", text: $role, prompt: Text("e.g. Website, Marketing, iOS App"))
+                Section("New Space") {
+                    TextField("Space name", text: $newName, prompt: Text("e.g. Dogear, Marketing, Website"))
+                    TextField("Optional role", text: $role, prompt: Text("e.g. iOS App, Client Site, Ads"))
+                    HStack {
+                        Spacer()
+                        Button("Create Space") { createNewSpace() }
+                            .disabled(trimmedNewName.isEmpty)
+                    }
                 }
-                Section("Studios") {
-                    ForEach(studios) { studio in
-                        let id = "studio:\(studio.id.uuidString.uppercased())"
-                        HStack {
-                            Label(studio.name, systemImage: "paintpalette")
-                            Spacer()
-                            if existingIDs.contains(id) {
-                                Text("Added").font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                Button("Add") {
-                                    let r = role.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    onAdd(HubSpoke(kind: .studio, target: studio.id.uuidString, role: r.isEmpty ? nil : r))
-                                    dismiss()
+                if !studios.isEmpty {
+                    Section("Link Existing Studio") {
+                        ForEach(studios) { studio in
+                            let id = "studio:\(studio.id.uuidString.uppercased())"
+                            HStack {
+                                Label(studio.name, systemImage: "paintpalette")
+                                Spacer()
+                                if existingIDs.contains(id) {
+                                    Text("Added").font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Button("Add") {
+                                        onAdd(HubSpoke(kind: .studio, target: studio.id.uuidString, role: trimmedRole))
+                                        dismiss()
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                Section("Projects") {
-                    ForEach(projects, id: \.folder) { project in
-                        let id = "project:\(RuntimePaths.normalize(project.folder))"
-                        HStack {
-                            Label(project.name, systemImage: "folder")
-                            Spacer()
-                            if existingIDs.contains(id) {
-                                Text("Added").font(.caption).foregroundStyle(.secondary)
-                            } else {
-                                Button("Add") {
-                                    let r = role.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    onAdd(HubSpoke(kind: .project, target: project.folder, role: r.isEmpty ? nil : r))
-                                    dismiss()
+                if !projects.isEmpty {
+                    Section("Link Existing Project") {
+                        ForEach(projects, id: \.folder) { project in
+                            let id = "project:\(RuntimePaths.normalize(project.folder))"
+                            HStack {
+                                Label(project.name, systemImage: "folder")
+                                Spacer()
+                                if existingIDs.contains(id) {
+                                    Text("Added").font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Button("Add") {
+                                        onAdd(HubSpoke(kind: .project, target: project.folder, label: project.name, role: trimmedRole))
+                                        dismiss()
+                                    }
                                 }
                             }
                         }
