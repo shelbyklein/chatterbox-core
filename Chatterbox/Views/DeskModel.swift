@@ -406,8 +406,87 @@ final class DeskModel {
         }
     }
 
+    /// Monotonic counter bumped whenever new Desk status-change tooltip events are queued.
+    private(set) var updateSequence: Int = 0
+    @ObservationIgnored private var pendingTooltipEvents: [DeskUpdateEvent] = []
+    @ObservationIgnored private var previewIndex: Int = 0
+
+    func enqueueTooltipEvents(_ events: [DeskUpdateEvent]) {
+        guard !events.isEmpty else { return }
+        pendingTooltipEvents.append(contentsOf: events)
+        if pendingTooltipEvents.count > 6 {
+            pendingTooltipEvents.removeFirst(pendingTooltipEvents.count - 6)
+        }
+        updateSequence += 1
+    }
+
+    func drainTooltipEvents() -> [DeskUpdateEvent] {
+        guard !pendingTooltipEvents.isEmpty else { return [] }
+        let out = pendingTooltipEvents
+        pendingTooltipEvents.removeAll()
+        return out
+    }
+
+    /// Triggers a realistic sample Desk status-change animation from the toolbar Desk icon.
+    func triggerPreviewUpdate() {
+        let samples: [DeskUpdateEvent] = [
+            DeskUpdateEvent(
+                title: "Update JCC career application forms",
+                place: "SKD",
+                fromStatus: .working,
+                toStatus: .ready,
+                detail: "Drafted reply to Justin and mapped all 6 career form endpoints.",
+                isPreview: true
+            ),
+            DeskUpdateEvent(
+                title: "USA Archery 2027 Symposium landing page",
+                place: "USA Archery",
+                fromStatus: .todo,
+                toStatus: .working,
+                detail: "Started from Desk — auditing schedule layout.",
+                isPreview: true
+            ),
+            DeskUpdateEvent(
+                title: "Confirm PlayCase Arcade App Store screenshots",
+                place: "PlayCase",
+                fromStatus: .working,
+                toStatus: .needsYou,
+                detail: "Ready for your pick between the two colorways.",
+                isPreview: true
+            ),
+            DeskUpdateEvent(
+                title: "Fix Activity sidebar CPU spike",
+                place: "Chatterbox",
+                fromStatus: .ready,
+                toStatus: .done,
+                detail: "Shipped to Mac and verified live.",
+                isPreview: true
+            ),
+            DeskUpdateEvent(
+                title: "Follow up on WPS hosting renewal",
+                place: "SKD",
+                fromStatus: .working,
+                toStatus: .waiting,
+                detail: "Waiting for response from client.",
+                isPreview: true
+            ),
+            DeskUpdateEvent(
+                title: "Audit Geekify plugin updates",
+                place: "SKD",
+                fromStatus: .working,
+                toStatus: .working,
+                detail: "Checked 4 staging plugins; WooCommerce needs minor template sync.",
+                isPreview: true
+            )
+        ]
+        let sample = samples[previewIndex % samples.count]
+        previewIndex += 1
+        enqueueTooltipEvents([sample])
+    }
+
     /// The service's Desk as it is now (a reply, an event, or a test's stand-in).
     func load(_ desk: Companion.Desk) {
+        let previous = snapshot
         snapshot = desk
         if transport == nil {
             ToolScopes.agentParentScopesLookup = { [weak self] id in
@@ -416,6 +495,12 @@ final class DeskModel {
         }
         let ids = Set(desk.incoming.map(\.id))
         if chosen.keys.contains(where: { !ids.contains($0) }) { chosen = chosen.filter { ids.contains($0.key) } }
+        if let previous {
+            let events = DeskUpdateDetector.diff(from: previous, to: desk)
+            if !events.isEmpty {
+                enqueueTooltipEvents(events)
+            }
+        }
     }
 
     private var canReachService: Bool { transport != nil || (RuntimeClient.usesDaemon && RuntimeClient.shared.connected) }

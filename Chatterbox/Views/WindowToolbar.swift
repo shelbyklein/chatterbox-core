@@ -126,6 +126,17 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             }
         }
         track()
+        if Flavor.current == .dev, !devDemoFired {
+            devDemoFired = true
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, self.window?.isVisible == true else { return }
+                DeskModel.shared.triggerPreviewUpdate()
+                try? await Task.sleep(for: .seconds(4))
+                guard self.window?.isVisible == true else { return }
+                DeskModel.shared.triggerPreviewUpdate()
+            }
+        }
     }
     private var replaced: NSKeyValueObservation?
     private var pageObserver: NSObjectProtocol?
@@ -133,6 +144,10 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     /// Home's left-column choice: the Desk has its own title and button.
     private var lastHomeSelection: String?
     private var lastDeskCount: Int?
+    private var deskIconTint: NSColor?
+    private var lastDeskUpdateSequence = 0
+    private var devDemoFired = false
+    private let deskTooltip = DeskUpdateTooltipController()
     private var lastBrowserRunning: Bool?
     private var recentReinstalls: [Date] = []
     private var lastViewCounts: Attention.ViewCounts?
@@ -144,10 +159,10 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     private static let viewLabels = ["Activity", "Hubs", "Chats", "Agents", "Command Center"]
 
     /// Fixed-size icons reserve badge space even when the count is zero.
-    private static func viewImage(_ symbol: String, count: Int) -> NSImage {
+    private static func viewImage(_ symbol: String, count: Int, tint: NSColor? = nil) -> NSImage {
         NSImage(size: NSSize(width: 44, height: 24), flipped: false) { rect in
             let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(paletteColors: [.labelColor]))
+                .withSymbolConfiguration(.init(paletteColors: [tint ?? .labelColor]))
             // Center the base icon in its full slot. The badge overlaps its corner;
             // reserving space only on the right made every unbadged icon look off-center.
             icon?.draw(in: NSRect(x: 13, y: 3, width: 18, height: 18))
@@ -256,8 +271,43 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         let deskCount = DeskModel.shared.badgeCount(in: model)
         if deskCount != lastDeskCount, let item = items[ID.desk] {
             lastDeskCount = deskCount
-            item.image = Self.viewImage("lamp.desk", count: deskCount)
+            item.image = Self.viewImage("lamp.desk", count: deskCount, tint: deskIconTint)
             item.toolTip = Self.deskTip + (deskCount > 0 ? " · \(deskCount) waiting on you or to be placed" : " · Nothing waiting")
+        }
+
+        // Animated status-change tooltip anchored to the Desk icon when items move or update.
+        let seq = DeskModel.shared.updateSequence
+        if seq != lastDeskUpdateSequence {
+            lastDeskUpdateSequence = seq
+            let events = DeskModel.shared.drainTooltipEvents()
+            if let window, window.isVisible {
+                for event in events where !desk || event.isPreview {
+                    deskTooltip.enqueue(
+                        event,
+                        in: window,
+                        anchor: { [weak self] in self?.deskButtonScreenRect() },
+                        onOpen: { [weak self] opened in
+                            guard let self else { return }
+                            if let chatID = opened.chatID, let target = self.model.sessions.first(where: { $0.id == chatID }) {
+                                self.model.openInCurrentSidebar(target)
+                            } else {
+                                self.model.showDesk()
+                            }
+                            self.apply()
+                        },
+                        onStatusColorChange: { [weak self] tint in
+                            guard let self else { return }
+                            self.deskIconTint = tint
+                            if let item = self.items[ID.desk] {
+                                item.image = Self.viewImage("lamp.desk", count: self.lastDeskCount ?? 0, tint: tint)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+        if desk, !deskTooltip.isShowingPreview {
+            deskTooltip.dismissImmediately()
         }
 
         // Global actions keep their place even when there is no single chat to act on.
@@ -428,7 +478,27 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         model.showingHome = true
         apply()
     }
-    @objc private func showDeskPage() { model.showDesk(); apply() }
+    @objc private func showDeskPage() { deskTooltip.dismissImmediately(); model.showDesk(); apply() }
+
+    /// Locates the native Desk toolbar button's exact screen frame so the animated status tooltip
+    /// points directly up into the Desk lamp icon.
+    private func deskButtonScreenRect() -> NSRect? {
+        guard let window, let root = window.contentView?.superview else { return nil }
+        func findButton(in view: NSView) -> NSView? {
+            if let control = view as? NSControl,
+               control.action == #selector(showDeskPage),
+               control.target as AnyObject? === self {
+                return control
+            }
+            for sub in view.subviews {
+                if let match = findButton(in: sub) { return match }
+            }
+            return nil
+        }
+        guard let buttonView = findButton(in: root) else { return nil }
+        let inWindow = buttonView.convert(buttonView.bounds, to: nil)
+        return window.convertToScreen(inWindow)
+    }
     private static let deskTip = "Desk: what needs you, work to place, and what's working (\u{2318}0)"
     @objc private func toggleCommandCenter() { model.showingCommandCenter.toggle() }
     @objc private func toggleSettings() { model.showingSettings.toggle() }
