@@ -199,13 +199,12 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     }
 
     private func apply() {
-        let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome || model.showingHubs
+        let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
         let session = overview ? nil : bridge.session
         let desk = model.showingDesk
         let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
-            : model.showingHubs ? (model.hub(model.selectedHubID)?.name ?? "Hubs")
             : model.showingHome ? (desk ? "Desk" : "Studios")
-            : model.selected?.title ?? session?.title ?? (model.showingAgentsSidebar ? "Agents" : Flavor.current.appName)
+            : model.selected?.title ?? session?.title ?? (model.showingHubs ? (model.hub(model.selectedHubID)?.name ?? "Hubs") : model.showingAgentsSidebar ? "Agents" : Flavor.current.appName)
         if window?.title != title { window?.title = title }
         if titleLabel.stringValue != title { titleLabel.stringValue = title }
         titleLabel.toolTip = title

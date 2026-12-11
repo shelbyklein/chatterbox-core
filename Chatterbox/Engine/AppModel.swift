@@ -27,15 +27,14 @@ final class AppModel {
             showingAgentBrowser = false
             issueBoardFolder = nil
             showingHome = false
-            showingHubs = false
             showingAutomations = false
             showingCommandCenter = false
             if let session = sessions.first(where: { $0.id == selectedID }) {
                 // Each view keeps the session it was last in (see showView).
                 rememberSession(session)
-                // Staying in the Activity sidebar keeps the Activity cards on the left while
-                // opening the clicked session on the right.
-                if showingActivity {
+                // Staying in the Activity or Hubs sidebar keeps that sidebar on the left while
+                // opening the clicked session in the wide right pane.
+                if showingActivity || showingHubs {
                     studioSidebarID = nil
                     showingChatsSidebar = false
                     showingAgentsSidebar = false
@@ -194,7 +193,12 @@ final class AppModel {
 
     func showHubs(selecting id: UUID? = nil) {
         if let id { selectedHubID = id }
+        else if selectedHubID == nil { selectedHubID = activeHubs.first?.id }
         showingHubs = true
+        studioSidebarID = nil
+        showingChatsSidebar = false
+        showingAgentsSidebar = false
+        sidebarRevealRequest += 1
     }
     @ObservationIgnored weak var mainChatWindow: NSWindow?
     @ObservationIgnored var revealMainChatWindow: (() -> Void)?

@@ -191,6 +191,46 @@ struct Hub: Codable, Identifiable, Equatable, Hashable {
         }
     }
 
+    /// Resolves (and creates if missing) the Markdown context guide for a linked Space inside
+    /// `<hub>/domains/<slug>.md` without touching files inside linked git repositories.
+    @discardableResult
+    func ensureSpaceContextFile(for spoke: HubSpoke, displayName: String) -> (path: String, relativeDomainFile: String) {
+        let fm = FileManager.default
+        ensureFolderStructure()
+        let relative: String
+        let fullPath: String
+        if let existing = spoke.domainFile?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+            if existing.hasPrefix("/") {
+                fullPath = existing
+                relative = existing
+            } else {
+                relative = existing
+                fullPath = (folder as NSString).appendingPathComponent(existing)
+            }
+        } else {
+            let slug = ContextTag.normalizeSlug(displayName)
+            let safeSlug = slug.isEmpty ? "space" : slug
+            relative = "domains/\(safeSlug).md"
+            fullPath = (folder as NSString).appendingPathComponent(relative)
+        }
+        try? fm.createDirectory(atPath: (fullPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: fullPath) {
+            let roleLine = spoke.role.map { " (\($0))" } ?? ""
+            let template = """
+            # Space: \(displayName)\(roleLine)
+
+            - **Parent Hub:** \(name) (`\(contextFile)`)
+            - **Kind:** \(spoke.kind == .studio ? "Studio" : "Project")
+            - **Target:** `\(spoke.target)`
+
+            ## Context & Rules
+            - Add Space-specific notes, environments, key files, and guardrails here.
+            """
+            fm.createFile(atPath: fullPath, contents: Data(template.utf8))
+        }
+        return (fullPath, relative)
+    }
+
     /// Lists non-hidden subfolders inside `<hub>/work/` (newest modified first).
     func workInitiatives() -> [(name: String, path: String, modified: Date)] {
         let fm = FileManager.default

@@ -1,10 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Top-level Hubs view: left rail listing Vertical Hubs (e.g. PlayCase, USA Archery) and
-/// Tag-Backed Hubs (e.g. iPhone Apps for `#ios-app`), and a right overview pane with the
-/// Factory header, Spokes strip, active Hub threads, linked Desk tasks, and nested `work/` folders.
-struct HubsView: View {
+/// Two-tiered monochrome Hubs sidebar matching Studios:
+/// - Tier 1 (left 160pt rail): Hubs and Smart Hubs (`HubRail`)
+/// - Tier 2 (resizable sidebar column): Selected Hub's header, Agent, Spaces (each with CONTEXT.md),
+///   rolled-up Threads, and Work folders.
+/// Clicking any thread or Agent opens it in the wide right pane (`mainDetail`).
+struct HubsSidebarView: View {
+    var search: String = ""
     @Environment(AppModel.self) private var model
     private var desk: DeskModel { .shared }
     @State private var tagRegistry = ContextTags.load()
@@ -15,16 +18,14 @@ struct HubsView: View {
     @State private var removingHub: Hub?
     @State private var creatingWorkFolderFor: Hub?
     @State private var newWorkFolderName = ""
-    @State private var statusBanner: String?
-    @State private var threadFilterKey = "all"
+    @State private var selectedSpaceFilter: String? = nil
     @State private var showAllThreads = false
+    @State private var spacesExpanded = true
+    @State private var workExpanded = false
+    @State private var hoveredSpaceID: String? = nil
 
-    private var verticalHubs: [Hub] {
-        model.activeHubs.filter { $0.kind == .vertical }
-    }
-    private var tagBackedHubs: [Hub] {
-        model.activeHubs.filter { $0.kind == .tagBacked }
-    }
+    private var verticalHubs: [Hub] { model.activeHubs.filter { $0.kind == .vertical } }
+    private var smartHubs: [Hub] { model.activeHubs.filter { $0.kind == .tagBacked } }
     private var selectedHub: Hub? {
         if let id = model.selectedHubID, let match = model.activeHubs.first(where: { $0.id == id }) {
             return match
@@ -35,15 +36,13 @@ struct HubsView: View {
     var body: some View {
         HStack(spacing: 0) {
             hubRail
-                .frame(width: 240)
+                .frame(width: ChatColumns.studioRailWidth)
             Divider()
             if let hub = selectedHub {
-                hubOverview(hub)
+                hubColumn(hub)
                     .id(hub.id)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                emptyState
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                emptyColumn
             }
         }
         .onAppear {
@@ -77,9 +76,9 @@ struct HubsView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes this Hub from Chatterbox. Its folder on disk and all linked Projects and Studios are kept intact.")
+            Text("Removes this Hub from Chatterbox. Its folder on disk and all Spaces are kept intact.")
         }
-        .alert("New Initiative Folder", isPresented: Binding(get: { creatingWorkFolderFor != nil }, set: { if !$0 { creatingWorkFolderFor = nil; newWorkFolderName = "" } })) {
+        .alert("New Work Folder", isPresented: Binding(get: { creatingWorkFolderFor != nil }, set: { if !$0 { creatingWorkFolderFor = nil; newWorkFolderName = "" } })) {
             TextField("Folder name (e.g. arcade-launch)", text: $newWorkFolderName)
             Button("Create") {
                 if let hub = creatingWorkFolderFor {
@@ -97,252 +96,268 @@ struct HubsView: View {
         }
     }
 
-    // MARK: - Left Rail
+    // MARK: - Tier 1: Hub Rail (matches StudioRail)
 
     private var hubRail: some View {
-        VStack(spacing: 0) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Text("HUBS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { scanAndImportHubs() } label: { Image(systemName: "arrow.clockwise").font(.caption) }
+                        .buttonStyle(.borderless)
+                        .help("Scan Hubs and Smart Hub Kits")
+                    Button {
+                        isCreatingNew = true
+                        editingHub = Hub(name: "", kind: .vertical, folder: "")
+                    } label: { Image(systemName: "plus") }
+                        .buttonStyle(.borderless)
+                        .help("New Hub")
+                        .accessibilityLabel("New Hub")
+                }
+                .padding(.horizontal, 8).padding(.bottom, 4)
+
+                ForEach(verticalHubs) { hub in railRow(hub) }
+
+                if !smartHubs.isEmpty {
+                    Text("SMART HUBS")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.top, 12)
+                        .padding(.bottom, 4)
+                    ForEach(smartHubs) { hub in railRow(hub) }
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 12)
+        }
+        .background(Color.primary.opacity(0.03))
+        .accessibilityLabel("Hubs")
+    }
+
+    private func railRow(_ hub: Hub) -> some View {
+        let selected = selectedHub?.id == hub.id
+        let spokes = resolvedSpokes(for: hub)
+        let threads = allHubThreads(for: hub, spokes: spokes)
+        let attention = threads.filter { Attention.shared.needsAttention($0.session) }.count
+        return Button {
+            model.selectedHubID = hub.id
+            selectedSpaceFilter = nil
+            showAllThreads = false
+            if let current = model.selectedID, threads.contains(where: { $0.session.id == current }) {
+                return
+            }
+            if let latest = threads.first {
+                model.selectedID = latest.session.id
+            }
+        } label: {
             HStack(spacing: 6) {
-                Text("Hubs")
-                    .font(.headline)
+                Image(systemName: hub.kind == .tagBacked ? "tag" : "circle.hexagongrid")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14)
+                Text(hub.name)
+                    .font(.callout)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if attention > 0 {
+                    Text("\(attention)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.orange))
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(selected ? SessionMarks.selectedFill : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu {
+            Button("New Hub Thread") { _ = model.newChat(in: hub) }
+            Divider()
+            Button("Open CONTEXT.md") {
+                hub.ensureFolderStructure()
+                NSWorkspace.shared.open(URL(fileURLWithPath: hub.contextFile))
+            }
+            if hub.kind == .vertical {
+                Button("Open brand/") {
+                    hub.ensureFolderStructure()
+                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.brandDirectory)
+                }
+            }
+            Button("Tools\u{2026}") { toolsHub = hub }
+            Button("Edit Hub\u{2026}") { isCreatingNew = false; editingHub = hub }
+            Button("Show in Finder") {
+                hub.ensureFolderStructure()
+                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.folder)
+            }
+            Divider()
+            Button("Remove Hub", role: .destructive) { removingHub = hub }
+        }
+    }
+
+    // MARK: - Tier 2: Hub Sidebar Column (Header, Agent, Spaces, Threads, Work)
+
+    private func hubColumn(_ hub: Hub) -> some View {
+        let spokes = resolvedSpokes(for: hub)
+        let agents = matchingAgents(for: hub, spokes: spokes)
+        let threads = allHubThreads(for: hub, spokes: spokes)
+        let initiatives = hub.workInitiatives()
+
+        return VStack(spacing: 0) {
+            hubHeader(hub)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !agents.isEmpty {
+                        agentsSection(agents)
+                    }
+                    spacesSection(hub, spokes: spokes, threads: threads)
+                    threadsSection(hub, spokes: spokes, threads: threads)
+                    workSection(hub, initiatives: initiatives)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 10)
+            }
+        }
+    }
+
+    private func hubHeader(_ hub: Hub) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(hub.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(hub.kind == .tagBacked ? "Smart Hub" : "Hub")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.primary.opacity(0.07)))
                 Spacer()
                 Button {
-                    scanAndImportHubs()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.callout)
-                }
-                .buttonStyle(.borderless)
-                .help("Scan ~/Chatterbox/Hubs and Smart Hub Kits")
-                Button {
-                    isCreatingNew = true
-                    editingHub = Hub(name: "", kind: .vertical, folder: "")
+                    _ = model.newChat(in: hub)
                 } label: {
                     Image(systemName: "plus")
                         .font(.callout)
                 }
                 .buttonStyle(.borderless)
-                .help("Create a new Hub")
+                .help("New Hub Thread")
+                .accessibilityLabel("New Hub Thread")
+
+                Menu {
+                    Button("Open CONTEXT.md") {
+                        hub.ensureFolderStructure()
+                        NSWorkspace.shared.open(URL(fileURLWithPath: hub.contextFile))
+                    }
+                    if hub.kind == .vertical {
+                        Button("Open brand/") {
+                            hub.ensureFolderStructure()
+                            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.brandDirectory)
+                        }
+                    }
+                    Button("Tools\u{2026}") { toolsHub = hub }
+                    Button("Edit Hub\u{2026}") { isCreatingNew = false; editingHub = hub }
+                    Button("Reveal in Finder") {
+                        hub.ensureFolderStructure()
+                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.folder)
+                    }
+                    Divider()
+                    Button("Remove Hub", role: .destructive) { removingHub = hub }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Hub actions")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
 
-            Divider()
-
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    if !verticalHubs.isEmpty {
-                        railSectionHeader("Hubs")
-                        ForEach(verticalHubs) { hub in
-                            hubRailRow(hub, selected: selectedHub?.id == hub.id)
-                        }
-                    }
-                    if !tagBackedHubs.isEmpty {
-                        railSectionHeader("Smart Hubs")
-                        ForEach(tagBackedHubs) { hub in
-                            hubRailRow(hub, selected: selectedHub?.id == hub.id)
-                        }
-                    }
-                    if model.activeHubs.isEmpty {
-                        Text("No Hubs yet.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 14)
-                            .padding(.top, 16)
+            HStack(spacing: 6) {
+                compactPillButton(icon: "doc.text", label: "CONTEXT.md") {
+                    hub.ensureFolderStructure()
+                    NSWorkspace.shared.open(URL(fileURLWithPath: hub.contextFile))
+                }
+                if hub.kind == .vertical {
+                    compactPillButton(icon: "paintpalette", label: "brand/") {
+                        hub.ensureFolderStructure()
+                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.brandDirectory)
                     }
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 8)
-            }
-
-            if let statusBanner {
-                Divider()
-                Text(statusBanner)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                compactPillButton(icon: "wrench.and.screwdriver", label: "Tools") {
+                    toolsHub = hub
+                }
             }
         }
-        .background(Color.primary.opacity(0.02))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
     }
 
-    private func railSectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .textCase(.uppercase)
-            .padding(.horizontal, 8)
-            .padding(.top, 8)
-            .padding(.bottom, 2)
-    }
-
-    private func hubRailRow(_ hub: Hub, selected: Bool) -> some View {
-        let spokes = resolvedSpokes(for: hub)
-        let spokeCount = spokes.count
-        let threads = allHubThreads(for: hub, spokes: spokes)
-        let threadCount = threads.count
-        let needsAttention = threads.contains { Attention.shared.needsAttention($0.session) }
-        return Button {
-            model.selectedHubID = hub.id
-            threadFilterKey = "all"
-            showAllThreads = false
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: hub.kind == .tagBacked ? "tag.circle" : "circle.hexagongrid")
-                    .font(.callout)
-                    .foregroundStyle(selected ? Color.accentColor : .secondary)
-                    .frame(width: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(hub.name)
-                        .font(.callout.weight(selected ? .semibold : .regular))
-                        .lineLimit(1)
-                    HStack(spacing: 4) {
-                        if hub.kind == .tagBacked, let slug = hub.tagSlug {
-                            Text(tagRegistry.tag(for: slug)?.name ?? slug)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("\(spokeCount) space\(spokeCount == 1 ? "" : "s")")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        if threadCount > 0 {
-                            Text("· \(threadCount)")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-                Spacer(minLength: 4)
-                if needsAttention {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 7, height: 7)
-                }
+    private func compactPillButton(icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon).font(.caption2)
+                Text(label).font(.caption2)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(selected ? Color.accentColor.opacity(0.16) : Color.clear)
-            )
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: - Overview Pane
+    // MARK: - Agent Section
 
-    private func hubOverview(_ hub: Hub) -> some View {
-        let spokes = resolvedSpokes(for: hub)
-        let threads = allHubThreads(for: hub, spokes: spokes)
-        let hubTasks = openDeskTasks(for: hub)
-        let initiatives = hub.workInitiatives()
+    private func agentsSection(_ agents: [Companion.DeskAgent]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(agents.count == 1 ? "AGENT" : "AGENTS")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
 
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                factoryHeader(hub)
-                spokesSection(hub, spokes: spokes)
-                hubThreadsSection(hub, spokes: spokes, threads: threads)
-                if !hubTasks.isEmpty {
-                    deskTasksSection(hubTasks)
-                }
-                workShelfSection(hub, initiatives: initiatives)
-            }
-            .padding(24)
-            .frame(maxWidth: 1080, alignment: .leading)
-        }
-    }
-
-    private func factoryHeader(_ hub: Hub) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: hub.kind == .tagBacked ? "tag.circle.fill" : "circle.hexagongrid.fill")
-                    .font(.system(size: 28))
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 4) {
+            ForEach(agents) { agent in
+                let isSelected = model.selectedID == agent.sessionID
+                let session = model.sessions.first { $0.id == agent.sessionID }
+                let attention = session.map { Attention.shared.needsAttention($0) } ?? false
+                Button {
+                    model.selectedID = agent.sessionID
+                } label: {
                     HStack(spacing: 8) {
-                        Text(hub.name)
-                            .font(.title2.weight(.bold))
-                        Text(hub.kind == .tagBacked
-                             ? (hub.tagSlug.map { "Smart Hub · \(tagRegistry.tag(for: $0)?.name ?? $0) Kit" } ?? "Smart Hub")
-                             : "Hub")
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                            .foregroundStyle(Color.accentColor)
+                        DeskAgentAvatar(agent: agent, size: 22)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(agent.name)
+                                .font(.callout.weight(.medium))
+                                .lineLimit(1)
+                            Text(agent.displayScopeLabel)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if attention {
+                            Circle().fill(Color.orange).frame(width: 7, height: 7)
+                        } else if session?.isRunning == true {
+                            ActivitySpinner(color: .secondary).frame(width: 11, height: 11)
+                        }
                     }
-                    if !hub.trimmedSummary.isEmpty {
-                        Text(hub.trimmedSummary)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text(hub.folder)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(isSelected ? SessionMarks.selectedFill : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
                 }
-                Spacer()
-                Button {
-                    _ = model.newChat(in: hub)
-                } label: {
-                    Label("New Hub Thread", systemImage: "plus.bubble")
-                }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.plain)
+                .help("Open \(agent.name)")
             }
-
-            HStack(spacing: 8) {
-                Button {
-                    hub.ensureFolderStructure()
-                    NSWorkspace.shared.open(URL(fileURLWithPath: hub.contextFile))
-                } label: {
-                    Label("CONTEXT.md", systemImage: "doc.text")
-                }
-                if hub.kind == .vertical {
-                    Button {
-                        hub.ensureFolderStructure()
-                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.brandDirectory)
-                    } label: {
-                        Label("brand/", systemImage: "paintpalette")
-                    }
-                }
-                Button {
-                    hub.ensureFolderStructure()
-                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.folder)
-                } label: {
-                    Label("Finder", systemImage: "folder")
-                }
-                Button {
-                    toolsHub = hub
-                } label: {
-                    Label("Tools…", systemImage: "wrench.and.screwdriver")
-                }
-                Button {
-                    isCreatingNew = false
-                    editingHub = hub
-                } label: {
-                    Label("Edit", systemImage: "slider.horizontal.3")
-                }
-                Spacer()
-                Button(role: .destructive) {
-                    removingHub = hub
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-                .help("Remove \(hub.name) Hub")
-            }
-            .controlSize(.small)
         }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.primary.opacity(0.04))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-        )
     }
+
+    // MARK: - Spaces Section (list with CONTEXT.md + quick new thread)
 
     private struct DisplaySpoke: Identifiable {
         var id: String
@@ -357,6 +372,145 @@ struct HubsView: View {
         var projectSession: ChatSession?
     }
 
+    private func spacesSection(_ hub: Hub, spokes: [DisplaySpoke], threads: [HubThreadEntry]) -> some View {
+        let counts = Dictionary(grouping: threads, by: \.sourceKey).mapValues(\.count)
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { spacesExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: spacesExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 10)
+                        Text("SPACES")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text("\(spokes.count)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                if hub.kind == .vertical {
+                    Button { linkingHub = hub } label: {
+                        Image(systemName: "plus").font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Add Space")
+                    .accessibilityLabel("Add Space")
+                }
+            }
+            .padding(.horizontal, 4)
+
+            if spacesExpanded {
+                if spokes.isEmpty {
+                    Text(hub.kind == .tagBacked
+                         ? "No Spaces use this Kit yet."
+                         : "No Spaces added yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                } else {
+                    VStack(spacing: 2) {
+                        ForEach(spokes) { spoke in
+                            spaceRow(hub, spoke: spoke, threadCount: counts[spoke.id] ?? 0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func spaceRow(_ hub: Hub, spoke: DisplaySpoke, threadCount: Int) -> some View {
+        let isFiltered = selectedSpaceFilter == spoke.id
+        let isHovered = hoveredSpaceID == spoke.id
+        let kitLabel = spoke.tags.first.map { tagRegistry.tag(for: $0)?.name ?? $0 }
+
+        return HStack(spacing: 6) {
+            Button {
+                selectedSpaceFilter = isFiltered ? nil : spoke.id
+                showAllThreads = false
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: spoke.kind == .studio ? "paintpalette" : "folder")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(spoke.name)
+                            .font(.callout)
+                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            if let role = spoke.role, !role.isEmpty {
+                                Text(role)
+                            }
+                            if let kitLabel {
+                                if let role = spoke.role, !role.isEmpty { Text("·") }
+                                Text(kitLabel)
+                            }
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            // Per-Space CONTEXT.md + New Thread micro-actions
+            HStack(spacing: 4) {
+                Button {
+                    openSpaceContext(spoke, in: hub)
+                } label: {
+                    Image(systemName: "doc.text")
+                        .font(.caption)
+                        .foregroundStyle(isHovered ? .primary : .secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("Open \(spoke.name) CONTEXT.md")
+
+                Button {
+                    startThreadInSpoke(spoke)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.caption)
+                        .foregroundStyle(isHovered ? .primary : .secondary)
+                }
+                .buttonStyle(.borderless)
+                .help("New thread in \(spoke.name)")
+
+                if threadCount > 0 {
+                    Text("\(threadCount)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                        .frame(minWidth: 14, alignment: .trailing)
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(isFiltered ? SessionMarks.selectedFill : (isHovered ? Color.primary.opacity(0.04) : .clear),
+                    in: RoundedRectangle(cornerRadius: 6))
+        .onHover { hovering in hoveredSpaceID = hovering ? spoke.id : (hoveredSpaceID == spoke.id ? nil : hoveredSpaceID) }
+        .contextMenu {
+            Button("New Thread in \(spoke.name)") { startThreadInSpoke(spoke) }
+            Button("Open CONTEXT.md") { openSpaceContext(spoke, in: hub) }
+            Button("Open \(spoke.kind == .studio ? "Studio" : "Project")") { openSpoke(spoke) }
+            if hub.kind == .vertical, let raw = spoke.rawSpoke {
+                Divider()
+                Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
+            }
+        }
+    }
+
+    // MARK: - Threads Section (opens in wide right view)
+
     private struct HubThreadEntry: Identifiable {
         var id: UUID { session.id }
         var session: ChatSession
@@ -366,363 +520,226 @@ struct HubsView: View {
         var summary: StudioSessionSummary
     }
 
-    private func spokesSection(_ hub: Hub, spokes: [DisplaySpoke]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Spaces")
-                    .font(.headline)
-                Text("\(spokes.count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
-                Spacer()
-                if hub.kind == .vertical {
-                    Button {
-                        linkingHub = hub
-                    } label: {
-                        Label("Add Space", systemImage: "plus")
-                    }
-                    .controlSize(.small)
-                }
-            }
-
-            if spokes.isEmpty {
-                Text(hub.kind == .tagBacked
-                     ? "No Spaces use the \(hub.tagSlug.flatMap { tagRegistry.tag(for: $0)?.name } ?? hub.tagSlug ?? "") Kit yet. Assign this Kit in Settings → Kits."
-                     : "No Spaces added yet. Add existing Projects or Studios without moving their folders.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.03)))
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 250, maximum: 360), spacing: 12)], spacing: 12) {
-                    ForEach(spokes) { spoke in
-                        spokeCard(hub, spoke: spoke)
-                    }
-                }
-            }
+    private func threadsSection(_ hub: Hub, spokes: [DisplaySpoke], threads: [HubThreadEntry]) -> some View {
+        let activeFilter = selectedSpaceFilter.flatMap { key in
+            (key == "hub" || spokes.contains(where: { $0.id == key })) ? key : nil
         }
-    }
-
-    private func spokeCard(_ hub: Hub, spoke: DisplaySpoke) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: spoke.kind == .studio ? "paintpalette" : "folder")
-                    .foregroundStyle(Color.accentColor)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(spoke.name)
-                        .font(.callout.weight(.semibold))
-                        .lineLimit(1)
-                    if let role = spoke.role, !role.isEmpty {
-                        Text(role)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Spacer()
-                if hub.kind == .vertical, let raw = spoke.rawSpoke {
-                    Button {
-                        removeSpoke(raw, from: hub.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Remove \(spoke.name) from this Hub")
-                }
-            }
-
-            if !spoke.tags.isEmpty {
-                HStack(spacing: 4) {
-                    ForEach(spoke.tags.prefix(4), id: \.self) { slug in
-                        Text(tagRegistry.tag(for: slug)?.name ?? slug)
-                            .font(.caption2)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.primary.opacity(0.07)))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                Button("Open") {
-                    openSpoke(spoke)
-                }
-                .controlSize(.small)
-                Button("New Thread") {
-                    startThreadInSpoke(spoke)
-                }
-                .controlSize(.small)
-                Spacer()
-            }
+        let filtered = activeFilter.map { key in threads.filter { $0.sourceKey == key } } ?? threads
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let searched = query.isEmpty ? filtered : filtered.filter { entry in
+            entry.session.title.localizedCaseInsensitiveContains(query)
+                || entry.sourceName.localizedCaseInsensitiveContains(query)
+                || entry.summary.note.localizedCaseInsensitiveContains(query)
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color.primary.opacity(0.035))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-        )
-    }
+        let limit = 20
+        let visible = showAllThreads ? searched : Array(searched.prefix(limit))
+        let activeFilterLabel: String? = activeFilter.flatMap { key in
+            if key == "hub" { return "Hub" }
+            return spokes.first(where: { $0.id == key })?.displayLabel
+        }
 
-    private func hubThreadsSection(_ hub: Hub, spokes: [DisplaySpoke], threads: [HubThreadEntry]) -> some View {
-        let countsByKey = Dictionary(grouping: threads, by: \.sourceKey).mapValues(\.count)
-        let hubCount = countsByKey["hub"] ?? 0
-        let activeFilterKey = (threadFilterKey == "all" || countsByKey[threadFilterKey] != nil) ? threadFilterKey : "all"
-        let filtered = activeFilterKey == "all" ? threads : threads.filter { $0.sourceKey == activeFilterKey }
-        let limit = 15
-        let visible = showAllThreads ? filtered : Array(filtered.prefix(limit))
-
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Threads")
-                    .font(.headline)
-                Text("\(filtered.count)")
-                    .font(.caption.monospacedDigit())
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text("THREADS")
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
-                Spacer()
-                Text("Hub threads save to this Hub")
-                    .font(.caption)
+                Text("\(searched.count)")
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(.tertiary)
-            }
-
-            if !threads.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        threadFilterChip(key: "all", label: "All", icon: nil, count: threads.count, active: activeFilterKey == "all")
-                        if hubCount > 0 {
-                            threadFilterChip(key: "hub", label: "Hub", icon: "circle.hexagongrid", count: hubCount, active: activeFilterKey == "hub")
+                if let label = activeFilterLabel {
+                    Button {
+                        selectedSpaceFilter = nil
+                        showAllThreads = false
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(label)
+                            Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
                         }
-                        ForEach(spokes) { spoke in
-                            if let count = countsByKey[spoke.id], count > 0 {
-                                threadFilterChip(
-                                    key: spoke.id,
-                                    label: spoke.displayLabel,
-                                    icon: spoke.kind == .studio ? "paintpalette" : "folder",
-                                    count: count,
-                                    active: activeFilterKey == spoke.id
-                                )
-                            }
-                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
                     }
+                    .buttonStyle(.plain)
+                    .help("Show threads from all Spaces")
                 }
+                Spacer()
             }
+            .padding(.horizontal, 4)
 
-            if filtered.isEmpty {
-                Text("No active threads across this Hub or its Spaces yet. Start a Hub thread or open a Space to begin.")
-                    .font(.callout)
+            if searched.isEmpty {
+                Text(query.isEmpty ? "No active threads yet." : "No matching threads.")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.03)))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
             } else {
-                VStack(spacing: 6) {
+                VStack(spacing: 2) {
                     ForEach(visible) { entry in
-                        Button {
-                            model.selectedID = entry.session.id
-                        } label: {
-                            HStack(spacing: 10) {
-                                Circle()
-                                    .fill(entry.summary.status.color)
-                                    .frame(width: 8, height: 8)
-                                SessionProviderIcon(session: entry.session, size: 15)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(entry.session.title)
-                                            .font(.callout.weight(.medium))
-                                            .lineLimit(1)
-                                        HStack(spacing: 3) {
-                                            Image(systemName: entry.sourceIcon)
-                                                .font(.system(size: 9))
-                                            Text(entry.sourceName)
-                                                .font(.caption2)
-                                        }
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(Capsule().fill(entry.sourceKey == "hub" ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.07)))
-                                        .foregroundStyle(entry.sourceKey == "hub" ? Color.accentColor : .secondary)
-                                        if entry.summary.status == .needsYou || entry.summary.status == .working {
-                                            Text(entry.summary.status.rawValue)
-                                                .font(.caption2.weight(.medium))
-                                                .foregroundStyle(entry.summary.status.color)
-                                        }
-                                    }
-                                    Text(entry.summary.note)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Text(entry.summary.lastActivity, style: .relative)
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 9)
-                                    .fill(Color.primary.opacity(0.035))
-                            )
-                        }
-                        .buttonStyle(.plain)
+                        threadRow(entry, showSpacePill: activeFilter == nil)
                     }
                 }
-                if filtered.count > limit {
-                    Button(showAllThreads ? "Show fewer" : "Show all \(filtered.count) threads") {
+                if searched.count > limit {
+                    Button(showAllThreads ? "Show fewer" : "Show all \(searched.count)") {
                         showAllThreads.toggle()
                     }
-                    .controlSize(.small)
-                    .padding(.top, 2)
+                    .font(.caption)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 4)
                 }
             }
         }
     }
 
-    private func threadFilterChip(key: String, label: String, icon: String?, count: Int, active: Bool) -> some View {
-        Button {
-            threadFilterKey = key
-            showAllThreads = false
+    private func threadRow(_ entry: HubThreadEntry, showSpacePill: Bool) -> some View {
+        let isSelected = model.selectedID == entry.session.id
+        return Button {
+            model.selectedID = entry.session.id
         } label: {
-            HStack(spacing: 4) {
-                if let icon {
-                    Image(systemName: icon)
-                        .font(.caption2)
+            HStack(alignment: .top, spacing: 7) {
+                SessionProviderIcon(session: entry.session, size: 14)
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(entry.session.title)
+                            .font(.callout.weight(isSelected ? .medium : .regular))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if entry.summary.status == .needsYou {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(Color.attention)
+                        } else if entry.summary.status == .working {
+                            ActivitySpinner(color: .secondary).frame(width: 10, height: 10)
+                        } else if entry.summary.status == .review {
+                            Circle().fill(Color.primary.opacity(0.5)).frame(width: 6, height: 6)
+                        }
+                    }
+                    HStack(spacing: 5) {
+                        if showSpacePill {
+                            Text(entry.sourceName)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Text("·").font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        Text(entry.summary.note)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                Text(label)
-                    .font(.caption.weight(active ? .semibold : .regular))
-                Text("\(count)")
-                    .font(.caption2.monospacedDigit())
-                    .opacity(0.75)
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(active ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.06)))
-            .overlay(Capsule().strokeBorder(active ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.1), lineWidth: 1))
-            .foregroundStyle(active ? Color.accentColor : .secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(isSelected ? SessionMarks.selectedFill : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
-    private func deskTasksSection(_ tasks: [Companion.DeskRequest]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Desk Tasks")
-                    .font(.headline)
-                Text("\(tasks.count)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
-                Spacer()
-                Button("Open Desk") { model.showDesk() }
-                    .controlSize(.small)
-            }
-            VStack(spacing: 6) {
-                ForEach(tasks) { task in
-                    HStack(spacing: 10) {
-                        Image(systemName: "lamp.desk")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(task.text)
-                            .font(.callout)
-                            .lineLimit(1)
-                        Spacer()
-                        Button("Show on Desk") { model.showDesk() }
-                            .controlSize(.small)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.035)))
-                }
-            }
-        }
-    }
+    // MARK: - Work Section
 
-    private func workShelfSection(_ hub: Hub, initiatives: [(name: String, path: String, modified: Date)]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Work")
-                    .font(.headline)
+    private func workSection(_ hub: Hub, initiatives: [(name: String, path: String, modified: Date)]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { workExpanded.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: workExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 10)
+                        Text("WORK")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text("\(initiatives.count)")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
                 Spacer()
                 Button {
                     creatingWorkFolderFor = hub
                 } label: {
-                    Label("New Folder", systemImage: "folder.badge.plus")
+                    Image(systemName: "plus").font(.caption)
                 }
-                .controlSize(.small)
-                Button("Reveal in Finder") {
+                .buttonStyle(.borderless)
+                .help("New Work Folder")
+                Button {
                     hub.ensureFolderStructure()
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: hub.workDirectory)
+                } label: {
+                    Image(systemName: "folder").font(.caption).foregroundStyle(.secondary)
                 }
-                .controlSize(.small)
+                .buttonStyle(.borderless)
+                .help("Reveal work/ in Finder")
             }
+            .padding(.horizontal, 4)
 
-            if initiatives.isEmpty {
-                Text("No work folders yet. Shared files, campaigns, and nested folders live here.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.03)))
-            } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 300), spacing: 10)], spacing: 10) {
-                    ForEach(initiatives, id: \.path) { item in
-                        Button {
-                            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: item.path)
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder.fill")
-                                    .foregroundStyle(Color.accentColor.opacity(0.85))
-                                VStack(alignment: .leading, spacing: 1) {
+            if workExpanded {
+                if initiatives.isEmpty {
+                    Text("No work folders yet.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                } else {
+                    VStack(spacing: 2) {
+                        ForEach(initiatives, id: \.path) { item in
+                            Button {
+                                NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: item.path)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "folder")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 14)
                                     Text(item.name)
-                                        .font(.callout.weight(.medium))
+                                        .font(.callout)
                                         .lineLimit(1)
-                                    Text(item.modified, style: .relative)
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
+                                    Spacer()
                                 }
-                                Spacer()
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .contentShape(Rectangle())
                             }
-                            .padding(10)
-                            .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.035)))
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
         }
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 12) {
+    private var emptyColumn: some View {
+        VStack(spacing: 10) {
             Image(systemName: "circle.hexagongrid")
-                .font(.system(size: 40))
+                .font(.title2)
                 .foregroundStyle(.secondary)
             Text("No Hubs Yet")
-                .font(.title3.weight(.semibold))
-            Text("Group related Projects and Studios as Spaces under one Hub with shared brand docs and work folders—without moving any repos.")
-                .font(.callout)
+                .font(.callout.weight(.semibold))
+            Text("Group Projects and Studios as Spaces under one Hub without moving repos.")
+                .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
-            HStack(spacing: 10) {
-                Button("Scan Hubs & Kits") { scanAndImportHubs() }
-                Button("New Hub…") {
+                .padding(.horizontal, 16)
+            HStack(spacing: 8) {
+                Button("Scan") { scanAndImportHubs() }
+                    .controlSize(.small)
+                Button("New Hub\u{2026}") {
                     isCreatingNew = true
                     editingHub = Hub(name: "", kind: .vertical, folder: "")
                 }
-                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
         }
-        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Helpers
@@ -741,6 +758,20 @@ struct HubsView: View {
             }
         }
         return byNorm.values.sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
+    }
+
+    private func matchingAgents(for hub: Hub, spokes: [DisplaySpoke]) -> [Companion.DeskAgent] {
+        let studioIDs = Set(spokes.compactMap { $0.studio?.id.uuidString.uppercased() })
+        let projectPaths = Set(spokes.compactMap { $0.projectFolder.map(RuntimePaths.normalize) })
+        let hubIDString = hub.id.uuidString.uppercased()
+        return desk.agents.filter { agent in
+            agent.effectiveScopes.contains { scope in
+                if scope.kind == "hub", let sid = scope.scopeID, sid.uppercased() == hubIDString { return true }
+                if scope.kind == "studio", let sid = scope.scopeID, studioIDs.contains(sid.uppercased()) { return true }
+                if scope.kind == "project", let path = scope.scopeID, !path.isEmpty, projectPaths.contains(RuntimePaths.normalize(path)) { return true }
+                return false
+            }
+        }
     }
 
     private func resolvedSpokes(for hub: Hub) -> [DisplaySpoke] {
@@ -798,7 +829,6 @@ struct HubsView: View {
             rawList = list
         }
 
-        // Disambiguate when a Hub links both a Project and a Studio with the same name (e.g. PlayCase Arcade).
         let nameCounts = Dictionary(grouping: rawList, by: { $0.name.lowercased() }).mapValues(\.count)
         return rawList.map { spoke in
             var copy = spoke
@@ -877,9 +907,33 @@ struct HubsView: View {
         }
     }
 
-    private func openDeskTasks(for hub: Hub) -> [Companion.DeskRequest] {
-        (desk.snapshot?.incoming ?? []).filter { task in
-            task.proposed?.kind == "hub" && task.proposed?.id == hub.id
+    private func openSpaceContext(_ spoke: DisplaySpoke, in hub: Hub) {
+        if hub.kind == .vertical, let raw = spoke.rawSpoke {
+            let result = hub.ensureSpaceContextFile(for: raw, displayName: spoke.displayLabel)
+            if raw.domainFile != result.relativeDomainFile,
+               let hubIdx = model.hubs.firstIndex(where: { $0.id == hub.id }),
+               let spIdx = model.hubs[hubIdx].spokes.firstIndex(where: { $0.id == raw.id }) {
+                model.hubs[hubIdx].spokes[spIdx].domainFile = result.relativeDomainFile
+                model.saveHubs()
+            }
+            NSWorkspace.shared.open(URL(fileURLWithPath: result.path))
+            return
+        }
+        // Smart Hub Space: open the Space's own guide (Studio design.md, or Project AGENTS.md/CLAUDE.md), falling back to Hub CONTEXT.md.
+        if let studio = spoke.studio {
+            studio.ensureDesignFile()
+            NSWorkspace.shared.open(URL(fileURLWithPath: studio.designFile))
+        } else if let folder = spoke.projectFolder {
+            let fm = FileManager.default
+            for candidate in ["CONTEXT.md", "AGENTS.md", "CLAUDE.md"] {
+                let path = (folder as NSString).appendingPathComponent(candidate)
+                if fm.fileExists(atPath: path) {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: path))
+                    return
+                }
+            }
+            hub.ensureFolderStructure()
+            NSWorkspace.shared.open(URL(fileURLWithPath: hub.contextFile))
         }
     }
 
@@ -941,7 +995,7 @@ struct HubsView: View {
         hub.ensureFolderStructure()
         let path = (hub.workDirectory as NSString).appendingPathComponent(cleaned)
         try? FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
-        statusBanner = "Created work/\(cleaned)"
+        workExpanded = true
     }
 
     private func scanAndImportHubs() {
@@ -960,12 +1014,12 @@ struct HubsView: View {
         if added > 0 {
             model.saveHubs()
             if model.selectedHubID == nil { model.selectedHubID = model.activeHubs.first?.id }
-            statusBanner = "Imported \(added) Hub\(added == 1 ? "" : "s")."
-        } else {
-            statusBanner = "Hubs are up to date."
         }
     }
 }
+
+/// Alias kept for previews and tests.
+typealias HubsView = HubsSidebarView
 
 private struct HubEditorSheet: View {
     @Environment(\.dismiss) private var dismiss

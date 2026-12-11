@@ -31,9 +31,9 @@ struct ChatColumns: View {
     }
     @AppStorage(Theme.backgroundKey) private var themeBackground = "standard"
     @State private var sidebarOverlay = false
-    /// A Studio's sidebar has the Studios down its left as well (see ContentView.sidebarColumn).
+    /// A Studio's or Hub's sidebar has its rail down its left as well (see ContentView.sidebarColumn).
     static let studioRailWidth: CGFloat = 160
-    private var sidebarExtra: CGFloat { model.showingStudiosSidebar ? Self.studioRailWidth + 1 : 0 }
+    private var sidebarExtra: CGFloat { (model.showingStudiosSidebar || model.showingHubs) ? Self.studioRailWidth + 1 : 0 }
 
     var body: some View {
         GeometryReader { geometry in

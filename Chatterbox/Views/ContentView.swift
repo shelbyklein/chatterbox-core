@@ -114,7 +114,7 @@ struct ContentView: View {
                 #if DEBUG
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.search = $0 }
                 #endif
-                if !model.showingAgentsSidebar {
+                if !model.showingAgentsSidebar && !model.showingHubs {
                     DesktopOverviewControls().fixedSize()
                         #if DEBUG
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.viewToggle = $0 }
@@ -227,7 +227,7 @@ struct ContentView: View {
     }
 
     private var mainChatID: UUID? {
-        guard !model.showingArchive, !model.showingAgentBrowser, !model.showingAutomations, !model.showingCommandCenter, !model.showingHome, !model.showingHubs, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
+        guard !model.showingArchive, !model.showingAgentBrowser, !model.showingAutomations, !model.showingCommandCenter, !model.showingHome, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
         return session.id
     }
 
@@ -242,8 +242,6 @@ struct ContentView: View {
                 CommandCenterView(layout: commandCenter)
             } else if model.showingHome {
                 ChatHomeView(newStudio: { beginNewStudio() }) { AnyView(threadMenu($0)) }
-            } else if model.showingHubs {
-                HubsView()
             } else {
                 // One sidebar for the window, kept across switches.
                 ChatColumns(sidebar: sidebarPane, chat: AnyView(mainDetail), inspectorReserve: mainInspector)
@@ -772,7 +770,9 @@ extension ContentView {
     /// In a Studio: the Studios down the left, then the open Studio's sessions. Elsewhere,
     /// one column.
     @ViewBuilder var sidebarColumn: some View {
-        if model.showingStudiosSidebar {
+        if model.showingHubs {
+            HubsSidebarView(search: searchText)
+        } else if model.showingStudiosSidebar {
             HStack(spacing: 0) {
                 StudioRail(newStudio: { beginNewStudio() }, rename: { studio in studioName = studio.name; renamingStudio = studio }).frame(width: ChatColumns.studioRailWidth)
                 Divider()
