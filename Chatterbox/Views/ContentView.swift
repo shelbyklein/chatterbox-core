@@ -826,12 +826,15 @@ extension ContentView {
     private var sidebarSessions: some View {
         VStack(spacing: 0) {
             if model.showingActivity {
-                ActivitySidebar(search: searchText, cards: activityCards) { AnyView(threadMenu($0)) }
+                ActivitySidebar(search: searchText, cards: activityCards, hideDockedChatterbox: true) { AnyView(threadMenu($0)) }
             } else if model.showingAgentsSidebar {
                 AgentsSidebar(search: searchText) { AnyView(threadMenu($0)) }
             } else {
                 // Activity first: what's working and what's new, above the sessions.
-                SidebarActivityStrip(showsEmptyState: model.showingChatsSidebar).padding(.horizontal, 12).padding(.bottom, 6)
+                SidebarActivityStrip(
+                    showsEmptyState: model.showingChatsSidebar,
+                    hideDockedChatterbox: model.showingChatsSidebar || model.showingAgentsSidebar
+                ).padding(.horizontal, 12).padding(.bottom, 6)
                     #if DEBUG
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.activity = $0 }
                     #endif

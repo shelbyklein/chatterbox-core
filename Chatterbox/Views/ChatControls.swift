@@ -262,15 +262,29 @@ struct StarShape: Shape {
 /// Unseen replies and currently running sessions share one compact sidebar footer.
 struct SidebarActivityStrip: View {
     var showsEmptyState = false
+    var hideDockedChatterbox = false
     @Environment(AppModel.self) private var model
     @AppStorage("sidebarActivityExpanded") private var expanded = true
     private let appearance = ReaderStyleSettings()
-    private var finished: [ChatSession] { Attention.shared.activityFinished(in: model) }
+
+    private func isDockedChatterbox(_ session: ChatSession) -> Bool {
+        guard hideDockedChatterbox, let root = model.chatterboxProject else { return false }
+        if session.id == root.id { return true }
+        if model.nestingRoot(of: session)?.id == root.id { return true }
+        return session.record.sidechatOf == root.id
+            || session.record.workOf == root.id
+            || session.record.sidequestOf == root.id
+            || (root.record.projectFolder != nil && session.record.worktreeOf == root.record.projectFolder)
+    }
+
+    private var finished: [ChatSession] {
+        Attention.shared.activityFinished(in: model).filter { !isDockedChatterbox($0) }
+    }
     private var working: [ChatSession] {
         var seen = Set<UUID>()
         let list = (model.activeSessions.filter { $0.record.workOf == nil && $0.isWaitingOnYou }
                     + Attention.shared.activityWorking(in: model))
-            .filter { seen.insert($0.id).inserted }
+            .filter { !isDockedChatterbox($0) && seen.insert($0.id).inserted }
         return list.sorted { a, b in
             if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
             return a.record.updatedAt == b.record.updatedAt
@@ -282,7 +296,7 @@ struct SidebarActivityStrip: View {
     var body: some View {
         let replies = finished
         let running = working
-        let needsYou = Attention.shared.workNeedingYou(in: model)
+        let needsYou = Attention.shared.workNeedingYou(in: model).filter { !isDockedChatterbox($0) }
         let replyEntries = families(replies)
         let runningEntries = families(running)
         let workingCount = running.count + needsYou.count

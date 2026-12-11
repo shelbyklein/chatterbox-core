@@ -358,13 +358,13 @@ struct SidebarRow: View {
                 Image(systemName: "cloud.fill")
                     .resizable().scaledToFit().frame(width: 11, height: 11)
                     .accessibilityLabel("Bedrock")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(appearance.style.color(for: session))
                     .help("Amazon Bedrock")
             } else {
                 Image(session.record.provider.iconName)
                     .resizable().scaledToFit().frame(width: 11, height: 11)
                     .accessibilityLabel(session.record.provider.label)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(appearance.style.color(for: session))
                     .help(session.record.provider == session.record.backend ? session.record.provider.label : "Claude model via Codex")
             }
             if session.record.projectFolder != nil {
@@ -428,6 +428,13 @@ struct SidebarRow: View {
             Spacer(minLength: 0)
             if !session.queuedItems.isEmpty {
                 QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.queuedColor)
+                    .alignmentGuide(.firstTextBaseline, computeValue: Self.centerOnTextLine)
+            }
+            SessionBrowserShortcut(session: session, compact: true)
+                .alignmentGuide(.firstTextBaseline, computeValue: Self.centerOnTextLine)
+            if !inStudioList {
+                LinkedStudioShortcut(folder: session.record.projectFolder)
+                    .alignmentGuide(.firstTextBaseline, computeValue: Self.centerOnTextLine)
             }
             PendingSaveLabel(session: session, compact: true)
             // A finished reply you haven't seen (waiting-on-you uses the yellow (!) badge instead).
@@ -475,17 +482,6 @@ struct SidebarRow: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(stale ? .tertiary : .secondary)
                     .help("Last active \(session.lastActivity.formatted(.relative(presentation: .named)))" + (stale ? " (stale)" : ""))
-            }
-        }
-        .padding(.trailing, {
-            let hasStudio = !inStudioList && model.linkedStudio(for: session.record.projectFolder) != nil
-            let hasBrowser = AgentBrowserClient.shared.tabCount(forSession: session.id) > 0
-            return (hasStudio && hasBrowser) ? 52 : (hasStudio || hasBrowser) ? 28 : 0
-        }())
-        .overlay(alignment: .bottomTrailing) {
-            HStack(spacing: 2) {
-                SessionBrowserShortcut(session: session)
-                if !inStudioList { LinkedStudioShortcut(folder: session.record.projectFolder) }
             }
         }
         .task(id: session.record.studioID == nil ? "" : ThreadThumbnails.key(session)) {
@@ -1145,9 +1141,10 @@ struct ChatterboxProjectDock: View {
             Button { model.openInCurrentSidebar(root) } label: {
                 HStack(spacing: 7) {
                     statusGlyph(waiting: anyWaiting, working: anyWorking, unread: anyUnread, session: root)
-                    Image(root.record.backend.iconName)
+                    Image(root.record.provider.iconName)
                         .resizable().scaledToFit()
                         .frame(width: 13, height: 13)
+                        .foregroundStyle(appearance.style.color(for: root))
                     Text(root.title)
                         .font(.callout.weight(.semibold))
                         .lineLimit(1)
@@ -1209,9 +1206,10 @@ struct ChatterboxProjectDock: View {
                 Button { model.openInCurrentSidebar(root) } label: {
                     HStack(spacing: 7) {
                         statusGlyph(waiting: root.isWaitingOnYou, working: root.isRunning, unread: Attention.shared.unread.contains(root.id), session: root)
-                        Image(root.record.backend.iconName)
+                        Image(root.record.provider.iconName)
                             .resizable().scaledToFit()
                             .frame(width: 14, height: 14)
+                            .foregroundStyle(appearance.style.color(for: root))
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 5) {
                                 Text(root.title)
@@ -1315,10 +1313,10 @@ struct ChatterboxProjectDock: View {
             } else if Attention.shared.unread.contains(session.id) {
                 Circle().fill(Color.accentColor).frame(width: 6, height: 6)
             } else {
-                Image(session.record.backend.iconName)
+                Image(session.record.provider.iconName)
                     .resizable().scaledToFit()
                     .frame(width: 11, height: 11)
-                    .opacity(0.85)
+                    .foregroundStyle(appearance.style.color(for: session))
             }
             Text(session.title)
                 .font(.caption.weight(selected ? .semibold : .regular))

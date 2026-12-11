@@ -107,7 +107,12 @@ struct ActivitySidebar: View {
     /// Under the Agents sidebar's cards (Shelby, 2026-12-09): no scroll view or Agents of its
     /// own; what's active (Needs you, Working), New replies, then Pinned threads.
     var underAgents = false
+    /// When true, omits Chatterbox (and its sidechats/work threads) because Chatterbox is already
+    /// persistently docked at the bottom of the left sidebar.
+    var hideDockedChatterbox = false
     let menu: (ChatSession) -> AnyView
+
+    @AppStorage("macActivityRecentCards") private var recentCards = true
 
     private let appearance = ReaderStyleSettings()
     private var desk: DeskModel { .shared }
@@ -168,6 +173,16 @@ struct ActivitySidebar: View {
         return desk.agents.contains { $0.sessionID == session.id }
     }
 
+    private func isDockedChatterbox(_ session: ChatSession) -> Bool {
+        guard hideDockedChatterbox, let root = model.chatterboxProject else { return false }
+        if session.id == root.id { return true }
+        if model.nestingRoot(of: session)?.id == root.id { return true }
+        return session.record.sidechatOf == root.id
+            || session.record.workOf == root.id
+            || session.record.sidequestOf == root.id
+            || (root.record.projectFolder != nil && session.record.worktreeOf == root.record.projectFolder)
+    }
+
     // MARK: - Buckets
 
     private struct Entry: Identifiable {
@@ -216,6 +231,7 @@ struct ActivitySidebar: View {
     private var workingEntries: [Entry] {
         let list = model.activeSessions.filter {
             !isAgentSession($0)
+                && !isDockedChatterbox($0)
                 && ($0.isWaitingOnYou || $0.isRunning || $0.hasBackgroundWork)
                 && !dismissals.hidesWorking($0)
                 && matchesSearch($0)
@@ -230,7 +246,7 @@ struct ActivitySidebar: View {
     private var replyEntries: [Entry] {
         let activeRoots = Set(workingEntries.map(\.session.id))
         let list = Attention.shared.finishedChats(in: model).filter {
-            !isAgentSession($0) && !activeRoots.contains(familyRootID(of: $0)) && !dismissals.hidesReply(for: $0) && matchesSearch($0)
+            !isAgentSession($0) && !isDockedChatterbox($0) && !activeRoots.contains(familyRootID(of: $0)) && !dismissals.hidesReply(for: $0) && matchesSearch($0)
         }
         return groupFamilies(list, kind: .newReply)
     }
@@ -239,7 +255,7 @@ struct ActivitySidebar: View {
         let shownRoots = Set((workingEntries + replyEntries).map(\.session.id))
         let list = model.activeSessions.filter {
             !$0.isRunning && !$0.isWaitingOnYou && !$0.queuedItems.isEmpty
-                && !isAgentSession($0) && !shownRoots.contains(familyRootID(of: $0)) && !dismissals.hidesQueued($0) && matchesSearch($0)
+                && !isAgentSession($0) && !isDockedChatterbox($0) && !shownRoots.contains(familyRootID(of: $0)) && !dismissals.hidesQueued($0) && matchesSearch($0)
         }
         .sorted { $0.record.updatedAt > $1.record.updatedAt }
         return groupFamilies(list, kind: .queued)
@@ -248,7 +264,7 @@ struct ActivitySidebar: View {
     private var recentEntries: [Entry] {
         let shownRoots = Set((workingEntries + replyEntries + queuedEntries + pinnedEntries).map(\.session.id))
         return Attention.shared.recentChats(in: model, hours: 12)
-            .filter { !model.showsInsideParentCard($0) && !isAgentSession($0) && !shownRoots.contains($0.id) && matchesSearch($0) }
+            .filter { !model.showsInsideParentCard($0) && !isAgentSession($0) && !isDockedChatterbox($0) && !shownRoots.contains($0.id) && matchesSearch($0) }
             .prefix(12)
             .map { Entry(session: $0, kind: .recent, quests: []) }
     }
@@ -275,7 +291,7 @@ struct ActivitySidebar: View {
         let active = underAgents ? (workingEntries + replyEntries) : (workingEntries + replyEntries + queuedEntries)
         let shownIDs = Set(active.flatMap { [$0.session.id] + $0.quests.map(\.id) })
         return model.pinnedThreads
-            .filter { !isAgentSession($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
+            .filter { !isAgentSession($0) && !isDockedChatterbox($0) && !shownIDs.contains($0.id) && matchesSearch($0) }
             .map { Entry(session: $0, kind: .pinned, quests: []) }
     }
 
@@ -380,7 +396,7 @@ struct ActivitySidebar: View {
                             Spacer(minLength: 0)
                             DesktopOverviewControls(compact: true)
                         }
-                        .padding(.horizontal, 4)
+                        .padding(.horizontal, 8)
                         .padding(.top, 2)
                     }
 
@@ -437,6 +453,7 @@ struct ActivitySidebar: View {
                             title: "Recent",
                             count: recent.count,
                             dotColor: .secondary.opacity(0.45),
+                            cardsOverride: $recentCards,
                             entries: recent
                         )
                     }
@@ -611,8 +628,10 @@ struct ActivitySidebar: View {
         iconColor: Color = .secondary,
         trailingAction: (String, () -> Void)? = nil,
         showLayoutToggle: Bool = false,
+        cardsOverride: Binding<Bool>? = nil,
         entries: [Entry]
     ) -> some View {
+        let usesCards = cardsOverride?.wrappedValue ?? cards
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 if spinning {
@@ -640,13 +659,21 @@ struct ActivitySidebar: View {
                         .foregroundStyle(.blue)
                         .help("Mark every unseen reply as read")
                 }
-                if showLayoutToggle {
+                if let cardsOverride {
+                    Picker("\(title) view", selection: cardsOverride) {
+                        Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
+                        Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Cards")
+                    }
+                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                    .controlSize(.small)
+                    .help("List or cards for \(title)")
+                } else if showLayoutToggle {
                     DesktopOverviewControls(compact: true)
                 }
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 8)
 
-            if cards {
+            if usesCards {
                 CardRows(items: entries) { cardItem($0) }
             } else {
                 LazyVStack(alignment: .leading, spacing: 2) {
@@ -692,15 +719,15 @@ struct ActivitySidebar: View {
                 let childSelected = model.selectedID == child.id
                 SidebarRow(session: child, shortcut: nil, compact: true)
                     .padding(.vertical, 3)
-                    .padding(.horizontal, 6)
-                    .padding(.leading, 20)
+                    .padding(.leading, 26)
+                    .padding(.trailing, 8)
                     .overlay(alignment: .leading) {
                         Image(systemName: child.record.worktreeOf != nil ? "arrow.triangle.branch"
                               : child.record.workOf != nil ? "arrow.turn.down.right"
                               : child.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath"
                               : "bubble.left.and.bubble.right")
                             .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-                            .padding(.leading, 7)
+                            .padding(.leading, 10)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(

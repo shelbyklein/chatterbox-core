@@ -262,7 +262,8 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
                         groupRows(groupChats, in: category.id)
                     }
                 }
-                .padding(.horizontal, cardMode ? 6 : 4)
+                .padding(.leading, cardMode ? 6 : 18)
+                .padding(.trailing, cardMode ? 6 : 4)
                 .padding(.vertical, cardMode ? 6 : 4)
             }
         }
@@ -344,7 +345,8 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
                         groupRows(groupChats, in: nil)
                     }
                 }
-                .padding(.horizontal, cardMode ? 6 : 4)
+                .padding(.leading, cardMode ? 6 : 18)
+                .padding(.trailing, cardMode ? 6 : 4)
                 .padding(.vertical, cardMode ? 6 : 4)
             }
         }

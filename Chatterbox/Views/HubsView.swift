@@ -30,6 +30,7 @@ struct HubsSidebarView: View {
     @State private var showAllThreads = false
     @State private var spacesExpanded = true
     @AppStorage("hubsSpacesCompactPills") private var spacesAsPills = true
+    @AppStorage("hubsThreadsCards") private var threadsAsCards = true
     @State private var cachedHubSubfolders: (folder: String, items: [(name: String, path: String)]) = ("", [])
 
     private var verticalHubs: [Hub] { model.activeHubs.filter { $0.kind == .vertical } }
@@ -354,7 +355,7 @@ struct HubsSidebarView: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 6)
-                    } else {
+                    } else if threadsAsCards {
                         ForEach(threadRows) { row in
                             HStack(alignment: .top, spacing: 8) {
                                 ForEach(row.items) { entry in
@@ -367,6 +368,22 @@ struct HubsSidebarView: View {
                             }
                             .fixedSize(horizontal: false, vertical: true)
                             .environment(\.threadCardFills, true)
+                        }
+                        if unpinnedThreads.count > limit {
+                            Button(showAllThreads ? "Show fewer" : "Show all \(unpinnedThreads.count)") {
+                                showAllThreads.toggle()
+                            }
+                            .font(.caption)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.top, 2)
+                        }
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(visible) { entry in
+                                threadListItem(entry, in: hub, hubSubfolders: hubSubfolders)
+                            }
                         }
                         if unpinnedThreads.count > limit {
                             Button(showAllThreads ? "Show fewer" : "Show all \(unpinnedThreads.count)") {
@@ -911,8 +928,45 @@ struct HubsSidebarView: View {
                 .foregroundStyle(.secondary)
                 .help("New thread in \(spoke.name)")
             }
+            Picker("Threads view", selection: $threadsAsCards) {
+                Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
+                Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Cards")
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .controlSize(.small)
+            .help("Show Hub threads as list or cards")
         }
         .padding(.horizontal, 4)
+    }
+
+    private func threadListItem(_ entry: HubThreadEntry, in hub: Hub, hubSubfolders: [(name: String, path: String)]) -> some View {
+        let session = entry.session
+        let selected = model.selectedID == session.id
+        return HStack(spacing: 6) {
+            SidebarRow(session: session, shortcut: nil)
+            Button { openThreadContext(entry, in: hub) } label: {
+                Image(systemName: "doc.text")
+                    .font(.caption2)
+                    .foregroundStyle(session.record.threadFolder != nil ? Color.secondary : Color.secondary.opacity(0.45))
+            }
+            .buttonStyle(.plain)
+            .help(session.record.threadFolder != nil ? "Edit thread CONTEXT.md" : "Create thread folder & CONTEXT.md")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? SessionMarks.selectedFill : Color.clear)
+                .needsYouBar(session.isWaitingOnYou)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Attention.shared.markSeen(session.id)
+            model.selectedID = session.id
+        }
+        .contextMenu {
+            threadContextMenu(entry, in: hub, hubSubfolders: hubSubfolders)
+        }
     }
 
     private func threadCardItem(
@@ -932,54 +986,63 @@ struct HubsSidebarView: View {
             Attention.shared.markSeen(entry.session.id)
         }
         .contextMenu {
-            if let folder = entry.session.record.threadFolder,
-               let folderName = entry.session.record.threadFolderName {
-                Button("Edit CONTEXT.md") {
-                    let parentName = model.studio(for: entry.session)?.name ?? entry.sourceName
-                    let ctx = Studio.ensureThreadFolder(at: folder, name: entry.session.title, parentName: parentName)
+            threadContextMenu(entry, in: hub, hubSubfolders: hubSubfolders)
+        }
+    }
+
+    @ViewBuilder
+    private func threadContextMenu(
+        _ entry: HubThreadEntry,
+        in hub: Hub,
+        hubSubfolders: [(name: String, path: String)]
+    ) -> some View {
+        if let folder = entry.session.record.threadFolder,
+           let folderName = entry.session.record.threadFolderName {
+            Button("Edit CONTEXT.md") {
+                let parentName = model.studio(for: entry.session)?.name ?? entry.sourceName
+                let ctx = Studio.ensureThreadFolder(at: folder, name: entry.session.title, parentName: parentName)
+                editingMarkdownFile = EditableMarkdownFile(
+                    title: "\(folderName) · CONTEXT.md",
+                    subtitle: "Thread folder in \(parentName)",
+                    path: ctx
+                )
+            }
+            Button("Show Folder in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
+            }
+            Divider()
+        } else if (model.studio(for: entry.session) != nil || entry.session.record.hubID != nil), !entry.session.isRunning {
+            let studio = model.studio(for: entry.session)
+            let parentName = studio?.name ?? hub.name
+            let existing = studio == nil ? hubSubfolders : []
+            Button("Edit CONTEXT.md (Create Folder)") {
+                if let ctx = model.createThreadFolder(for: entry.session) {
+                    Task { await refreshSubfoldersCache(for: hub.folder) }
                     editingMarkdownFile = EditableMarkdownFile(
-                        title: "\(folderName) · CONTEXT.md",
+                        title: "\(entry.session.record.threadFolderName ?? entry.session.title) · CONTEXT.md",
                         subtitle: "Thread folder in \(parentName)",
                         path: ctx
                     )
                 }
-                Button("Show Folder in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
-                }
-                Divider()
-            } else if (model.studio(for: entry.session) != nil || entry.session.record.hubID != nil), !entry.session.isRunning {
-                let studio = model.studio(for: entry.session)
-                let parentName = studio?.name ?? hub.name
-                let existing = studio == nil ? hubSubfolders : []
-                Button("Edit CONTEXT.md (Create Folder)") {
-                    if let ctx = model.createThreadFolder(for: entry.session) {
-                        Task { await refreshSubfoldersCache(for: hub.folder) }
-                        editingMarkdownFile = EditableMarkdownFile(
-                            title: "\(entry.session.record.threadFolderName ?? entry.session.title) · CONTEXT.md",
-                            subtitle: "Thread folder in \(parentName)",
-                            path: ctx
-                        )
-                    }
-                }
-                if !existing.isEmpty {
-                    Menu("Attach Existing Folder") {
-                        ForEach(existing, id: \.path) { item in
-                            Button(item.name) {
-                                if let ctx = model.attachThreadFolder(for: entry.session, folder: item.path) {
-                                    editingMarkdownFile = EditableMarkdownFile(
-                                        title: "\(item.name) · CONTEXT.md",
-                                        subtitle: "Thread folder in \(parentName)",
-                                        path: ctx
-                                    )
-                                }
+            }
+            if !existing.isEmpty {
+                Menu("Attach Existing Folder") {
+                    ForEach(existing, id: \.path) { item in
+                        Button(item.name) {
+                            if let ctx = model.attachThreadFolder(for: entry.session, folder: item.path) {
+                                editingMarkdownFile = EditableMarkdownFile(
+                                    title: "\(item.name) · CONTEXT.md",
+                                    subtitle: "Thread folder in \(parentName)",
+                                    path: ctx
+                                )
                             }
                         }
                     }
                 }
-                Divider()
             }
-            menu(entry.session)
+            Divider()
         }
+        menu(entry.session)
     }
 
     private var emptyColumn: some View {
