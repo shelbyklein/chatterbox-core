@@ -58,18 +58,15 @@ final class ThreadTools {
         }
     }
 
-    /// Servers in the order the agent loads them, then connectors and skills switched off.
+    /// Active servers the agent loads for this thread (disabled servers and connectors are omitted;
+    /// use Manage Tools… to inspect or re-enable anything switched off).
     nonisolated static func chips(_ servers: [ToolDiscovery.LoadedServer], off: Set<String>) -> [Companion.ToolChip] {
         var seen = Set<String>()
         var chips: [Companion.ToolChip] = []
         for server in servers where seen.insert(server.name).inserted {
             let on = server.state == .on || server.state == .addedInChatterbox
-            chips.append(.init(name: server.name, kind: "server", isOn: on))
-        }
-        for key in off.sorted() where !key.hasPrefix("server:") {
-            let parts = key.split(separator: ":", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { continue }
-            chips.append(.init(name: parts[1], kind: parts[0], isOn: false))
+            guard on else { continue }
+            chips.append(.init(name: server.name, kind: "server", isOn: true))
         }
         return chips
     }

@@ -62,7 +62,7 @@ struct ThreadSidebar: View {
     @State private var showingToolsPopover = false
 
     var body: some View {
-        let currentChips = ThreadTools.shared.chips(for: session) ?? []
+        let currentChips = (ThreadTools.shared.chips(for: session) ?? []).filter(\.isOn)
         let sections = visibleSections(chips: currentChips)
         VStack(spacing: 0) {
             header
@@ -474,8 +474,7 @@ struct ThreadSidebar: View {
     // MARK: - Tools
 
     private func toolsSummary(chips: [Companion.ToolChip]) -> String {
-        let on = chips.filter(\.isOn).count, off = chips.count - on
-        return "\(on) on" + (off > 0 ? " \u{00B7} \(off) off" : "")
+        "\(chips.count) on"
     }
     private func toolsDetail(chips: [Companion.ToolChip]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
