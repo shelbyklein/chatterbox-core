@@ -1,0 +1,782 @@
+import SwiftUI
+
+/// iOS & open-Duo Hubs view (Phase 3): replaces the legacy Studios tab with vertical Hubs
+/// (PlayCase, USA Archery, SKD, iOS Apps, …), By Playbook views (WordPress Sites), Hub Agents,
+/// Spaces with custom icons & Playbook pills, Hub/Space CONTEXT.md viewer/editor, and live threads.
+struct MobileHubsView: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    @Binding var selectedHubID: UUID?
+    let search: String
+    let listSearchField: AnyView?
+    let listMode: Bool
+    let selectedChatID: UUID?
+    let allChats: [Companion.ChatSummary]
+    let isNewReply: (Companion.ChatSummary) -> Bool
+    let open: (Companion.ChatSummary) -> Void
+    let openAgentChat: (UUID) -> Void
+    let startNewThread: (_ hubID: UUID, _ spaceFolder: String?, _ spaceName: String?) -> Void
+    let chatActions: (Companion.ChatSummary) -> AnyView
+
+    @State private var selectedSpaceID: String? = nil
+    @State private var spacesExpanded = true
+    @State private var showAllThreads = false
+    @State private var viewingContext: ContextTarget? = nil
+
+    private struct ContextTarget: Identifiable {
+        let id = UUID()
+        let hubID: UUID
+        let spaceFolder: String?
+    }
+
+    private var hubs: [Companion.HubSummary] { store.hubList?.hubs ?? [] }
+    private var verticalHubs: [Companion.HubSummary] { hubs.filter { !$0.isPlaybookView } }
+    private var playbookHubs: [Companion.HubSummary] { hubs.filter(\.isPlaybookView) }
+    private var selectedHub: Companion.HubSummary? {
+        selectedHubID.flatMap { id in hubs.first { $0.id == id } }
+    }
+    private var chatByID: [UUID: Companion.ChatSummary] {
+        Dictionary(allChats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+    private var cardColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: sizeClass == .regular ? 175 : 155), spacing: 10, alignment: .top)]
+    }
+    private var spaceColumns: [GridItem] {
+        [GridItem(.adaptive(minimum: sizeClass == .regular ? 155 : 145), spacing: 10, alignment: .top)]
+    }
+    private var needle: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                if let listSearchField { listSearchField }
+                if let problem = store.problem {
+                    MobileProblemCard(problem, updated: store.chatsUpdatedAt) {
+                        await store.loadChats(force: true)
+                        await store.loadHubs(force: true)
+                    }
+                }
+                if !needle.isEmpty {
+                    searchResults
+                } else if let hub = selectedHub {
+                    hubDetail(hub)
+                } else if hubs.isEmpty {
+                    if store.hasRefreshedChats {
+                        ContentUnavailableView(
+                            "No Hubs Yet",
+                            systemImage: "atom",
+                            description: Text("Hubs you organize on your Mac show up here.")
+                        )
+                        .padding(.top, 48)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+                    }
+                } else {
+                    hubIndex
+                }
+            }
+            .padding(16)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .accessibilityIdentifier("hubs-workspace")
+        .task {
+            if store.hubList == nil { await store.loadHubs() }
+            if store.latestDesk == nil { _ = try? await store.desk() }
+        }
+        .onChange(of: selectedHubID) { _, _ in
+            selectedSpaceID = nil
+            showAllThreads = false
+        }
+        .sheet(item: $viewingContext) { target in
+            MobileHubContextSheet(hubID: target.hubID, spaceFolder: target.spaceFolder)
+                .environment(store)
+        }
+    }
+
+    // MARK: - Hub Index
+
+    private var hubIndex: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if !verticalHubs.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("HUBS")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    LazyVGrid(columns: cardColumns, spacing: 10) {
+                        ForEach(verticalHubs) { hub in
+                            hubIndexCard(hub)
+                        }
+                    }
+                }
+            }
+            if !playbookHubs.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("BY PLAYBOOK")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 4)
+                    LazyVGrid(columns: cardColumns, spacing: 10) {
+                        ForEach(playbookHubs) { hub in
+                            hubIndexCard(hub)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func hubIndexCard(_ hub: Companion.HubSummary) -> some View {
+        let threads = resolvedThreads(for: hub)
+        let waiting = threads.filter(\.isWaitingOnYou).count
+        let working = threads.filter(\.isRunning).count
+        let newCount = threads.filter(isNewReply).count
+        let badge = waiting > 0 ? waiting : newCount
+        return Button {
+            withAnimation(.easeOut(duration: 0.2)) { selectedHubID = hub.id }
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    Image(systemName: hub.isPlaybookView ? "books.vertical" : "atom")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    if working > 0 {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 7, height: 7)
+                    }
+                    if badge > 0 {
+                        Text("\(badge)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(waiting > 0 ? Color.orange : Color.accentColor))
+                    }
+                }
+                Text(hub.name)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if let summary = hub.summary, !summary.isEmpty {
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 2)
+                Text("\(hub.spaces.count) space\(hub.spaces.count == 1 ? "" : "s") · \(threads.count) thread\(threads.count == 1 ? "" : "s")")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 108, alignment: .topLeading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("hub-card-\(hub.name)")
+    }
+
+    // MARK: - Hub Detail
+
+    private func hubDetail(_ hub: Companion.HubSummary) -> some View {
+        let allHubThreads = resolvedThreads(for: hub)
+        let activeSpace = selectedSpaceID.flatMap { sid in hub.spaces.first { $0.id == sid } }
+        let displayedThreads: [Companion.ChatSummary] = {
+            if let space = activeSpace {
+                let ids = Set(space.threadIDs)
+                return allHubThreads.filter { ids.contains($0.id) }
+            }
+            return allHubThreads
+        }()
+        let families = ChatListView.families(displayedThreads)
+        let visibleFamilies = showAllThreads ? families : Array(families.prefix(20))
+        let hubAgents = resolvedAgents(for: hub)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            // Back bar + Hub actions
+            HStack(spacing: 10) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.2)) { selectedHubID = nil }
+                } label: {
+                    Label("Hubs", systemImage: "chevron.left")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 40)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityIdentifier("hubs-index")
+
+                Spacer()
+
+                Button {
+                    viewingContext = ContextTarget(hubID: hub.id, spaceFolder: nil)
+                } label: {
+                    Image(systemName: "doc.text")
+                        .font(.body)
+                        .frame(width: 40, height: 40)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .accessibilityLabel("View \(hub.name) CONTEXT.md")
+
+                if !hub.isPlaybookView {
+                    Button {
+                        startNewThread(hub.id, nil, nil)
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.title3)
+                            .frame(width: 40, height: 40)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityLabel("New thread in \(hub.name)")
+                    .accessibilityIdentifier("hub-new-thread")
+                }
+            }
+
+            // Hub title & summary
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(hub.name)
+                        .font(.title2.weight(.bold))
+                        .lineLimit(1)
+                    Text(hub.isPlaybookView ? "Playbook" : "Hub")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                }
+                if let summary = hub.summary, !summary.isEmpty {
+                    Text(summary)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+            .padding(.horizontal, 2)
+
+            // Hub-scoped Agents row
+            if !hubAgents.isEmpty {
+                hubAgentsStrip(hubAgents)
+            }
+
+            // Spaces grid
+            if !hub.spaces.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.18)) { spacesExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: spacesExpanded ? "chevron.down" : "chevron.right")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Text("Spaces")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text("\(hub.spaces.count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if activeSpace != nil {
+                                Button("Show All") {
+                                    withAnimation(.easeOut(duration: 0.15)) { selectedSpaceID = nil }
+                                }
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(Color.accentColor)
+                            }
+                        }
+                        .padding(.horizontal, 2)
+                    }
+                    .buttonStyle(.plain)
+
+                    if spacesExpanded {
+                        LazyVGrid(columns: spaceColumns, spacing: 10) {
+                            ForEach(hub.spaces) { space in
+                                spaceCard(space, in: hub, isSelected: selectedSpaceID == space.id)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Selected Space quick bar
+            if let activeSpace {
+                HStack(spacing: 10) {
+                    Text(activeSpace.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    if let folder = activeSpace.folder {
+                        Button {
+                            viewingContext = ContextTarget(hubID: hub.id, spaceFolder: folder)
+                        } label: {
+                            Label("Guide", systemImage: "doc.text")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+
+                        if !hub.isPlaybookView {
+                            Button {
+                                startNewThread(hub.id, folder, activeSpace.name)
+                            } label: {
+                                Label("New Thread", systemImage: "plus")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            // Threads section
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text(activeSpace.map { "\($0.name) Threads" } ?? "Threads")
+                        .font(.subheadline.weight(.semibold))
+                    Text("\(families.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 2)
+
+                if families.isEmpty {
+                    Text(activeSpace != nil ? "No active threads in this Space yet." : "No active threads in this Hub yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 28)
+                } else {
+                    threadsList(visibleFamilies, showSpacePill: activeSpace == nil)
+                    if !showAllThreads && families.count > visibleFamilies.count {
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) { showAllThreads = true }
+                        } label: {
+                            Text("Show all \(families.count) threads")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                    }
+                }
+            }
+        }
+    }
+
+    private func hubAgentsStrip(_ agents: [Companion.DeskAgent]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                ForEach(agents) { agent in
+                    MobileHubAgentCircle(agent: agent) {
+                        openAgentChat(agent.sessionID)
+                    }
+                    .environment(store)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    private func spaceCard(_ space: Companion.HubSpaceSummary, in hub: Companion.HubSummary, isSelected: Bool) -> some View {
+        let threads = space.threadIDs.compactMap { chatByID[$0] }
+        let waiting = threads.filter(\.isWaitingOnYou).count
+        let working = threads.filter(\.isRunning).count
+        return Button {
+            withAnimation(.easeOut(duration: 0.16)) {
+                selectedSpaceID = isSelected ? nil : space.id
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    MobileHubSpaceIcon(folder: space.folder, iconSymbol: space.iconSymbol, iconRevision: space.iconRevision)
+                        .environment(store)
+                    Spacer(minLength: 2)
+                    if working > 0 {
+                        Circle().fill(Color.green).frame(width: 6, height: 6)
+                    }
+                    if waiting > 0 {
+                        Text("\(waiting)")
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.orange))
+                    }
+                }
+                Text(space.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if let pb = space.playbooks?.first {
+                        Text(pb)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                            .lineLimit(1)
+                    } else if let role = space.role, !role.isEmpty {
+                        Text(role)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 2)
+                    Text("\(threads.count)")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(isSelected ? Color.primary.opacity(0.45) : Color.clear, lineWidth: 1.5)
+            )
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if let folder = space.folder {
+                if !hub.isPlaybookView {
+                    Button {
+                        startNewThread(hub.id, folder, space.name)
+                    } label: {
+                        Label("New Thread in \(space.name)", systemImage: "square.and.pencil")
+                    }
+                }
+                Button {
+                    viewingContext = ContextTarget(hubID: hub.id, spaceFolder: folder)
+                } label: {
+                    Label("View CONTEXT.md", systemImage: "doc.text")
+                }
+            }
+        }
+    }
+
+    // MARK: - Threads List / Cards
+
+    @ViewBuilder
+    private func threadsList(_ families: [ChatListView.Family], showSpacePill: Bool) -> some View {
+        if listMode {
+            LazyVStack(spacing: 0) {
+                ForEach(families) { family in
+                    VStack(alignment: .leading, spacing: 6) {
+                        if showSpacePill, let space = family.parent.spaceName, !space.isEmpty {
+                            Text(space)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                                .padding(.leading, 26)
+                        }
+                        ChatRow(chat: family.parent) { open(family.parent) }
+                            .contextMenu { chatActions(family.parent) }
+                        if !family.children.isEmpty {
+                            MobileSidequestIcons(quests: family.children, open: open)
+                                .padding(.leading, 26)
+                        }
+                    }
+                    .padding(12)
+                    if family.id != families.last?.id {
+                        Divider().padding(.leading, 38)
+                    }
+                }
+            }
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        } else {
+            LazyVGrid(columns: cardColumns, spacing: 10) {
+                ForEach(families) { family in
+                    let chat = family.parent
+                    let selected = sizeClass == .regular && selectedChatID == chat.id
+                    let displayChat: Companion.ChatSummary = {
+                        var copy = chat
+                        if showSpacePill, copy.project == nil, let space = chat.spaceName, !space.isEmpty {
+                            copy.project = space
+                        }
+                        if family.children.contains(where: \.isRunning) { copy.isRunning = true }
+                        if !copy.isRunning, family.children.contains(where: \.isWaitingOnYou) { copy.isWaitingOnYou = true }
+                        return copy
+                    }()
+                    if family.children.isEmpty {
+                        ChatCard(chat: displayChat, showsThumbnail: true, selected: selected,
+                                 isNew: isNewReply(chat)) { open(chat) }
+                            .contextMenu { chatActions(chat) }
+                    } else {
+                        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ChatCard(chat: displayChat, showsThumbnail: true, selected: selected,
+                                     isNew: isNewReply(chat), embedded: true) { open(chat) }
+                                .contextMenu { chatActions(chat) }
+                            MobileSidequestIcons(quests: family.children, fullWidth: true, open: open)
+                                .padding(.horizontal, 9)
+                        }
+                        .padding(.bottom, 9)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
+                        .clipShape(shape)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Search across Hubs, Spaces, and Threads
+
+    private var searchResults: some View {
+        let words = needle.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        let matchedHubs = hubs.filter { hub in
+            let hay = ([hub.name, hub.summary ?? ""] + hub.spaces.map(\.name)).joined(separator: " ").lowercased()
+            return words.allSatisfy(hay.contains)
+        }
+        let hubThreadIDs = Set(hubs.flatMap(\.threadIDs))
+        let matchedThreads = allChats.filter { chat in
+            guard hubThreadIDs.contains(chat.id) || chat.hubID != nil else { return false }
+            let hay = [chat.title, chat.hubName ?? "", chat.spaceName ?? "", chat.project ?? "", chat.subtitle ?? ""]
+                .joined(separator: " ").lowercased()
+            return words.allSatisfy(hay.contains)
+        }.sorted { $0.updatedAt > $1.updatedAt }
+
+        return VStack(alignment: .leading, spacing: 16) {
+            if !matchedHubs.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("HUBS").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    LazyVGrid(columns: cardColumns, spacing: 10) {
+                        ForEach(matchedHubs) { hub in hubIndexCard(hub) }
+                    }
+                }
+            }
+            if !matchedThreads.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("THREADS").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 4)
+                    threadsList(ChatListView.families(matchedThreads), showSpacePill: true)
+                }
+            }
+            if matchedHubs.isEmpty && matchedThreads.isEmpty {
+                ContentUnavailableView.search(text: needle)
+                    .padding(.top, 40)
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func resolvedThreads(for hub: Companion.HubSummary) -> [Companion.ChatSummary] {
+        var result: [Companion.ChatSummary] = []
+        var seen: Set<UUID> = []
+        for id in hub.threadIDs where seen.insert(id).inserted {
+            if let chat = chatByID[id] { result.append(chat) }
+        }
+        // Also catch any newly created threads whose hubID matches before /v1/hubs catches up.
+        if !hub.isPlaybookView {
+            for chat in allChats where chat.hubID == hub.id && chat.agentID == nil && seen.insert(chat.id).inserted {
+                result.append(chat)
+            }
+        }
+        return result
+    }
+
+    private func resolvedAgents(for hub: Companion.HubSummary) -> [Companion.DeskAgent] {
+        guard let ids = hub.agentIDs, !ids.isEmpty else { return [] }
+        let wanted = Set(ids)
+        return (store.latestDesk?.agents ?? []).filter { wanted.contains($0.id) }
+    }
+}
+
+/// Renders a Hub-scoped Agent circle with its real avatar photo (matching Activity's Agents row).
+private struct MobileHubAgentCircle: View {
+    @Environment(MobileStore.self) private var store
+    let agent: Companion.DeskAgent
+    let open: () -> Void
+    @State private var avatar: UIImage?
+
+    var body: some View {
+        Button(action: open) {
+            VStack(spacing: 5) {
+                ZStack {
+                    Circle()
+                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
+                        .frame(width: 48, height: 48)
+                    if let avatar {
+                        Image(uiImage: avatar)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 48, height: 48)
+                            .clipShape(Circle())
+                    } else {
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1.5)
+                )
+                Text(agent.name)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 68)
+            }
+        }
+        .buttonStyle(.plain)
+        .task(id: "\(agent.id)|\(agent.avatarUpdatedAt?.timeIntervalSince1970 ?? 0)") {
+            avatar = await store.deskAgentAvatar(agent.id, updatedAt: agent.avatarUpdatedAt)
+        }
+    }
+}
+
+/// Renders a Hub Space's custom image icon (cached via MobileImageCache), custom SF Symbol, or default folder.
+private struct MobileHubSpaceIcon: View {
+    @Environment(MobileStore.self) private var store
+    let folder: String?
+    let iconSymbol: String?
+    let iconRevision: String?
+    @State private var image: UIImage?
+
+    private var cacheKey: String? {
+        guard let folder, let rev = iconRevision, !rev.isEmpty else { return nil }
+        return "space-icon|\(folder)|\(rev)"
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 24, height: 24)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            } else {
+                Image(systemName: iconSymbol ?? "folder")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+            }
+        }
+        .task(id: cacheKey) {
+            guard let folder, let key = cacheKey else { image = nil; return }
+            if let hit = MobileImageCache.shared.memoryImage(key) {
+                image = hit
+                return
+            }
+            if let data = await store.spaceIconData(folder: folder) {
+                MobileImageCache.shared.storeRaw(data, as: key)
+                image = UIImage(data: data)
+            }
+        }
+    }
+}
+
+/// In-app CONTEXT.md reader & editor sheet for any Hub or Space on iPhone and Duo.
+struct MobileHubContextSheet: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let hubID: UUID
+    let spaceFolder: String?
+
+    @State private var doc: Companion.HubContextDocument?
+    @State private var draft = ""
+    @State private var editing = false
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let doc {
+                    if editing {
+                        TextEditor(text: $draft)
+                            .font(.system(.body, design: .monospaced))
+                            .padding(12)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(doc.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                MarkdownText(text: doc.content.isEmpty ? "_Empty guide — tap Edit to add notes._" : doc.content)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                        }
+                    }
+                } else if let error {
+                    MobileProblemCard(error) { await load() }
+                        .padding(24)
+                } else {
+                    ProgressView("Loading guide…")
+                }
+            }
+            .navigationTitle(doc?.title ?? "CONTEXT.md")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(editing ? "Cancel" : "Done") {
+                        if editing {
+                            draft = doc?.content ?? ""
+                            editing = false
+                        } else {
+                            dismiss()
+                        }
+                    }
+                    .disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if doc != nil {
+                        if editing {
+                            Button(saving ? "Saving…" : "Save") { Task { await save() } }
+                                .fontWeight(.semibold)
+                                .disabled(saving)
+                        } else {
+                            Button("Edit") { editing = true }
+                        }
+                    }
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private func load() async {
+        error = nil
+        do {
+            let loaded = try await store.hubContext(hubID: hubID, spaceFolder: spaceFolder)
+            doc = loaded
+            draft = loaded.content
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func save() async {
+        saving = true
+        error = nil
+        do {
+            let saved = try await store.saveHubContext(hubID: hubID, spaceFolder: spaceFolder, content: draft)
+            doc = saved
+            draft = saved.content
+            editing = false
+        } catch {
+            self.error = error.localizedDescription
+        }
+        saving = false
+    }
+}

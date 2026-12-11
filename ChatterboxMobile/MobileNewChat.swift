@@ -58,9 +58,14 @@ struct MobileWidgetNewChat: View {
 /// what the chat gets.
 struct MobileNewChatSheet: View {
     struct Studio: Identifiable, Hashable { var id: UUID; var name: String }
+    struct HubOption: Identifiable, Hashable { var id: UUID; var name: String }
     let studios: [Studio]
+    var hubs: [HubOption] = []
     let start: (Companion.ChatDetail) -> Void
     @State var studio: UUID?
+    @State var hub: UUID? = nil
+    @State var spaceFolder: String? = nil
+    @State var spaceName: String? = nil
     /// New Project: the chat starts, then becomes the project of the folder chosen here.
     @State var newProject = false
     @Environment(MobileStore.self) private var store
@@ -81,15 +86,19 @@ struct MobileNewChatSheet: View {
     @State private var folderName = ""
     @State private var browsing = false
 
-    /// "Start in": Chats, a Studio, or a new project.
-    private enum Place: Hashable { case chats, studio(UUID), newProject }
+    /// "Start in": Chats, a Hub, a Studio, or a new project.
+    private enum Place: Hashable { case chats, hub(UUID), studio(UUID), newProject }
     private var place: Binding<Place> {
-        Binding(get: { newProject ? .newProject : studio.map(Place.studio) ?? .chats },
+        Binding(get: { newProject ? .newProject : hub.map(Place.hub) ?? studio.map(Place.studio) ?? .chats },
                 set: { pick in
                     switch pick {
-                    case .chats: newProject = false; studio = nil
-                    case .studio(let id): newProject = false; studio = id
-                    case .newProject: newProject = true; studio = nil
+                    case .chats: newProject = false; hub = nil; studio = nil; spaceFolder = nil; spaceName = nil
+                    case .hub(let id):
+                        newProject = false; studio = nil
+                        if hub != id { spaceFolder = nil; spaceName = nil }
+                        hub = id
+                    case .studio(let id): newProject = false; hub = nil; studio = id; spaceFolder = nil; spaceName = nil
+                    case .newProject: newProject = true; hub = nil; studio = nil; spaceFolder = nil; spaceName = nil
                     }
                 })
     }
@@ -114,10 +123,19 @@ struct MobileNewChatSheet: View {
                         Section {
                             Picker("Start in", selection: place) {
                                 Text("Chats").tag(Place.chats)
+                                ForEach(hubs) { Text($0.name).tag(Place.hub($0.id)) }
                                 ForEach(studios) { Text($0.name).tag(Place.studio($0.id)) }
                                 Text("New Project\u{2026}").tag(Place.newProject)
                             }
                             .accessibilityIdentifier("new-chat-place")
+                            if hub != nil, let spaceName, !spaceName.isEmpty {
+                                HStack {
+                                    Label("Space", systemImage: "folder")
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Text(spaceName).fontWeight(.medium)
+                                }
+                            }
                         }
                         if newProject {
                             Section {
@@ -205,7 +223,10 @@ struct MobileNewChatSheet: View {
                 // The settings as shown, so the chat starts exactly as picked.
                 let settings = Companion.SettingsRequest(model: options.model, effort: options.effort, mode: options.mode, fastMode: options.fastMode,
                                                          openModel: options.openModel)
-                var detail = try await store.newChat(in: newProject ? nil : studio, backend: options.backend, preset: picks.preset,
+                var detail = try await store.newChat(in: newProject ? nil : studio,
+                                                      hub: newProject ? nil : hub,
+                                                      spaceFolder: newProject ? nil : spaceFolder,
+                                                      backend: options.backend, preset: picks.preset,
                                                       settings: settings, title: name, desk: putOnDesk, deskGoal: putOnDesk ? deskGoal : nil)
                 if newProject {
                     // The fresh chat becomes the folder's project chat, before its first message.
@@ -222,7 +243,8 @@ struct MobileNewChatSheet: View {
                 }
                 dismiss()
                 start(detail)
-                await store.loadChats()
+                await store.loadChats(force: true)
+                await store.loadHubs(force: true)
             } catch {
                 problem = error.localizedDescription
                 starting = false

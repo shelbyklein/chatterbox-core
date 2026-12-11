@@ -16,6 +16,7 @@ enum MobileTranscriptCache {
     private static func file(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".json") }
     /// Beside the transcripts, so it never counts against their limit.
     private static var listFile: URL { directory.deletingLastPathComponent().appendingPathComponent("Transcripts-chats.json") }
+    private static var hubsFile: URL { directory.deletingLastPathComponent().appendingPathComponent("Transcripts-hubs.json") }
 
     static func loadList() -> Companion.ChatList? {
         guard let data = try? Data(contentsOf: listFile) else { return nil }
@@ -25,6 +26,20 @@ enum MobileTranscriptCache {
     static func saveList(_ list: Companion.ChatList) {
         guard let data = try? Companion.encoder.encode(list) else { return }
         let url = listFile
+        queue.async {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    static func loadHubs() -> Companion.HubList? {
+        guard let data = try? Data(contentsOf: hubsFile) else { return nil }
+        return try? Companion.decoder.decode(Companion.HubList.self, from: data)
+    }
+
+    static func saveHubs(_ list: Companion.HubList) {
+        guard let data = try? Companion.encoder.encode(list) else { return }
+        let url = hubsFile
         queue.async {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -53,9 +68,11 @@ enum MobileTranscriptCache {
 
     static func clear() {
         let list = listFile
+        let hubs = hubsFile
         queue.async {
             try? FileManager.default.removeItem(at: directory)
             try? FileManager.default.removeItem(at: list)
+            try? FileManager.default.removeItem(at: hubs)
         }
     }
 

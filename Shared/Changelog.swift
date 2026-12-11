@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Brought Hubs to iPhone and iPhone Duo (replacing the Studios tab): browse your Hubs and By Playbook views, see Hub-scoped Agents and Spaces with their custom icons and Playbook badges, filter threads by Space, read or edit any Hub or Space CONTEXT.md guide right on your phone, and start new Hub or Space threads from the + button.",
             "Removed Studios from the Mac UI: dropped the Studios tab from the top toolbar, mapped Go → Hubs to ⌘3, updated Command Center, session context menus, Settings (Playbooks, Secrets, Instructions, New Sessions), Agents, and the Desk to focus cleanly on Hubs and Projects.",
             "Renamed Kits to Playbooks (Settings → Playbooks, Tools, and Secrets) and Smart Hubs to By Playbook in the Hubs sidebar.",
             "Improved the Add Space sheet inside Hubs: you can now create a brand-new Space (folder + CONTEXT.md) directly at the top, Spaces already owned by other Hubs no longer clutter the Projects list, the empty Studios section hides automatically, and the Hubs refresh button reloads Space names and icons live.",

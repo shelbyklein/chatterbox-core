@@ -42,6 +42,8 @@ final class MobileStore {
     private(set) var chatList: Companion.ChatList? {
         didSet { MobileWidgetSync.update(chatList, macName: connection?.macName ?? "") }
     }
+    private(set) var hubList: Companion.HubList?
+    @ObservationIgnored private var hubsRefresh: Task<Void, Never>?
     /// Why the last call failed, shown until one works again.
     private(set) var problem: String?
     /// Cached sessions stay visible while the first live list is on its way.
@@ -419,6 +421,7 @@ final class MobileStore {
             AppPreferences.defaults.set(chatsUpdatedAt, forKey: "chatsUpdatedAt")
             hasRefreshedChats = true
             MobileTranscriptCache.saveList(fresh)
+            Task { await loadHubs() }
             prefetchRecent()
             refreshWidgetUsage()
             await syncPushRegistration()
@@ -428,7 +431,48 @@ final class MobileStore {
             note(error)
             // The Mac can't be reached: last session's chats, with their saved text, still show.
             if chatList == nil, isPaired { chatList = MobileTranscriptCache.loadList() }
+            if hubList == nil, isPaired { hubList = MobileTranscriptCache.loadHubs() }
         }
+    }
+
+    func loadHubs(force: Bool = false) async {
+        guard isPaired else { return }
+        if let hubsRefresh {
+            await hubsRefresh.value
+            if !force { return }
+        }
+        let task = Task {
+            do {
+                let fresh: Companion.HubList = try await call("/v1/hubs")
+                guard !Task.isCancelled, isPaired else { return }
+                hubList = fresh
+                MobileTranscriptCache.saveHubs(fresh)
+            } catch {
+                if hubList == nil, isPaired { hubList = MobileTranscriptCache.loadHubs() }
+            }
+        }
+        hubsRefresh = task
+        await task.value
+        hubsRefresh = nil
+    }
+
+    func hubContext(hubID: UUID, spaceFolder: String? = nil) async throws -> Companion.HubContextDocument {
+        var path = "/v1/hubs/\(hubID.uuidString)/context"
+        if let spaceFolder, !spaceFolder.isEmpty,
+           let encoded = spaceFolder.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            path += "?spaceFolder=\(encoded)"
+        }
+        return try await call(path)
+    }
+
+    func saveHubContext(hubID: UUID, spaceFolder: String? = nil, content: String) async throws -> Companion.HubContextDocument {
+        let body = try Companion.encoder.encode(Companion.HubContextUpdateRequest(content: content, spaceFolder: spaceFolder))
+        return try await call("/v1/hubs/\(hubID.uuidString)/context", method: "POST", body: body)
+    }
+
+    func spaceIconData(folder: String) async -> Data? {
+        guard let encoded = folder.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
+        return try? await raw("/v1/hubs/space-icon?folder=\(encoded)")
     }
 
     @ObservationIgnored private var syncedPush: Companion.PushRegistration?
@@ -716,10 +760,10 @@ final class MobileStore {
     // MARK: Chat settings and management
 
     /// `desk`: put it on the Desk, a task named from its first message, with an optional combined goal.
-    func newChat(in studio: UUID?, backend: String?, preset: UUID? = nil, settings: Companion.SettingsRequest? = nil, title: String? = nil,
+    func newChat(in studio: UUID?, hub: UUID? = nil, spaceFolder: String? = nil, backend: String?, preset: UUID? = nil, settings: Companion.SettingsRequest? = nil, title: String? = nil,
                  desk: Bool = false, deskGoal: String? = nil) async throws -> Companion.ChatDetail {
         let trimmedGoal = deskGoal?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = try JSONEncoder().encode(Companion.NewChatRequest(studio: studio, backend: backend, preset: preset, settings: settings, title: title,
+        let body = try JSONEncoder().encode(Companion.NewChatRequest(studio: studio, hub: hub, spaceFolder: spaceFolder, backend: backend, preset: preset, settings: settings, title: title,
                                                                      desk: desk ? true : nil,
                                                                      deskGoal: desk && trimmedGoal?.isEmpty == false ? trimmedGoal : nil))
         return try await call("/v1/chats", method: "POST", body: body)

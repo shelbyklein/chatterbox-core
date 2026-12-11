@@ -219,6 +219,9 @@ enum Companion {
         var chats: [ChatSummary]
         /// A Studio's id, instructions, and pins.
         var studioID: UUID? = nil
+        /// A Hub's id when this group carries a Hub's native threads (`kind` stays `.studio`
+        /// on the wire so older iOS builds decode without error).
+        var hubID: UUID? = nil
         var instructions: String? = nil
         var pins: [Pin]? = nil
     }
@@ -279,6 +282,11 @@ enum Companion {
         /// Active subagents currently running inside this session, shown as nested pills on cards.
         /// Nil when none are running (or from older Macs).
         var activeSubagents: [BackgroundTask]? = nil
+        /// Hub membership & Space context (Phase 3); older Macs and older iOS builds ignore safely.
+        var hubID: UUID? = nil
+        var hubName: String? = nil
+        var spaceName: String? = nil
+        var threadFolder: String? = nil
 
         /// Effective provider identity for colors and icons ("bedrock" when on Bedrock).
         var displayBackend: String { bedrockModel != nil ? "bedrock" : backend }
@@ -456,9 +464,13 @@ enum Companion {
         var bedrockModel: String? = nil
     }
 
-    /// A new chat, in a Studio or on its own.
+    /// A new chat, in a Hub, Space, Studio, or on its own.
     struct NewChatRequest: Codable {
         var studio: UUID? = nil
+        /// A Hub to start the thread in (Hub-root if `spaceFolder` is nil, or a Space thread).
+        var hub: UUID? = nil
+        /// Optional Space folder inside `hub` (starts a native Hub Space thread).
+        var spaceFolder: String? = nil
         var backend: String? = nil
         /// A project's chat: the new chat is a Sidechat of it (same folder, its own history).
         var project: UUID? = nil
@@ -495,6 +507,58 @@ enum Companion {
         var y: Double
         var width: Double
         var height: Double
+    }
+
+    // MARK: - Hubs (plans/icm-hubs-and-context-tags.md, Phase 3)
+
+    /// GET /v1/hubs: all active vertical Hubs and By Playbook views, with their Spaces,
+    /// custom Space names/icons, Hub-scoped Agents, and thread memberships.
+    struct HubList: Codable {
+        var hubs: [HubSummary]
+    }
+
+    struct HubSummary: Codable, Identifiable, Hashable {
+        var id: UUID
+        var name: String
+        /// `"vertical"` (a Hub folder) or `"tagBacked"` (By Playbook view).
+        var kind: String
+        var folder: String
+        var tagSlug: String? = nil
+        var summary: String? = nil
+        var spaces: [HubSpaceSummary]
+        var agentIDs: [UUID]? = nil
+        /// All active thread IDs belonging to this Hub (Hub-root + Spaces, newest/attention first).
+        var threadIDs: [UUID]
+
+        var isPlaybookView: Bool { kind == "tagBacked" }
+    }
+
+    struct HubSpaceSummary: Codable, Identifiable, Hashable {
+        var id: String
+        var name: String
+        var role: String? = nil
+        var folder: String? = nil
+        /// Custom SF Symbol name from SpaceIcons.json (when set).
+        var iconSymbol: String? = nil
+        /// Opaque revision key when the Space has a custom/detected image icon (/v1/hubs/space-icon?folder=...).
+        var iconRevision: String? = nil
+        /// Resolved Playbook display names attached to this Space.
+        var playbooks: [String]? = nil
+        /// Active thread IDs inside this Space.
+        var threadIDs: [UUID]
+    }
+
+    /// GET / POST /v1/hubs/<id>/context: read or update a Hub or Space CONTEXT.md guide.
+    struct HubContextDocument: Codable {
+        var title: String
+        var subtitle: String
+        var path: String
+        var content: String
+    }
+
+    struct HubContextUpdateRequest: Codable {
+        var content: String
+        var spaceFolder: String? = nil
     }
 
     // MARK: - The Desk (plans/front-desk.md)

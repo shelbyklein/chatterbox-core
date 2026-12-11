@@ -379,9 +379,15 @@ final class CompanionServer {
             return HTTPResponse(status: 200, contentType: "application/octet-stream", body: payload)
         }
         if request.method == "GET",
-           (request.path == "/v1/chats" || (restartParts.count >= 3 && restartParts[0] == "v1" && restartParts[1] == "chats")),
+           (request.path == "/v1/chats" || request.path == "/v1/hubs"
+            || (restartParts.count >= 3 && restartParts[0] == "v1" && restartParts[1] == "chats")),
            let model {
-            let folders = model.sessions.compactMap(\.record.projectFolder)
+            var folders = model.sessions.compactMap(\.record.projectFolder)
+            for hub in model.activeHubs {
+                for spoke in hub.spokes where spoke.kind == .project {
+                    folders.append(spoke.normalizedTarget)
+                }
+            }
             await CompanionProjectIconCache.shared.warm(folders)
         }
         let response = respond(to:request)
@@ -530,7 +536,7 @@ final class CompanionServer {
             let body = (try? Companion.decoder.decode(Companion.NewChatRequest.self, from: request.body)) ?? .init()
             // Starting a chat from the phone leaves the Mac showing what it was (newSession).
             let session: ChatSession
-            do { session = try newSession(project: body.project, studio: body.studio, backend: body.backend.flatMap(Backend.init(rawValue:))) }
+            do { session = try newSession(project: body.project, studio: body.studio, hub: body.hub, spaceFolder: body.spaceFolder, backend: body.backend.flatMap(Backend.init(rawValue:))) }
             catch { return (error as? Failure)?.response ?? .error(503, "Could not save the new chat.") }
             if let id = body.preset {
                 guard let preset = ModelPresets.shared.presets.first(where: { $0.id == id }) else { return .error(404, "That preset is gone.") }
@@ -544,6 +550,44 @@ final class CompanionServer {
                 catch { RuntimeHooks.note("The new chat couldn't go on the Desk: \(error.localizedDescription)") }
             }
             return .json(CompanionMapper.detail(session, model: model))
+        case ("GET", 2) where parts[1] == "hubs":
+            return .json(CompanionMapper.hubList(model))
+        case ("GET", 3) where parts[1] == "hubs" && parts[2] == "space-icon":
+            guard let rawFolder = request.query["folder"], !rawFolder.isEmpty else {
+                return .error(400, "Missing folder.")
+            }
+            let norm = RuntimePaths.normalize(rawFolder)
+            let allowed = model.activeHubs.contains { hub in
+                RuntimePaths.normalize(hub.folder) == norm
+                    || hub.spokes.contains { $0.kind == .project && $0.normalizedTarget == norm }
+            } || model.sessions.contains { $0.record.projectFolder.map(RuntimePaths.normalize) == norm }
+            guard allowed, let info = CompanionProjectIconCache.shared.iconInfo(for: norm) else {
+                return .error(404, "No Space icon.")
+            }
+            return HTTPResponse(status: 200, contentType: "image/png", body: Data(), thumbnailSource: info.url, thumbnailSize: 128)
+        case ("GET", 4) where parts[1] == "hubs" && parts[3] == "context":
+            guard let id = UUID(uuidString: parts[2]), let hub = model.hub(id), hub.archivedAt == nil else {
+                return .error(404, "That Hub is gone.")
+            }
+            return .json(CompanionMapper.hubContextDocument(for: hub, spaceFolder: request.query["spaceFolder"]))
+        case ("POST", 4) where parts[1] == "hubs" && parts[3] == "context":
+            guard let id = UUID(uuidString: parts[2]), let hub = model.hub(id), hub.archivedAt == nil else {
+                return .error(404, "That Hub is gone.")
+            }
+            guard let body = try? Companion.decoder.decode(Companion.HubContextUpdateRequest.self, from: request.body) else {
+                return .error(400, "Bad context update.")
+            }
+            guard body.content.utf8.count <= 512_000 else {
+                return .error(400, "Guide is too large.")
+            }
+            let doc = CompanionMapper.hubContextDocument(for: hub, spaceFolder: body.spaceFolder)
+            do {
+                try FileManager.default.createDirectory(atPath: (doc.path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+                try body.content.write(toFile: doc.path, atomically: true, encoding: .utf8)
+                return .json(Companion.HubContextDocument(title: doc.title, subtitle: doc.subtitle, path: doc.path, content: body.content))
+            } catch {
+                return .error(500, "Couldn't save guide: \(error.localizedDescription)")
+            }
         case ("GET", 2) where parts[1] == "issues":
             // A project's issue board (plans/project-issues.md): ?chat=<any session in the project>.
             guard let chat = request.query["chat"] else { return .error(400, "Say which project's session.") }
@@ -1134,9 +1178,9 @@ final class CompanionServer {
         var response: HTTPResponse { .error(status, message) }
     }
 
-    /// A new session: a Sidechat of a project's session, a chat in a Studio, or one on its own.
+    /// A new session: a Sidechat of a project's session, a thread in a Hub/Space, a chat in a Studio, or one on its own.
     /// The Mac keeps showing what it was. New chats from the phone and the Desk start here.
-    func newSession(project: UUID?, studio: UUID?, backend: Backend?) throws -> ChatSession {
+    func newSession(project: UUID?, studio: UUID?, hub: UUID? = nil, spaceFolder: String? = nil, backend: Backend?) throws -> ChatSession {
         guard let model else { throw Failure(status: 503, message: "Chatterbox is starting.") }
         let shown = model.selectedID
         defer { if let shown, model.sessions.contains(where: { $0.id == shown }) { model.selectedID = shown } }
@@ -1149,6 +1193,15 @@ final class CompanionServer {
             do{return try model.newSidechat(of:parent)}catch{throw saveFailed}
             #else
             return model.newSidechat(of: parent)
+            #endif
+        } else if let hubID = hub {
+            guard let targetHub = model.hub(hubID), targetHub.archivedAt == nil else {
+                throw Failure(status: 404, message: "That Hub is gone.")
+            }
+            #if CHATTERBOX_HEADLESS
+            do { return try model.newChat(in: targetHub, spaceFolder: spaceFolder, backend: backend) } catch { throw saveFailed }
+            #else
+            return model.newChat(in: targetHub, spaceFolder: spaceFolder, backend: backend)
             #endif
         } else if let id = studio {
             guard let studio = model.studio(id), studio.archivedAt == nil else { throw Failure(status: 404, message: "That Studio is gone.") }
@@ -1387,6 +1440,11 @@ enum CompanionMapper {
                                 studioID: studio.id, instructions: studio.instructions,
                                 pins: nil))
         }
+        for hub in model.activeHubs where hub.kind == .vertical {
+            let chats = model.chats(in: hub).flatMap { model.studioFamily(of: $0) }
+            groups.append(.init(id: "hub-" + hub.id.uuidString, kind: .studio, title: hub.name, chats: chats.map(summary),
+                                hubID: hub.id, pins: nil))
+        }
         let chats = model.sidebarChats.filter { $0.hasMessages || $0.record.sidechatOf != nil || !model.sidechats(of: $0).isEmpty }
             .flatMap { [$0] + model.sidechats(of: $0) }
         if !chats.isEmpty { groups.append(.init(id: "chats", kind: .chats, title: "Chats", chats: chats.map(summary))) }
@@ -1524,11 +1582,201 @@ enum CompanionMapper {
         summary.queuedCount = queued > 0 ? queued : nil
         summary.agentID = session.record.agentID
         summary.worktreeOf = worktreeOf
+        summary.hubID = session.record.hubID
+        summary.threadFolder = session.record.threadFolder
+        if let hid = session.record.hubID, let hub = (Hubs.lookup?() ?? Hubs.load()).first(where: { $0.id == hid }) {
+            summary.hubName = hub.name
+            if let tf = session.record.threadFolder {
+                let normTF = RuntimePaths.normalize(tf)
+                if let spoke = hub.spokes.first(where: {
+                    $0.kind == .project && (normTF == $0.normalizedTarget || normTF.hasPrefix($0.normalizedTarget + "/"))
+                }) {
+                    let customNames = Self.loadSpaceStrings("SpaceNames.json")
+                    let key = "project:\(spoke.normalizedTarget)"
+                    summary.spaceName = customNames[key]
+                        ?? Self.nonEmpty(spoke.label)
+                        ?? URL(fileURLWithPath: spoke.normalizedTarget).lastPathComponent
+                }
+            }
+        }
         let subagents = session.backgroundTasks
             .filter { $0.kind == .agent }
             .map { Companion.BackgroundTask(id: $0.id, kind: $0.kind.rawValue, title: $0.title, detail: $0.detail, startedAt: $0.startedAt) }
         summary.activeSubagents = subagents.isEmpty ? nil : subagents
         return summary
+    }
+
+    // MARK: - Hubs (Phase 3)
+
+    private static func nonEmpty(_ text: String?) -> String? {
+        guard let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private static var cachedSpaceStrings: [String: (mtime: Date, values: [String: String])] = [:]
+
+    private static func loadSpaceStrings(_ filename: String) -> [String: String] {
+        let url = RuntimePaths.data.appendingPathComponent(filename)
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) ?? .distantPast
+        if let hit = cachedSpaceStrings[filename], hit.mtime == mtime { return hit.values }
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            cachedSpaceStrings[filename] = (mtime, [:])
+            return [:]
+        }
+        cachedSpaceStrings[filename] = (mtime, decoded)
+        return decoded
+    }
+
+    static func hubList(_ model: AppModel) -> Companion.HubList {
+        let registry = ContextTags.load()
+        let spaceSymbols = loadSpaceStrings("SpaceIcons.json")
+        let spaceNames = loadSpaceStrings("SpaceNames.json")
+        let agents = DeskStore.shared.snapshot().agents ?? []
+        let activeSessions = model.activeSessions.filter { $0.record.agentID == nil }
+        let verticalHubs = model.activeHubs.filter { $0.kind == .vertical }
+
+        func spaceThreads(forFolder folder: String) -> [ChatSession] {
+            let norm = RuntimePaths.normalize(folder)
+            return activeSessions.filter { s in
+                if let pf = s.record.projectFolder, RuntimePaths.normalize(pf) == norm { return true }
+                if let tf = s.record.threadFolder {
+                    let normTF = RuntimePaths.normalize(tf)
+                    if normTF == norm || normTF.hasPrefix(norm + "/") { return true }
+                }
+                return false
+            }.sorted { $0.record.updatedAt > $1.record.updatedAt }
+        }
+
+        func makeSpaceSummary(folder: String, fallbackName: String, role: String?, id: String) -> Companion.HubSpaceSummary {
+            let norm = RuntimePaths.normalize(folder)
+            let key = "project:\(norm)"
+            let name = spaceNames[key] ?? fallbackName
+            let symbol = spaceSymbols[key]
+            let iconRev = CompanionProjectIconCache.shared.iconInfo(for: norm)?.key
+            let slugs = registry.slugs(forProject: norm)
+            let playbooks = slugs.compactMap { registry.tag(for: $0)?.name }
+            let threads = spaceThreads(forFolder: norm)
+            return Companion.HubSpaceSummary(
+                id: id,
+                name: name,
+                role: role,
+                folder: norm,
+                iconSymbol: symbol,
+                iconRevision: iconRev,
+                playbooks: playbooks.isEmpty ? nil : playbooks,
+                threadIDs: threads.map(\.id)
+            )
+        }
+
+        let hubSummaries: [Companion.HubSummary] = model.activeHubs.map { hub in
+            var spaces: [Companion.HubSpaceSummary] = []
+            var seenFolders: Set<String> = []
+
+            if hub.kind == .vertical {
+                for spoke in hub.spokes where spoke.kind == .project {
+                    let norm = spoke.normalizedTarget
+                    guard seenFolders.insert(norm).inserted else { continue }
+                    let fallback = Self.nonEmpty(spoke.label)
+                        ?? URL(fileURLWithPath: norm).lastPathComponent
+                    spaces.append(makeSpaceSummary(folder: norm, fallbackName: fallback, role: spoke.role, id: spoke.id))
+                }
+            } else if let slug = hub.tagSlug, !slug.isEmpty {
+                // By Playbook view: gather all Spaces across vertical Hubs + standalone Projects carrying this Playbook.
+                for vHub in verticalHubs {
+                    for spoke in vHub.spokes where spoke.kind == .project {
+                        let norm = spoke.normalizedTarget
+                        guard registry.slugs(forProject: norm).contains(slug), seenFolders.insert(norm).inserted else { continue }
+                        let fallback = Self.nonEmpty(spoke.label)
+                            ?? URL(fileURLWithPath: norm).lastPathComponent
+                        spaces.append(makeSpaceSummary(folder: norm, fallbackName: fallback, role: vHub.name, id: "pb:\(norm)"))
+                    }
+                }
+                for folder in registry.projectTags.keys.sorted() {
+                    let norm = RuntimePaths.normalize(folder)
+                    guard registry.slugs(forProject: norm).contains(slug), seenFolders.insert(norm).inserted else { continue }
+                    let fallback = URL(fileURLWithPath: norm).lastPathComponent
+                    spaces.append(makeSpaceSummary(folder: norm, fallbackName: fallback, role: nil, id: "pb:\(norm)"))
+                }
+                spaces.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            }
+
+            // Collect all threads for this Hub: direct hubID threads + all Space threads (deduplicated).
+            var seenThreadIDs: Set<UUID> = []
+            var combinedThreads: [ChatSession] = []
+            for s in model.chats(in: hub) where seenThreadIDs.insert(s.id).inserted {
+                combinedThreads.append(s)
+            }
+            let byID = Dictionary(activeSessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            for sp in spaces {
+                for tid in sp.threadIDs where seenThreadIDs.insert(tid).inserted {
+                    if let s = byID[tid] { combinedThreads.append(s) }
+                }
+            }
+            combinedThreads.sort { a, b in
+                if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
+                if a.isRunning != b.isRunning { return a.isRunning }
+                return a.record.updatedAt > b.record.updatedAt
+            }
+
+            let hubAgents = agents.filter { agent in
+                agent.effectiveScopes.contains { $0.kind == "hub" && $0.scopeID?.caseInsensitiveCompare(hub.id.uuidString) == .orderedSame }
+            }.map(\.id)
+
+            return Companion.HubSummary(
+                id: hub.id,
+                name: hub.name,
+                kind: hub.kind.rawValue,
+                folder: hub.folder,
+                tagSlug: hub.tagSlug,
+                summary: hub.summary,
+                spaces: spaces,
+                agentIDs: hubAgents.isEmpty ? nil : hubAgents,
+                threadIDs: combinedThreads.map(\.id)
+            )
+        }
+        return Companion.HubList(hubs: hubSummaries)
+    }
+
+    static func hubContextDocument(for hub: Hub, spaceFolder: String?) -> Companion.HubContextDocument {
+        hub.ensureFolderStructure()
+        let fm = FileManager.default
+        if let rawSpace = spaceFolder, !rawSpace.isEmpty {
+            let norm = RuntimePaths.normalize(rawSpace)
+            if hub.kind == .vertical, let spoke = hub.spokes.first(where: { $0.kind == .project && $0.normalizedTarget == norm }) {
+                let customNames = loadSpaceStrings("SpaceNames.json")
+                let displayName = customNames["project:\(norm)"]
+                    ?? Self.nonEmpty(spoke.label)
+                    ?? URL(fileURLWithPath: norm).lastPathComponent
+                let result = hub.ensureSpaceContextFile(for: spoke, displayName: displayName)
+                let content = (try? String(contentsOfFile: result.path, encoding: .utf8)) ?? ""
+                return Companion.HubContextDocument(
+                    title: "\(displayName) · \(URL(fileURLWithPath: result.path).lastPathComponent)",
+                    subtitle: "\(hub.name) Space guide",
+                    path: result.path,
+                    content: content
+                )
+            }
+            for candidate in ["CONTEXT.md", "AGENTS.md", "CLAUDE.md"] {
+                let path = (norm as NSString).appendingPathComponent(candidate)
+                if fm.fileExists(atPath: path) {
+                    let content = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+                    return Companion.HubContextDocument(
+                        title: "\(URL(fileURLWithPath: norm).lastPathComponent) · \(candidate)",
+                        subtitle: "Space guide",
+                        path: path,
+                        content: content
+                    )
+                }
+            }
+        }
+        let content = (try? String(contentsOfFile: hub.contextFile, encoding: .utf8)) ?? ""
+        return Companion.HubContextDocument(
+            title: "\(hub.name) · CONTEXT.md",
+            subtitle: hub.kind == .tagBacked ? "Playbook guide" : "Hub guide",
+            path: hub.contextFile,
+            content: content
+        )
     }
 
     private static func makeSummary(_ session: ChatSession) -> Companion.ChatSummary {

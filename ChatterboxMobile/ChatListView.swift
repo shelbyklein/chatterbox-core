@@ -6,7 +6,7 @@ struct ChatListView: View {
     enum Page: String, CaseIterable, Identifiable {
         /// In this order in the tab bar. Activity: live sessions and unread replies. All:
         /// every non-Agent session at once, newest first.
-        case activity, projects, studios, chats, agents, all
+        case activity, projects, hubs, chats, agents, all
         var id: String { rawValue }
         var title: String { rawValue.capitalized }
         var icon: String {
@@ -14,7 +14,7 @@ struct ChatListView: View {
             case .all: "tray.full"
             case .activity: "waveform.path"
             case .projects: "star.square.fill"
-            case .studios: "paintpalette"
+            case .hubs: "atom"
             case .chats: "bubble.left.and.bubble.right"
             case .agents: "person.2"
             }
@@ -23,7 +23,7 @@ struct ChatListView: View {
         var kind: Companion.ChatGroup.Kind {
             switch self {
             case .projects: .projects
-            case .studios: .studio
+            case .hubs: .studio
             case .agents: .agents
             case .chats, .activity, .all: .chats
             }
@@ -37,7 +37,7 @@ struct ChatListView: View {
         static func home(for kind: Companion.ChatGroup.Kind?) -> Page {
             switch kind {
             case .projects: .projects
-            case .studio: .studios
+            case .studio: .hubs
             case .agents: .agents
             case .chats, nil: .chats
             }
@@ -80,7 +80,7 @@ struct ChatListView: View {
     @Environment(\.railTab) private var railTab
     /// The list's own search field, at the top of what scrolls so it aligns cleanly with the cards.
     private var listSearchField: AnyView? {
-        let cards = page == .studios ? Binding(get: { !studioListMode }, set: { studioListMode = !$0 }) : $showsCards
+        let cards = page == .hubs ? Binding(get: { !studioListMode }, set: { studioListMode = !$0 }) : $showsCards
         return AnyView(HStack(spacing: 10) {
             ListSearchField(text: $search, prompt: fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
             if sizeClass == .regular, page != .agents {
@@ -98,6 +98,10 @@ struct ChatListView: View {
     @State private var startingNewChat = false
     @State private var addingAgent = false
     @State private var newChatStudio: UUID?
+    @State private var newChatHub: UUID?
+    @State private var newChatSpaceFolder: String?
+    @State private var newChatSpaceName: String?
+    @State private var selectedHubID: UUID?
     @State private var selection: UUID?
     /// The chat that's open, kept if it drops out of the list (archived on the Mac).
     @State private var opened: Companion.ChatSummary?
@@ -177,8 +181,10 @@ struct ChatListView: View {
             if let id = automationPick { automationPick = nil; MobilePushNotifications.shared.pendingChat = id }
         }) { MobileAutomationsView { automationPick = $0 }.environment(store) }
         .sheet(isPresented: $startingNewChat) {
-            MobileNewChatSheet(studios: newChatStudios, start: { open($0.summary) }, studio: newChatStudio,
-                               newProject: newChatStudio == nil && page == .projects).environment(store)
+            MobileNewChatSheet(studios: newChatStudios, hubs: newChatHubs, start: { open($0.summary) },
+                               studio: newChatStudio, hub: newChatHub,
+                               spaceFolder: newChatSpaceFolder, spaceName: newChatSpaceName,
+                               newProject: newChatStudio == nil && newChatHub == nil && page == .projects).environment(store)
         }
         .sheet(isPresented: $showingSettings) { MobileSettingsSheet().environment(store) }
         .sheet(item: $menuSheet) { option in
@@ -536,8 +542,37 @@ struct ChatListView: View {
             activityPage
         } else if page == .agents {
             agentsPage
-        } else if page == .studios {
-            studioWorkspace
+        } else if page == .hubs {
+            MobileHubsView(
+                selectedHubID: $selectedHubID,
+                search: search,
+                listSearchField: listSearchField,
+                listMode: studioListMode,
+                selectedChatID: selection,
+                allChats: allChats,
+                isNewReply: isNewReply,
+                open: open,
+                openAgentChat: { sessionID in
+                    if let chat = allChats.first(where: { $0.id == sessionID }) {
+                        open(chat)
+                    } else {
+                        Task {
+                            if let result = try? await store.detail(sessionID, since: nil), case .detail(let detail) = result {
+                                open(detail.summary)
+                            }
+                        }
+                    }
+                },
+                startNewThread: { hubID, spaceFolder, spaceName in
+                    newChatStudio = nil
+                    newChatHub = hubID
+                    newChatSpaceFolder = spaceFolder
+                    newChatSpaceName = spaceName
+                    startingNewChat = true
+                },
+                chatActions: { chat in AnyView(chatActions(chat)) }
+            )
+            .environment(store)
         } else if showsCards {
             chatCards
         } else if sizeClass == .regular {
@@ -769,9 +804,9 @@ struct ChatListView: View {
         if store.chatList != nil, groups.isEmpty {
             if search.isEmpty {
                 ContentUnavailableView(page == .all ? "No Sessions" : "No \(page.title)", systemImage: page.icon,
-                                       description: Text(page == .all ? "Projects, Studios and sessions from the Mac show up here." : page == .studios ? "Studios you make on the Mac show up here." :
+                                       description: Text(page == .all ? "Hubs, projects and sessions from the Mac show up here." : page == .hubs ? "Hubs you make on the Mac show up here." :
                                                          page == .projects ? "Projects you open on the Mac show up here." :
-                                                         "Chats outside a project or Studio show up here."))
+                                                         "Chats outside a Hub or project show up here."))
             } else {
                 ContentUnavailableView.search(text: search)
             }
@@ -834,7 +869,7 @@ struct ChatListView: View {
     }
 
     private func card(_ chat: Companion.ChatSummary, embedded: Bool = false) -> some View {
-        ChatCard(chat: chat, showsThumbnail: page == .studios || (page == .all && studioChatIDs.contains(chat.id)), selected: sizeClass == .regular && selection == chat.id,
+        ChatCard(chat: chat, showsThumbnail: page == .hubs || (page == .all && studioChatIDs.contains(chat.id)), selected: sizeClass == .regular && selection == chat.id,
                  activity: sort == .active ? Self.activityLine(chat) : nil, embedded: embedded) { open(chat) }
             .contextMenu { chatActions(chat) }
     }
@@ -1147,20 +1182,13 @@ struct ChatListView: View {
     /// The page's ••• menu: in the bar over the list, and in the open Duo's rail (MobileRail).
     @ViewBuilder private var pageMenu: some View {
         Menu { pageMenuItems } label: { Image(systemName: "ellipsis") }
-            .accessibilityLabel(page == .studios ? "Studio options" : "Connection")
+            .accessibilityLabel(page == .hubs ? "Hub options" : "Connection")
     }
 
     /// The page's ⋯ items: its menu here, and the open Duo's rail menu (MobileRail).
     @ViewBuilder private var pageMenuItems: some View {
         connectionItems
-        if page == .studios {
-            // The open Studio's instructions (its header has New Session instead).
-            if search.isEmpty, let group = visibleStudios.first, group.studioID != nil {
-                Button { editingStudio = group } label: { Label("Studio Instructions\u{2026}", systemImage: "text.book.closed") }
-            }
-            Picker("Sort", selection: $sortName) {
-                ForEach(Sort.allCases.filter { $0 != .tag }) { Text($0.title).tag($0.rawValue) }
-            }
+        if page == .hubs {
             // Wide, the list/cards buttons beside the search field do this.
             if sizeClass != .regular {
                 Button { withAnimation { studioListMode.toggle() } } label: {
@@ -1298,10 +1326,19 @@ struct ChatListView: View {
             .accessibilityIdentifier("agents-add")
         } else {
             Button {
-                // From inside a Studio, the new session starts there; from the Studios index, in
-                // the first one (it can be changed in the sheet).
-                let open = newChatStudios.first { "studio-" + $0.id.uuidString == selectedStudioID }
-                newChatStudio = page == .studios ? (open ?? newChatStudios.first)?.id : nil
+                newChatStudio = nil
+                newChatSpaceFolder = nil
+                newChatSpaceName = nil
+                if page == .hubs {
+                    let verticalHubs = newChatHubs
+                    if let selectedHubID, verticalHubs.contains(where: { $0.id == selectedHubID }) {
+                        newChatHub = selectedHubID
+                    } else {
+                        newChatHub = verticalHubs.first?.id
+                    }
+                } else {
+                    newChatHub = nil
+                }
                 startingNewChat = true
             } label: {
                 Image(systemName: "square.and.pencil")
@@ -1310,9 +1347,13 @@ struct ChatListView: View {
         }
     }
 
+    private var newChatHubs: [MobileNewChatSheet.HubOption] {
+        (store.hubList?.hubs ?? []).filter { !$0.isPlaybookView }.map { .init(id: $0.id, name: $0.name) }
+    }
+
     private var newChatStudios: [MobileNewChatSheet.Studio] {
-        (store.chatList?.groups ?? []).filter { $0.kind == .studio }.compactMap { group in
-            (group.studioID ?? UUID(uuidString: String(group.id.dropFirst("studio-".count)))).map { .init(id: $0, name: group.title) }
+        (store.chatList?.groups ?? []).filter { $0.kind == .studio && $0.hubID == nil }.compactMap { group in
+            group.studioID.map { .init(id: $0, name: group.title) }
         }
     }
 
