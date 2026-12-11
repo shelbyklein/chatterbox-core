@@ -22,6 +22,9 @@ struct HubsSidebarView: View {
     @State private var editingMarkdownFile: EditableMarkdownFile?
     @State private var pickingIconFor: SpaceIconTarget?
     @State private var renamingSpace: RenameSpaceTarget?
+    @State private var editingAgent: Companion.DeskAgent?
+    @State private var creatingAgentForHub: Hub?
+    @State private var viewingAgentMemory: Companion.DeskAgent?
     @State private var selectedSpaceFilter: String? = nil
     @State private var showAllThreads = false
     @State private var spacesExpanded = true
@@ -82,6 +85,22 @@ struct HubsSidebarView: View {
             RenameSpaceSheet(target: target) { newName, newRole in
                 applySpaceRename(target: target, name: newName, role: newRole)
             }
+        }
+        .sheet(item: $editingAgent) { agent in
+            DeskAgentEditorSheet(existing: agent, initialPlace: nil, places: desk.places, desk: desk)
+                .environment(model)
+        }
+        .sheet(item: $creatingAgentForHub) { hub in
+            DeskAgentEditorSheet(
+                existing: nil,
+                initialPlace: Companion.DeskPlace(kind: "hub", id: hub.id, name: hub.name),
+                places: desk.places,
+                desk: desk
+            )
+            .environment(model)
+        }
+        .sheet(item: $viewingAgentMemory) { agent in
+            DeskAgentMemorySheet(agent: agent, desk: desk)
         }
         .alert("Remove \(removingHub?.name ?? "") Hub?", isPresented: Binding(get: { removingHub != nil }, set: { if !$0 { removingHub = nil } })) {
             Button("Remove", role: .destructive) {
@@ -207,10 +226,8 @@ struct HubsSidebarView: View {
             Divider()
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if !agents.isEmpty {
-                        agentsSection(agents)
-                        Divider().opacity(0.45).padding(.vertical, 2)
-                    }
+                    agentsSection(hub: hub, agents: agents)
+                    Divider().opacity(0.45).padding(.vertical, 2)
                     spacesSection(hub, spokes: spokes, threads: threads)
                     Divider().opacity(0.45).padding(.vertical, 2)
                     threadsSection(hub, spokes: spokes, threads: threads)
@@ -308,34 +325,88 @@ struct HubsSidebarView: View {
 
     // MARK: - Agents Section (matches ActivitySidebar Agents circles)
 
-    private func agentsSection(_ agents: [Companion.DeskAgent]) -> some View {
+    private func agentsSection(hub: Hub, agents: [Companion.DeskAgent]) -> some View {
         let grid = ActivitySidebar.agentGrid(width: max(0, agentsWidth - 3))
         let columns = Array(repeating: GridItem(.fixed(grid.cell), spacing: 10, alignment: .topLeading), count: grid.columns)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Text("Agents")
+                Text(agents.count == 1 ? "Agent" : "Agents")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
-                Text("\(agents.count)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                if !agents.isEmpty {
+                    Text("\(agents.count)")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
                 Spacer(minLength: 4)
+                if let primaryAgent = agents.first {
+                    Button {
+                        viewingAgentMemory = primaryAgent
+                    } label: {
+                        Image(systemName: "brain")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Open \(primaryAgent.name)'s memory (agent/)")
+
+                    Button {
+                        editingAgent = primaryAgent
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Edit \(primaryAgent.name) settings")
+                } else {
+                    Button {
+                        creatingAgentForHub = hub
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Add Hub Agent for \(hub.name)")
+                }
             }
             .padding(.horizontal, 4)
 
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                ForEach(agents) { agent in
-                    agentCircle(agent, size: grid.cell)
+            if agents.isEmpty {
+                Button {
+                    creatingAgentForHub = hub
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "person.badge.plus")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Add Hub Agent\u{2026}")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.09), lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 10))
                 }
+                .buttonStyle(.plain)
+            } else {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                    ForEach(agents) { agent in
+                        agentCircle(agent, hub: hub, size: grid.cell)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { agentsWidth = $0 }
+                .padding(.horizontal, 4)
             }
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { agentsWidth = $0 }
-            .padding(.horizontal, 4)
         }
     }
 
-    private func agentCircle(_ agent: Companion.DeskAgent, size: CGFloat) -> some View {
+    private func agentCircle(_ agent: Companion.DeskAgent, hub: Hub, size: CGFloat) -> some View {
         let avatar = max(32, size - 8)
         let session = model.sessions.first { $0.id == agent.sessionID }
         let selected = model.selectedID == agent.sessionID
@@ -413,6 +484,24 @@ struct HubsSidebarView: View {
                     Label("Mark as Read", systemImage: "checkmark.circle")
                 }
             }
+            Button { viewingAgentMemory = agent } label: {
+                Label("Memory (agent/)\u{2026}", systemImage: "brain")
+            }
+            Button {
+                let mem = DeskMemory.forAgent(agent.id)
+                mem.ensure(agentName: agent.name, scopeLabel: agent.scopeLabel)
+                editingMarkdownFile = EditableMarkdownFile(
+                    title: "\(agent.name) · instructions.md",
+                    subtitle: "Agent instructions",
+                    path: mem.directory.appendingPathComponent("instructions.md").path
+                )
+            } label: {
+                Label("Edit instructions.md", systemImage: "doc.text")
+            }
+            Button { editingAgent = agent } label: {
+                Label("Agent Settings\u{2026}", systemImage: "slider.horizontal.3")
+            }
+            Divider()
             Button("Check Now") { Task { await desk.runAgent(agent.id) } }
                 .disabled(running)
             if let session {

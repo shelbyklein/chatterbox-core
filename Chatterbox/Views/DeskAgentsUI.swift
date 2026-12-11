@@ -211,8 +211,19 @@ struct DeskAgentEditorSheet: View {
                 }
                 TextField("Name", text: $name, prompt: Text("e.g. USA Archery Agent"))
                 Section("Scopes") {
-                    Toggle("General (all studios & projects)", isOn: $isGeneral)
+                    Toggle("General (all hubs, studios & projects)", isOn: $isGeneral)
                     if !isGeneral {
+                        if !model.activeHubs.isEmpty {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Hubs")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                ForEach(model.activeHubs) { hub in
+                                    let scope = Companion.DeskAgentScope(kind: "hub", scopeID: hub.id.uuidString, label: hub.name)
+                                    scopeCheckboxRow(scope: scope, icon: hub.kind == .tagBacked ? "tag" : "atom")
+                                }
+                            }
+                        }
                         if !studioPlaces.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("Studios")
@@ -238,11 +249,13 @@ struct DeskAgentEditorSheet: View {
                             }
                         }
                         if selectedScopes.isEmpty {
-                            Text("Select at least one Studio or Project, or turn on General.")
+                            Text("Select a Hub, Studio, or Project, or turn on General.")
                                 .font(.caption)
                                 .foregroundStyle(.orange)
                         } else if selectedScopes.count == 1 {
-                            Text("Covers threads, Desk cards, watchers, and tools for \(selectedScopes[0].label).")
+                            Text(selectedScopes[0].kind == "hub"
+                                 ? "Lives at \(selectedScopes[0].label)'s Hub root (agent/) and covers every Space & Thread inside it."
+                                 : "Covers threads, Desk cards, watchers, and tools for \(selectedScopes[0].label).")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
@@ -407,7 +420,10 @@ struct DeskAgentEditorSheet: View {
                 refreshToolSummary()
             } else if let initialPlace {
                 name = "\(initialPlace.name) Agent"
-                if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString {
+                if initialPlace.kind == "hub", let hid = initialPlace.id?.uuidString {
+                    isGeneral = false
+                    selectedScopes = [Companion.DeskAgentScope(kind: "hub", scopeID: hid, label: initialPlace.name)]
+                } else if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString {
                     isGeneral = false
                     selectedScopes = [Companion.DeskAgentScope(kind: "studio", scopeID: sid, label: initialPlace.name)]
                 } else if initialPlace.kind == "project",
@@ -531,6 +547,9 @@ struct DeskAgentEditorSheet: View {
 
     private func agentFolder(for agent: Companion.DeskAgent) -> String? {
         guard let primary = agent.primaryScope else { return nil }
+        if primary.kind == "hub", let hid = primary.scopeID, let id = UUID(uuidString: hid) {
+            return model.hub(id)?.folder
+        }
         if primary.kind == "studio", let sid = primary.scopeID, let id = UUID(uuidString: sid) {
             return model.studio(id)?.folder
         }
@@ -749,7 +768,12 @@ struct DeskAgentAvatar: View {
 
     private var iconName: String {
         if agent.effectiveScopes.count > 1 { return "square.stack" }
-        return agent.scopeKind == "studio" ? "paintpalette" : agent.scopeKind == "project" ? "folder" : "tray"
+        switch agent.scopeKind {
+        case "hub": return "atom"
+        case "studio": return "paintpalette"
+        case "project": return "folder"
+        default: return "tray"
+        }
     }
 
     private var image: NSImage? {

@@ -141,9 +141,24 @@ struct DeskMemory {
     /// Max characters of `projects.md` injected into a run prompt so memory stays bounded.
     static let projectsPromptLimit = 12_000
 
-    /// An Agent's own isolated memory directory (`Desk/Agents/<id>/`, falling back to legacy
-    /// `Desk/Assistants/<id>/` when an existing agent's files live there).
+    /// Resolves a Hub-scoped Agent's Hub root folder so its memory lives right at `<hub>/agent/`.
+    /// Wired by `DeskStore` (daemon) and `DeskModel` (Mac app).
+    nonisolated(unsafe) static var hubFolderResolver: (UUID) -> String? = { _ in nil }
+
+    /// An Agent's own isolated memory directory:
+    /// - `<hub>/agent/` when the Agent is scoped to a Hub (when using the default data root)
+    /// - otherwise `Desk/Agents/<id>/` (falling back to legacy `Desk/Assistants/<id>/`).
     static func forAgent(_ id: UUID, root: URL = RuntimePaths.data) -> DeskMemory {
+        if root.standardizedFileURL == RuntimePaths.data.standardizedFileURL,
+           let hubFolder = hubFolderResolver(id),
+           !hubFolder.isEmpty {
+            return DeskMemory(directory: URL(fileURLWithPath: hubFolder).appendingPathComponent("agent", isDirectory: true))
+        }
+        return legacyOrStandardDirectory(for: id, root: root)
+    }
+
+    /// Standard non-Hub memory directory (`Desk/Agents/<id>/`, or legacy `Desk/Assistants/<id>/`).
+    static func legacyOrStandardDirectory(for id: UUID, root: URL = RuntimePaths.data) -> DeskMemory {
         let agentsDir = root.appendingPathComponent("Desk/Agents/\(id.uuidString)", isDirectory: true)
         let legacyDir = root.appendingPathComponent("Desk/Assistants/\(id.uuidString)", isDirectory: true)
         if !FileManager.default.fileExists(atPath: agentsDir.path),
@@ -151,6 +166,25 @@ struct DeskMemory {
             return DeskMemory(directory: legacyDir)
         }
         return DeskMemory(directory: agentsDir)
+    }
+
+    /// Copies any existing files from an Agent's legacy `Desk/Agents/<id>` or `Desk/Assistants/<id>`
+    /// folder into `<hubFolder>/agent/` without overwriting files already present there.
+    static func migrateToHubIfNeeded(agentID: UUID, hubFolder: String, root: URL = RuntimePaths.data) {
+        let fm = FileManager.default
+        let legacy = legacyOrStandardDirectory(for: agentID, root: root).directory
+        let dest = URL(fileURLWithPath: hubFolder).appendingPathComponent("agent", isDirectory: true)
+        guard legacy.standardizedFileURL != dest.standardizedFileURL else { return }
+        try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
+        guard fm.fileExists(atPath: legacy.path),
+              let entries = try? fm.contentsOfDirectory(atPath: legacy.path) else { return }
+        for name in entries where !name.hasPrefix(".") {
+            let src = legacy.appendingPathComponent(name)
+            let dst = dest.appendingPathComponent(name)
+            if !fm.fileExists(atPath: dst.path) {
+                try? fm.copyItem(at: src, to: dst)
+            }
+        }
     }
 
     /// The Agent's profile picture file, beside its memory files (`avatar.png`).

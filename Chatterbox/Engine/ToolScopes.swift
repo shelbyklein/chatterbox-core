@@ -181,7 +181,10 @@ enum ToolScopes {
     static func agentParentScopes(for agent: Companion.DeskAgent) -> [ToolScope] {
         var list: [ToolScope] = [.chatterbox]
         for scope in agent.effectiveScopes {
-            if scope.kind == "studio", let raw = scope.scopeID, let id = UUID(uuidString: raw) {
+            if scope.kind == "hub", let raw = scope.scopeID, let id = UUID(uuidString: raw) {
+                let s = ToolScope.hub(id)
+                if !list.contains(s) { list.append(s) }
+            } else if scope.kind == "studio", let raw = scope.scopeID, let id = UUID(uuidString: raw) {
                 let s = ToolScope.studio(id)
                 if !list.contains(s) { list.append(s) }
             } else if scope.kind == "project", let folder = scope.scopeID, !folder.isEmpty {
@@ -195,7 +198,9 @@ enum ToolScopes {
     /// Legacy single-scope overload kept for compatibility.
     static func agentParentScopes(scopeKind: String, scopeID: String?) -> [ToolScope] {
         var list: [ToolScope] = [.chatterbox]
-        if scopeKind == "studio", let raw = scopeID, let id = UUID(uuidString: raw) {
+        if scopeKind == "hub", let raw = scopeID, let id = UUID(uuidString: raw) {
+            list.append(.hub(id))
+        } else if scopeKind == "studio", let raw = scopeID, let id = UUID(uuidString: raw) {
             list.append(.studio(id))
         } else if scopeKind == "project", let folder = scopeID, !folder.isEmpty {
             list.append(.project(folder))

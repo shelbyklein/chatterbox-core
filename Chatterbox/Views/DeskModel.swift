@@ -235,6 +235,23 @@ final class DeskModel {
         self.snapshot = snapshot
         self.places = places
         self.transport = transport
+        #if !CHATTERBOX_HEADLESS
+        DeskMemory.hubFolderResolver = { [weak self] agentID in
+            guard let agent = self?.agents.first(where: { $0.id == agentID }) else { return nil }
+            let catalog = (Hubs.lookup?() ?? Hubs.load()).filter { $0.archivedAt == nil }
+            for scope in agent.effectiveScopes where scope.kind == "hub" {
+                if let hid = scope.scopeID.flatMap(UUID.init(uuidString:)),
+                   let match = catalog.first(where: { $0.id == hid }) {
+                    return match.folder
+                }
+                if !scope.label.isEmpty,
+                   let match = catalog.first(where: { $0.name.caseInsensitiveCompare(scope.label) == .orderedSame }) {
+                    return match.folder
+                }
+            }
+            return nil
+        }
+        #endif
     }
 
     // MARK: Loading

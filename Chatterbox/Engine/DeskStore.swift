@@ -292,6 +292,9 @@ final class DeskStore {
 
     init(file: URL = RuntimePaths.data.appendingPathComponent("desk.json")) {
         self.file = file
+        DeskMemory.hubFolderResolver = { [weak self] agentID in
+            self?.hubFolder(forAgent: agentID)
+        }
         guard let data = try? Data(contentsOf: file) else { return }
         if let saved = try? Companion.decoder.decode(Saved.self, from: data) {
             // Requests from before tasks are tasks to do; sessions aren't made tasks.
@@ -305,6 +308,9 @@ final class DeskStore {
             sourceChecks = saved.sourceChecks ?? [:]
             agents = saved.agents ?? []
             for agent in agents {
+                if let hubDir = hubFolder(forAgent: agent.id) {
+                    DeskMemory.migrateToHubIfNeeded(agentID: agent.id, hubFolder: hubDir)
+                }
                 DeskMemory.forAgent(agent.id).ensure(agentName: agent.name, scopeLabel: agent.scopeLabel)
             }
             // Sessions may have changed while the service was down.
@@ -2257,15 +2263,49 @@ final class DeskStore {
     }
 
     /// Normalizes a multi-scope list, resolving Studio names and Project folder paths from the live model.
+    /// Resolves a `"hub"` DeskAgentScope to its live Hub record.
+    private func hubForScope(_ scope: Companion.DeskAgentScope) -> Hub? {
+        guard scope.kind == "hub" else { return nil }
+        let catalog = model?.activeHubs ?? (Hubs.lookup?() ?? Hubs.load()).filter { $0.archivedAt == nil }
+        if let id = scope.scopeID.flatMap(UUID.init(uuidString:)),
+           let match = catalog.first(where: { $0.id == id }) {
+            return match
+        }
+        if !scope.label.isEmpty,
+           let match = catalog.first(where: { $0.name.caseInsensitiveCompare(scope.label) == .orderedSame }) {
+            return match
+        }
+        return nil
+    }
+
+    /// Returns the Hub root folder for a Hub-scoped Agent (so its memory lives at `<hub>/agent/`).
+    func hubFolder(forAgent id: UUID) -> String? {
+        guard let agent = agents.first(where: { $0.id == id }) else { return nil }
+        for scope in agent.effectiveScopes where scope.kind == "hub" {
+            if let hub = hubForScope(scope) { return hub.folder }
+        }
+        return nil
+    }
+
     private func sanitizeScopes(_ raw: [Companion.DeskAgentScope]) -> [Companion.DeskAgentScope] {
         var out: [Companion.DeskAgentScope] = []
         var seen = Set<String>()
         for item in raw {
             let kind = item.kind.lowercased()
-            guard kind == "studio" || kind == "project" else { continue }
+            guard kind == "hub" || kind == "studio" || kind == "project" else { continue }
             var scopeID = Self.clean(item.scopeID)
             var label = Self.clean(item.label) ?? ""
-            if kind == "studio" {
+            if kind == "hub" {
+                let catalog = model?.activeHubs ?? (Hubs.lookup?() ?? Hubs.load()).filter { $0.archivedAt == nil }
+                if let hid = scopeID.flatMap(UUID.init(uuidString:)), let hub = catalog.first(where: { $0.id == hid }) {
+                    scopeID = hub.id.uuidString
+                    label = hub.name
+                } else if scopeID == nil, !label.isEmpty,
+                          let hub = catalog.first(where: { $0.name.caseInsensitiveCompare(label) == .orderedSame }) {
+                    scopeID = hub.id.uuidString
+                    label = hub.name
+                }
+            } else if kind == "studio" {
                 if let sid = scopeID.flatMap(UUID.init(uuidString:)), let studio = model?.studio(sid) {
                     label = studio.name
                 } else if scopeID == nil, !label.isEmpty,
@@ -2371,6 +2411,22 @@ final class DeskStore {
         let pName = placeName(session)
         for scope in deskAgent.effectiveScopes {
             switch scope.kind {
+            case "hub":
+                if let hub = hubForScope(scope) {
+                    if session.record.hubID == hub.id { return true }
+                    let sessionStudio = session.record.studioID.flatMap { model?.studio($0) }
+                    let sessionProject: String? = {
+                        if let pf = session.record.projectFolder { return pf }
+                        if let frontID = session.record.workOf,
+                           let front = model?.sessions.first(where: { $0.id == frontID }) {
+                            return front.record.projectFolder
+                        }
+                        return nil
+                    }()
+                    if hub.matches(studio: sessionStudio, projectFolder: sessionProject, tagRegistry: ContextTags.load()) {
+                        return true
+                    }
+                }
             case "studio":
                 if let studioID = scope.scopeID.flatMap(UUID.init(uuidString:)),
                    session.record.studioID == studioID { return true }
@@ -2457,6 +2513,28 @@ final class DeskStore {
         let linkedSession = task.chatID.flatMap { cid in model?.sessions.first(where: { $0.id == cid }) }
         for scope in deskAgent.effectiveScopes {
             switch scope.kind {
+            case "hub":
+                if let hub = hubForScope(scope) {
+                    if task.proposed?.kind == "hub", task.proposed?.id == hub.id { return true }
+                    if linkedSession?.record.hubID == hub.id { return true }
+                    let registry = ContextTags.load()
+                    if let studioID = linkedSession?.record.studioID ?? (task.proposed?.kind == "studio" ? task.proposed?.id : nil),
+                       let studio = model?.studio(studioID),
+                       hub.matches(studio: studio, projectFolder: nil, tagRegistry: registry) {
+                        return true
+                    }
+                    let projFolder: String? = {
+                        if let pf = linkedSession?.record.projectFolder { return pf }
+                        if task.proposed?.kind == "project", let pid = task.proposed?.id,
+                           let proj = model?.sidebarProjects.first(where: { $0.id == pid }) {
+                            return proj.record.projectFolder
+                        }
+                        return nil
+                    }()
+                    if let projFolder, hub.matches(studio: nil, projectFolder: projFolder, tagRegistry: registry) {
+                        return true
+                    }
+                }
             case "studio":
                 if let studioID = scope.scopeID.flatMap(UUID.init(uuidString:)) {
                     if task.proposed?.kind == "studio", task.proposed?.id == studioID { return true }
@@ -2482,7 +2560,17 @@ final class DeskStore {
         guard !deskAgent.isGeneralScope else { return }
         guard let place else { return }
         for scope in deskAgent.effectiveScopes {
-            if scope.kind == "studio" {
+            if scope.kind == "hub", let hub = hubForScope(scope) {
+                if place.kind == "hub", place.id == hub.id { return }
+                let registry = ContextTags.load()
+                if place.kind == "studio", let sid = place.id, let studio = model?.studio(sid),
+                   hub.matches(studio: studio, projectFolder: nil, tagRegistry: registry) { return }
+                if place.kind == "project", let pid = place.id,
+                   let project = model?.sidebarProjects.first(where: { $0.id == pid }),
+                   let folder = project.record.projectFolder,
+                   hub.matches(studio: nil, projectFolder: folder, tagRegistry: registry) { return }
+                if place.name.caseInsensitiveCompare(hub.name) == .orderedSame { return }
+            } else if scope.kind == "studio" {
                 if let studioID = scope.scopeID.flatMap(UUID.init(uuidString:)), place.kind == "studio", place.id == studioID { return }
                 if place.name.caseInsensitiveCompare(scope.label) == .orderedSame { return }
             } else if scope.kind == "project" {
@@ -2525,8 +2613,8 @@ final class DeskStore {
             }
         } else {
             let rawKind = request.scopeKind.lowercased()
-            guard ["studio", "project", "general"].contains(rawKind) else {
-                throw Failure(status: 400, message: "Scope must be studio, project, or general.")
+            guard ["hub", "studio", "project", "general"].contains(rawKind) else {
+                throw Failure(status: 400, message: "Scope must be hub, studio, project, or general.")
             }
             if rawKind == "general" {
                 kind = "general"
@@ -2559,7 +2647,14 @@ final class DeskStore {
         } else if let model {
             let preferredBackend = request.backend.flatMap(Backend.init(rawValue:))
             let session: ChatSession
-            if kind == "studio", let sid = scopeID.flatMap(UUID.init(uuidString:)), let studio = model.studio(sid) {
+            if kind == "hub", let hid = scopeID.flatMap(UUID.init(uuidString:)),
+               let hub = (model.activeHubs.first(where: { $0.id == hid }) ?? (Hubs.lookup?() ?? Hubs.load()).first(where: { $0.id == hid })) {
+                #if CHATTERBOX_HEADLESS
+                session = try model.newChat(in: hub, backend: preferredBackend)
+                #else
+                session = model.newChat(in: hub, backend: preferredBackend)
+                #endif
+            } else if kind == "studio", let sid = scopeID.flatMap(UUID.init(uuidString:)), let studio = model.studio(sid) {
                 #if CHATTERBOX_HEADLESS
                 session = try model.newChat(in: studio, backend: preferredBackend)
                 #else
@@ -2593,8 +2688,6 @@ final class DeskStore {
         } else {
             sessionID = request.existingSessionID ?? UUID()
         }
-        let memory = DeskMemory.forAgent(id)
-        memory.ensure(agentName: name, scopeLabel: label, initialInstructions: request.instructions)
         let created = Companion.DeskAgent(
             id: id, name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
             scopes: resolvedScopes,
@@ -2603,6 +2696,11 @@ final class DeskStore {
             watchers: Self.sanitizeWatchers(request.watchers)
         )
         agents.append(created)
+        if let hubDir = hubFolder(forAgent: id) {
+            DeskMemory.migrateToHubIfNeeded(agentID: id, hubFolder: hubDir)
+        }
+        let memory = DeskMemory.forAgent(id)
+        memory.ensure(agentName: name, scopeLabel: label, initialInstructions: request.instructions)
         changed()
         return created
     }
@@ -2642,7 +2740,7 @@ final class DeskStore {
                 agents[index].scopes = nil
             }
         } else if request.scopeKind != nil || request.scopeID != nil || request.scopeLabel != nil {
-            if let kind = request.scopeKind?.lowercased(), ["studio", "project", "general"].contains(kind) {
+            if let kind = request.scopeKind?.lowercased(), ["hub", "studio", "project", "general"].contains(kind) {
                 agents[index].scopeKind = kind
             }
             if let scopeID = request.scopeID { agents[index].scopeID = Self.clean(scopeID) }
@@ -2658,6 +2756,26 @@ final class DeskStore {
                     agents[index].scopeID = primary.scopeID
                     agents[index].scopeLabel = primary.label
                 }
+            }
+        }
+        // If this Agent is now Hub-scoped, migrate its memory into `<hub>/agent/` and align its
+        // chat session cwd to the Hub root (when not actively running).
+        if let hubDir = hubFolder(forAgent: id) {
+            DeskMemory.migrateToHubIfNeeded(agentID: id, hubFolder: hubDir)
+            DeskMemory.forAgent(id).ensure(agentName: agents[index].name, scopeLabel: agents[index].scopeLabel)
+            if let primary = agents[index].primaryScope, primary.kind == "hub",
+               let hub = hubForScope(primary),
+               let session = model?.sessions.first(where: { $0.id == agents[index].sessionID }),
+               !session.isRunning,
+               session.record.hubID != hub.id || session.record.hubFolder != hub.folder || session.record.studioID != nil {
+                session.record.hubID = hub.id
+                session.record.hubFolder = hub.folder
+                session.record.studioID = nil
+                session.record.studioFolder = nil
+                session.record.studioWorkingFolder = nil
+                session.record.projectFolder = nil
+                session.record.codex?.folder = hub.folder
+                session.onChange?(session)
             }
         }
         if let backend = request.backend { agents[index].backend = Self.clean(backend) }
