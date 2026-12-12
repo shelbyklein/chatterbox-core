@@ -144,13 +144,8 @@ struct ChatListView: View {
     @State private var browsingProjects = false
     @State private var creatingSidechat = false
     @State private var sidechatError: String?
-    private enum SessionSheet: String, Identifiable {
-        case archived, globalSearch
-        var id: String { rawValue }
-    }
-    @State private var sessionSheet: SessionSheet?
-    /// Open the result only after its sheet closes, including on the Duo shelf.
-    @State private var sessionPick: Companion.ChatSummary?
+    @State private var showingArchive = false
+    @State private var archivePick: Companion.ChatSummary?
     /// Wide (an iPad, an open iPhone Duo): About this thread is a column on the right, beside the
     /// conversation, opened from the About button on the session's bar (or its title).
     @State private var aboutColumn = MobileAboutColumn()
@@ -174,7 +169,7 @@ struct ChatListView: View {
                } else {
                 let listWidth = split?.minX ?? min(380, max(300, geometry.size.width * 0.38))
                 HStack(spacing: 0) {
-                    NavigationStack { configuredSidebar.background(SafeAreaToOwnFrame().allowsHitTesting(false)) }
+                    NavigationStack { configuredSidebar().background(SafeAreaToOwnFrame().allowsHitTesting(false)) }
                         .accessibilityIdentifier("session-sidebar-pane")
                         .frame(width: listWidth)
                     if let split {
@@ -196,7 +191,7 @@ struct ChatListView: View {
               }
             } else {
                 NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
-                    configuredSidebar
+                    configuredSidebar(railWidth: geometry.safeAreaInsets.trailing >= 40 ? geometry.size.width : nil)
                         .navigationSplitViewColumnWidth(min: 320, ideal: 380, max: 460)
                 } detail: {
                     detail
@@ -242,7 +237,7 @@ struct ChatListView: View {
         .onChange(of: store.dismissSheetsToken) {
             showingSettings = false
             showingAutomations = false
-            sessionSheet = nil
+            showingArchive = false
             newChatDestination = nil
             addingAgent = false
             editingStudio = nil
@@ -253,14 +248,9 @@ struct ChatListView: View {
         // page, its Studio, its layout or its menu preferences change.
         .onAppear { registerRailMenu() }
         .onChange(of: "\(page)|\(isSelected)|\(showsCards)|\(studioListMode)|\(visibleStudios.first?.id ?? "")|\(menuItemsRaw)|\(showingChatterbox)") { registerRailMenu() }
-        .sheet(item: $sessionSheet, onDismiss: {
-            if let chat = sessionPick { sessionPick = nil; open(chat) }
-        }) { sheet in
-            switch sheet {
-            case .archived: MobileArchivedSheet { sessionPick = $0 }.environment(store)
-            case .globalSearch: MobileGlobalSearch { sessionPick = $0 }.environment(store)
-            }
-        }
+        .sheet(isPresented: $showingArchive, onDismiss: {
+            if let chat = archivePick { archivePick = nil; open(chat) }
+        }) { MobileArchivedSheet { archivePick = $0 }.environment(store) }
         .task(id: "\(MobilePushNotifications.shared.pendingChat?.uuidString ?? "")|\(isAppActive)|\(fixedPage?.rawValue ?? "")|\(isSelected)") {
             guard let id = MobilePushNotifications.shared.pendingChat, fixedPage == nil || isSelected else { return }
             await store.loadChats()
@@ -366,7 +356,7 @@ struct ChatListView: View {
             // the list's insets to that position and pushed its content out of sight. The
             // shelf is always at the screen's left edge, where the window's insets fit as is.
             if shown {
-                NavigationStack { configuredSidebar }
+                NavigationStack { configuredSidebar() }
                     .accessibilityIdentifier("session-sidebar-pane")
                     .frame(width: listWidth)
                     .background(Color(uiColor: .systemBackground))
@@ -468,52 +458,19 @@ struct ChatListView: View {
         .background(SafeAreaToOwnFrame().allowsHitTesting(false))
     }
 
-    /// Shared list controls; only the surrounding navigation changes on a closed phone. The bar
-    /// holds the list's tools (•••, Feedback, New Chat); an open session's bar holds its own.
-    private var configuredSidebar: some View {
-        let useWideHeader = sizeClass == .regular || MobileRail.shared.isDrawn
-        return sidebar
+    /// On a closed Duo the system moves bar items into its side rail. Keep the menu
+    /// there and give the title and actions the full width above the list.
+    private func configuredSidebar(railWidth: CGFloat? = nil) -> some View {
+        sidebar
             .safeAreaInset(edge: .top, spacing: 0) {
                 if fixedPage == nil { pagePicker } else if scopes.count > 1, scope != nil { scopePicker }
             }
             .navigationTitle(fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await store.loadChats(force: true) }
-            // Wide, our own field at the top of the column: iOS's sidebar search is a button that
-            // opened into a field running off the column's left edge (Shelby, 2026-11-20), and
-            // the bar's drawer stopped short of the column. Narrow, iOS's drawer.
             .modifier(ListSearch(wide: sizeClass == .regular, text: $search, prompt: fixedPage.map { "Search \($0.title)" } ?? "Search sessions"))
-            // Wide layouts (open Duo in both landscape and portrait, iPad): use our own flat
-            // 54pt header matching the chat bar so the page title stays left-aligned and toolbar
-            // buttons never crowd into a centered iOS pill.
-            .modifier(WideListHeader(on: useWideHeader) {
-                HStack(spacing: 6) {
-                    pageTitle
-                    Spacer(minLength: 8)
-                    if let openDeskAction = effectiveOnOpenDesk {
-                        Button { openDeskAction(.all) } label: {
-                            Image(systemName: "lamp.desk")
-                                .font(.system(size: 17, weight: .medium))
-                                .frame(width: 34, height: 34)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Open Desk")
-                        .accessibilityIdentifier("agents-open-desk")
-                    }
-                    newChatMenu
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(.primary)
-                        .frame(width: 34, height: 34)
-                        .contentShape(Rectangle())
-                    if !MobileRail.shared.isDrawn {
-                        pageMenu
-                            .font(.system(size: 18, weight: .medium))
-                            .foregroundStyle(.primary)
-                            .frame(width: 34, height: 34)
-                            .contentShape(Rectangle())
-                    }
-                }
+            .modifier(WideListHeader(on: railWidth == nil) {
+                pageHeader(showMenu: !MobileRail.shared.isDrawn)
             })
             .sheet(item: $editingStudio) { group in
                 if let id = group.studioID {
@@ -521,51 +478,37 @@ struct ChatListView: View {
                 }
             }
             .toolbar {
-                // Sort and layout live in the menu, so the bar keeps to three buttons:
-                // on a closed iPhone Duo it runs down the side, and more would push
-                // New Chat into an overflow menu.
-                if !useWideHeader {
+                if let railWidth {
                     ToolbarItem(placement: .topBarTrailing) { pageMenu }
-                    // New Chat beside the title, in the title's own place: on a closed iPhone Duo
-                    // every bar button (leading or trailing) runs down the side rail, leaving the
-                    // title row empty; this one stays up top, by the page's name.
-                    // The name is a control of its own that does nothing: with New Chat the only
-                    // control in the item, iOS made the whole item New Chat, name included.
                     ToolbarItem(placement: .principal) {
-                        HStack(spacing: 10) {
-                            pageTitle
-                            if let openDeskAction = effectiveOnOpenDesk {
-                                Button { openDeskAction(.all) } label: {
-                                    Image(systemName: "lamp.desk")
-                                        .font(.system(size: 15, weight: .medium))
-                                        .foregroundStyle(.primary)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Open Desk")
-                                .accessibilityIdentifier("agents-open-desk")
-                            }
-                            newChatMenu
-                        }
+                        pageHeader(showMenu: false).closedDuoHeader(width: railWidth)
                     }
                 }
             }
     }
 
-    @ViewBuilder private var pageTitle: some View {
-        Button {} label: {
-            Text(browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox").font(.headline).lineLimit(1)
+    private func pageHeader(showMenu: Bool) -> some View {
+        HStack(spacing: 0) {
+            Text(browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
+                .font(.headline).lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("thread-list-title")
+            Spacer(minLength: 4)
+            MobileThreadSearchButton(open: open)
+            if let openDeskAction = effectiveOnOpenDesk {
+                Button { openDeskAction(.all) } label: {
+                    Image(systemName: "lamp.desk")
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Open Desk")
+                .accessibilityIdentifier("agents-open-desk")
+            }
+            newChatMenu
+            if showMenu { pageMenu }
         }
         .buttonStyle(.plain)
-        .accessibilityRemoveTraits(.isButton).accessibilityAddTraits(.isHeader)
-        if fixedPage == .projects {
-            Button { sessionSheet = .globalSearch } label: {
-                Image(systemName: "magnifyingglass")
-                    .frame(width: 36, height: 44).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Global search")
-            .accessibilityIdentifier("chatterbox-search")
-        }
+        .foregroundStyle(.primary)
+        .font(.system(size: 18, weight: .medium))
     }
 
     /// The reserved division is expressed in the probe's coordinates, matching this view.
@@ -1221,8 +1164,11 @@ struct ChatListView: View {
 
     /// The page's ••• menu: in the bar over the list, and in the open Duo's rail (MobileRail).
     @ViewBuilder private var pageMenu: some View {
-        Menu { pageMenuItems } label: { Image(systemName: "ellipsis") }
-            .accessibilityLabel(page == .hubs ? "Hub options" : "Connection")
+        Menu { pageMenuItems } label: {
+            Image(systemName: "ellipsis")
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(page == .hubs ? "Hub options" : "Connection")
     }
 
     /// The page's ⋯ items: its menu here, and the open Duo's rail menu (MobileRail).
@@ -1265,7 +1211,7 @@ struct ChatListView: View {
                 .accessibilityIdentifier("menu-automations")
         }
         if enabled.contains(.archived) {
-            Button { sessionSheet = .archived } label: { Label("Archived", systemImage: "archivebox") }
+            Button { showingArchive = true } label: { Label("Archived", systemImage: "archivebox") }
                 .accessibilityIdentifier("menu-archived")
         }
         if enabled.contains(.secrets) {
@@ -1362,7 +1308,7 @@ struct ChatListView: View {
         if page == .agents {
             Button { addingAgent = true } label: {
                 Image(systemName: "plus")
-                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("New Agent")
@@ -1374,6 +1320,7 @@ struct ChatListView: View {
                 newChatDestination = NewChatDestination(hub: page == .hubs ? current?.id : nil)
             } label: {
                 Image(systemName: "square.and.pencil")
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("New Chat")
         }
@@ -1777,6 +1724,46 @@ private struct ChatterboxUsageStrip: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(backend.label + (left == nil ? " unavailable" : " " + percent + " left"))
+    }
+}
+
+extension View {
+    /// The closed Duo centers its principal item 10 points to the right of the
+    /// content column. Align the label with the 16-point list inset while keeping
+    /// the trailing icons and their full hit areas clear of the system rail.
+    func closedDuoHeader(width: CGFloat) -> some View {
+        padding(.leading, -10).frame(width: width > 160 ? width - 32 : nil)
+    }
+}
+
+/// Use the same search and dismissal order in lists, conversations, and the Desk.
+/// Wait until the sheet has closed before changing a navigation column or tab.
+struct MobileThreadSearchButton: View {
+    let open: (Companion.ChatSummary) -> Void
+    @Environment(MobileStore.self) private var store
+    @State private var presented = false
+    @State private var selection: Companion.ChatSummary?
+
+    var body: some View {
+        Button { presented = true } label: {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Global search")
+        .accessibilityHint("Search active and archived threads across all tabs")
+        .accessibilityIdentifier("chatterbox-search")
+        .sheet(isPresented: $presented, onDismiss: {
+            if let chat = selection { selection = nil; open(chat) }
+        }) {
+            MobileGlobalSearch { selection = $0 }.environment(store)
+        }
+        .onChange(of: store.dismissSheetsToken) {
+            selection = nil
+            presented = false
+        }
     }
 }
 

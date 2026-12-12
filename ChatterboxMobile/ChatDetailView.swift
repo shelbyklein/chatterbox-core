@@ -396,6 +396,10 @@ struct ChatDetailView: View {
         .toolbar { chatToolbar }
         .modifier(WideChatHeader(column: aboutColumn) { titleButton } trailing: {
             HStack(spacing: 8) {
+                // In a split view the list already supplies search beside the thread.
+                if aboutColumn?.listShelf == true && aboutColumn?.listShown == false {
+                    MobileThreadSearchButton(open: open)
+                }
                 browserButton
                 // Right beside the agent it stops (Shelby, 2026-12-08).
                 if summary.isRunning { stopTurnButton }
@@ -733,8 +737,9 @@ struct ChatDetailView: View {
     @ViewBuilder private var chatTitle: some View {
         if hasSideRail {
             HStack(spacing: 6) {
-                titleButton.layoutPriority(1)
+                titleButton
                 Spacer(minLength: 4)
+                MobileThreadSearchButton(open: open)
                 browserButton
                 // Right beside the agent it stops (Shelby, 2026-12-08).
                 if summary.isRunning { stopTurnButton }
@@ -742,7 +747,7 @@ struct ChatDetailView: View {
                 modelButton(pill: true)
             }
             // As wide as the bar allows on closed Duo: Back, Sidebar and ⋯ all sit in iOS's right rail.
-            .frame(width: barWidth > 160 ? barWidth - 32 : nil)
+            .closedDuoHeader(width: barWidth)
         } else {
             // A plain iPhone: Back and three buttons share the bar, so the name over the model,
             // centered between them.
@@ -870,6 +875,7 @@ struct ChatDetailView: View {
             // title; Feedback is on the list's bar).
             if aboutColumn == nil {
                 if !hasSideRail {
+                    ToolbarItem(placement: .topBarTrailing) { MobileThreadSearchButton(open: open) }
                     ToolbarItem(placement: .topBarTrailing) { browserButton }
                 }
                 if !hasSideRail, summary.isRunning {

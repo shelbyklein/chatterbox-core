@@ -301,24 +301,21 @@ struct MobileDeskView: View {
         .navigationTitle("Desk")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: initialFilter) { _, next in tagFilter = next }
-        .toolbar {
-            if let onBack {
-                ToolbarItem(placement: .topBarLeading) {
+        .modifier(WideListHeader(on: !embedded) {
+            HStack(spacing: 0) {
+                if let onBack {
                     Button(action: onBack) {
-                        if wide {
-                            HStack(spacing: 4) {
-                                Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                                Text("Agents")
-                            }
-                        } else {
-                            Image(systemName: "chevron.left").font(.body.weight(.semibold))
-                        }
+                        Image(systemName: "chevron.left").font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44, alignment: .leading).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Back to Agents")
                     .accessibilityIdentifier("desk-back-to-agents")
                 }
+                Text("Desk").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                MobileThreadSearchButton { open($0.id) }
             }
-        }
+        })
     }
 
     var body: some View {
