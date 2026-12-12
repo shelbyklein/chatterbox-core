@@ -113,12 +113,15 @@ struct ChatListView: View {
     @State private var showingAutomations = false
     /// A run's session picked in Automations: opened once the sheet has closed.
     @State private var automationPick: UUID?
-    @State private var startingNewChat = false
+    // Present the destination and the sheet together so a first tap can't use a previous selection.
+    private struct NewChatDestination: Identifiable {
+        let id = UUID()
+        var studio: UUID?
+        var hub: UUID?
+        var spaceFolder: String?
+    }
+    @State private var newChatDestination: NewChatDestination?
     @State private var addingAgent = false
-    @State private var newChatStudio: UUID?
-    @State private var newChatHub: UUID?
-    @State private var newChatSpaceFolder: String?
-    @State private var newChatSpaceName: String?
     @State private var selectedHubID: UUID?
     @State private var selection: UUID?
     /// The chat that's open, kept if it drops out of the list (archived on the Mac).
@@ -205,10 +208,10 @@ struct ChatListView: View {
         .sheet(isPresented: $showingAutomations, onDismiss: {
             if let id = automationPick { automationPick = nil; MobilePushNotifications.shared.pendingChat = id }
         }) { MobileAutomationsView { automationPick = $0 }.environment(store) }
-        .sheet(isPresented: $startingNewChat) {
+        .sheet(item: $newChatDestination) { destination in
             MobileNewChatSheet(studios: newChatStudios, hubs: newChatHubs, start: { open($0.summary) },
-                               studio: newChatStudio, hub: newChatHub,
-                               spaceFolder: newChatSpaceFolder, spaceName: newChatSpaceName).environment(store)
+                               studio: destination.studio, hub: destination.hub,
+                               spaceFolder: destination.spaceFolder).environment(store)
         }
         .sheet(isPresented: $showingSettings) { MobileSettingsSheet().environment(store) }
         .sheet(item: $menuSheet) { option in
@@ -240,7 +243,7 @@ struct ChatListView: View {
             showingSettings = false
             showingAutomations = false
             sessionSheet = nil
-            startingNewChat = false
+            newChatDestination = nil
             addingAgent = false
             editingStudio = nil
             promoting = nil
@@ -601,12 +604,8 @@ struct ChatListView: View {
                         }
                     }
                 },
-                startNewThread: { hubID, spaceFolder, spaceName in
-                    newChatStudio = nil
-                    newChatHub = hubID
-                    newChatSpaceFolder = spaceFolder
-                    newChatSpaceName = spaceName
-                    startingNewChat = true
+                startNewThread: { hubID, spaceFolder in
+                    newChatDestination = NewChatDestination(hub: hubID, spaceFolder: spaceFolder)
                 },
                 chatActions: { chat in AnyView(chatActions(chat)) }
             )
@@ -1070,11 +1069,7 @@ struct ChatListView: View {
                                 // A new session in this Studio (its instructions are under ⋯).
                                 if let studio = group.studioID {
                                     Button {
-                                        newChatStudio = studio
-                                        newChatHub = nil
-                                        newChatSpaceFolder = nil
-                                        newChatSpaceName = nil
-                                        startingNewChat = true
+                                        newChatDestination = NewChatDestination(studio: studio)
                                     } label: {
                                         Image(systemName: "square.and.pencil").font(.title3).frame(width: 44, height: 44)
                                     }
@@ -1375,20 +1370,9 @@ struct ChatListView: View {
             .accessibilityIdentifier("agents-add")
         } else {
             Button {
-                newChatStudio = nil
-                newChatSpaceFolder = nil
-                newChatSpaceName = nil
-                if page == .hubs {
-                    let verticalHubs = newChatHubs
-                    if let selectedHubID, verticalHubs.contains(where: { $0.id == selectedHubID }) {
-                        newChatHub = selectedHubID
-                    } else {
-                        newChatHub = verticalHubs.first?.id
-                    }
-                } else {
-                    newChatHub = nil
-                }
-                startingNewChat = true
+                let hubs = newChatHubs
+                let current = hubs.first { $0.id == selectedHubID } ?? hubs.first
+                newChatDestination = NewChatDestination(hub: page == .hubs ? current?.id : nil)
             } label: {
                 Image(systemName: "square.and.pencil")
             }

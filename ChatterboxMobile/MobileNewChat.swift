@@ -63,7 +63,6 @@ struct MobileNewChatSheet: View {
     @State var studio: UUID?
     @State var hub: UUID? = nil
     @State var spaceFolder: String? = nil
-    @State var spaceName: String? = nil
     /// New Project: the chat starts, then becomes the project of the folder chosen here.
     @State private var newProject = false
     @Environment(MobileStore.self) private var store
@@ -93,24 +92,36 @@ struct MobileNewChatSheet: View {
 
     private var destination: String {
         if newProject { return "New Project" }
-        if let hub {
-            let title = hubs.first { $0.id == hub }?.name ?? "Hub"
-            if let spaceName, !spaceName.isEmpty { return title + " › " + spaceName }
-            return title
-        }
+        if let hub { return hubs.first { $0.id == hub }?.name ?? "Hub" }
         if let studio { return studios.first { $0.id == studio }?.name ?? "Studio" }
         return "Chats"
     }
 
-    private func move(toHub id: UUID? = nil, space: Companion.HubSpaceSummary? = nil,
-                      studioID: UUID? = nil, project: Bool = false) {
+    private func move(toHub id: UUID? = nil, studioID: UUID? = nil, project: Bool = false) {
         if studio != studioID { revision += 1 }
+        if hub != id { spaceFolder = nil }
         hub = id
         studio = studioID
-        spaceFolder = space?.folder
-        spaceName = space?.name
         newProject = project
         if project { typing = false }
+    }
+
+    private func spacePicker(in hubID: UUID) -> some View {
+        let spaces = store.hubList?.hubs.first { $0.id == hubID }?.spaces.filter {
+            $0.folder?.isEmpty == false
+        } ?? []
+        return Picker("Space", selection: $spaceFolder) {
+            Text("Hub only").tag(nil as String?)
+            ForEach(spaces) { space in
+                Text(space.name).tag(space.folder)
+            }
+        }
+        .pickerStyle(.menu)
+        .disabled(spaces.isEmpty)
+        .accessibilityIdentifier("new-chat-space")
+        .onChange(of: spaces.map(\.folder)) { _, folders in
+            if !folders.contains(spaceFolder) { spaceFolder = nil }
+        }
     }
 
     private var projectFolderName: String {
@@ -156,6 +167,16 @@ struct MobileNewChatSheet: View {
                         .accessibilityLabel("Put on the Desk")
                         .accessibilityAddTraits(putOnDesk ? .isSelected : [])
                         .accessibilityIdentifier("new-chat-desk")
+                    }
+                    if let hub {
+                        HStack {
+                            Label("Space", systemImage: "folder")
+                            Spacer(minLength: 8)
+                            spacePicker(in: hub).labelsHidden().tint(.accentColor)
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 14).frame(minHeight: 44)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
                     }
                     if newProject { projectOptions }
                     composer
@@ -237,17 +258,7 @@ struct MobileNewChatSheet: View {
             if !hubs.isEmpty {
                 Section("Hubs") {
                     ForEach(hubs) { item in
-                        let spaces = store.hubList?.hubs.first { $0.id == item.id }?.spaces.filter { $0.folder != nil } ?? []
-                        if spaces.isEmpty {
-                            Button(item.name) { move(toHub: item.id) }
-                        } else {
-                            Menu(item.name) {
-                                Button(item.name) { move(toHub: item.id) }
-                                ForEach(spaces) { space in
-                                    Button(space.name) { move(toHub: item.id, space: space) }
-                                }
-                            }
-                        }
+                        Button(item.name) { move(toHub: item.id) }
                     }
                 }
             }

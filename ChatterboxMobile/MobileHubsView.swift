@@ -16,7 +16,7 @@ struct MobileHubsView: View {
     let isNewReply: (Companion.ChatSummary) -> Bool
     let open: (Companion.ChatSummary) -> Void
     let openAgentChat: (UUID) -> Void
-    let startNewThread: (_ hubID: UUID, _ spaceFolder: String?, _ spaceName: String?) -> Void
+    let startNewThread: (_ hubID: UUID, _ spaceFolder: String?) -> Void
     let chatActions: (Companion.ChatSummary) -> AnyView
 
     @State private var selectedSpaceID: String? = nil
@@ -227,7 +227,7 @@ struct MobileHubsView: View {
 
                 if !hub.isPlaybookView {
                     Button {
-                        startNewThread(hub.id, nil, nil)
+                        startNewThread(hub.id, nil)
                     } label: {
                         Image(systemName: "square.and.pencil")
                             .font(.title3)
@@ -307,7 +307,7 @@ struct MobileHubsView: View {
 
                         if !hub.isPlaybookView {
                             Button {
-                                startNewThread(hub.id, folder, activeSpace.name)
+                                startNewThread(hub.id, folder)
                             } label: {
                                 Image(systemName: "square.and.pencil")
                                     .font(.title3)
@@ -443,7 +443,7 @@ struct MobileHubsView: View {
                 if let folder = space.folder {
                     if !hub.isPlaybookView {
                         Button {
-                            startNewThread(hub.id, folder, space.name)
+                            startNewThread(hub.id, folder)
                         } label: {
                             Label("New Thread in \(space.name)", systemImage: "square.and.pencil")
                         }
