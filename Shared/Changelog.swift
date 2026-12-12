@@ -22,9 +22,10 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
-            "Paired phones can reach your Mac away from home when an internet relay is configured. Check the connection in iPhone Settings.",
+            "With the internet relay configured, paired phones can reach your Mac away from home. Check Last connection in Chatterbox Settings on your phone.",
             "The iPhone scanner now recognizes pairing codes from the regular Mac app and tells you if a code belongs to the other app.",
             "On iPhone, choose Pair securely in Settings and scan the QR code in Mac Settings → iPhone for encrypted connections on your local network.",
+            "Switching tabs on iPhone and Duo brings you back to the thread list. Unsent drafts stay with their threads.",
             "Mac and iPhone keep prompt attachments at original quality. A size meter shows how much of the 55 MB per message you're using.",
             "In New Chat on iPhone and Duo, choose a Hub and then pick a Space or keep the chat in the Hub itself.",
             "On iPhone and Duo, the Guide and New Thread icons sit beside the selected Space’s thread count.",

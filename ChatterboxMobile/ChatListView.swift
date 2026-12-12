@@ -279,6 +279,7 @@ struct ChatListView: View {
             if let chat = allChats.first(where: { $0.id == id }) {
                 open(chat); MobilePushNotifications.shared.pendingChat = nil
             } else if let result = try? await store.detail(id, since: nil), case .detail(let detail) = result {
+                guard !Task.isCancelled, MobilePushNotifications.shared.pendingChat == id else { return }
                 open(detail.summary); MobilePushNotifications.shared.pendingChat = nil
             }
         }
@@ -306,12 +307,11 @@ struct ChatListView: View {
             }
         }
         .onChange(of: isSelected) { _, selected in
-            if selected, isAppActive {
-                if let selection { MobilePushNotifications.shared.readingChat = selection }
-            } else if let selection, MobilePushNotifications.shared.readingChat == selection {
-                MobilePushNotifications.shared.readingChat = nil
-            }
+            // Leave the thread on its way out. A notification or Desk link can then
+            // open its own destination on arrival without racing a reset.
+            if !selected { showThreadList() }
         }
+        .onChange(of: page) { showThreadList() } // Chats ↔ All on the same tab.
         // Keep request ownership in the stable navigation parent. A detail view can
         // appear without its lifecycle tasks restarting after Back or a column change.
         .task(id: isAppActive) {
@@ -653,8 +653,7 @@ struct ChatListView: View {
         return { filter in
             if showsInlineDesk {
                 inlineDeskFilter = filter
-                closeChat()
-                if aboutColumn.listShelf { aboutColumn.listShown = true }
+                showThreadList()
             } else {
                 onOpenDesk?(filter)
             }
@@ -1400,11 +1399,19 @@ struct ChatListView: View {
 
     /// Nothing open beside the list (on iPhone, back to the list), on the same page.
     private func closeChat() {
+        if let selection, MobilePushNotifications.shared.readingChat == selection {
+            MobilePushNotifications.shared.readingChat = nil
+        }
         selection = nil
         opened = nil
         history?.cancel()
         history = nil
         compactColumn = .sidebar
+    }
+
+    private func showThreadList() {
+        closeChat()
+        if aboutColumn.listShelf { aboutColumn.listShown = true }
     }
 
     private func beginRename(_ chat: Companion.ChatSummary) {
