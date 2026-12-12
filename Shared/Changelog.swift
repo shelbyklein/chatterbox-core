@@ -21,15 +21,13 @@ enum Changelog {
     }
 
     static let days: [Day] = [
-        Day(id: "2026-12-12", changes: (Flavor.current.isDev ? [
-            "Pair Chatterbox Dev by scanning a one-time QR code in Mac Settings → iPhone. Try an encrypted direct or local relay connection on your phone."
-        ] : []) + [
+        Day(id: "2026-12-12", changes: [
+            "On iPhone, choose Pair securely in Settings and scan the QR code in Mac Settings → iPhone for encrypted connections on your local network.",
             "Mac and iPhone keep prompt attachments at original quality. A size meter shows how much of the 55 MB per message you're using.",
             "In New Chat on iPhone and Duo, choose a Hub and then pick a Space or keep the chat in the Hub itself.",
             "On iPhone and Duo, the Guide and New Thread icons sit beside the selected Space’s thread count.",
             "In Hubs on iPhone and Duo, switch Spaces between compact pills and full cards. Your choice is remembered.",
             "Chatterbox and its related threads show up in Activity again on iPhone and Duo.",
-            "On iPhone and Duo, write your first message right in New Chat. Change the destination or model there, and find Projects in Chatterbox’s ⋯ menu.",
             "Choose an effort level for each Quick Switch preset on Mac and iPhone, and save the same model at different levels.",
             "Tap the magnifying glass beside Chatterbox on iPhone or Duo to search active and archived sessions across the app.",
             "On iPhone and Duo, the Chatterbox tab gives the main thread and sidechats their own space, with shortcuts for feedback, usage and what’s new.",

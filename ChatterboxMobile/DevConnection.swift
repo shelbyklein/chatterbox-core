@@ -1,8 +1,8 @@
-#if CHATTERBOX_DEV
+#if CHATTERBOX_RELAY
 import Foundation
 import Security
 /// The QR pins a private authority. Trust is limited to this URLSession, for the
-/// Dev endpoint only. Redirects never carry a token or invitation to another host.
+/// paired endpoint only. Redirects never carry a token or invitation to another host.
 final class DevTrust: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
     let pin: Data
     let identity: SecIdentity?
@@ -56,7 +56,7 @@ final class DevTrust: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unc
               let raw = SecKeyCopyExternalRepresentation(key, nil) as Data?, raw == pin,
               SecTrustSetAnchorCertificates(trust, [root] as CFArray) == errSecSuccess,
               SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
-              SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, "chatterbox-dev.local" as CFString)) == errSecSuccess
+              SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, Flavor.current.relayTLSName as CFString)) == errSecSuccess
         else { return false }
         return SecTrustEvaluateWithError(trust, nil)
     }

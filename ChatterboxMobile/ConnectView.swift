@@ -24,7 +24,7 @@ struct ConnectView: View {
     @State private var error: String?
 
     var body: some View {
-        #if CHATTERBOX_DEV
+        #if CHATTERBOX_RELAY
         DevPairing()
         #else
         NavigationStack {
@@ -96,7 +96,7 @@ struct ConnectView: View {
         }
         #endif
     }
-    #if !CHATTERBOX_DEV
+    #if !CHATTERBOX_RELAY
 
     private var digits: String { code.filter(\.isNumber) }
 

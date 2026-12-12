@@ -81,10 +81,12 @@ enum Flavor: String, Sendable {
     /// The phone API, and its Bonjour type. Dev advertises its own type, so the real phone app
     /// never sees it and the Dev phone app sees only Dev.
     var companionPort: UInt16 { isDev ? 47_421 : 47_321 }
-    #if CHATTERBOX_DEV
-    var securePhonePort: UInt16 { 47_422 }
-    var localRelayPort: UInt16 { 47_423 }
-    var relayIngressPort: UInt16 { 47_424 }
+    #if CHATTERBOX_RELAY
+    var securePhonePort: UInt16 { isDev ? 47_422 : 47_322 }
+    var localRelayPort: UInt16 { isDev ? 47_423 : 47_323 }
+    var relayIngressPort: UInt16 { isDev ? 47_424 : 47_324 }
+    var invitationPrefix: String { isDev ? "CBDEV1" : "CBPAIR1" }
+    var relayTLSName: String { isDev ? "chatterbox-dev.local" : "chatterbox.local" }
     var relayKeychain: String { keychainPrefix + ".local-relay" }
 
     static func localRelayAddress(_ ip: String) -> Bool {

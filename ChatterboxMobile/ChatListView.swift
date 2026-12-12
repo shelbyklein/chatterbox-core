@@ -211,7 +211,8 @@ struct ChatListView: View {
         .sheet(item: $newChatDestination) { destination in
             MobileNewChatSheet(studios: newChatStudios, hubs: newChatHubs, start: { open($0.summary) },
                                studio: destination.studio, hub: destination.hub,
-                               spaceFolder: destination.spaceFolder).environment(store)
+                               spaceFolder: destination.spaceFolder,
+                               newProject: destination.studio == nil && destination.hub == nil && page == .projects).environment(store)
         }
         .sheet(isPresented: $showingSettings) { MobileSettingsSheet().environment(store) }
         .sheet(item: $menuSheet) { option in
@@ -553,7 +554,7 @@ struct ChatListView: View {
 
     @ViewBuilder private var pageTitle: some View {
         Button {} label: {
-            Text(browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox").font(.headline).lineLimit(1)
+            Text(fixedPage?.title ?? store.connection?.macName ?? "Chatterbox").font(.headline).lineLimit(1)
         }
         .buttonStyle(.plain)
         .accessibilityRemoveTraits(.isButton).accessibilityAddTraits(.isHeader)
@@ -1230,8 +1231,7 @@ struct ChatListView: View {
     @ViewBuilder private var pageMenuItems: some View {
         connectionItems
         if showingChatterbox {
-            Button { browsingProjects = true } label: { Label("Projects", systemImage: "folder") }
-                .accessibilityIdentifier("menu-projects")
+            Button { browsingProjects = true } label: { Label("Browse Projects", systemImage: "folder") }
         } else if page == .hubs {
             // Wide, the list/cards buttons beside the search field do this.
             if sizeClass != .regular {
@@ -1569,6 +1569,11 @@ private extension ChatListView {
                     .buttonStyle(.plain).accessibilityIdentifier("chatterbox-changes")
                 }
                 if let pins = store.chatList?.pins, !pins.isEmpty { MobilePinPills(pins: pins) }
+                Button { browsingProjects = true } label: {
+                    Label("Browse all projects", systemImage: "folder")
+                        .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityIdentifier("chatterbox-projects")
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
         }

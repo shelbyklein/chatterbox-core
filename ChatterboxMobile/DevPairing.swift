@@ -1,10 +1,12 @@
-#if CHATTERBOX_DEV
+#if CHATTERBOX_RELAY
 import SwiftUI
 import VisionKit
 import AVFoundation
 
 struct DevPairing: View {
     @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    var upgrade = false
     @State private var scanning = false
     @State private var pairing = false
     @State private var code = ""
@@ -18,9 +20,13 @@ struct DevPairing: View {
                         .font(.system(size: 54, weight: .light)).padding(.top, 32)
                     VStack(spacing: 8) {
                         Text("Pair with your Mac").font(.title.bold())
-                        Text("On your Mac, open Chatterbox Dev → Settings → iPhone and choose Pair a device.")
+                        Text("On your Mac, open \(Flavor.current.appName) → Settings → iPhone and choose Pair a device.")
                             .foregroundStyle(.secondary)
                     }.multilineTextAlignment(.center)
+                    if upgrade {
+                        Text("This replaces your current connection with local Wi-Fi only. You’ll need to be on the same network as your Mac. Tailscale and notification media previews won’t be used for this pairing.")
+                            .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
                     VStack(spacing: 14) {
                         Button {
                             Task {
@@ -56,6 +62,10 @@ struct DevPairing: View {
                         .foregroundStyle(.secondary).font(.footnote)
                 }.frame(maxWidth: 420).padding(24).frame(maxWidth: .infinity)
             }
+            .toolbar {
+                if upgrade { Button("Cancel") { dismiss() }.disabled(pairing) }
+            }
+            .interactiveDismissDisabled(pairing)
             .sheet(isPresented: $scanning) {
                 NavigationStack {
                     DevScanner { text in
@@ -78,7 +88,10 @@ struct DevPairing: View {
         error = nil
         Task {
             defer { pairing = false }
-            do { try await store.pairEncrypted(text) }
+            do {
+                try await store.pairEncrypted(text)
+                if upgrade { dismiss() }
+            }
             catch { self.error = error.localizedDescription }
         }
     }

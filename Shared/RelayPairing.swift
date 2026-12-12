@@ -1,4 +1,4 @@
-#if CHATTERBOX_DEV
+#if CHATTERBOX_RELAY
 import CryptoKit
 import Foundation
 
@@ -10,13 +10,13 @@ struct DevInvitation {
     let secret: String
 
     struct Invalid: LocalizedError {
-        var errorDescription: String? { "Use a local pairing code from Chatterbox Dev on your Mac." }
+        var errorDescription: String? { "Use a local pairing code from \(Flavor.current.appName) on your Mac." }
     }
 
     init(_ input: String) throws {
         guard input.utf8.count < 1024 else { throw Invalid() }
         let fields = input.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "|")
-        guard fields.count == 4, fields[0] == "CBDEV1",
+        guard fields.count == 4, fields[0] == Flavor.current.invitationPrefix,
               let pin = Data(base64Encoded: fields[2]),
               (try? P256.Signing.PublicKey(x963Representation: pin)) != nil,
               Data(base64Encoded: fields[3])?.count == 32 else { throw Invalid() }
@@ -25,6 +25,23 @@ struct DevInvitation {
         authority = pin
         secret = fields[3]
         addresses = ips
+    }
+}
+
+/// Bind an in-place upgrade to an existing pairing without transferring the old
+/// bearer token to the scanned endpoint. The invitation changes for each attempt.
+enum PairingUpgrade {
+    static let header = "X-Chatterbox-Upgrade"
+    static func hash(_ token: String) -> String {
+        SHA256.hash(data: Data(token.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    static func proof(hash: String, secret: String) -> String {
+        let key = SymmetricKey(data: Data(hash.utf8))
+        return Data(HMAC<SHA256>.authenticationCode(for: Data(secret.utf8), using: key)).base64EncodedString()
+    }
+    static func matches(_ proof: String, hash: String, secret: String) -> Bool {
+        guard let bytes = Data(base64Encoded: proof) else { return false }
+        return HMAC<SHA256>.isValidAuthenticationCode(bytes, authenticating: Data(secret.utf8), using: SymmetricKey(data: Data(hash.utf8)))
     }
 }
 
@@ -43,7 +60,7 @@ struct RelayInvitations {
     func current(hosts: [String], authority: P256.Signing.PublicKey, at now: Date = Date()) -> (code: String, expires: Date)? {
         guard let pending, now < pending.expires, !hosts.isEmpty, hosts.allSatisfy(Flavor.localRelayAddress) else { return nil }
         let pin = authority.x963Representation.base64EncodedString()
-        let payload = ["CBDEV1", hosts.prefix(16).joined(separator: ","), pin, pending.secret].joined(separator: "|")
+        let payload = [Flavor.current.invitationPrefix, hosts.prefix(16).joined(separator: ","), pin, pending.secret].joined(separator: "|")
         return (payload, pending.expires)
     }
 

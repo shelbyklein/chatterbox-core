@@ -23,14 +23,21 @@ struct CompanionSettingsView: View {
                 #if CHATTERBOX_DEV
                 Text("Chatterbox Dev uses encrypted connections on this local network. Keep your Mac awake to stay connected.")
                 #else
+                #if CHATTERBOX_RELAY
+                Text("New connections use encrypted local pairing. Phones paired with a six-digit code can still use Tailscale until you switch them to local pairing.")
+                #else
                 Text("Your iPhone can read your sessions and send messages while Chatterbox’s background service runs on this Mac, even with the app closed. It connects over your home Wi-Fi, or through Tailscale.")
                     .foregroundStyle(.secondary)
+                #endif
                 #endif
             }
 
             if enabled {
-                #if CHATTERBOX_DEV
+                #if CHATTERBOX_RELAY
                 LocalRelaySettings()
+                #if !CHATTERBOX_DEV
+                MobilePushSettings()
+                #endif
                 #else
                 Section("Pair an iPhone") {
                     LabeledContent("Pairing code") {
@@ -66,6 +73,7 @@ struct CompanionSettingsView: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(device.name)
+                                if device.encrypted == true { Label("Encrypted", systemImage: "lock.shield").font(.caption) }
                                 Text(device.lastSeen.map { "Last used \($0.formatted(.relative(presentation: .named)))" }
                                      ?? "Paired \(device.pairedAt.formatted(date: .abbreviated, time: .omitted))")
                                     .font(.caption).foregroundStyle(.secondary)
@@ -93,7 +101,7 @@ private extension String {
     var chunked: String { count == 6 ? prefix(3) + " " + suffix(3) : self }
 }
 
-#if CHATTERBOX_DEV
+#if CHATTERBOX_RELAY
 
 private struct LocalRelaySettings: View {
     @State private var message = "Checking the relay…"
@@ -114,7 +122,7 @@ private struct LocalRelaySettings: View {
                         .padding(16).background(.white, in: RoundedRectangle(cornerRadius: 10))
                         .accessibilityLabel("One-time pairing QR code")
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("Scan with Chatterbox Dev on your phone.").font(.headline)
+                        Text("Scan with \(Flavor.current.appName) on your phone.").font(.headline)
                         Text("Expires \(expires, style: .relative) from now").foregroundStyle(.secondary)
                         Button("Copy invitation") {
                             let pasteboard = NSPasteboard.general

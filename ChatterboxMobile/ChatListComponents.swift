@@ -649,6 +649,7 @@ struct MobileSettingsSheet: View {
     @AppStorage(QueueAnimationPreference.styleKey, store: AppPreferences.defaults) private var queueAnimationStyleRaw = QueueAnimationPreference.defaultStyle.rawValue
     @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
     @AppStorage(MobileMenuPreferences.itemsKey, store: AppPreferences.defaults) private var menuItemsRaw = MobileMenuPreferences.defaultRaw
+    @State private var showPairing = false
 
     var body: some View {
         NavigationStack {
@@ -656,13 +657,20 @@ struct MobileSettingsSheet: View {
                 if let connection = store.connection {
                     Section {
                         LabeledContent("Connected to", value: connection.macName)
-                        #if CHATTERBOX_DEV
+                        #if CHATTERBOX_RELAY
+                        if !store.encryptedConnection {
+                            Button { showPairing = true } label: {
+                                Label("Pair securely", systemImage: "qrcode.viewfinder")
+                            }
+                            .sheet(isPresented: $showPairing) { DevPairing(upgrade: true).environment(store) }
+                        } else {
                         LabeledContent("Last connection", value: store.activeRoute ?? "Checking…")
                             .accessibilityIdentifier("dev-route-" + (store.activeRoute ?? "waiting"))
                         Label("End-to-end encrypted", systemImage: "lock.shield")
                         Toggle("Use local relay only", isOn: Binding(get: { store.relayOnly }, set: { store.selectRelay($0) }))
                             .accessibilityIdentifier("dev-relay-only")
                         Text("Test the relay on this Wi-Fi. Turn this off to prefer a direct connection.").font(.caption).foregroundStyle(.secondary)
+                        }
                         #endif
                     }
                 }
