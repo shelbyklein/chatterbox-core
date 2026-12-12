@@ -109,6 +109,7 @@ struct CompactModelPicker: View {
     @Binding var browsing: String?
     let apply: (Companion.SettingsRequest) -> Void
 
+    @State private var replacement: QuickModelFavorite?
     @State private var favorites: [QuickModelFavorite] = QuickModelFavorites.load()
     private let gridColumns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
 
@@ -203,40 +204,57 @@ struct CompactModelPicker: View {
         return nil
     }
 
+    private func effectiveEffort(_ fav: QuickModelFavorite) -> String {
+        guard let model = resolvedOption(for: fav), !fav.effort.isEmpty else { return fav.effort }
+        if model.efforts.contains(fav.effort) { return fav.effort }
+        return model.defaultEffort ?? ""
+    }
+
     private func isFavoriteActive(_ fav: QuickModelFavorite) -> Bool {
-        guard options.openModel == nil, options.bedrockModel == nil else { return false }
-        guard options.backend == fav.backend else { return false }
+        guard provider == fav.backend else { return false }
         let targetID = resolvedOption(for: fav)?.id ?? fav.model
-        guard options.model.caseInsensitiveCompare(targetID) == .orderedSame else { return false }
-        if fav.effort.isEmpty { return options.effort.isEmpty }
-        return options.effort.caseInsensitiveCompare(fav.effort) == .orderedSame
+        return options.model.caseInsensitiveCompare(targetID) == .orderedSame
+            && options.effort.caseInsensitiveCompare(effectiveEffort(fav)) == .orderedSame
     }
 
     private func applyFavorite(_ fav: QuickModelFavorite) {
-        let target = resolvedOption(for: fav)
-        let modelID = target?.id ?? fav.model
-        let effort: String = {
-            guard let efforts = target?.efforts, !efforts.isEmpty else { return fav.effort }
-            if fav.effort.isEmpty || efforts.contains(fav.effort) { return fav.effort }
-            return target?.defaultEffort ?? efforts.last ?? ""
-        }()
-        apply(.init(backend: fav.backend, model: modelID, effort: effort))
+        apply(.init(backend: fav.backend, model: resolvedOption(for: fav)?.id ?? fav.model,
+                    effort: effectiveEffort(fav)))
         browsing = nil
     }
 
-    private func togglePin(model: Companion.ModelOption) {
-        guard shownProvider == "claude" || shownProvider == "codex" || shownProvider == "gemini" else { return }
-        let effort: String = {
-            if shownProvider == options.backend && model.id == options.model {
-                return options.effort
+    private func presets(for model: Companion.ModelOption, backend: String) -> [QuickModelFavorite] {
+        favorites.filter { $0.backend == backend && resolvedOption(for: $0)?.id == model.id }
+    }
+
+    private func save(_ item: QuickModelFavorite, replacing old: QuickModelFavorite? = nil) {
+        if let old, let index = favorites.firstIndex(of: old) {
+            favorites[index] = item
+        } else if favorites.count < QuickModelFavorites.maxCount {
+            favorites.append(item)
+        } else {
+            replacement = item
+            return
+        }
+        QuickModelFavorites.save(favorites)
+    }
+
+    @ViewBuilder private func presetChoices(_ model: Companion.ModelOption, backend: String,
+                                            editing old: QuickModelFavorite? = nil) -> some View {
+        let saved = presets(for: model, backend: backend)
+        let levels = [""] + model.efforts.filter { !$0.isEmpty }
+        Section(old == nil ? "Save to Quick Switch" : "Preset effort") {
+            ForEach(levels, id: \.self) { level in
+                let pinned = saved.contains { effectiveEffort($0) == level }
+                let title = model.efforts.isEmpty ? model.name : level.isEmpty ? "Default" : ChatSettingsLabels.effort(level)
+                Button {
+                    save(.init(backend: backend, model: model.id, effort: level, label: model.name), replacing: old)
+                } label: {
+                    if pinned { Label(title, systemImage: "checkmark") } else { Text(title) }
+                }
+                .disabled(pinned)
             }
-            if !options.effort.isEmpty && model.efforts.contains(options.effort) {
-                return options.effort
-            }
-            return model.defaultEffort ?? model.efforts.last ?? ""
-        }()
-        let item = QuickModelFavorite(backend: shownProvider, model: model.id, effort: effort, label: model.name)
-        favorites = QuickModelFavorites.toggle(item, in: favorites)
+        }
     }
 
     var body: some View {
@@ -262,6 +280,16 @@ struct CompactModelPicker: View {
         }
         .padding(.vertical, 4)
         .onAppear { favorites = QuickModelFavorites.load() }
+        .confirmationDialog("Replace a Quick Switch preset", isPresented: Binding(
+            get: { replacement != nil }, set: { if !$0 { replacement = nil } }
+        ), titleVisibility: .visible, presenting: replacement) { item in
+            ForEach(favorites) { existing in
+                Button(existing.label + " · " + ModelTierBadge.shortEffort(existing.effort)) {
+                    save(item, replacing: existing)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     // MARK: - Quick Switch
@@ -298,10 +326,27 @@ struct CompactModelPicker: View {
     private func quickSwitchPill(_ fav: QuickModelFavorite) -> some View {
         let color = mobileProviderColor(fav.backend)
         let active = isFavoriteActive(fav)
-        let title = resolvedOption(for: fav)?.name ?? fav.label
+        let model = resolvedOption(for: fav)
+        let title = model?.name ?? fav.label
+        let effort = effectiveEffort(fav)
         let iconName = (Backend(rawValue: fav.backend) ?? .claude).iconName
 
-        return Button { applyFavorite(fav) } label: {
+        // In a Form a row-level context menu can resolve to the first preset.
+        // Give each preset its own menu, with a tap still applying it immediately.
+        return Menu {
+            if let model, !model.efforts.isEmpty {
+                presetChoices(model, backend: fav.backend, editing: fav)
+            }
+            Button("Remove from Quick Switch", role: .destructive) {
+                favorites.removeAll { $0.id == fav.id }
+                QuickModelFavorites.save(favorites)
+            }
+            if favorites != QuickModelFavorites.defaults {
+                Button("Reset Quick Switch Defaults") {
+                    favorites = QuickModelFavorites.reset()
+                }
+            }
+        } label: {
             HStack(spacing: 6) {
                 Image(iconName)
                     .resizable().scaledToFit()
@@ -313,7 +358,8 @@ struct CompactModelPicker: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                    Text("\(Backend.label(fav.backend)) \u{00B7} \(ModelTierBadge.shortEffort(fav.effort))")
+                    Text(model?.efforts.isEmpty == true ? Backend.label(fav.backend)
+                         : "\(Backend.label(fav.backend)) · \(ModelTierBadge.shortEffort(effort))")
                         .font(.caption2)
                         .foregroundStyle(active ? color : .secondary)
                         .lineLimit(1)
@@ -336,18 +382,13 @@ struct CompactModelPicker: View {
                     .strokeBorder(active ? color.opacity(0.85) : Color.primary.opacity(0.09), lineWidth: active ? 1.3 : 0.8)
             )
             .contentShape(RoundedRectangle(cornerRadius: 10))
+        } primaryAction: {
+            applyFavorite(fav)
         }
+        .menuIndicator(.hidden)
         .buttonStyle(.plain)
-        .contextMenu {
-            Button("Remove from Quick Switch", role: .destructive) {
-                favorites = QuickModelFavorites.toggle(fav, in: favorites)
-            }
-            if favorites != QuickModelFavorites.defaults {
-                Button("Reset Quick Switch Defaults") {
-                    favorites = QuickModelFavorites.reset()
-                }
-            }
-        }
+        .accessibilityIdentifier("quick-switch-\(fav.id)")
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     // MARK: - Provider Rail
@@ -419,7 +460,7 @@ struct CompactModelPicker: View {
             isDefault: model.id.isEmpty || model.id == "default"
         )
         let canPin = shownProvider == "claude" || shownProvider == "codex" || shownProvider == "gemini"
-        let pinned = canPin && QuickModelFavorites.isPinned(backend: shownProvider, model: model.id, in: favorites)
+        let pinned = canPin && !presets(for: model, backend: shownProvider).isEmpty
 
         return ZStack(alignment: .topTrailing) {
             Button {
@@ -471,27 +512,21 @@ struct CompactModelPicker: View {
             .accessibilityIdentifier(isSelected ? "model-current" : "model-option-\(model.id)")
 
             if canPin {
-                Button { togglePin(model: model) } label: {
-                    Image(systemName: pinned ? "star.fill" : (isSelected ? "checkmark" : "star"))
+                Menu { presetChoices(model, backend: shownProvider) } label: {
+                    Image(systemName: pinned ? "star.fill" : "star")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(pinned ? Color.orange : (isSelected ? color : Color.secondary.opacity(0.55)))
                         .padding(8)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(pinned ? "Remove \(model.name) from Quick Switch" : "Pin \(model.name) to Quick Switch")
+                .accessibilityLabel("Save \(model.name) to Quick Switch")
+                .accessibilityIdentifier("save-preset-\(shownProvider)-\(model.id)")
             } else if isSelected {
                 Image(systemName: "checkmark")
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(color)
                     .padding(8)
-            }
-        }
-        .contextMenu {
-            if canPin {
-                Button(pinned ? "Remove from Quick Switch" : "Pin to Quick Switch") {
-                    togglePin(model: model)
-                }
             }
         }
     }

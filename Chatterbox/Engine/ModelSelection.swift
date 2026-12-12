@@ -116,10 +116,12 @@ final class ModelSelection {
     }
 
     static func apply(_ choice: ModelChoice, effort: String, to session: ChatSession) {
-        // From the Mac app: the agent, model and effort go to the service together (the switch
-        // is confirmed later, so separate steps lost the model; it waits there for a running reply).
-        if session.record.backend != choice.backend, let remote = session.remoteCommand {
-            var body: [String: JSON] = ["backend": .string(choice.backend.rawValue)]
+        // Changing models can reset effort, even within a provider. Deliver both in one
+        // command so the service sets the model first. Re-selecting the current backend
+        // would cancel a pending switch, so include it only for an actual switch.
+        if let remote = session.remoteCommand {
+            var body: [String: JSON] = [:]
+            if session.record.backend != choice.backend { body["backend"] = .string(choice.backend.rawValue) }
             switch choice.backend {
             case .claude: body["model"] = .string(choice.model ?? "default"); body["effort"] = .string(effort)
             case .codex: body["codexModel"] = choice.model.map(JSON.string) ?? .null; body["codexEffort"] = effort.isEmpty ? .null : .string(effort)

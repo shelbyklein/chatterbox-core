@@ -1933,8 +1933,8 @@ extension Companion.SettingsRequest {
         if let preset = change.preset {
             self = .init(preset: preset)
         } else if let picked = change.backend, picked != backend {
-            // Another agent's model: that agent, with the model picked.
-            self = .init(backend: picked, model: change.model)
+            // Drop the previous agent's settings, but keep the entire Quick Switch choice.
+            self = .init(backend: picked, model: change.model, effort: change.effort)
         } else if let open = change.openModel {
             openModel = open; bedrockModel = nil; effort = nil
         } else if let bedrock = change.bedrockModel {

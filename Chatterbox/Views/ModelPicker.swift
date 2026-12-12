@@ -167,6 +167,7 @@ struct ModelPopover: View {
     @State private var editing: PickerSetup?
     @State private var editIndex: Int?
     @State private var setupName = ""
+    @State private var setupEffort = ""
     @State private var expanded = false
     @State private var searching = false
     @State private var query = ""
@@ -275,7 +276,7 @@ struct ModelPopover: View {
     private func pick(_ setup: PickerSetup) {
         guard !locked(setup) else { return }
         let before = current
-        if before.provider != setup.provider || before.model != setup.model {
+        if !before.matches(setup) {
             history.sessionID = session.id
             history.previous = before
         }
@@ -410,7 +411,14 @@ struct ModelPopover: View {
                         Spacer(minLength: 0)
                         Text("⌥⌘\(index + 1)").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize()
                     }
-                    Text(summary(setup)).font(.system(size: 11)).foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Text(modelName(setup)).truncationMode(.middle).foregroundStyle(.secondary)
+                        if !effortLevels(for: setup).isEmpty {
+                            Text(effortName(setup.effort)).fontWeight(.semibold).fixedSize()
+                                .foregroundStyle(color)
+                        }
+                    }
+                    .font(.system(size: 11))
                 }
             }
             .lineLimit(1).padding(.horizontal, 9)
@@ -426,7 +434,7 @@ struct ModelPopover: View {
         .accessibilityLabel("Quick Switch: " + setup.name)
         .accessibilityValue(summary(setup))
         .contextMenu {
-            Button("Rename…") { edit(setup, at: index) }
+            Button("Edit preset…") { edit(setup, at: index) }
             Button("Remove from Quick Switch") {
                 favorites.remove(at: index)
                 saveFavorites()
@@ -449,23 +457,43 @@ struct ModelPopover: View {
     }
 
     private func edit(_ setup: PickerSetup, at index: Int? = nil) {
-        editIndex = index ?? favorites.firstIndex { $0.matches(setup) }
+        // Saving a new effort for a model must never implicitly overwrite a preset.
+        editIndex = index
         setupName = editIndex.map { favorites[$0].name } ?? ""
+        setupEffort = ModelSelection.closest(setup.effort, in: effortLevels(for: setup))
         editing = setup
+    }
+
+    private func effortLevels(for setup: PickerSetup) -> [String] {
+        if let choice = setup.choice { return ModelSelection.efforts(choice).filter { !$0.isEmpty } }
+        if setup.provider == .bedrock && BedrockModels.isClaudeModel(setup.model) {
+            return ["low", "medium", "high"]
+        }
+        return []
     }
 
     @ViewBuilder private var setupEditor: some View {
         if let setup = editing {
             VStack(alignment: .leading, spacing: 10) {
-                Text(summary(setup)).font(.headline)
+                let levels = effortLevels(for: setup)
+                Text(modelName(setup)).font(.headline)
                 TextField("Name this setup", text: $setupName)
                     .focused($focus, equals: .name)
                     .onAppear { focus = .name }
-                if favorites.count == QuickModelFavorites.maxCount {
+                if !levels.isEmpty {
+                    Picker("Effort", selection: $setupEffort) {
+                        Text("Auto").tag("")
+                        ForEach(levels, id: \.self) { level in
+                            Text(ChatView.effortLabel(level)).tag(level)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                }
+                if setup.name.isEmpty && favorites.count == QuickModelFavorites.maxCount {
                     Picker("Replace", selection: $editIndex) {
                         Text("Choose a shortcut").tag(nil as Int?)
                         ForEach(favorites.indices, id: \.self) { i in
-                            Text(favorites[i].name).tag(Optional(i))
+                            Text(favorites[i].name + " · " + summary(favorites[i])).tag(Optional(i))
                         }
                     }
                 }
@@ -475,6 +503,7 @@ struct ModelPopover: View {
                     Button("Cancel") { editing = nil }.keyboardShortcut(.cancelAction)
                     Button("Save") {
                         var saved = setup
+                        saved.effort = setupEffort
                         saved.name = setupName.trimmingCharacters(in: .whitespacesAndNewlines)
                         if let editIndex { favorites[editIndex] = saved } else { favorites.append(saved) }
                         saveFavorites()
@@ -762,8 +791,7 @@ struct ModelPopover: View {
     // MARK: - Effort
 
     private var stops: [String] {
-        if current.provider == .open || session.usesBedrockBridge { return [] }
-        return ModelSelection.efforts(ModelSelection.current(session)).filter { !$0.isEmpty }
+        effortLevels(for: current)
     }
 
     private func effortName(_ effort: String) -> String {

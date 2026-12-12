@@ -163,7 +163,6 @@ struct QuickModelFavorite: Codable, Identifiable, Equatable, Hashable, Sendable 
     var label: String
 
     var id: String { "\(backend)|\(model)|\(effort)" }
-    var modelKey: String { "\(backend.lowercased())|\(model.lowercased())" }
 }
 
 /// Persistence and defaults for the model picker's Quick Switch favorites (up to 4 combos).
@@ -198,36 +197,6 @@ enum QuickModelFavorites {
     static func reset() -> [QuickModelFavorite] {
         AppPreferences.defaults.removeObject(forKey: key)
         return defaults
-    }
-
-    static func isPinned(backend: String, model: String, in items: [QuickModelFavorite]) -> Bool {
-        let key = "\(backend.lowercased())|\(model.lowercased())"
-        return items.contains { $0.modelKey == key }
-    }
-
-    /// Pins or unpins a model combo; capping at `maxCount` drops the oldest entry so the 2×2 grid stays tidy.
-    static func toggle(_ item: QuickModelFavorite, in current: [QuickModelFavorite]) -> [QuickModelFavorite] {
-        var next = current
-        if let idx = next.firstIndex(where: { $0.modelKey == item.modelKey }) {
-            next.remove(at: idx)
-        } else {
-            next.append(item)
-            if next.count > maxCount {
-                next.removeFirst(next.count - maxCount)
-            }
-        }
-        save(next)
-        return next
-    }
-
-    /// Updates an existing favorite's effort in place if pinned.
-    static func updateEffort(_ effort: String, for backend: String, model: String, in current: [QuickModelFavorite]) -> [QuickModelFavorite] {
-        let key = "\(backend.lowercased())|\(model.lowercased())"
-        var next = current
-        guard let idx = next.firstIndex(where: { $0.modelKey == key }) else { return current }
-        next[idx].effort = effort
-        save(next)
-        return next
     }
 }
 
