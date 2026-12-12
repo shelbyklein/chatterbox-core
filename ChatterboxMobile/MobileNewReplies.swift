@@ -247,50 +247,18 @@ struct MobileNewReplies: View {
         return items
     }
 
-    /// Chatterbox (and its sidechats/work threads/worktrees) lives in its own dedicated bottom tab
-    /// on iPhone & Duo, so dedicated Activity leaves it out to avoid duplicates.
-    private var chatterboxFamilyIDs: Set<UUID> {
-        let projectChats: [Companion.ChatSummary] = (store.chatList?.groups ?? [])
-            .filter { $0.kind == .projects }
-            .flatMap(\.chats)
-        let roots = projectChats.filter { chat in
-            chat.workOf == nil && chat.sidechatOf == nil && chat.sidequestOf == nil && chat.worktreeBranch == nil && chat.worktreeOf == nil
-        }
-        let preferred = roots.first { chat in
-            let byProject = chat.project?.caseInsensitiveCompare("Chatterbox") == .orderedSame
-            let byTitle = chat.title.caseInsensitiveCompare("Chatterbox") == .orderedSame
-            return byProject || byTitle
-        }
-        guard let root = preferred else { return [] }
-        var ids = Set<UUID>([root.id])
-        var branchIDs = Set<UUID>()
-        for chat in chats where chat.sidechatOf == root.id || chat.sidequestOf == root.id || chat.workOf == root.id || chat.worktreeOf == root.id {
-            ids.insert(chat.id)
-            if chat.worktreeOf == root.id || chat.worktreeBranch != nil { branchIDs.insert(chat.id) }
-        }
-        for chat in chats {
-            if let parent = chat.sidechatOf ?? chat.sidequestOf ?? chat.workOf, branchIDs.contains(parent) {
-                ids.insert(chat.id)
-            }
-        }
-        return ids
-    }
-
-    // Worktrees, work threads, sidequests, and Sidechats all flow into Activity and nest inside
-    // their parent's card when the parent is present. Dedicated Activity excludes Agent sessions
-    // (they have their own circle grid at the top) and Chatterbox (its own dedicated bottom tab).
+    // Chatterbox and its related threads follow the same Activity rules as every
+    // other mobile project. Agents have their own row in dedicated Activity.
     private var replies: [Companion.TurnCompletion] {
-        let hidden = dedicated ? chatterboxFamilyIDs : []
         return MobileSeenReplies.shared.newest(in: activity.filter { completion in
             guard let chat = summary(completion.chatID) else { return false }
-            if dedicated, isAgentSession(chat) || hidden.contains(chat.id) { return false }
+            if dedicated, isAgentSession(chat) { return false }
             return matches(chat) && !MobileActivityDismissals.shared.hides(completion)
         }, limit: dedicated ? .max : 3)
     }
     private var working: [Companion.ChatSummary] {
-        let hidden = dedicated ? chatterboxFamilyIDs : []
         return chats.filter { chat in
-            if dedicated, isAgentSession(chat) || hidden.contains(chat.id) { return false }
+            if dedicated, isAgentSession(chat) { return false }
             let hasWork = chat.isWaitingOnYou || chat.isRunning || !(chat.activeSubagents?.isEmpty ?? true)
             return hasWork && matches(chat) && !MobileActivityDismissals.shared.hides(chat, activity: activity)
         }
@@ -303,10 +271,8 @@ struct MobileNewReplies: View {
     /// never counted as working/turning and never shown with a spinner).
     private var queuedReady: [Companion.ChatSummary] {
         guard dedicated else { return [] }
-        let hidden = chatterboxFamilyIDs
         return chats.filter { chat in
             !isAgentSession(chat)
-                && !hidden.contains(chat.id)
                 && !chat.isRunning && !chat.isWaitingOnYou
                 && (chat.queuedCount ?? 0) > 0
                 && matches(chat)
@@ -346,15 +312,13 @@ struct MobileNewReplies: View {
             .union(entries.compactMap { MobileActivityGroup.parent(of: $0, in: chats)?.id })
         let agents = agentItems
         let agentSessionIDs = Set(agents.map(\.sessionID))
-        let chatterboxIDs = dedicated ? chatterboxFamilyIDs : []
         let pinned: [Companion.ChatSummary] = dedicated ? chats.filter {
             $0.pinnedRank != nil
                 && !isAgentSession($0)
-                && !chatterboxIDs.contains($0.id)
                 && !activeFamilyIDs.contains($0.id)
                 && matches($0)
         }.sorted { ($0.pinnedRank ?? 0) < ($1.pinnedRank ?? 0) } : []
-        let excludedFromRecent = activeFamilyIDs.union(pinned.map(\.id)).union(agentSessionIDs).union(chatterboxIDs)
+        let excludedFromRecent = activeFamilyIDs.union(pinned.map(\.id)).union(agentSessionIDs)
         let recentChats = dedicated ? MobileSeenReplies.shared.recent(
             in: chats.filter { !isAgentSession($0) && matches($0) },
             excluding: excludedFromRecent
