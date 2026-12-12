@@ -1893,6 +1893,14 @@ enum Companion {
         var queue: Bool? = nil
         /// When adding to the queue while working, arm this message to auto-send once the turn finishes.
         var sendNext: Bool? = nil
+
+        /// Base64 already expands originals by a third. Escaping its slashes again can
+        /// push an otherwise valid upload beyond the companion request limit.
+        func encodedForUpload() throws -> Data {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            return try encoder.encode(self)
+        }
     }
 
     struct Upload: Codable {

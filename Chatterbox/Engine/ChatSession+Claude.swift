@@ -14,6 +14,7 @@ extension ChatSession {
         // Shown before the agent is started or woken, which can take a moment.
         onChange?(self)
 
+        let message = Attachments.prepared(message, for: record.bedrockModel == nil ? .claude : .bedrock)
         // A PC chat's files are copied there first; images go inline as usual.
         if runMachine != nil, message.attachments.contains(where: { $0.kind != .image }) {
             Task {

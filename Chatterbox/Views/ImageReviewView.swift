@@ -499,6 +499,11 @@ struct ImageReviewView: View {
                 return
             }
         }
+        if let warning = Attachments.usage(attachments).warning {
+            Attachments.remove(attachments.filter { $0.id != attachment.id })
+            error = warning
+            return
+        }
         onSend(message(marks.map { $0.note() }, drawn: hasAnnotations), attachments)
         dismiss()
     }
@@ -525,6 +530,11 @@ struct ImageReviewView: View {
             notes += draft.marks.map { $0.note(page: index + 1) }
         }
         attachments.append(attachment)
+        if let warning = Attachments.usage(attachments).warning {
+            Attachments.remove(attachments.filter { $0.id != attachment.id })
+            error = warning
+            return
+        }
         onSend(message(notes, drawn: !pages.isEmpty, attachedPages: pages), attachments)
         dismiss()
     }

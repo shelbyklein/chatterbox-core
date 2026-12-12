@@ -461,8 +461,16 @@ final class ChatSession: Identifiable {
 
     // MARK: - Public API
 
+    /// Backstop for alternate entry points and multiple queued prompts combined into a turn.
+    private func acceptsAttachments(_ files: [Attachment]) -> Bool {
+        guard !files.isEmpty, let warning = Attachments.usage(files).warning else { return true }
+        notice("Attachments exceed the \(PromptUpload.size(PromptUpload.limit)) limit. " + warning)
+        onChange?(self)
+        return false
+    }
+
     func send(_ raw: String, attachments: [Attachment] = []) {
-        guard !isRestartingThread else { return }
+        guard !isRestartingThread, acceptsAttachments(attachments) else { return }
         if remoteCommand == nil { ensureHistory() }
         // A work thread held while the Mac is under pressure: writing here starts it (what's
         // held goes first; ChatSession+Pressure).
@@ -509,7 +517,7 @@ final class ChatSession: Identifiable {
     /// Adds a message directly to the waiting queue without starting a turn (even when idle).
     /// When `sendNext` is true while running (or Auto-Resume is enabled), arms it to auto-send.
     func enqueue(_ raw: String, attachments: [Attachment] = [], sendNext: Bool = false) {
-        guard !isRestartingThread else { return }
+        guard !isRestartingThread, acceptsAttachments(attachments) else { return }
         let message = UserMessage(text: raw.trimmingCharacters(in: .whitespacesAndNewlines), attachments: attachments)
         guard !message.text.isEmpty || !attachments.isEmpty else { return }
         let effectiveSendNext = sendNext || autoResumeQueued
@@ -568,7 +576,7 @@ final class ChatSession: Identifiable {
     /// ⌘↩ while the agent works: stop what it's doing and take this message right away,
     /// leaving any other queued messages untouched.
     func sendNow(_ raw: String, attachments: [Attachment] = []) {
-        guard !isRestartingThread else { return }
+        guard !isRestartingThread, acceptsAttachments(attachments) else { return }
         if let remoteCommand {
             if isRunning { skipFinishedAlert = true }
             remoteCommand("sendNow", ["text": .string(raw), "attachments": (try? .value(attachments)) ?? []]); return
@@ -612,7 +620,7 @@ final class ChatSession: Identifiable {
 
     /// Combines all queued messages in order and sends them as one turn (stopping the current turn if running).
     func sendAllQueued() {
-        guard !isRestartingThread else { return }
+        guard !isRestartingThread, acceptsAttachments(queuedItems.flatMap { $0.attachments ?? [] }) else { return }
         if let remoteCommand {
             if isRunning { skipFinishedAlert = true }
             remoteCommand("sendAllQueued", [:]); return
@@ -1001,6 +1009,7 @@ final class ChatSession: Identifiable {
         record.autoResumePausedReason = nil
         let text = chosen.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
         let attachments = chosen.flatMap { $0.attachments ?? [] }
+        guard acceptsAttachments(attachments) else { return }
         let single = chosen.count == 1 ? chosen[0] : nil
         record.items.removeAll { $0.kind == .user && $0.queued == true && idSet.contains($0.id) }
         pendingSteering.removeAll()

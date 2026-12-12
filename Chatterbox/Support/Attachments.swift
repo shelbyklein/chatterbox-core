@@ -29,9 +29,14 @@ struct UserMessage {
 }
 
 enum Attachments {
-    /// Claude resizes anything larger, so sending more only costs upload time.
-    static let maxImageEdge = 2576
-    static let maxImageBytes = 5 * 1024 * 1024
+    /// Measure the on-disk originals, including non-image files and queue recalls.
+    static func usage(_ files: [Attachment]) -> PromptUpload {
+        PromptUpload(bytes: files.reduce(0) { $0 + fileSize($1) })
+    }
+
+    private static func fileSize(_ file: Attachment) -> Int {
+        (try? file.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+    }
 
     static let directory: URL = {
         let root = ProcessInfo.processInfo.environment["CHATTERBOX_DATA_DIR"].map { URL(fileURLWithPath: $0) } ?? Flavor.current.dataDirectory
@@ -42,14 +47,14 @@ enum Attachments {
 
     // MARK: - Import
 
-    /// Copies a file into the attachment store, converting images Claude can't read (HEIC, TIFF, …).
+    /// Copies a file into the attachment store, preserving the exact original bytes.
     static func importFile(_ source: URL) throws -> Attachment {
         let type = UTType(filenameExtension: source.pathExtension) ?? .data
         return try importFile(source, name: source.lastPathComponent, type: type)
     }
 
     private static func importFile(_ source: URL, name: String, type: UTType) throws -> Attachment {
-        // Only photos and screenshots are resized for the agent. Design files that macOS also
+        // Inspect photos and screenshots for their actual format. Design files that macOS also
         // counts as images (Illustrator, Photoshop, EPS, SVG) are kept as the original file.
         if rasterTypes.contains(where: type.conforms(to:)) {
             return try importImage(at: source, name: name)
@@ -71,8 +76,7 @@ enum Attachments {
         return try importImage(at: temp, name: name)
     }
 
-    /// Imports an upload from the phone: videos (and other typed files) keep their original bytes
-    /// and extension; images go through `importImageData` for sizing/format normalization.
+    /// Imports an upload from the phone: videos keep their extensions and images are identified by content.
     static func importUploadData(_ data: Data, name: String) throws -> Attachment {
         let ext = (name as NSString).pathExtension.lowercased()
         let type = ext.isEmpty ? nil : UTType(filenameExtension: ext)
@@ -90,105 +94,62 @@ enum Attachments {
 
     private static func importImage(at source: URL, name: String) throws -> Attachment {
         guard let src = CGImageSourceCreateWithURL(source as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] else {
+              CGImageSourceGetCount(src) > 0,
+              let type = (CGImageSourceGetType(src) as String?).flatMap(UTType.init) else {
             throw AttachmentError("\(name) isn't an image macOS can read.")
         }
-        let width = props[kCGImagePropertyPixelWidth] as? Int ?? 0
-        let height = props[kCGImagePropertyPixelHeight] as? Int ?? 0
-        let size = (try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        let sourceType = (CGImageSourceGetType(src) as String?).flatMap(UTType.init) ?? .image
-        let native: [UTType] = [.png, .jpeg, .gif, .webP]
         let id = UUID()
-        let folder = try folder(for: id)
-
-        // Already fine as-is: keep the original bytes.
-        if native.contains(sourceType), max(width, height) <= maxImageEdge, size <= maxImageBytes {
-            let filename = imageFilename(name, type: sourceType)
-            let dest = folder.appendingPathComponent(safeName(filename))
-            try FileManager.default.copyItem(at: source, to: dest)
-            return Attachment(id: id, name: filename, path: dest.path,
-                              mediaType: sourceType.preferredMIMEType ?? "image/png", kind: .image)
-        }
-
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: min(max(width, height, 1), maxImageEdge),
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else {
-            throw AttachmentError("Couldn't convert \(name).")
-        }
-        let hasAlpha = ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
-        let outType: UTType = hasAlpha ? .png : .jpeg
-        let filename = imageFilename(name, type: outType)
-        let dest = folder.appendingPathComponent(safeName(filename))
-        guard let out = CGImageDestinationCreateWithURL(dest as CFURL, outType.identifier as CFString, 1, nil) else {
-            throw AttachmentError("Couldn't convert \(name).")
-        }
-        CGImageDestinationAddImage(out, image, [kCGImageDestinationLossyCompressionQuality: 0.88] as CFDictionary)
-        guard CGImageDestinationFinalize(out) else { throw AttachmentError("Couldn't convert \(name).") }
+        let filename = imageFilename(name, type: type)
+        let dest = try folder(for: id).appendingPathComponent(safeName(filename))
+        try FileManager.default.copyItem(at: source, to: dest)
         return Attachment(id: id, name: filename, path: dest.path,
-                          mediaType: outType.preferredMIMEType ?? "image/png", kind: .image)
+                          mediaType: type.preferredMIMEType ?? "application/octet-stream", kind: .image)
     }
 
-    // MARK: - Inline (Gemini)
+    enum ImageTarget { case claude, bedrock, gemini, codex }
 
-    /// Pictures that go inside a prompt as base64 (Gemini) rather than as a file the agent
-    /// reads. Imported screenshots stay PNG at up to 2576 px, often 8 MB each; twelve of them
-    /// once made a 120 MB prompt that froze the service. Inline copies are capped well below.
-    static let inlineImageEdge = 2048
-    static let inlineImageBytes = 1_500_000
+    /// Only change the provider's input, never the transcript or the file. Images outside
+    /// an inline envelope travel by path like PDFs, including when copied to a PC.
+    static func prepared(_ message: UserMessage, for target: ImageTarget) -> UserMessage {
+        var result = message
+        // Keep the Gemini CLI frame below 20 MB including base64 and prompt context.
+        var remaining = target == .gemini ? 12_000_000 : PromptUpload.limit
+        var imageCount = 0
+        for i in result.attachments.indices where result.attachments[i].kind == .image {
+            let file = result.attachments[i]
+            let size = fileSize(file)
+            if size > 0, size <= remaining, canEmbed(file, bytes: size, index: imageCount, target: target) {
+                remaining -= size
+                imageCount += 1
+            } else {
+                result.attachments[i].kind = .other
+            }
+        }
+        return result
+    }
 
-    /// The bytes to inline for an image attachment: the file as it is when it's already small
-    /// and a type the agent reads, otherwise a JPEG of at most `inlineImageEdge` px, flattened
-    /// onto white (transparency doesn't help the agent read a picture). Nil if it can't be read.
-    /// Decoding a large picture takes a while: call it off the main thread.
+    private static func canEmbed(_ file: Attachment, bytes: Int, index: Int, target: ImageTarget) -> Bool {
+        let mime = file.mediaType
+        if target == .gemini {
+            return ["image/png", "image/jpeg", "image/webp", "image/heic", "image/heif"].contains(mime)
+        }
+        guard ["image/png", "image/jpeg", "image/webp", "image/gif"].contains(mime) else { return false }
+        if target == .codex && mime != "image/gif" { return true }
+        guard let src = CGImageSourceCreateWithURL(file.url as CFURL, nil), CGImageSourceGetCount(src) == 1,
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return false }
+        if target == .codex { return true }
+        // Claude accepts 10 MB of base64 per image, Bedrock accepts 5 MB.
+        return index < 20 && max(width, height) <= 8_000 && bytes <= (target == .bedrock ? 3_750_000 : 7_500_000)
+    }
+
     static func inlineImage(_ attachment: Attachment) -> (data: Data, mediaType: String)? {
-        let url = attachment.url
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else {
-            return (try? Data(contentsOf: url)).map { ($0, attachment.mediaType) }
-        }
-        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
-        let width = props?[kCGImagePropertyPixelWidth] as? Int ?? 0
-        let height = props?[kCGImagePropertyPixelHeight] as? Int ?? 0
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? Int.max
-        let sourceType = (CGImageSourceGetType(src) as String?).flatMap(UTType.init) ?? .image
-        if [UTType.png, .jpeg, .gif, .webP].contains(sourceType), width > 0,
-           max(width, height) <= inlineImageEdge, size <= inlineImageBytes,
-           let data = try? Data(contentsOf: url) {
-            return (data, sourceType.preferredMIMEType ?? attachment.mediaType)
-        }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: min(max(width, height, 1), inlineImageEdge),
-        ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
-        var flat = image
-        if ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo),
-           let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
-                                   space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
-            let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-            context.setFillColor(CGColor(gray: 1, alpha: 1))
-            context.fill(rect)
-            context.draw(image, in: rect)
-            if let drawn = context.makeImage() { flat = drawn }
-        }
-        // Step the quality down until it fits; a busy 2048 px screenshot rarely needs more than one step.
-        var best: Data?
-        for quality in [0.85, 0.7, 0.55] {
-            let data = NSMutableData()
-            guard let out = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(out, flat, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-            guard CGImageDestinationFinalize(out) else { return nil }
-            best = data as Data
-            if data.length <= inlineImageBytes { break }
-        }
-        return best.map { ($0, "image/jpeg") }
+        guard attachment.kind == .image, let data = try? Data(contentsOf: attachment.url) else { return nil }
+        return (data, attachment.mediaType)
     }
 
-    /// Keep an existing matching extension verbatim. Only replace a raster extension when
-    /// conversion changes the format; a dotted stem such as "Proof v1.2" is still a stem.
+    /// Keep an existing matching extension verbatim. A dotted stem such as "Proof v1.2" is still a stem.
     private static func imageFilename(_ name: String, type: UTType) -> String {
         let ext = (name as NSString).pathExtension
         let namedType = UTType(filenameExtension: ext.lowercased())

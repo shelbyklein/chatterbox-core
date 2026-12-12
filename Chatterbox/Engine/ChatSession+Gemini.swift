@@ -28,6 +28,7 @@ extension ChatSession {
     private func geminiDeliver(_ message: UserMessage, earlierItems: Int) async {
         do {
             let (process, sessionID) = try await geminiEnsureSession(earlierItems: earlierItems)
+            let message = Attachments.prepared(message, for: .gemini)
             let pictures = message.attachments.filter { $0.kind == .image }
             let images = pictures.isEmpty ? [] : await Task.detached(priority: .userInitiated) {
                 pictures.compactMap(Attachments.inlineImage)
@@ -44,10 +45,10 @@ extension ChatSession {
     }
 
     /// The prompt's blocks: what the agent should know first (a handoff, changed
-    /// instructions), then the message and its pictures. Other files go as paths. Pictures are
-    /// inlined as made small by `Attachments.inlineImage`; pass `images` already made off the
-    /// main thread, or they're made here.
+    /// instructions), then the message and its pictures.
+    /// Read originals off the main thread. Larger pictures and other files go as paths.
     func geminiContent(for message: UserMessage, images: [(data: Data, mediaType: String)]? = nil) -> [JSON] {
+        let message = images == nil ? Attachments.prepared(message, for: .gemini) : message
         var preamble: [String] = []
         if let shell = takeShellContext() { preamble.append(shell) }
         if let handoff = record.pendingHandoff {

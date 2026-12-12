@@ -89,18 +89,6 @@ struct MobileNoticeReportCard: View {
     }
 }
 
-extension UIImage {
-    func scaledDown(toEdge maxEdge: CGFloat) -> UIImage {
-        let edge = max(size.width, size.height)
-        guard edge > maxEdge else { return self }
-        let ratio = maxEdge / edge
-        let target = CGSize(width: size.width * ratio, height: size.height * ratio)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        return UIGraphicsImageRenderer(size: target, format: format).image { _ in draw(in: CGRect(origin: .zero, size: target)) }
-    }
-}
-
 /// Isolates transcript layout from the screen's navigation and attachment presentation.
 struct MobileTranscriptRows: View {
     let items: [Companion.Item]

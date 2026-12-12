@@ -243,18 +243,21 @@ final class CompanionServer {
             return
         }
         connection.start(queue: .main)
-        receive(on: connection, buffer: Data())
+        receive(on: connection, buffer: RequestBuffer())
     }
 
+    // One owner per connection. Capturing a Data value by copy in every 64 KB callback
+    // would copy the whole partially received upload on every append.
+    private final class RequestBuffer { var bytes = Data() }
+
     /// Reads one request (headers, then a body up to its Content-Length), answers it, and closes.
-    private func receive(on connection: NWConnection, buffer: Data) {
+    private func receive(on connection: NWConnection, buffer: RequestBuffer) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             Task { @MainActor in
                 guard let self else { return connection.cancel() }
-                var buffer = buffer
-                if let data { buffer.append(data) }
-                if buffer.count > Companion.maxRequestBytes || error != nil { return connection.cancel() }
-                switch HTTPRequest.parse(buffer) {
+                if let data { buffer.bytes.append(data) }
+                if buffer.bytes.count > Companion.maxRequestBytes || error != nil { return connection.cancel() }
+                switch HTTPRequest.parse(buffer.bytes) {
                 case .request(let request):
                     let started = Date()
                     let response = await self.respondAsync(to: request)
@@ -518,9 +521,14 @@ final class CompanionServer {
             guard let body = try? Companion.decoder.decode(Companion.SendRequest.self, from: request.body) else {
                 return .error(400, "Bad request.")
             }
+            let uploads = body.images ?? []
+            if let warning = PromptUpload(bytes: uploads.reduce(0) { $0 + $1.data.count }).warning {
+                return .error(413, warning)
+            }
             var images: [Attachment] = []
-            for upload in body.images ?? [] {
+            for upload in uploads {
                 do { images.append(try Attachments.importUploadData(upload.data, name: upload.name)) } catch {
+                    Attachments.remove(images)
                     return .error(400, "Couldn't read \(upload.name): \(error.localizedDescription)")
                 }
             }

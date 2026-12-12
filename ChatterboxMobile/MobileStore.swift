@@ -726,7 +726,14 @@ final class MobileStore {
     /// `sendNext` arms the newly queued message to auto-send as soon as the active turn finishes.
     func send(_ text: String, images: [Companion.Upload] = [], now: Bool = false, queue: Bool = false, sendNext: Bool = false, to id: UUID) async throws -> Companion.ChatDetail {
         await waitForPendingItemEdits(in: id)
-        let body = try JSONEncoder().encode(Companion.SendRequest(text: text, images: images.isEmpty ? nil : images, now: now ? true : nil, queue: queue ? true : nil, sendNext: sendNext ? true : nil))
+        let usage = PromptUpload(bytes: images.reduce(0) { $0 + $1.data.count })
+        if let warning = usage.warning { throw MobileError(message: warning) }
+        let request = Companion.SendRequest(text: text, images: images.isEmpty ? nil : images, now: now ? true : nil,
+                                            queue: queue ? true : nil, sendNext: sendNext ? true : nil)
+        let body = try await Task.detached(priority: .userInitiated) { try request.encodedForUpload() }.value
+        guard body.count < Companion.maxRequestBytes - 65_536 else {
+            throw MobileError(message: "This message is too large. Send the text and attachments separately.")
+        }
         let detail: Companion.ChatDetail = try await call("/v1/chats/\(id.uuidString)/messages", method: "POST", body: body)
         applySummary(detail.summary)
         return detail

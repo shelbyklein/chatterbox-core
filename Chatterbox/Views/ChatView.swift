@@ -1222,7 +1222,11 @@ struct ChatView: View {
                         .font(.caption).foregroundStyle(.secondary)
                         .padding(.leading, Self.composerTextLeading)
                 }
-                if !attachments.isEmpty { attachmentTray }
+                if !attachments.isEmpty {
+                    attachmentTray
+                    PromptUploadMeter(usage: uploadUsage, accent: appearance.style.agentColor(for: session),
+                                      includesDelayed: !delayedFiles.isEmpty)
+                }
                 if !nextSteps.isEmpty && !session.isRunning { nextStepsRow }
                 if let attachError {
                     Label(attachError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
@@ -1295,8 +1299,14 @@ struct ChatView: View {
         composerFocused = true
     }
 
+    private var delayedFiles: [Attachment] { model.delayedPrompts[session.id]?.attachments ?? [] }
+
+    private var uploadUsage: PromptUpload {
+        Attachments.usage(delayedFiles + attachments)
+    }
+
     private var canSend: Bool {
-        !session.isRestartingThread && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
+        !session.isRestartingThread && (attachments.isEmpty || !uploadUsage.isOver) && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
     }
 
     private var canQueue: Bool {
@@ -1624,6 +1634,7 @@ struct ChatView: View {
     private func submit(now: Bool, queue: Bool = false, sendNext: Bool = false, bypassQueuePrompt: Bool = false, requiresActiveTile: Bool = true) {
         guard (!requiresActiveTile || tileActive), !isMainChat || (!switchingChats && model.selectedID == session.id) else { return }
         ActiveDraftEditors.commitAll()
+        guard attachments.isEmpty || !uploadUsage.isOver else { return }
         pinVisibleStartIfNeeded()
         isNearBottom = true
         if !canSend {

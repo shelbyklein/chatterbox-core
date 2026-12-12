@@ -1100,7 +1100,7 @@ struct MobileReviewView: View {
         switch source {
         case .image(let image, let name):
             if !marks.isEmpty || !strokes.isEmpty {
-                let marked = ReviewRendering.annotated(image, marks: marks.map(\.rect), strokes: strokes, maxEdge: 2576)
+                let marked = ReviewRendering.annotated(image, marks: marks.map(\.rect), strokes: strokes)
                 guard let pending = ReviewRendering.pending(marked, name: "Marked up \(base)") else { return failed() }
                 images.append(pending)
             } else if alwaysAttachImage {
@@ -1135,7 +1135,7 @@ struct MobileReviewView: View {
                         guard let sourceImage = loaded else { failed(); return }
                         let itemMarks = marks.filter { $0.page == number }
                         let itemStrokes = strokes.filter { $0.page == number }
-                        let marked = ReviewRendering.annotated(sourceImage, marks: itemMarks.map(\.rect), strokes: itemStrokes, maxEdge: 2576)
+                        let marked = ReviewRendering.annotated(sourceImage, marks: itemMarks.map(\.rect), strokes: itemStrokes)
                         let itemBase = (item.name as NSString).deletingPathExtension
                         guard let pending = ReviewRendering.pending(marked, name: "Marked up \(itemBase)") else { failed(); return }
                         builtImages.append(pending)
@@ -1159,7 +1159,7 @@ struct MobileReviewView: View {
                 let shot = ReviewRendering.page(pdfPage, longSide: 1800)
                 let pageMarksList = marks.filter { $0.page == number }.map(\.rect)
                 let pageStrokesList = strokes.filter { $0.page == number }
-                let marked = ReviewRendering.annotated(shot, marks: pageMarksList, strokes: pageStrokesList, maxEdge: 1800)
+                let marked = ReviewRendering.annotated(shot, marks: pageMarksList, strokes: pageStrokesList)
                 guard let pending = ReviewRendering.pending(marked, name: "Marked up \(base) page \(number)") else { return failed() }
                 images.append(pending)
             }
@@ -1978,8 +1978,8 @@ enum ReviewRendering {
         }
     }
 
-    /// The image no longer than `maxEdge` pixels, with its pen strokes and numbered marks drawn.
-    static func annotated(_ image: UIImage, marks: [CGRect], strokes: [ReviewStroke] = [], maxEdge: CGFloat) -> UIImage {
+    /// A separate marked-up image at source resolution, with legible marks on tiny sprites.
+    static func annotated(_ image: UIImage, marks: [CGRect], strokes: [ReviewStroke] = []) -> UIImage {
         let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
         let edge = max(pixels.width, pixels.height)
         guard edge > 0 else { return image }
@@ -1987,12 +1987,11 @@ enum ReviewRendering {
         let target: CGSize
         if pixelCrisp {
             // Integer nearest-neighbor upscale so pixel art stays sharp and badges/strokes stay legible.
-            let upscale = max(1, Int((min(1024, maxEdge) / edge).rounded(.up)))
+            let upscale = max(1, Int((1024 / edge).rounded(.up)))
             target = CGSize(width: (pixels.width * CGFloat(upscale)).rounded(),
                             height: (pixels.height * CGFloat(upscale)).rounded())
         } else {
-            let ratio = min(1, maxEdge / edge)
-            target = CGSize(width: (pixels.width * ratio).rounded(), height: (pixels.height * ratio).rounded())
+            target = pixels
         }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -2033,10 +2032,9 @@ enum ReviewRendering {
         }
     }
 
-    /// Ready for the message box: PNG, or JPEG when a PNG would be heavy (photos).
+    /// New markup is always lossless, even on a large image.
     static func pending(_ image: UIImage, name: String) -> PendingImage? {
-        guard var data = image.pngData() else { return nil }
-        if data.count > 3_000_000, let jpeg = image.jpegData(compressionQuality: 0.9) { data = jpeg }
+        guard let data = image.pngData() else { return nil }
         return PendingImage(preview: image, upload: .init(name: name, data: data))
     }
 }

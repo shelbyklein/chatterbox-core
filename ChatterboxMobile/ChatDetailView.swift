@@ -1,4 +1,5 @@
 import AVFoundation
+import ImageIO
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
@@ -156,7 +157,9 @@ struct ChatDetailView: View {
     @State private var sketch: SketchRequest?
     /// A pending image in the composer, tapped to add notes before sending.
     @State private var annotatingPending: PendingImage?
-    @State private var preparingVideo = false
+    @State private var preparingVideos = 0
+    @State private var attachmentProblem: String?
+    private var preparingMedia: Bool { preparingVideos > 0 || !photoPicks.isEmpty }
     @State private var photoPicks: [PhotosPickerItem] = []
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
@@ -349,7 +352,7 @@ struct ChatDetailView: View {
                 if !result.text.isEmpty { composerState.add(MobileReviewResult(text: result.text, images: []), send: false) }
             }
         }
-        .photosPicker(isPresented: $choosingPhotos, selection: $photoPicks, maxSelectionCount: 6, matching: .any(of: [.images, .videos]))
+        .photosPicker(isPresented: $choosingPhotos, selection: $photoPicks, maxSelectionCount: 6, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .onChange(of: photoPicks) { _, picks in
             guard !picks.isEmpty else { return }
             Task { await addPhotos(picks) }
@@ -358,18 +361,21 @@ struct ChatDetailView: View {
             guard case .success(let urls) = result else { return }
             for url in urls {
                 let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                   exceedsFileLimit(size, name: url.lastPathComponent) { continue }
                 let ext = url.pathExtension.lowercased()
                 let utType = UTType(filenameExtension: ext)
                 let isVideo = MediaKind.videoExtensions.contains(ext) || utType?.conforms(to: .movie) == true || utType?.conforms(to: .video) == true
                 if isVideo {
                     let temp = FileManager.default.temporaryDirectory.appendingPathComponent("file-\(UUID().uuidString).\(ext.isEmpty ? "mp4" : ext)")
                     let copied = (try? FileManager.default.copyItem(at: url, to: temp)) != nil
-                    if scoped { url.stopAccessingSecurityScopedResource() }
                     if copied { Task { await addVideo(at: temp, name: url.lastPathComponent) } }
+                    else { attachmentProblem = "Couldn't read \(url.lastPathComponent)." }
                 } else {
                     let data = try? Data(contentsOf: url)
-                    if scoped { url.stopAccessingSecurityScopedResource() }
                     if let data { addImage(data, name: url.lastPathComponent) }
+                    else { attachmentProblem = "Couldn't read \(url.lastPathComponent)." }
                 }
             }
         }
@@ -1167,8 +1173,14 @@ struct ChatDetailView: View {
         await history.refresh(in: store, force: force).value
     }
 
+    private var countdownImages: [PendingImage] { store.delayedPrompts[chat.id]?.images ?? [] }
+
+    private var uploadUsage: PromptUpload {
+        PromptUpload(bytes: (countdownImages + pendingImages).reduce(0) { $0 + $1.upload.data.count })
+    }
+
     private var canSend: Bool {
-        !sending && !retryingRateLimit && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty)
+        !sending && !retryingRateLimit && !preparingMedia && !uploadUsage.isOver && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pendingImages.isEmpty)
     }
 
     private var canQueue: Bool {
@@ -1257,6 +1269,7 @@ struct ChatDetailView: View {
         let state = composerState
         let rawText = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawImages = state.images
+        guard !preparingMedia, !uploadUsage.isOver else { return }
         guard !rawText.isEmpty || !rawImages.isEmpty else { return }
 
         if !now, !queue, SendDelayPreference.isEnabled, !rawText.hasPrefix("!") {
@@ -1362,22 +1375,26 @@ struct ChatDetailView: View {
                     let ext = movie.url.pathExtension.isEmpty ? "mov" : movie.url.pathExtension
                     await addVideo(at: movie.url, name: "Video.\(ext)")
                 } else {
-                    error = "Couldn't load that video from Photos."
+                    attachmentProblem = "Couldn't load that video from Photos."
                 }
             } else if let data = try? await pick.loadTransferable(type: Data.self) {
                 addImage(data, name: "Photo")
+            } else {
+                attachmentProblem = "Couldn't load that photo."
             }
         }
         photoPicks = []
     }
 
-    /// Compresses large videos to 720p MP4 if needed, extracts a preview thumbnail, and queues for send.
+    /// Only the preview is scaled. The upload keeps the original container, tracks and bytes.
     private func addVideo(at url: URL, name: String) async {
-        preparingVideo = true
+        preparingVideos += 1
         defer {
-            preparingVideo = false
+            preparingVideos -= 1
             try? FileManager.default.removeItem(at: url)
         }
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           exceedsFileLimit(size, name: name) { return }
         let asset = AVURLAsset(url: url)
         let duration = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
         let durationText: String? = duration.isFinite && duration > 0
@@ -1396,52 +1413,35 @@ struct ChatDetailView: View {
             }
         }
 
-        let ext = (name as NSString).pathExtension.lowercased()
-        let rawSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        let directLimit = 20 * 1024 * 1024
-        let maxUploadBytes = 55 * 1024 * 1024
-
-        var uploadURL = url
-        var finalName = MediaKind.videoExtensions.contains(ext) ? name : ((name as NSString).deletingPathExtension.isEmpty ? "Video" : (name as NSString).deletingPathExtension) + ".mp4"
-        var exportedURL: URL?
-        defer { if let exportedURL { try? FileManager.default.removeItem(at: exportedURL) } }
-
-        if rawSize == 0 || rawSize > directLimit || !MediaKind.videoExtensions.contains(ext) {
-            if let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1280x720)
-                ?? AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetMediumQuality) {
-                let out = FileManager.default.temporaryDirectory.appendingPathComponent("export-\(UUID().uuidString).mp4")
-                session.outputURL = out
-                session.outputFileType = .mp4
-                session.shouldOptimizeForNetworkUse = true
-                await session.export()
-                if session.status == .completed, FileManager.default.fileExists(atPath: out.path) {
-                    uploadURL = out
-                    exportedURL = out
-                    let stem = (name as NSString).deletingPathExtension
-                    finalName = (stem.isEmpty ? "Video" : stem) + ".mp4"
-                }
-            }
-        }
-
-        guard let data = try? Data(contentsOf: uploadURL), !data.isEmpty else {
-            error = "Couldn't read \(name)."
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else {
+            attachmentProblem = "Couldn't read \(name)."
             return
         }
-        guard data.count <= maxUploadBytes else {
-            error = "That video is too large to send (over 55 MB even after compression). Try a shorter clip."
-            return
-        }
-        pendingImages.append(PendingImage(preview: thumb, upload: .init(name: finalName, data: data), isVideo: true, durationText: durationText))
+        guard !exceedsFileLimit(data.count, name: name) else { return }
+        pendingImages.append(PendingImage(preview: thumb, upload: .init(name: name, data: data), isVideo: true, durationText: durationText))
     }
 
-    /// Any image (photo, file, or drop), sized down to what the agents use and sent as JPEG.
-    /// The name goes without an extension; the Mac adds the right one.
+    private func exceedsFileLimit(_ size: Int, name: String) -> Bool {
+        let usage = PromptUpload(bytes: size)
+        guard usage.isOver else { return false }
+        attachmentProblem = "\(name) is too large (\(usage.label)). Choose a smaller file."
+        return true
+    }
+
+    /// Keep the encoded representation supplied by Photos, Files, drop or paste.
     private func addImage(_ data: Data, name: String) {
-        guard let image = UIImage(data: data) else { return }
-        let scaled = image.scaledDown(toEdge: 2576)
-        guard let jpeg = scaled.jpegData(compressionQuality: 0.85) else { return }
-        let base = (name as NSString).deletingPathExtension
-        pendingImages.append(PendingImage(preview: scaled, upload: .init(name: base.isEmpty ? "Image" : base, data: jpeg)))
+        guard !exceedsFileLimit(data.count, name: name) else { return }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 192,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            attachmentProblem = "Couldn't read \(name)."
+            return
+        }
+        pendingImages.append(PendingImage(preview: UIImage(cgImage: thumb), upload: .init(name: name, data: data)))
     }
 
     // MARK: - Message box
@@ -1520,7 +1520,18 @@ struct ChatDetailView: View {
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("active-question-composer")
             } else {
-                if !pendingImages.isEmpty || preparingVideo { pendingTray }
+                if let attachmentProblem {
+                    HStack {
+                        Label(attachmentProblem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                        Spacer(minLength: 0)
+                        Button("Dismiss", systemImage: "xmark.circle.fill") { self.attachmentProblem = nil }
+                            .labelStyle(.iconOnly).foregroundStyle(.secondary)
+                    }
+                }
+                if !pendingImages.isEmpty || preparingMedia { pendingTray }
+                if !pendingImages.isEmpty {
+                    PromptUploadMeter(usage: uploadUsage, accent: agentAccent, includesDelayed: !countdownImages.isEmpty)
+                }
                 if let steps = detail?.nextSteps, !steps.isEmpty, !summary.isRunning, dismissedSteps != steps { nextStepsChips(steps) }
                 if draft.hasPrefix("!") {
                     Label("Runs in your shell on the Mac\(detail?.folder.map { " in " + ($0 as NSString).abbreviatingWithTildeInPath } ?? ""). The output goes to the agent with your next message.",
@@ -1545,8 +1556,18 @@ struct ChatDetailView: View {
 
     /// From the + menu. iOS may ask "Allow Paste?" first.
     private func pasteImages() {
-        for image in UIPasteboard.general.images ?? [] {
-            if let data = image.pngData() { addImage(data, name: "Pasted image") }
+        let board = UIPasteboard.general
+        for (index, provider) in board.itemProviders.enumerated() {
+            let item = IndexSet(integer: index)
+            let types = provider.registeredTypeIdentifiers
+            guard let type = types.first(where: { UTType($0)?.conforms(to: .image) == true }) else { continue }
+            if let data = board.data(forPasteboardType: type, inItemSet: item)?.first {
+                addImage(data, name: "Pasted image")
+            } else if let image = board.values(forPasteboardType: type, inItemSet: item)?.first as? UIImage,
+                      let data = image.pngData() {
+                // Some apps expose only rendered pixels on the clipboard.
+                addImage(data, name: "Pasted image")
+            }
         }
     }
 
@@ -1644,11 +1665,11 @@ struct ChatDetailView: View {
                     .padding(.vertical, 4)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(uiColor: .secondarySystemFill)))
                 }
-                if preparingVideo {
+                if preparingMedia {
                     HStack(spacing: 6) {
                         ProgressView()
                             .controlSize(.small)
-                        Text("Preparing video\u{2026}")
+                        Text("Preparing files\u{2026}")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                     }

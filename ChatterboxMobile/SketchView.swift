@@ -176,8 +176,7 @@ struct SketchView: View {
     private func render() -> UIImage {
         let drawn = renderDrawing()
         guard !notes.isEmpty else { return drawn }
-        let pixels = max(drawn.size.width * drawn.scale, drawn.size.height * drawn.scale)
-        return ReviewRendering.annotated(drawn, marks: notes.map { CGRect(origin: $0.point, size: .zero) }, maxEdge: pixels)
+        return ReviewRendering.annotated(drawn, marks: notes.map { CGRect(origin: $0.point, size: .zero) })
     }
 
     private func renderDrawing() -> UIImage {

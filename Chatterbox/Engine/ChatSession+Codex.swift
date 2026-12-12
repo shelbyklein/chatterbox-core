@@ -183,7 +183,7 @@ extension ChatSession {
         do {
             try await prepareOpenModel()
             // A PC chat's attachments are copied there first.
-            let message = await uploadAttachments(message, includingImages: true)
+            let message = await uploadAttachments(Attachments.prepared(message, for: .codex), includingImages: true)
             try await preparePCWorkspace()
             let thread = try await codexEnsureThread()
             var input: [JSON] = []
@@ -393,7 +393,7 @@ extension ChatSession {
             if let edits = draftEdits, !edits.isEmpty {
                 steerInput.append(Self.textInput(Prompts.draftEditsUpdate(edits)))
             }
-            steerInput += inputs(for: message)
+            steerInput += inputs(for: Attachments.prepared(message, for: .codex))
             _ = try await server.request("turn/steer", [
                 "threadId": .string(thread), "input": .array(steerInput), "expectedTurnId": .string(turn),
             ])
