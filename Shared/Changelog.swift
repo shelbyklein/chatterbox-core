@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "In the Mac model picker, see how much usage each provider has left, save named shortcuts, search across providers and switch back to the previous model.",
             "The Mac model picker now uses the colors you choose in Settings → Appearance for Quick Switch, provider tabs, selected models and effort.",
         ]),
         Day(id: "2026-12-11", changes: [

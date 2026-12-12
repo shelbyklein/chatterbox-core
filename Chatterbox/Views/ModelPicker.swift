@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The model button (under the message box and in the toolbar) and its popover: your
-/// Claude, Codex or the PC's open models, that provider's list, and effort as a slider.
+/// The composer and toolbar open the same model picker. Each remembers the
+/// last selection for switching back while the chat is open.
 struct ModelPicker: View {
     let session: ChatSession
     /// Toolbar style: an icon and "Model". Otherwise the full summary with the agent's color.
@@ -15,6 +15,7 @@ struct ModelPicker: View {
     var openRequest = 0
     var handlesKeyboardRequest: () -> Bool = { true }
     @State private var isOpen = false
+    @State private var history = PickerHistory()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -67,7 +68,7 @@ struct ModelPicker: View {
             if isOpen || handlesKeyboardRequest() { isOpen.toggle() }
         }
         .popover(isPresented: $isOpen, arrowEdge: compact ? .bottom : .top) {
-            ModelPopover(session: session) { isOpen = false }
+            ModelPopover(session: session, history: history) { isOpen = false }
         }
         .task { await ClaudeModels.shared.refresh() }
         .task { if CodexAppServer.shared.models.isEmpty { try? await CodexAppServer.shared.refreshModels() } }
@@ -81,48 +82,142 @@ private struct AnyButtonStyle: PrimitiveButtonStyle {
     func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
-/// Concept A model picker: 1-tap Quick Switch favorites, compact provider rail,
-/// 2-column model grid, segmented effort bar, and Fast/Permissions footer.
-/// Nothing changes until the next message, so there's no confirm: click away, Esc or Return.
-struct ModelPopover: View {
-    let session: ChatSession
-    let close: () -> Void
-    /// Which list shows: Claude's, Codex's, Gemini's, Bedrock's, or the PC's open models.
-    @State private var provider: ModelProvider
-    @State private var favorites: [QuickModelFavorite] = QuickModelFavorites.load()
-    @State private var showHidden = false
-    @State private var showHiddenClaude = false
-    @State private var hoveredCardKey: String?
-    @State private var hoveredFavoriteID: String?
-    @FocusState private var focused: Bool
-    // The transcript's readerStyle environment doesn't reach the composer popover.
-    // Observe the same Appearance preferences as the model pill.
-    private let appearance = ReaderStyleSettings()
-    private var readerStyle: ReaderStyle { appearance.style }
+/// A Mac shortcut saves the model and effort only. The chat keeps its permissions,
+/// Fast setting and run destination. The empty Codex ID follows its live default.
+struct PickerSetup: Codable, Equatable {
+    var name: String
+    var provider: PickerProvider
+    var model: String
+    var effort: String
 
-    enum ModelProvider: String, CaseIterable { case claude, codex, gemini, bedrock, open }
-
-    init(session: ChatSession, close: @escaping () -> Void) {
-        self.session = session
-        self.close = close
-        _provider = State(initialValue: session.record.bedrockModel != nil ? .bedrock
-                          : session.record.openModel != nil ? .open
-                          : ModelProvider(rawValue: session.record.backend.rawValue) ?? .claude)
+    static let key = "macModelPickerSetups"
+    static func load() -> [Self] {
+        if let data = AppPreferences.defaults.data(forKey: key),
+           let saved = try? JSONDecoder().decode([Self].self, from: data) {
+            return Array(saved.prefix(QuickModelFavorites.maxCount))
+        }
+        // Read existing shortcuts in place. Keep their order and custom choices.
+        let old = QuickModelFavorites.load()
+        return old.compactMap { fav in
+            guard let provider = PickerProvider(rawValue: fav.backend) else { return nil }
+            let name: String
+            switch (provider, fav.model) {
+            case (.claude, "opus"): name = "Writing"
+            case (.codex, "gpt-6.2-sol"): name = "Deep review"
+            case (.gemini, "gemini-4-neon"): name = "Visuals"
+            case (.claude, "sonnet"): name = "Quick edits"
+            default: name = fav.label
+            }
+            return Self(name: name, provider: provider, model: fav.model, effort: fav.effort)
+        }
     }
 
-    /// One size whatever the lists: NSPopover resizing after it's on screen can leave the
-    /// content shifted past its edge. The model grid takes up the slack.
-    static let size = CGSize(width: 420, height: 530)
+    var choice: ModelChoice? {
+        guard let backend = Backend(rawValue: provider.rawValue) else { return nil }
+        return ModelChoice(backend: backend, model: provider == .codex && model.isEmpty ? nil : model)
+    }
 
+    func matches(_ other: Self) -> Bool {
+        provider == other.provider && model == other.model && effort == other.effort
+    }
+}
+
+enum PickerProvider: String, Codable, CaseIterable {
+    case claude, codex, gemini, bedrock, open
+
+    var title: String { self == .open ? "PC" : rawValue.capitalized }
+    var defaultID: String? {
+        switch self {
+        case .codex: ""
+        case .claude: "default"
+        default: nil
+        }
+    }
+}
+
+/// Only current readings are useful for deciding whether to switch providers.
+/// The shortest remaining allowance wins. The tooltip preserves every window.
+struct PickerAllowance {
+    let windows: [UsageWindow]
+    init(_ windows: [UsageWindow], now: Date = .now) {
+        self.windows = windows.filter { $0.utilization.isFinite && ($0.resetsAt ?? .distantFuture) > now }
+    }
+    var remaining: Double? {
+        windows.map(\.utilization).max().map { max(0, min(1, 1 - $0)) }
+    }
+    var label: String {
+        guard let remaining else { return "No data" }
+        return "\(Int((remaining * 100).rounded()))% left"
+    }
+}
+
+@Observable
+final class PickerHistory {
+    var previous: PickerSetup?
+    var sessionID: UUID?
+}
+
+/// The header always describes the next message, even when browsing another provider.
+struct ModelPopover: View {
+    let session: ChatSession
+    let history: PickerHistory
+    let close: () -> Void
+    @State private var provider: PickerProvider
+    @State private var favorites = PickerSetup.load()
+    @State private var editing: PickerSetup?
+    @State private var editIndex: Int?
+    @State private var setupName = ""
+    @State private var expanded = false
+    @State private var searching = false
+    @State private var query = ""
+    @State private var hovered: Row.ID?
+    @FocusState private var focus: Focus?
+    private enum Focus { case picker, search, name }
+    private let appearance = ReaderStyleSettings()
+    private var readerStyle: ReaderStyle { appearance.style }
+    @Environment(\.colorScheme) private var scheme
+
+    init(session: ChatSession, history: PickerHistory = PickerHistory(), close: @escaping () -> Void) {
+        self.session = session
+        self.history = history
+        self.close = close
+        _provider = State(initialValue: Self.activeProvider(session))
+    }
+
+    static let size = CGSize(width: 420, height: 570)
     private var catalog: ClaudeModels { .shared }
-    private var selection: ModelSelection { .shared }
     private var codexModels: [CodexModelInfo] { CodexAppServer.shared.models }
     private var active: Backend { session.record.backend }
-    private var current: ModelChoice { ModelSelection.current(session) }
-    private let gridColumns = [GridItem(.flexible(), spacing: 7), GridItem(.flexible(), spacing: 7)]
+    private var activeAccent: Color { readerStyle.color(for: session) }
+    private var visibleProviders: [PickerProvider] {
+        var list: [PickerProvider] = [.claude, .codex, .gemini]
+        if BedrockModels.enabled || session.record.bedrockModel != nil { list.append(.bedrock) }
+        if PCModels.enabled || session.record.openModel != nil { list.append(.open) }
+        return list
+    }
 
-    private func accent(for provider: ModelProvider) -> Color {
-        switch provider {
+    private static func activeProvider(_ session: ChatSession) -> PickerProvider {
+        if session.record.bedrockModel != nil { return .bedrock }
+        if session.record.openModel != nil { return .open }
+        return PickerProvider(rawValue: session.record.backend.rawValue) ?? .claude
+    }
+
+    private var current: PickerSetup {
+        let p = Self.activeProvider(session)
+        let model = session.record.bedrockModel ?? session.record.openModel
+            ?? ModelSelection.current(session).model ?? (p == .gemini ? GeminiModels.shared.defaultModel : "")
+        let effort = p == .open || session.usesBedrockBridge ? "" : ModelSelection.effort(session)
+        return PickerSetup(name: "", provider: p, model: model, effort: effort)
+    }
+
+    private var previous: PickerSetup? {
+        guard history.sessionID == session.id, let previous = history.previous,
+              !previous.matches(current) else { return nil }
+        return previous
+    }
+
+    private func accent(_ p: PickerProvider) -> Color {
+        switch p {
         case .claude: readerStyle.claudeColor
         case .codex: readerStyle.codexColor
         case .gemini: readerStyle.geminiColor
@@ -131,741 +226,602 @@ struct ModelPopover: View {
         }
     }
 
-    private var activeAccent: Color {
-        readerStyle.color(for: session)
+    private func icon(_ p: PickerProvider, size: CGFloat) -> some View {
+        let image = Backend(rawValue: p.rawValue).map { Image($0.iconName) }
+            ?? Image(systemName: p == .open ? "desktopcomputer" : "cloud.fill")
+        return image.resizable().scaledToFit().frame(width: size, height: size).foregroundStyle(accent(p))
+    }
+
+    private func resolvedDefault(_ p: PickerProvider) -> String? {
+        switch p {
+        case .claude:
+            guard let entry = catalog.models.first(where: { $0.value == "default" }) else { return nil }
+            return catalog.models.first { $0.value != "default" && $0.resolvedModel == entry.resolvedModel }?.value
+                ?? (entry.resolvedModel == "default" ? nil : entry.resolvedModel)
+        case .codex: return codexModels.first(where: \.isDefault)?.model
+        case .gemini: return GeminiModels.shared.defaultModel
+        default: return nil
+        }
+    }
+
+    private func modelName(_ setup: PickerSetup, resolve: Bool = false) -> String {
+        let p = setup.provider
+        var id = setup.model
+        if id == p.defaultID {
+            guard resolve, let actual = resolvedDefault(p) else { return "\(p.title) default" }
+            id = actual
+        }
+        switch p {
+        case .claude: return catalog.info(id).fullName
+        case .codex: return CodexModelCatalog.name(id, models: codexModels)
+        case .gemini: return GeminiModels.shared.name(id)
+        case .bedrock: return BedrockModels.shared.displayName(for: id)
+        case .open: return id
+        }
+    }
+
+    private func summary(_ setup: PickerSetup) -> String {
+        let name = modelName(setup)
+        if setup.provider == .open || (setup.provider == .bedrock && !BedrockModels.isClaudeModel(setup.model)) { return name }
+        return name + " · " + effortName(setup.effort)
+    }
+
+    private func locked(_ setup: PickerSetup) -> Bool {
+        guard visibleProviders.contains(setup.provider) else { return true }
+        if setup.provider == .open { return PCModels.shared.reachable == false }
+        return session.isRunning && (setup.choice?.backend ?? .claude) != active
+    }
+
+    private func pick(_ setup: PickerSetup) {
+        guard !locked(setup) else { return }
+        let before = current
+        if before.provider != setup.provider || before.model != setup.model {
+            history.sessionID = session.id
+            history.previous = before
+        }
+        if let choice = setup.choice {
+            if session.record.openModel != nil { session.setOpenModel(nil) }
+            if session.record.bedrockModel != nil { session.setBedrockModel(nil) }
+            let effort = ModelSelection.closest(setup.effort, in: ModelSelection.efforts(choice))
+            ModelSelection.apply(choice, effort: effort, to: session)
+            ModelSelection.shared.remember(LastModel(backend: choice.backend, model: choice.model,
+                                                      effort: effort.isEmpty ? nil : effort), for: session)
+        } else if setup.provider == .bedrock {
+            session.setBedrockModel(setup.model)
+            if BedrockModels.isClaudeModel(setup.model) { session.setEffort(setup.effort) }
+        } else {
+            session.setOpenModel(setup.model)
+        }
+        provider = setup.provider
+        stopSearch()
+        expanded = false
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            header
             if session.isRunning {
-                Label("Switching agents waits until the current reply finishes.", systemImage: "hourglass")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("Switch agents when this reply finishes.").font(.caption).foregroundStyle(.secondary)
             }
-
-            quickSwitchSection
-
-            providerRail
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    switch provider {
-                    case .claude: claudeGrid
-                    case .codex: codexGrid
-                    case .gemini: geminiGrid
-                    case .bedrock: bedrockGrid
-                    case .open: openModelGrid
-                    }
-                }
-                .padding(.vertical, 2)
-            }
-            .frame(minHeight: 150, maxHeight: .infinity)
-
+            quickSwitch
+            if searching { searchBar } else { providerRail }
+            modelList
             Divider()
-
-            if session.record.openModel != nil {
-                Text("Open models run on \(RemoteMachine.pc.name)'s graphics card at medium effort.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else if session.usesBedrockBridge {
-                Text("Runs on Amazon Bedrock (\(BedrockModels.region)) via Converse API.")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                effortSection
-            }
-
+            effortSection
+            Divider()
             footerControls
-
-            HStack {
-                Text("Applies from your next message.")
-                    .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                Spacer()
-                Button("Refresh Lists") {
-                    Task {
-                        await catalog.refresh(force: true)
-                        await CodexAppServer.shared.refreshModelsIfStale(force: true)
-                        await GeminiModels.shared.refresh(force: true)
-                        await BedrockModels.shared.refresh(force: true)
-                    }
-                }
-                .buttonStyle(.link).font(.system(size: 10.5))
-            }
         }
         .padding(14)
         .frame(width: Self.size.width, height: Self.size.height, alignment: .top)
-        // Return closes, as Esc does.
-        .focusable()
-        .focusEffectDisabled()
-        .focused($focused)
-        .onAppear {
-            focused = true
-            favorites = QuickModelFavorites.load()
+        .focusable().focusEffectDisabled().focused($focus, equals: .picker)
+        .onAppear { focus = .picker }
+        .onKeyPress(.return) {
+            guard focus == .picker, editing == nil else { return .ignored }
+            close()
+            return .handled
         }
-        .onKeyPress(.return) { close(); return .handled }
-        .task { await catalog.refresh(force: false) }
-        .task { await CodexAppServer.shared.refreshModelsIfStale(force: false) }
-        .task { await GeminiModels.shared.refresh(force: false) }
+        .onKeyPress("/") {
+            guard !searching, editing == nil else { return .ignored }
+            startSearch()
+            return .handled
+        }
+        .task { await catalog.refresh() }
+        .task { await CodexAppServer.shared.refreshModelsIfStale() }
+        .task { await GeminiModels.shared.refresh() }
         .task { await PCModels.shared.refresh() }
         .task { await BedrockModels.shared.refresh() }
+        .task { await refreshUsage() }
     }
 
-    // MARK: - Quick Switch
+    private var header: some View {
+        let setup = current
+        return HStack(spacing: 9) {
+            icon(setup.provider, size: 23)
+                .frame(width: 41, height: 41)
+                .background(activeAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Next message · " + setup.provider.title + (setup.model == setup.provider.defaultID ? " default" : ""))
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text(modelName(setup, resolve: true)).font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                        .help(modelName(setup, resolve: true))
+                    if !stops.isEmpty {
+                        Text(effortName(setup.effort)).font(.callout.weight(.medium)).foregroundStyle(activeAccent).fixedSize()
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+            Button { if let previous { pick(previous) } } label: { Image(systemName: "arrow.left.arrow.right") }
+                .disabled(previous.map(locked) ?? true)
+                .help(previous.map { "Switch back to " + summary($0) } ?? "No previous model in this chat")
+                .accessibilityLabel("Switch back")
+            Button { searching ? stopSearch() : startSearch() } label: { Image(systemName: "magnifyingglass") }
+                .help("Search all models (/)").accessibilityLabel("Search all models")
+            Button {
+                Task {
+                    async let usage: Void = refreshUsage(force: true)
+                    async let claude: Void = catalog.refresh(force: true)
+                    async let codex: Void = CodexAppServer.shared.refreshModelsIfStale(force: true)
+                    async let gemini: Void = GeminiModels.shared.refresh(force: true)
+                    async let bedrock: Void = BedrockModels.shared.refresh(force: true)
+                    async let pc: Void = PCModels.shared.refresh(force: true)
+                    _ = await (usage, claude, codex, gemini, bedrock, pc)
+                }
+            } label: { Image(systemName: "arrow.clockwise") }
+                .help("Refresh model lists and usage").accessibilityLabel("Refresh Lists")
+        }
+        .buttonStyle(.borderless)
+    }
 
-    @ViewBuilder
-    private var quickSwitchSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
+    // MARK: - Named shortcuts
+
+    private var quickSwitch: some View {
+        VStack(spacing: 6) {
             HStack {
-                Text("QUICK SWITCH")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(.secondary)
+                Text("Quick Switch").font(.system(size: 13, weight: .semibold))
                 Spacer()
-                if favorites != QuickModelFavorites.defaults {
-                    Button("Reset") {
-                        favorites = QuickModelFavorites.reset()
+                Button { edit(current) } label: { Label("Save setup", systemImage: "plus") }
+                    .buttonStyle(.plain).font(.callout).foregroundStyle(.secondary)
+                    .accessibilityLabel("Save setup")
+                    .popover(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
+                        setupEditor
                     }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                } else {
-                    Text("1-tap")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.tertiary)
-                }
             }
-
-            if favorites.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "star")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    Text("Click ☆ on any model card to pin it here.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
-            } else {
-                LazyVGrid(columns: gridColumns, spacing: 6) {
-                    ForEach(favorites) { fav in
-                        quickSwitchPill(fav)
+            if !favorites.isEmpty {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                    ForEach(favorites.indices, id: \.self) { index in
+                        shortcut(favorites[index], index: index)
                     }
                 }
             }
         }
+        .contextMenu { resetButton }
     }
 
-    private func favoriteChoice(_ fav: QuickModelFavorite) -> ModelChoice {
-        let backend = Backend(rawValue: fav.backend) ?? .claude
-        let model: String? = (backend == .codex && fav.model.isEmpty) ? nil : fav.model
-        return ModelChoice(backend: backend, model: model)
-    }
-
-    private func favoriteTitle(_ fav: QuickModelFavorite) -> String {
-        let choice = favoriteChoice(fav)
-        switch choice.backend {
-        case .claude:
-            if !catalog.models.isEmpty {
-                let info = catalog.info(choice.model ?? "default")
-                if info.displayName.lowercased() != fav.model.lowercased() {
-                    return info.fullName
-                }
-            }
-            return fav.label
-        case .codex:
-            if choice.model == nil { return "Codex default" }
-            if !codexModels.isEmpty {
-                return CodexModelCatalog.name(fav.model, models: codexModels)
-            }
-            return fav.label
-        case .gemini:
-            if !GeminiModels.shared.models.isEmpty {
-                return GeminiModels.shared.name(choice.model)
-            }
-            return fav.label
-        }
-    }
-
-    private func isFavoriteActive(_ fav: QuickModelFavorite) -> Bool {
-        guard session.record.openModel == nil, session.record.bedrockModel == nil else { return false }
-        let choice = favoriteChoice(fav)
-        guard choice.backend == active else { return false }
-        let modelMatches: Bool = switch choice.backend {
-        case .claude:
-            catalog.sameModel(session.record.model, choice.model ?? "default")
-        case .codex:
-            (session.record.codex?.model ?? "") == (choice.model ?? "")
-        case .gemini:
-            (session.record.gemini?.model ?? GeminiModels.shared.defaultModel) == (choice.model ?? GeminiModels.shared.defaultModel)
-        }
-        guard modelMatches else { return false }
-        let currentEffort = ModelSelection.effort(session)
-        return fav.effort.isEmpty ? currentEffort.isEmpty : currentEffort == fav.effort
-    }
-
-    private func pickFavorite(_ fav: QuickModelFavorite) {
-        let choice = favoriteChoice(fav)
-        guard !locked(choice) else { return }
-        if session.record.openModel != nil { session.setOpenModel(nil) }
-        if session.record.bedrockModel != nil { session.setBedrockModel(nil) }
-        let resolvedEffort = ModelSelection.closest(fav.effort, in: ModelSelection.efforts(choice))
-        ModelSelection.apply(choice, effort: resolvedEffort, to: session)
-        selection.remember(LastModel(backend: choice.backend, model: choice.model, effort: resolvedEffort.isEmpty ? nil : resolvedEffort), for: session)
-        provider = ModelProvider(rawValue: choice.backend.rawValue) ?? provider
-    }
-
-    private func quickSwitchPill(_ fav: QuickModelFavorite) -> some View {
-        let choice = favoriteChoice(fav)
-        let selected = isFavoriteActive(fav)
-        let color = selected ? activeAccent : readerStyle.color(for: choice.backend)
-        let isLocked = locked(choice)
-        let hovering = hoveredFavoriteID == fav.id
-
-        return Button { pickFavorite(fav) } label: {
-            HStack(spacing: 6) {
-                Image(choice.backend.iconName)
-                    .resizable().scaledToFit()
-                    .frame(width: 12, height: 12)
-                    .foregroundStyle(color)
-
+    private func shortcut(_ setup: PickerSetup, index: Int) -> some View {
+        let selected = current.matches(setup)
+        let color = accent(setup.provider)
+        return Button { pick(setup) } label: {
+            HStack(spacing: 8) {
+                icon(setup.provider, size: 18)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(favoriteTitle(fav))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text("\(choice.backend.label) \u{00B7} \(ModelTierBadge.shortEffort(fav.effort))")
-                        .font(.system(size: 10))
-                        .foregroundStyle(selected ? color : .secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 0)
-
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(color)
+                    HStack(spacing: 3) {
+                        Text(setup.name).font(.body.weight(.semibold))
+                        Spacer(minLength: 0)
+                        Text("⌥⌘\(index + 1)").font(.system(size: 10)).foregroundStyle(.secondary).fixedSize()
+                    }
+                    Text(summary(setup)).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
             }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(selected ? color.opacity(0.16) : Color.primary.opacity(hovering ? 0.08 : 0.045))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(selected ? color.opacity(0.85) : Color.primary.opacity(hovering ? 0.16 : 0.08), lineWidth: selected ? 1.2 : 0.8)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .lineLimit(1).padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .background(selected ? color.opacity(0.13) : Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? color.opacity(0.6) : Color.primary.opacity(0.07)))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(isLocked)
-        .opacity(isLocked ? 0.45 : 1)
-        .onHover { hoveredFavoriteID = $0 ? fav.id : (hoveredFavoriteID == fav.id ? nil : hoveredFavoriteID) }
+        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.option, .command])
+        .disabled(locked(setup))
+        .help(setup.name + " · " + summary(setup))
+        .accessibilityLabel("Quick Switch: " + setup.name)
+        .accessibilityValue(summary(setup))
         .contextMenu {
-            Button("Remove from Quick Switch", role: .destructive) {
-                favorites = QuickModelFavorites.toggle(fav, in: favorites)
+            Button("Rename…") { edit(setup, at: index) }
+            Button("Remove from Quick Switch") {
+                favorites.remove(at: index)
+                saveFavorites()
             }
-            if favorites != QuickModelFavorites.defaults {
-                Button("Reset Quick Switch Defaults") {
-                    favorites = QuickModelFavorites.reset()
+            resetButton
+        }
+    }
+
+    private var resetButton: some View {
+        Button("Reset Quick Switch") {
+            AppPreferences.defaults.removeObject(forKey: PickerSetup.key)
+            favorites = PickerSetup.load()
+        }
+    }
+
+    private func saveFavorites() {
+        if let data = try? JSONEncoder().encode(favorites) {
+            AppPreferences.defaults.set(data, forKey: PickerSetup.key)
+        }
+    }
+
+    private func edit(_ setup: PickerSetup, at index: Int? = nil) {
+        editIndex = index ?? favorites.firstIndex { $0.matches(setup) }
+        setupName = editIndex.map { favorites[$0].name } ?? ""
+        editing = setup
+    }
+
+    @ViewBuilder private var setupEditor: some View {
+        if let setup = editing {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(summary(setup)).font(.headline)
+                TextField("Name this setup", text: $setupName)
+                    .focused($focus, equals: .name)
+                    .onAppear { focus = .name }
+                if favorites.count == QuickModelFavorites.maxCount {
+                    Picker("Replace", selection: $editIndex) {
+                        Text("Choose a shortcut").tag(nil as Int?)
+                        ForEach(favorites.indices, id: \.self) { i in
+                            Text(favorites[i].name).tag(Optional(i))
+                        }
+                    }
+                }
+                Text("Fast mode and permissions stay with the chat.").font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { editing = nil }.keyboardShortcut(.cancelAction)
+                    Button("Save") {
+                        var saved = setup
+                        saved.name = setupName.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if let editIndex { favorites[editIndex] = saved } else { favorites.append(saved) }
+                        saveFavorites()
+                        editing = nil
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(setupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || (editIndex == nil && favorites.count >= QuickModelFavorites.maxCount))
                 }
             }
+            .padding(14).frame(width: 280)
         }
-        .help("\(favoriteTitle(fav)) · \(ModelTierBadge.shortEffort(fav.effort)) (right-click to remove)")
     }
 
-    // MARK: - Provider Rail
+    // MARK: - Provider limits
 
-    private var visibleProviders: [ModelProvider] {
-        var list: [ModelProvider] = [.claude, .codex, .gemini]
-        if BedrockModels.enabled || session.record.bedrockModel != nil { list.append(.bedrock) }
-        if PCModels.enabled || session.record.openModel != nil { list.append(.open) }
-        return list
-    }
-
-    private func providerTitle(_ p: ModelProvider) -> String {
-        switch p {
-        case .claude: "Claude"
-        case .codex: "Codex"
-        case .gemini: "Gemini"
-        case .bedrock: "Bedrock"
-        case .open: "PC"
+    private func refreshUsage(force: Bool = false) async {
+        guard RuntimeClient.usesDaemon else { return }
+        await UsageMeter.fetchFromService()
+        // A fresh service may not have run a Codex or Gemini turn yet.
+        // Both CLIs support reading limits without sending a chat message.
+        guard !Task.isCancelled else { return }
+        let limits = UsageLimits.shared
+        if force || PickerAllowance(limits.gemini).windows.isEmpty {
+            GeminiUsage.shared.refreshIfStale()
+        }
+        if (force || PickerAllowance(limits.codex).windows.isEmpty), ChatSession.codexHasChatGPTSignIn,
+           let reply = try? await CodexAppServer.shared.request("account/rateLimits/read", .null, timeout: .seconds(5)),
+           !Task.isCancelled {
+            limits.updateCodex(reply["rateLimits"])
         }
     }
 
     private var providerRail: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             ForEach(visibleProviders, id: \.self) { p in
-                let isSelected = provider == p
-                let color = accent(for: p)
-                Button { provider = p } label: {
-                    HStack(spacing: 4) {
-                        providerIcon(p, color: color)
-                        Text(providerTitle(p))
-                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? .primary : .secondary)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
-                    .padding(.horizontal, 4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6.5)
-                            .fill(isSelected ? color.opacity(0.16) : .clear)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6.5)
-                            .strokeBorder(isSelected ? color.opacity(0.6) : .clear, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(p == .open ? "Open models" : providerTitle(p))
+                providerTab(p)
             }
         }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.055)))
+        .overlay(alignment: .bottom) { Divider() }
     }
 
-    @ViewBuilder
-    private func providerIcon(_ p: ModelProvider, color: Color) -> some View {
-        switch p {
-        case .claude:
-            Image(Backend.claude.iconName).resizable().scaledToFit().frame(width: 11, height: 11).foregroundStyle(color)
-        case .codex:
-            Image(Backend.codex.iconName).resizable().scaledToFit().frame(width: 11, height: 11).foregroundStyle(color)
-        case .gemini:
-            Image(Backend.gemini.iconName).resizable().scaledToFit().frame(width: 11, height: 11).foregroundStyle(color)
-        case .bedrock:
-            Image(systemName: "cloud.fill").font(.system(size: 10)).foregroundStyle(color)
-        case .open:
-            Image(systemName: "desktopcomputer").font(.system(size: 10)).foregroundStyle(color)
-        }
-    }
-
-    private func heading(_ title: String) -> some View {
-        Text(title).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.secondary)
-            .padding(.horizontal, 2).padding(.top, 2)
-    }
-
-    /// A model from the other agent can't be picked while a reply runs.
-    private func locked(_ choice: ModelChoice) -> Bool { session.isRunning && choice.backend != active }
-
-    private func pick(_ choice: ModelChoice) {
-        guard !locked(choice) else { return }
-        if session.record.openModel != nil { session.setOpenModel(nil) }
-        if session.record.bedrockModel != nil { session.setBedrockModel(nil) }
-        selection.choose(choice, for: session)
-    }
-
-    private func togglePin(_ choice: ModelChoice, displayName: String) {
-        let modelID = choice.model ?? ""
-        let effort: String = if choice == current {
-            ModelSelection.effort(session)
-        } else {
-            ModelSelection.closest(ModelSelection.effort(session), in: ModelSelection.efforts(choice))
-        }
-        let item = QuickModelFavorite(backend: choice.backend.rawValue, model: modelID, effort: effort, label: displayName)
-        favorites = QuickModelFavorites.toggle(item, in: favorites)
-    }
-
-    // MARK: - Models (2-Column Grid)
-
-    private var claudeCurrent: ClaudeCodeModel { catalog.info(session.record.model) }
-
-    @ViewBuilder
-    private var claudeGrid: some View {
-        let current = claudeCurrent
-        let all = catalog.models.contains { $0.value == current.value } ? catalog.models : [current] + catalog.models
-        let split = ClaudeModels.partition(all, including: active == .claude ? current.value : nil)
-        LazyVGrid(columns: gridColumns, spacing: 7) {
-            ForEach(split.current) { m in
-                let choice = ModelChoice(backend: .claude, model: m.value)
-                let title = m.value == "default" ? ModelSelection.name(choice) : m.fullName
-                let badge = ModelTierBadge.badge(backend: "claude", id: m.value, name: title, isDefault: m.value == "default")
-                modelCard(choice, title: title, detail: m.summary, badge: badge)
-            }
-        }
-        if !split.older.isEmpty {
-            DisclosureGroup("More Claude models (\(split.older.count))", isExpanded: $showHiddenClaude) {
-                LazyVGrid(columns: gridColumns, spacing: 7) {
-                    ForEach(split.older) { m in
-                        let choice = ModelChoice(backend: .claude, model: m.value)
-                        let badge = ModelTierBadge.badge(backend: "claude", id: m.value, name: m.fullName)
-                        modelCard(choice, title: m.fullName, detail: m.summary, badge: badge)
-                    }
-                }
-                .padding(.top, 6)
-            }
-            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            .padding(.horizontal, 2).padding(.top, 2)
-        }
-    }
-
-    @ViewBuilder
-    private var codexGrid: some View {
-        let chosen = active == .codex ? session.record.codex?.model : nil
-        let fallback = codexModels.first(where: \.isDefault).map { CodexModelCatalog.name($0.model, models: codexModels) }
-        let entries = CodexModelCatalog.entries(codexModels, chosen: chosen)
-        let shown = entries.filter { $0.isCurrent || $0.model.model == chosen }
-        let primaryGPT = shown.filter { !$0.isClaude }
-
-        LazyVGrid(columns: gridColumns, spacing: 7) {
-            modelCard(
-                ModelChoice(backend: .codex, model: nil),
-                title: "Codex default",
-                detail: fallback.map { "Currently \($0)" } ?? "Automatic",
-                badge: "Default"
-            )
-            ForEach(primaryGPT) { entry in
-                let choice = ModelChoice(backend: .codex, model: entry.model.model)
-                let badge = ModelTierBadge.badge(backend: "codex", id: entry.model.model, name: entry.name, isDefault: entry.model.isDefault)
-                modelCard(choice, title: entry.name, detail: entry.model.isDefault ? "Codex's default" : "", badge: badge)
-            }
-        }
-
-        let proxied = shown.filter(\.isClaude)
-        if !proxied.isEmpty {
-            heading("Claude via proxy")
-            LazyVGrid(columns: gridColumns, spacing: 7) {
-                ForEach(proxied) { entry in
-                    let choice = ModelChoice(backend: .codex, model: entry.model.model)
-                    modelCard(choice, title: entry.name, detail: "via Codex proxy", badge: "Proxy")
-                }
-            }
-        }
-
-        let more = CodexModelCatalog.entries(codexModels.map { var m = $0; m.hidden = false; return m })
-            .filter { entry in !shown.contains { $0.id == entry.id } }
-        if !more.isEmpty {
-            DisclosureGroup("More Codex models (\(more.count))", isExpanded: $showHidden) {
-                LazyVGrid(columns: gridColumns, spacing: 7) {
-                    ForEach(more) { entry in
-                        let choice = ModelChoice(backend: .codex, model: entry.model.model)
-                        let badge = ModelTierBadge.badge(backend: "codex", id: entry.model.model, name: entry.name)
-                        modelCard(choice, title: entry.name, detail: "", badge: badge)
-                    }
-                }
-                .padding(.top, 6)
-            }
-            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            .padding(.horizontal, 2).padding(.top, 2)
-        }
-    }
-
-    @ViewBuilder
-    private var geminiGrid: some View {
-        if GeminiACPProcess.locateBinary() == nil {
-            Text("Install Antigravity CLI (`agy`) to use Gemini: antigravity.google/cli")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 2)
-        }
-        LazyVGrid(columns: gridColumns, spacing: 7) {
-            ForEach(GeminiModels.shared.models) { m in
-                let choice = ModelChoice(backend: .gemini, model: m.id)
-                let isDef = m.id == GeminiModels.shared.defaultModel
-                let badge = ModelTierBadge.badge(backend: "gemini", id: m.id, name: m.name)
-                modelCard(choice, title: m.name, detail: isDef ? "agy's default" : "", badge: badge)
-            }
-        }
-    }
-
-    private func modelCard(_ choice: ModelChoice, title: String, detail: String, badge: String?) -> some View {
-        let selected = choice == current && session.record.openModel == nil && session.record.bedrockModel == nil
-        let other = choice.backend != active
-        let note = other ? "Switches to \(choice.backend.label)" : detail
-        let color = selected ? activeAccent : readerStyle.color(for: choice.backend)
-        let cardKey = "\(choice.backend.rawValue)|\(choice.model ?? "")"
-        let pinned = QuickModelFavorites.isPinned(backend: choice.backend.rawValue, model: choice.model ?? "", in: favorites)
-        let hovering = hoveredCardKey == cardKey
-        let isLocked = locked(choice)
-
-        return ZStack(alignment: .topTrailing) {
-            Button { pick(choice) } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 4) {
-                        Text(title)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 16)
-                    }
-
-                    HStack(spacing: 5) {
-                        if let badge {
-                            Text(badge)
-                                .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(selected ? color : .secondary)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(
-                                    Capsule().fill(selected ? color.opacity(0.18) : Color.primary.opacity(0.07))
-                                )
-                        }
-                        if !note.isEmpty {
-                            Text(note)
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 9)
-                        .fill(selected ? color.opacity(0.15) : Color.primary.opacity(hovering ? 0.075 : 0.04))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9)
-                        .strokeBorder(selected ? color.opacity(0.85) : Color.primary.opacity(hovering ? 0.16 : 0.08), lineWidth: selected ? 1.3 : 0.8)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 9))
-            }
-            .buttonStyle(.plain)
-            .disabled(isLocked)
-            .opacity(isLocked ? 0.45 : 1)
-
-            // Pin / unpin star in the top-right corner of the card.
-            if pinned || hovering {
-                Button { togglePin(choice, displayName: title) } label: {
-                    Image(systemName: pinned ? "star.fill" : "star")
-                        .font(.system(size: 10))
-                        .foregroundStyle(pinned ? Color.orange : Color.secondary)
-                        .padding(6)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(pinned ? "Remove from Quick Switch" : "Pin to Quick Switch")
-            } else if selected {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundStyle(color)
-                    .padding(7)
-            }
-        }
-        .onHover { hoveredCardKey = $0 ? cardKey : (hoveredCardKey == cardKey ? nil : hoveredCardKey) }
-        .contextMenu {
-            Button(pinned ? "Remove from Quick Switch" : "Pin to Quick Switch") {
-                togglePin(choice, displayName: title)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(title + (selected ? ", current" : ""))
-    }
-
-    // MARK: - Amazon Bedrock
-
-    @ViewBuilder
-    private var bedrockGrid: some View {
-        let catalog = BedrockModels.shared
-        Text("Amazon Bedrock (\(BedrockModels.region) \u{00B7} profile \(BedrockModels.profile)).")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 2)
-        if let err = catalog.lastError, !catalog.loadedLive {
-            Text(err).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 2)
-        }
-        let chosen = session.record.bedrockModel
-        let featured = catalog.models.filter { $0.recommended || $0.id == chosen }
-        let claudeModels = featured.filter(\.isClaude)
-        let otherModels = featured.filter { !$0.isClaude }
-        if !claudeModels.isEmpty {
-            heading("Claude on Bedrock")
-            LazyVGrid(columns: gridColumns, spacing: 7) {
-                ForEach(claudeModels) { model in bedrockCard(model) }
-            }
-        }
-        if !otherModels.isEmpty {
-            heading("Amazon, Meta & other Bedrock models")
-            LazyVGrid(columns: gridColumns, spacing: 7) {
-                ForEach(otherModels) { model in bedrockCard(model) }
-            }
-        }
-        let more = catalog.models.filter { m in !featured.contains(where: { $0.id == m.id }) }
-        if !more.isEmpty {
-            DisclosureGroup("More Bedrock models (\(more.count))", isExpanded: $showHidden) {
-                LazyVGrid(columns: gridColumns, spacing: 7) {
-                    ForEach(more) { model in bedrockCard(model) }
-                }
-                .padding(.top, 6)
-            }
-            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            .padding(.horizontal, 2).padding(.top, 2)
-        }
-    }
-
-    private func bedrockCard(_ model: BedrockModel) -> some View {
-        let selected = session.record.bedrockModel == model.id
-        let isLocked = session.isRunning && active != .claude
-        let color = readerStyle.bedrockColor
-        let detail = model.isClaude ? "\(model.provider) \u{00B7} native"
-            : model.supportsImages ? "\(model.provider) \u{00B7} Converse" : "\(model.provider) \u{00B7} text-only"
-        let badge = ModelTierBadge.badge(backend: "bedrock", id: model.id, name: model.name)
-
+    private func providerTab(_ p: PickerProvider) -> some View {
+        let backend = Backend(rawValue: p.rawValue)
+        let limits = PickerAllowance(backend.map { UsageLimits.shared.windows(for: $0) } ?? [])
+        let color = accent(p)
+        let label = p == .bedrock ? "Metered" : p == .open ? "Local" : limits.label
+        let detail = limits.windows.map { $0.label + " · " + UsageBar.detail($0) }.joined(separator: "\n")
+        let empty = p == .claude ? "Limits appear after your next Claude reply." : "No current limits reported"
+        let hint = detail.isEmpty ? (backend == nil ? label : empty) : detail
         return Button {
-            guard !isLocked else { return }
-            session.setBedrockModel(model.id)
+            expanded = false
+            provider = p
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
-                    Text(model.name)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if selected {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(color)
-                    }
+            VStack(spacing: 4) {
+                HStack(spacing: 5) {
+                    icon(p, size: 14)
+                    Text(p.title).font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(provider == p ? Color.primary : Color.secondary)
                 }
                 HStack(spacing: 5) {
-                    if let badge {
-                        Text(badge)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(selected ? color : .secondary)
-                            .padding(.horizontal, 5).padding(.vertical, 1.5)
-                            .background(Capsule().fill(selected ? color.opacity(0.18) : Color.primary.opacity(0.07)))
-                    }
-                    Text(detail)
-                        .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-            }
-            .padding(.horizontal, 9).padding(.vertical, 8)
-            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 9).fill(selected ? color.opacity(0.15) : Color.primary.opacity(0.04)))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? color.opacity(0.85) : Color.primary.opacity(0.08), lineWidth: selected ? 1.3 : 0.8))
-            .contentShape(RoundedRectangle(cornerRadius: 9))
-        }
-        .buttonStyle(.plain)
-        .disabled(isLocked)
-        .opacity(isLocked ? 0.45 : 1)
-        .accessibilityLabel(model.name + (selected ? ", current" : ""))
-    }
-
-    // MARK: - Shelby-PC
-
-    @ViewBuilder
-    private var openModelGrid: some View {
-        let pc = PCModels.shared
-        Text("Run on \(RemoteMachine.pc.name)'s graphics card, by \(active == .claude ? "Claude Code" : "Codex").")
-            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 2)
-        if pc.models.isEmpty {
-            Text(pc.reachable == false ? "\(RemoteMachine.pc.name) isn't reachable right now." : "Checking \(RemoteMachine.pc.name)\u{2026}")
-                .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 2).padding(.vertical, 6)
-        } else {
-            LazyVGrid(columns: gridColumns, spacing: 7) {
-                ForEach(pc.models, id: \.self) { model in
-                    let selected = session.record.openModel == model
-                    let color = ReaderStyle.pcColor
-                    let isRec = model == PCModels.recommended
-                    Button { session.setOpenModel(model) } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 4) {
-                                Text(model)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer(minLength: 0)
-                                if selected {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 9.5, weight: .bold))
-                                        .foregroundStyle(color)
-                                }
-                            }
-                            HStack(spacing: 5) {
-                                Text(isRec ? "Fastest" : "Local")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundStyle(selected ? color : .secondary)
-                                    .padding(.horizontal, 5).padding(.vertical, 1.5)
-                                    .background(Capsule().fill(selected ? color.opacity(0.18) : Color.primary.opacity(0.07)))
-                                Text(isRec ? "Fits GPU fully" : RemoteMachine.pc.name)
-                                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                                Spacer(minLength: 0)
-                            }
+                    if let left = limits.remaining {
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.14))
+                            Capsule().fill(left <= 0.1 ? Color.orange : color).frame(width: 24 * left)
                         }
-                        .padding(.horizontal, 9).padding(.vertical, 8)
-                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 9).fill(selected ? color.opacity(0.15) : Color.primary.opacity(0.04)))
-                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? color.opacity(0.85) : Color.primary.opacity(0.08), lineWidth: selected ? 1.3 : 0.8))
-                        .contentShape(RoundedRectangle(cornerRadius: 9))
+                        .frame(width: 24, height: 4)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(model + (selected ? ", current" : ""))
+                    Text(label).font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle((limits.remaining ?? 1) <= 0.1 ? Color.orange : Color.secondary)
                 }
+                .frame(height: 13)
+                Capsule().fill(provider == p ? color : .clear).frame(height: 2)
             }
+            .lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(hint)
+        .accessibilityLabel(p.title).accessibilityValue(hint)
+        .accessibilityAddTraits(provider == p ? .isSelected : [])
+    }
+
+    // MARK: - One catalog for browsing and search
+
+    struct Row: Identifiable {
+        let provider: PickerProvider
+        let model: String
+        let title: String
+        var detail = ""
+        var extra = false
+        var id: String { provider.rawValue + "|" + model }
+    }
+
+    private func rows(_ p: PickerProvider) -> [Row] {
+        let selected = current.provider == p ? current.model : nil
+        switch p {
+        case .claude:
+            var all = catalog.models.filter { $0.value != "default" }
+            if let id = selected, id != "default", !all.contains(where: { $0.value == id || $0.resolvedModel == id }) {
+                all.insert(.unknown(id), at: 0)
+            }
+            let split = ClaudeModels.partition(all, including: selected.map { catalog.info($0).value })
+            return (split.current + split.older).map {
+                Row(provider: p, model: $0.value, title: $0.fullName, detail: $0.summary, extra: split.older.contains($0))
+            }
+        case .codex:
+            let shown = CodexModelCatalog.entries(codexModels, chosen: selected)
+                .filter { $0.isCurrent || $0.id == selected }
+            let all = CodexModelCatalog.entries(codexModels.map { var m = $0; m.hidden = false; return m }, chosen: selected)
+            let ids = Set(shown.map(\.id))
+            return (shown + all.filter { !ids.contains($0.id) }).map {
+                Row(provider: p, model: $0.id, title: $0.name, detail: $0.isClaude ? "Claude via Codex" : "", extra: !ids.contains($0.id))
+            }
+        case .gemini:
+            return GeminiModels.shared.models.map { Row(provider: p, model: $0.id, title: $0.name) }
+        case .bedrock:
+            return BedrockModels.shared.models.map {
+                Row(provider: p, model: $0.id, title: $0.name,
+                    detail: $0.provider + ($0.isClaude ? " · native" : $0.supportsImages ? " · Converse" : " · text only"),
+                    extra: !$0.recommended && $0.id != selected)
+            }
+        case .open:
+            return PCModels.shared.models.map { Row(provider: p, model: $0, title: $0, detail: $0 == PCModels.recommended ? "Recommended" : "") }
         }
     }
 
-    // MARK: - Segmented Effort Bar
-
-    /// "" (the model's default) and then each level the current model supports, lowest first.
-    private var stops: [String] { [""] + ModelSelection.efforts(current) }
-
-    private var defaultEffortName: String {
-        guard active == .codex else { return "Default" }
-        let model = codexModels.first { $0.model == session.record.codex?.model } ?? codexModels.first(where: \.isDefault)
-        return model.map { "Default (\(ChatView.effortLabel($0.defaultEffort)))" } ?? "Default"
+    private var results: [Row] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return visibleProviders.flatMap { rows($0) }.filter {
+            term.isEmpty || "\($0.provider.title) \($0.title) \($0.model) \($0.detail)".localizedCaseInsensitiveContains(term)
+        }
     }
 
-    private func name(_ stop: String) -> String { stop.isEmpty ? defaultEffortName : ChatView.effortLabel(stop) }
+    private func startSearch() {
+        searching = true
+        focus = .search
+    }
 
-    @ViewBuilder
-    private var effortSection: some View {
-        let stops = self.stops
-        if stops.count <= 1 {
-            Text("This model has no effort setting.").font(.caption).foregroundStyle(.secondary)
-        } else {
-            let currentEffort = ModelSelection.effort(session)
-            let activeStop = stops.contains(currentEffort) ? currentEffort : ""
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("EFFORT")
-                        .font(.system(size: 10, weight: .semibold))
-                        .tracking(0.6)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text(name(activeStop))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(activeAccent)
+    private func stopSearch() {
+        searching = false
+        query = ""
+        focus = .picker
+    }
+
+    private var searchBar: some View {
+        HStack {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField("Search all providers and models", text: $query)
+                .textFieldStyle(.plain).focused($focus, equals: .search)
+                .onSubmit { if let first = results.first { pick(setup(for: first)) } }
+                .onExitCommand { stopSearch() }
+            Button { stopSearch() } label: { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Close search")
+        }
+        .padding(.horizontal, 10).frame(height: 38)
+        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+    }
+
+    private func setup(for row: Row) -> PickerSetup {
+        var setup = PickerSetup(name: "", provider: row.provider, model: row.model, effort: current.effort)
+        if let choice = setup.choice {
+            setup.effort = ModelSelection.closest(setup.effort, in: ModelSelection.efforts(choice))
+        } else if row.provider == .open || !BedrockModels.isClaudeModel(row.model) {
+            setup.effort = ""
+        }
+        return setup
+    }
+
+    private var modelList: some View {
+        let all = searching ? results : rows(provider)
+        let extra = all.filter(\.extra).count
+        let shown = searching || expanded ? all : all.filter { !$0.extra }
+        return VStack(spacing: 3) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 1) {
+                        if !searching { catalogStatus }
+                        if shown.isEmpty {
+                            Text(searching ? "No matching models" : "No models to show. Try Refresh Lists.")
+                                .font(.callout).foregroundStyle(.secondary).padding(8)
+                        }
+                        ForEach(shown) { row in
+                            modelRow(row).id(row.id)
+                        }
+                    }
                 }
-                HStack(spacing: 3) {
-                    ForEach(stops, id: \.self) { stop in
-                        let isSelected = stop == activeStop
-                        Button { selection.setEffort(stop, for: session) } label: {
-                            Text(ModelTierBadge.shortEffort(stop))
-                                .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? .primary : .secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .fill(isSelected ? activeAccent.opacity(0.22) : .clear)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6)
-                                        .strokeBorder(isSelected ? activeAccent.opacity(0.8) : .clear, lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
+                .id(searching ? "search:" + query : provider.rawValue)
+                .onChange(of: expanded) {
+                    let row = expanded ? shown.first(where: \.extra) : shown.first
+                    if let row { proxy.scrollTo(row.id, anchor: .top) }
+                }
+            }
+            if !searching {
+                HStack {
+                    if extra > 0 {
+                        Button { expanded.toggle() } label: {
+                            HStack(spacing: 5) {
+                                Text(expanded ? "Show fewer" : "More models (\(extra))")
+                                Image(systemName: expanded ? "chevron.up" : "chevron.down").imageScale(.small)
+                            }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Effort: \(name(stop))")
+                    }
+                    Spacer()
+                    if let id = provider.defaultID {
+                        followDefault(id)
                     }
                 }
-                .padding(2.5)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.055)))
+                .font(.callout).foregroundStyle(.secondary).padding(.horizontal, 6)
             }
         }
+        .frame(maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var catalogStatus: some View {
+        if provider == .bedrock {
+            Text("Amazon Bedrock · \(BedrockModels.region) · \(BedrockModels.profile)")
+                .font(.caption).foregroundStyle(.secondary)
+            if let error = BedrockModels.shared.lastError, !BedrockModels.shared.loadedLive {
+                Text(error).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        } else if provider == .gemini, GeminiACPProcess.locateBinary() == nil {
+            Text("Install Antigravity CLI (agy) to use Gemini.").font(.caption).foregroundStyle(.secondary)
+        } else if provider == .open {
+            Text(PCModels.shared.reachable == false ? "PC unavailable" : "Runs on \(RemoteMachine.pc.name)")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func followDefault(_ id: String) -> some View {
+        let following = current.provider == provider && current.model == id
+        let resolved = resolvedDefault(provider)
+        let proposed = PickerSetup(name: "", provider: provider, model: id, effort: current.effort)
+        return Toggle("Follow \(provider.title) default", isOn: Binding(
+            get: { following },
+            set: { on in
+                var setup = proposed
+                if !on {
+                    guard let resolved else { return }
+                    setup.model = resolved
+                }
+                pick(setup)
+            }))
+            .toggleStyle(.switch).controlSize(.small).tint(accent(provider))
+            .disabled(locked(proposed) || (following && resolved == nil))
+            .help("Follow future default changes, or turn off to keep the current model.")
+    }
+
+    private func modelRow(_ row: Row) -> some View {
+        let p = row.provider
+        let target = setup(for: row)
+        let isDefault = resolvedDefault(p) == row.model
+        let follows = current.provider == p && current.model == p.defaultID
+        let selected = current.provider == p && (follows ? isDefault :
+            (p == .claude ? catalog.info(current.model).value == row.model : current.model == row.model))
+        let color = selected ? activeAccent : accent(p)
+        return Button { pick(target) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(color).opacity(selected ? 1 : 0).frame(width: 15)
+                Text(row.title).font(.body.weight(selected ? .semibold : .medium)).lineLimit(1)
+                Spacer(minLength: 3)
+                if searching {
+                    Text(p.title).foregroundStyle(accent(p)).font(.caption)
+                } else if isDefault {
+                    Text(follows ? "Following default" : "Default").font(.callout)
+                        .foregroundStyle(selected ? color : Color.secondary)
+                } else if row.detail == "Claude via Codex" {
+                    Text("Proxy").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(selected ? color.opacity(0.16) : Color.primary.opacity(hovered == row.id ? 0.06 : 0),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(locked(target))
+        .onHover { hover in hovered = hover ? row.id : nil }
+        .help([row.title, row.detail, row.model].filter { !$0.isEmpty }.joined(separator: "\n"))
+        .accessibilityLabel(row.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .contextMenu { Button("Save to Quick Switch…") { edit(target) } }
+    }
+
+    // MARK: - Effort
+
+    private var stops: [String] {
+        if current.provider == .open || session.usesBedrockBridge { return [] }
+        return ModelSelection.efforts(ModelSelection.current(session)).filter { !$0.isEmpty }
+    }
+
+    private func effortName(_ effort: String) -> String {
+        effort.isEmpty ? "Auto" : ModelTierBadge.shortEffort(effort)
+    }
+
+    @ViewBuilder private var effortSection: some View {
+        let levels = stops
+        if levels.isEmpty {
+            Text("This model has no effort setting.").font(.caption).foregroundStyle(.secondary)
+        } else {
+            let selected = levels.contains(current.effort) ? current.effort : ""
+            let common = [""] + levels.filter { ["low", "medium", "high"].contains($0) }
+            let other = levels.filter { !common.contains($0) }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Effort").font(.body.weight(.semibold))
+                    Spacer()
+                    if provider != current.provider || searching {
+                        Text("Applies to " + modelName(current, resolve: true)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                HStack(spacing: 2) {
+                    ForEach(common, id: \.self) { level in
+                        Button { ModelSelection.shared.setEffort(level, for: session) } label: {
+                            effortSegment(effortName(level), selected: selected == level)
+                        }
+                        .buttonStyle(.plain).accessibilityLabel("Effort: " + effortName(level))
+                    }
+                    if !other.isEmpty {
+                        Menu {
+                            ForEach(other, id: \.self) { level in
+                                Button { ModelSelection.shared.setEffort(level, for: session) } label: {
+                                    Label(ChatView.effortLabel(level), systemImage: level == selected ? "checkmark" : "circle")
+                                }
+                            }
+                        } label: {
+                            effortSegment(other.contains(selected) ? effortName(selected) : "More",
+                                          selected: other.contains(selected), menu: true)
+                        }
+                        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                    }
+                }
+                .padding(3).background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+
+    private func effortSegment(_ title: String, selected: Bool, menu: Bool = false) -> some View {
+        HStack(spacing: 3) {
+            Text(title)
+            if menu { Image(systemName: "chevron.down").imageScale(.small) }
+        }
+        .font(.system(size: 12, weight: .medium)).lineLimit(1).minimumScaleFactor(0.8)
+        .frame(maxWidth: .infinity, minHeight: 26)
+        .foregroundStyle(selected ? (scheme == .dark ? Color.black : Color.white) : Color.secondary)
+        .background(selected ? Color.primary : Color.clear, in: RoundedRectangle(cornerRadius: 7))
+        .contentShape(Rectangle())
     }
 
     // MARK: - Compact Footer Controls (Fast Mode + Permissions + Run On)
@@ -879,27 +835,16 @@ struct ModelPopover: View {
 
         HStack(spacing: 6) {
             if showFast {
-                Button { session.setFastMode(!session.fastMode) } label: {
+                Toggle(isOn: Binding(get: { session.fastMode }, set: { session.setFastMode($0) })) {
                     HStack(spacing: 4) {
-                        Image(systemName: "bolt.fill")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(session.fastMode ? Color.orange : Color.secondary)
-                        Text(session.fastMode ? "Fast On" : "Fast")
-                            .font(.system(size: 11, weight: session.fastMode ? .semibold : .medium))
-                            .foregroundStyle(session.fastMode ? .primary : .secondary)
+                        Image(systemName: "bolt.fill").foregroundStyle(session.fastMode ? Color.orange : Color.secondary)
+                        Text("Fast")
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(
-                        Capsule().fill(session.fastMode ? Color.orange.opacity(0.18) : Color.primary.opacity(0.06))
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(session.fastMode ? Color.orange.opacity(0.75) : Color.primary.opacity(0.1), lineWidth: 1)
-                    )
                 }
-                .buttonStyle(.plain)
+                .toggleStyle(.switch).controlSize(.small).tint(.orange).fixedSize()
                 .help(session.fastModeNote)
-                .accessibilityLabel("Fast mode, \(session.fastMode ? "on" : "off")")
+                .accessibilityLabel("Fast mode")
+                Spacer(minLength: 0)
             }
 
             Menu {
@@ -928,14 +873,6 @@ struct ModelPopover: View {
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                Capsule().fill(mode.isUnrestricted ? Color.orange.opacity(0.14) : Color.primary.opacity(0.06))
-            )
-            .overlay(
-                Capsule().strokeBorder(mode.isUnrestricted ? Color.orange.opacity(0.65) : Color.primary.opacity(0.1), lineWidth: 1)
-            )
             .help("Permissions: \(mode.title) — \(mode.detail)")
 
             Spacer(minLength: 0)
@@ -962,10 +899,6 @@ struct ModelPopover: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background(Capsule().fill(onPC ? Color.cyan.opacity(0.15) : Color.primary.opacity(0.06)))
-                .overlay(Capsule().strokeBorder(onPC ? Color.cyan.opacity(0.6) : Color.primary.opacity(0.1), lineWidth: 1))
                 .disabled(session.isRunning)
                 .help(onPC ? "Running on \(RemoteMachine.pc.name); new files copy to ~/Chatterbox/PC." : "Running on this Mac.")
             }
