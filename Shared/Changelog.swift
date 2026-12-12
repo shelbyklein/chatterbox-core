@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "On iPhone and Duo, write your first message right in New Chat. Change the destination or model there, and find Projects in Chatterbox’s ⋯ menu.",
             "Choose an effort level for each Quick Switch preset on Mac and iPhone, and save the same model at different levels.",
             "Tap the magnifying glass beside Chatterbox on iPhone or Duo to search active and archived sessions across the app.",
             "On iPhone and Duo, the Chatterbox tab gives the main thread and sidechats their own space, with shortcuts for feedback, usage and what’s new.",

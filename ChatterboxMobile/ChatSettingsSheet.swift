@@ -17,7 +17,7 @@ struct ChatSettingsSheet: View {
     }
 }
 
-private func mobileProviderColor(_ provider: String) -> Color {
+func mobileProviderColor(_ provider: String) -> Color {
     switch provider {
     case "codex":
         return MobileAppearance.chosen(for: "codex") ?? ReaderStyle.bubbleColor(ReaderStyle.codexDefault)
@@ -109,6 +109,7 @@ struct CompactModelPicker: View {
     @Binding var browsing: String?
     let apply: (Companion.SettingsRequest) -> Void
 
+    var quickSwitchOnly = false
     @State private var replacement: QuickModelFavorite?
     @State private var favorites: [QuickModelFavorite] = QuickModelFavorites.load()
     private let gridColumns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
@@ -263,17 +264,19 @@ struct CompactModelPicker: View {
                 quickSwitchSection
             }
 
-            providerRail
+            if !quickSwitchOnly {
+                providerRail
 
-            if shownModels.isEmpty {
-                Text(emptyNote)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
-            } else {
-                LazyVGrid(columns: gridColumns, spacing: 8) {
-                    ForEach(shownModels) { model in
-                        modelCard(model)
+                if shownModels.isEmpty {
+                    Text(emptyNote)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 4)
+                } else {
+                    LazyVGrid(columns: gridColumns, spacing: 8) {
+                        ForEach(shownModels) { model in
+                            modelCard(model)
+                        }
                     }
                 }
             }

@@ -208,8 +208,7 @@ struct ChatListView: View {
         .sheet(isPresented: $startingNewChat) {
             MobileNewChatSheet(studios: newChatStudios, hubs: newChatHubs, start: { open($0.summary) },
                                studio: newChatStudio, hub: newChatHub,
-                               spaceFolder: newChatSpaceFolder, spaceName: newChatSpaceName,
-                               newProject: newChatStudio == nil && newChatHub == nil && page == .projects).environment(store)
+                               spaceFolder: newChatSpaceFolder, spaceName: newChatSpaceName).environment(store)
         }
         .sheet(isPresented: $showingSettings) { MobileSettingsSheet().environment(store) }
         .sheet(item: $menuSheet) { option in
@@ -551,7 +550,7 @@ struct ChatListView: View {
 
     @ViewBuilder private var pageTitle: some View {
         Button {} label: {
-            Text(fixedPage?.title ?? store.connection?.macName ?? "Chatterbox").font(.headline).lineLimit(1)
+            Text(browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox").font(.headline).lineLimit(1)
         }
         .buttonStyle(.plain)
         .accessibilityRemoveTraits(.isButton).accessibilityAddTraits(.isHeader)
@@ -1070,7 +1069,13 @@ struct ChatListView: View {
                                 Spacer()
                                 // A new session in this Studio (its instructions are under ⋯).
                                 if let studio = group.studioID {
-                                    Button { newChatStudio = studio; startingNewChat = true } label: {
+                                    Button {
+                                        newChatStudio = studio
+                                        newChatHub = nil
+                                        newChatSpaceFolder = nil
+                                        newChatSpaceName = nil
+                                        startingNewChat = true
+                                    } label: {
                                         Image(systemName: "square.and.pencil").font(.title3).frame(width: 44, height: 44)
                                     }
                                     .accessibilityLabel("New session in \(group.title)")
@@ -1230,7 +1235,8 @@ struct ChatListView: View {
     @ViewBuilder private var pageMenuItems: some View {
         connectionItems
         if showingChatterbox {
-            Button { browsingProjects = true } label: { Label("Browse Projects", systemImage: "folder") }
+            Button { browsingProjects = true } label: { Label("Projects", systemImage: "folder") }
+                .accessibilityIdentifier("menu-projects")
         } else if page == .hubs {
             // Wide, the list/cards buttons beside the search field do this.
             if sizeClass != .regular {
@@ -1579,11 +1585,6 @@ private extension ChatListView {
                     .buttonStyle(.plain).accessibilityIdentifier("chatterbox-changes")
                 }
                 if let pins = store.chatList?.pins, !pins.isEmpty { MobilePinPills(pins: pins) }
-                Button { browsingProjects = true } label: {
-                    Label("Browse all projects", systemImage: "folder")
-                        .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .accessibilityIdentifier("chatterbox-projects")
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
         }
