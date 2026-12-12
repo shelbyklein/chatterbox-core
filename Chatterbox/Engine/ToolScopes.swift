@@ -172,6 +172,7 @@ enum ToolScopes {
         loadLock.lock()
         loadCache = nil
         loadLock.unlock()
+        Task { @MainActor in CodexAppServer.shared.scopesChanged() }
     }
 
     /// Optional lookup injected by the daemon/app so multi-scope Agent sessions inherit tools

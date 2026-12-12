@@ -125,8 +125,53 @@ extension ChatSession {
 
     // MARK: Codex
 
+    /// Match the filesystem paths returned by Codex. Foundation can collapse
+    /// /private/tmp back to /tmp even after resolving a symbolic link.
+    nonisolated static func codexSkillPath(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    /// Extra roots are shared by the whole app-server. Register individual skill
+    /// directories, never a parent that could pick up unrelated or newly added skills.
+    static func codexSkillRoots(in sets: [String: ToolSet]) -> [String] {
+        var ids = Set<String>(), folders = Set<String>()
+        for set in sets.values {
+            ids.formUnion(set.skills.filter { set.skillAgents[$0]?.contains(.codex) ?? true })
+            folders.formUnion(set.skillFolders.filter { set.skillFolderAgents[$0]?.contains(.codex) ?? true })
+        }
+        var paths = Set(ids.compactMap { SkillCatalog.resolvePath(id: $0) })
+        paths.formUnion(skillPaths(Array(folders)).map(\.1))
+        return Set(paths.filter { $0.hasPrefix("/") }.map { codexSkillPath($0) }).sorted()
+    }
+
+    /// Every registered directory has a decision on every thread, even when
+    /// a chat has no tools or uses an open model on the same local server.
+    static func codexSkillConfig(_ tools: EffectiveTools, roots: [String]) -> [JSON] {
+        let active = Set(activeSkillPaths(tools, for: .codex).map { codexSkillPath($0.1) })
+        var settings: [JSON] = tools.off.sorted().compactMap { key in
+            guard key.hasPrefix("skill:") else { return nil }
+            return ["name": .string(String(key.dropFirst("skill:".count))), "enabled": false]
+        }
+        for root in Set(roots).union(active).sorted() {
+            settings.append(["path": .string(root + "/SKILL.md"), "enabled": .bool(active.contains(root))])
+        }
+        return settings
+    }
+
+    /// The provider's cwd-only list cannot represent two chats in the same
+    /// project. Keep its native entries and layer this chat's assignments on top.
+    var codexSlashCommands: [SlashCommand] {
+        guard let settings = record.codex, runMachine == nil else { return [] }
+        let server = codexServer
+        let tools = record.openModel == nil ? ToolScopes.effective(for: self) : EffectiveTools()
+        let local = Self.activeSkillPaths(tools, for: .codex)
+        return server.commands(in: settings.folder, adding: local, blocked: tools.off)
+    }
+
     /// Thread config entries: the servers this chat adds, and what it turns off.
-    func codexToolsConfig(_ tools: EffectiveTools, codexServers: Set<String>) -> [String: JSON] {
+    func codexToolsConfig(_ tools: EffectiveTools, codexServers: Set<String>, skillConfig: [JSON]? = nil) -> [String: JSON] {
         var config: [String: JSON] = [:]
         for server in tools.servers(for: .codex) {
             switch server.kind {
@@ -144,19 +189,16 @@ extension ChatSession {
                 config["mcp_servers.\(server.name)"] = .object(spec)
             }
         }
-        var skills: [JSON] = []
         for key in tools.off.sorted() {
             if key.hasPrefix("server:") {
                 let name = String(key.dropFirst("server:".count))
                 // Only Codex's own servers: naming one it doesn't have would make a broken entry.
                 if codexServers.contains(name) { config["mcp_servers.\(name).enabled"] = false }
-            } else if key.hasPrefix("skill:") {
-                skills.append(["name": .string(String(key.dropFirst("skill:".count))), "enabled": false])
             } else if key == ToolKey.codexApps {
                 config["features.apps"] = false
             }
         }
-        for (_, path) in Self.activeSkillPaths(tools, for: .codex) { skills.append(["path": .string(path + "/SKILL.md"), "enabled": true]) }
+        let skills = skillConfig ?? Self.codexSkillConfig(tools, roots: [])
         if !skills.isEmpty { config["skills.config"] = .array(skills) }
         return config
     }

@@ -38,8 +38,12 @@ final class CodexAppServer {
     @ObservationIgnored var onThreadLifecycleChange: (() -> Void)?
 
     private(set) var models: [CodexModelInfo] = []
-    /// Skills per working folder, from `skills/list`.
-    private(set) var skills: [String: [SlashCommand]] = [:]
+    /// Only native provider commands are shared by folder.
+    private var skills: [String: [SlashCommand]] = [:]
+    private var scopeRevision = 0
+    @ObservationIgnored private var skillInfo: [String: (stamp: Date, description: String, file: String)] = [:]
+    @ObservationIgnored private var skillRoots: [String]?
+    @ObservationIgnored private var updatingRoots: Task<Void, Error>?
     private(set) var statusMessage: String?
 
     /// The app-server's id in the host; a new one per launch of the process.
@@ -128,6 +132,7 @@ final class CodexAppServer {
 
     private func follow(_ id: String, from start: Int) throws {
         hostID = id
+        skillRoots = nil
         offset = start
         running = true
         try HostClient.shared.attach(id: id, from: start, onLine: { [weak self] line, end in
@@ -335,15 +340,65 @@ final class CodexAppServer {
         threadUnsubscribes[thread] = nil
     }
 
+    /// skills.config selects from discovered files. Register the shared set
+    /// once per host or directory change, before applying any thread's filters.
+    func prepareSkillRoots() async throws -> [String] {
+        guard machine == nil else { return [] }
+        try await ensureStarted()
+        while let pending = updatingRoots { try await pending.value }
+        let roots = ChatSession.codexSkillRoots(in: ToolScopes.load())
+        if skillRoots == roots { return roots }
+        if !roots.isEmpty || skillRoots != nil || !loadedThreads.isEmpty {
+            let process = hostID
+            let update = Task { @MainActor in
+                defer { updatingRoots = nil }
+                _ = try await rawRequest("skills/extraRoots/set", ["extraRoots": .array(roots.map(JSON.string))], timeout: .seconds(10))
+                guard hostID == process else { throw CodexError(message: "Codex restarted while loading skills.") }
+                skillRoots = roots
+            }
+            updatingRoots = update
+            try await update.value
+        } else {
+            skillRoots = roots
+        }
+        return roots
+    }
+
+    func scopesChanged() {
+        scopeRevision &+= 1
+    }
+
+    func commands(in folder: String, adding local: [(String, String)], blocked: Set<String>) -> [SlashCommand] {
+        _ = scopeRevision
+        var byName: [String: SlashCommand] = [:]
+        for command in skills[folder] ?? [] where !blocked.contains(ToolKey.skill(command.name)) {
+            byName[command.name] = command
+        }
+        for (name, directory) in local {
+            let path = directory + "/SKILL.md"
+            let url = URL(fileURLWithPath: path)
+            guard let stamp = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { continue }
+            if skillInfo[path]?.stamp != stamp {
+                skillInfo[path] = (stamp, SkillCatalog.parseSkillMarkdown(at: url).description, ChatSession.codexSkillPath(path))
+            }
+            if let info = skillInfo[path] {
+                byName[name] = SlashCommand(name: name, description: info.description, codexSkillPath: info.file)
+            }
+        }
+        return byName.values.sorted { $0.name < $1.name }
+    }
+
     func refreshSkills(for folder: String) async {
-        guard (try? await ensureStarted()) != nil,
-              let result = try? await request("skills/list", ["cwds": [.string(folder)]]) else { return }
+        guard let roots = try? await prepareSkillRoots(),
+              let result = try? await request("skills/list", ["cwds": [.string(folder)], "forceReload": true]) else { return }
+        let managed = Set((roots + (skillRoots ?? [])).map { $0 + "/SKILL.md" })
         let entries = result["data"]?.array ?? []
         let list = entries.flatMap { $0["skills"]?.array ?? [] }.compactMap { skill -> SlashCommand? in
-            guard let name = skill["name"]?.string, skill["enabled"]?.bool != false else { return nil }
+            guard let name = skill["name"]?.string, skill["enabled"]?.bool != false,
+                  let path = skill["path"]?.string, !managed.contains(ChatSession.codexSkillPath(path)) else { return nil }
             return SlashCommand(name: name,
                                 description: skill["interface"]?["shortDescription"]?.string ?? skill["description"]?.string ?? "",
-                                codexSkillPath: skill["path"]?.string)
+                                codexSkillPath: path)
         }
         skills[folder] = list.sorted { $0.name < $1.name }
     }

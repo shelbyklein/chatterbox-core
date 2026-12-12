@@ -1980,10 +1980,7 @@ enum CompanionMapper {
 
     /// The chat's slash commands, or its Codex skills, as the Mac's "/" menu lists them.
     static func commands(_ session: ChatSession) -> [SlashCommand] {
-        if session.record.backend == .codex {
-            return session.record.codex.map { CodexAppServer.shared.skills[$0.folder] ?? [] } ?? []
-        }
-        return session.claudeCommands ?? ClaudeModels.shared.commands
+        session.availableSlashCommands
     }
 
     private static var lastClaudeModelsTry = Date.distantPast

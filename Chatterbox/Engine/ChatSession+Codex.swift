@@ -139,12 +139,15 @@ extension ChatSession {
         }
         guard let thread = record.codex?.threadId else { return }
         codexRegisterHandler(thread)
-        var params = codexThreadParams(settings)
+        let skills = try await prepareCodexSkills()
+        try await reloadIfSkillsChanged(thread, skills: skills)
+        var params = codexThreadParams(settings, skills: skills)
         params["threadId"] = .string(thread)
         params["excludeTurns"] = true
         let result = try await server.request("thread/resume", .object(params), timeout: .seconds(10))
         guard result["thread"]?["id"]?.string == thread else { throw CodexError(message: "Codex didn't reconnect to the original thread.") }
         server.markLoaded(thread)
+        codexLoadedSkills = skills
         codexLoadedConfiguration = codexConfigurationKey
     }
 
@@ -239,15 +242,34 @@ extension ChatSession {
         }
     }
 
+    private func prepareCodexSkills() async throws -> [JSON] {
+        guard runMachine == nil else { return [] }
+        let roots = try await server.prepareSkillRoots()
+        let tools = record.openModel == nil ? ToolScopes.effective(for: self) : EffectiveTools()
+        return Self.codexSkillConfig(tools, roots: roots)
+    }
+
+    /// Codex ignores new selectors on resume while the thread is still loaded.
+    /// This runs between turns and leaves other threads and the server alone.
+    private func reloadIfSkillsChanged(_ thread: String, skills: [JSON]) async throws {
+        await server.waitForThreadUnsubscribe(thread)
+        guard server.isThreadSubscribed(thread), (codexLoadedSkills ?? []) != skills else { return }
+        await server.unsubscribeIdleThread(thread)
+        guard !server.isThreadSubscribed(thread) else {
+            throw CodexError(message: "Codex is still busy. Try again once the thread can refresh its skills.")
+        }
+    }
+
     private func codexEnsureThread() async throws -> String {
         guard let settings = record.codex else { throw CodexError(message: "This session isn't set up for Codex.") }
         try await server.ensureStarted()
+        let skills = try await prepareCodexSkills()
 
         // A forked chat branches its source thread, keeping everything Codex knew.
         if settings.threadId == nil, let source = settings.forkFrom {
             record.codex?.forkFrom = nil
             do {
-                var params = codexThreadParams(settings)
+                var params = codexThreadParams(settings, skills: skills)
                 params["threadId"] = .string(source)
                 params["excludeTurns"] = true
                 let result = try await server.request("thread/fork", .object(params))
@@ -255,6 +277,7 @@ extension ChatSession {
                     record.codex?.threadId = id
                     codexRegisterHandler(id)
                     server.markLoaded(id)
+                    codexLoadedSkills = skills
                     codexLoadedConfiguration = codexConfigurationKey
                     onChange?(self)
                     return id
@@ -270,17 +293,18 @@ extension ChatSession {
         }
 
         if let existing = settings.threadId {
-            await server.waitForThreadUnsubscribe(existing)
+            try await reloadIfSkillsChanged(existing, skills: skills)
             codexRegisterHandler(existing)
             if server.isThreadSubscribed(existing), codexLoadedConfiguration == codexConfigurationKey { return existing }
             do {
                 var params: [String: JSON] = [
                     "threadId": .string(existing), "cwd": .string(codexFolder(settings)), "excludeTurns": true,
                 ]
-                let threadParams = codexThreadParams(settings)
+                let threadParams = codexThreadParams(settings, skills: skills)
                 params["config"] = threadParams["config"]
                 _ = try await server.request("thread/resume", .object(params))
                 server.markLoaded(existing)
+                codexLoadedSkills = skills
                 codexLoadedConfiguration = codexConfigurationKey
                 return existing
             } catch {
@@ -289,7 +313,7 @@ extension ChatSession {
             }
         }
 
-        let result = try await server.request("thread/start", .object(codexThreadParams(settings)))
+        let result = try await server.request("thread/start", .object(codexThreadParams(settings, skills: skills)))
         guard let id = result["thread"]?["id"]?.string else { throw CodexError(message: "Codex didn't return a thread.") }
         record.codex?.threadId = id
         record.sentPersonality = record.personality
@@ -301,13 +325,14 @@ extension ChatSession {
         record.instructionsVersion = Prompts.instructionsVersion
         codexRegisterHandler(id)
         server.markLoaded(id)
+        codexLoadedSkills = skills
         codexLoadedConfiguration = codexConfigurationKey
         onChange?(self)
         return id
     }
 
     /// Settings for a new (or forked) thread.
-    private func codexThreadParams(_ settings: CodexSettings) -> [String: JSON] {
+    private func codexThreadParams(_ settings: CodexSettings, skills: [JSON]) -> [String: JSON] {
         let resolvedHub = runMachine == nil ? Hubs.resolved(for: self) : Hubs.ResolvedContext(primary: nil, all: [], isHubRoot: false)
         var params: [String: JSON] = [
             "cwd": .string(codexFolder(settings)),
@@ -330,8 +355,9 @@ extension ChatSession {
         }
         // The Tools settings for this chat's levels: servers to add, what to turn off.
         // The Tools settings name Mac commands and folders, so a PC chat or open model goes without.
-        let tools = runMachine != nil || record.openModel != nil ? [:]
-            : codexToolsConfig(ToolScopes.effective(for: self), codexServers: ToolDiscovery.codexServerNames(projectFolder: settings.folder))
+        let tools = runMachine != nil ? [:]
+            : codexToolsConfig(record.openModel == nil ? ToolScopes.effective(for: self) : EffectiveTools(),
+                               codexServers: ToolDiscovery.codexServerNames(projectFolder: settings.folder), skillConfig: skills)
         if !tools.isEmpty {
             var config = params["config"]?.object ?? [:]
             for (key, value) in tools { config[key] = value }
@@ -412,14 +438,13 @@ extension ChatSession {
 
     /// Images go to Codex as local images; other files are named by path so Codex can open them.
     /// A leading "/skill" becomes a skill input, which Codex loads before reading the text.
-    private func inputs(for message: UserMessage) -> [JSON] {
+    func inputs(for message: UserMessage) -> [JSON] {
         var input: [JSON] = message.attachments.filter { $0.kind == .image }.map {
             ["type": "localImage", "path": .string($0.path)]
         }
         let files = message.attachments.filter { $0.kind != .image }
         var text = message.text
-        let skills = record.codex.map { server.skills[$0.folder] ?? [] } ?? []
-        if let (skill, rest) = SlashCommand.leading(text, in: skills), let path = skill.codexSkillPath {
+        if text.hasPrefix("/"), let (skill, rest) = SlashCommand.leading(text, in: codexSlashCommands), let path = skill.codexSkillPath {
             input.append(["type": "skill", "name": .string(skill.name), "path": .string(path)])
             text = rest.isEmpty ? "Use the \(skill.name) skill." : rest
         }

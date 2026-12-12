@@ -143,6 +143,7 @@ final class ChatSession: Identifiable {
     @ObservationIgnored var codexStopRequested = false
     /// The per-thread configuration last applied to the current Codex process.
     @ObservationIgnored var codexLoadedConfiguration: String?
+    @ObservationIgnored var codexLoadedSkills: [JSON]?
     /// Stopping so a message can go straight in ("Send Now"), not a plain Stop.
     @ObservationIgnored var stoppingToSend = false
     /// Queued user item IDs explicitly requested to send immediately once the active turn stops.
@@ -169,7 +170,7 @@ final class ChatSession: Identifiable {
     /// Claude Code's commands and skills (including the project's), or Codex's skills.
     var availableSlashCommands: [SlashCommand] {
         if record.backend == .codex {
-            return record.codex.map { CodexAppServer.shared.skills[$0.folder] ?? [] } ?? []
+            return codexSlashCommands
         }
         return claudeCommands ?? ClaudeModels.shared.commands
     }
