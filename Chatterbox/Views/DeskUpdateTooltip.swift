@@ -21,6 +21,14 @@ enum DeskStatusBadge: String, Equatable, Sendable {
         }
     }
 
+    /// Compact label for the fixed-width transition pills inside the tooltip.
+    var pillLabel: String {
+        switch self {
+        case .waiting: "Waiting"
+        default: label
+        }
+    }
+
     var symbol: String {
         switch self {
         case .todo: "tray.and.arrow.down.fill"
@@ -453,9 +461,11 @@ struct DeskUpdateTooltipView: View {
         }
     }
 
+    private static let statusPillWidth: CGFloat = 114
+
     @ViewBuilder
     private var statusTransitionTrack: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             if let from = event.fromStatus, from != event.toStatus {
                 // Moving from old status -> new status
                 statusPill(from, muted: morphed, struck: morphed)
@@ -476,26 +486,29 @@ struct DeskUpdateTooltipView: View {
             } else if event.fromStatus == nil {
                 // Newly added task
                 if !morphed {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 4.5) {
                         Image(systemName: "plus.circle.fill")
                             .font(.system(size: 10.5, weight: .semibold))
                         Text("Added")
                             .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8)
+                    .frame(width: Self.statusPillWidth)
                     .padding(.vertical, 4)
                     .background(Capsule().fill(Color.primary.opacity(0.08)))
                     .transition(.opacity)
                 } else {
-                    HStack(spacing: 4) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 4.5) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 10, weight: .semibold))
                         Text("Added")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .font(.caption.weight(.semibold))
                     }
+                    .foregroundStyle(.secondary)
+                    .frame(width: Self.statusPillWidth)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    .opacity(0.7)
                     .transition(.opacity)
                     Image(systemName: "arrow.right")
                         .font(.system(size: 10, weight: .bold))
@@ -512,14 +525,17 @@ struct DeskUpdateTooltipView: View {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .font(.system(size: 9.5, weight: .semibold))
                         Text("Updated")
-                            .font(.caption2.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                     }
                     .foregroundStyle(event.toStatus.color)
+                    .frame(width: Self.statusPillWidth)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(event.toStatus.color.opacity(0.10)))
                     .transition(.move(edge: .leading).combined(with: .opacity))
                 }
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .center)
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(
@@ -535,15 +551,18 @@ struct DeskUpdateTooltipView: View {
     private func statusPill(_ status: DeskStatusBadge, muted: Bool, struck: Bool, highlight: Bool = false) -> some View {
         HStack(spacing: 4.5) {
             Image(systemName: status.symbol)
-                .font(.system(size: muted ? 9.5 : 10.5, weight: .semibold))
+                .font(.system(size: 10.5, weight: .semibold))
                 .symbolEffect(.bounce, value: highlight && morphed)
-            Text(status.label)
-                .font((muted ? Font.caption2 : Font.caption).weight(.semibold))
+            Text(status.pillLabel)
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
                 .strikethrough(struck, color: .secondary.opacity(0.7))
         }
         .foregroundStyle(muted ? AnyShapeStyle(.secondary) : AnyShapeStyle(status.color))
-        .padding(.horizontal, muted ? 7 : 8.5)
-        .padding(.vertical, muted ? 3 : 4)
+        .padding(.horizontal, 8)
+        .frame(width: Self.statusPillWidth)
+        .padding(.vertical, 4)
         .background(
             Capsule()
                 .fill(muted ? Color.primary.opacity(0.06) : status.color.opacity(0.16))

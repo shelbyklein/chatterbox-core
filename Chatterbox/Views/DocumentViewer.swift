@@ -141,12 +141,15 @@ struct DocumentViewer: View {
                     .keyboardShortcut(.rightArrow, modifiers: []).help("Next page (→)")
                     .disabled(!pages.canGoForward)
             }
-            Picker("Layout", selection: $pdfLayout) {
-                Image(systemName: "doc").tag("pages").help("One page at a time")
-                Image(systemName: "book").tag("spreads").help("Two pages side by side")
-                Image(systemName: "list.bullet.rectangle.portrait").tag("scroll").help("Scroll through every page")
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            MonochromeIconToggle(
+                selection: $pdfLayout,
+                options: [
+                    .init(value: "pages", icon: "doc", label: "One page at a time"),
+                    .init(value: "spreads", icon: "book", label: "Two pages side by side"),
+                    .init(value: "scroll", icon: "list.bullet.rectangle.portrait", label: "Scroll through every page"),
+                ],
+                compact: true
+            )
             .accessibilityLabel("Page layout")
         }
         .buttonStyle(.borderless)

@@ -265,6 +265,7 @@ struct SidebarActivityStrip: View {
     var hideDockedChatterbox = false
     @Environment(AppModel.self) private var model
     @AppStorage("sidebarActivityExpanded") private var expanded = true
+    @AppStorage("sidebarActivityStripCards") private var cards = false
     private let appearance = ReaderStyleSettings()
 
     private var finished: [ChatSession] {
@@ -296,7 +297,7 @@ struct SidebarActivityStrip: View {
         let count = replies.count + workingCount
         if showsEmptyState || count > 0 {
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     Button { withAnimation(.smooth(duration: 0.2)) { expanded.toggle() } } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "chevron.right").font(.caption2)
@@ -312,6 +313,10 @@ struct SidebarActivityStrip: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Activity, \(workingCount) working, \(replies.count) new replies")
+                    if expanded, count > 0 {
+                        ListCardsToggle(cards: $cards, compact: true)
+                            .help("Show Activity as list or cards")
+                    }
                     Button { model.showActivity() } label: {
                         Image(systemName: "arrow.up.right.square")
                             .font(.caption2)
@@ -329,25 +334,64 @@ struct SidebarActivityStrip: View {
                             .padding(.leading, 18).padding(.vertical, 4)
                     } else {
                         let hasWorkingSection = !needsYou.isEmpty || !runningEntries.isEmpty
+                        let sectionCount = (replies.isEmpty ? 0 : 1) + (hasWorkingSection ? 1 : 0)
+                        let itemCount = needsYou.count + replyEntries.count + runningEntries.count
+                        let listHeight = min(160, CGFloat(itemCount) * 24 + CGFloat(sectionCount) * 20)
+                        let cardsHeight = min(240, CGFloat(itemCount) * 66 + CGFloat(sectionCount) * 22)
                         ScrollView {
-                            VStack(alignment: .leading, spacing: 0) {
+                            VStack(alignment: .leading, spacing: cards ? 6 : 0) {
                                 if hasWorkingSection {
                                     heading("Working")
-                                    ForEach(needsYou) { needsYouRow($0) }
-                                    ForEach(runningEntries) { entry($0, running: true) }
+                                    if cards {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ForEach(needsYou) { work in
+                                                activityCard(work, running: true) { model.selectedID = work.id }
+                                            }
+                                            ForEach(runningEntries) { item in
+                                                activityCard(item.session, running: true) {
+                                                    if item.listed { open(item.session, running: true) } else { model.selectedID = item.session.id }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        ForEach(needsYou) { needsYouRow($0) }
+                                        ForEach(runningEntries) { entry($0, running: true) }
+                                    }
                                 }
                                 if !replies.isEmpty {
                                     heading("New replies")
-                                    ForEach(replyEntries) { entry($0, running: false) }
+                                    if cards {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            ForEach(replyEntries) { item in
+                                                activityCard(item.session, running: false) {
+                                                    if item.listed { open(item.session, running: false) } else { model.selectedID = item.session.id }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        ForEach(replyEntries) { entry($0, running: false) }
+                                    }
                                 }
                             }
-                        }.frame(height: min(160, CGFloat(needsYou.count + replyEntries.count + runningEntries.count) * 24 + CGFloat((replies.isEmpty ? 0 : 1) + (hasWorkingSection ? 1 : 0)) * 20))
+                        }.frame(height: cards ? cardsHeight : listHeight)
                     }
                 }
                 // Below: the strip sits at the top, above the sessions.
                 Divider().padding(.top, 4)
             }
         }
+    }
+
+    private func activityCard(_ session: ChatSession, running: Bool, action: @escaping () -> Void) -> some View {
+        ThreadCard(
+            session: session,
+            expanded: false,
+            iconOnly: false,
+            selected: model.selectedID == session.id,
+            showsThumbnail: false,
+            showOrigin: true,
+            open: action
+        )
     }
 
     private func heading(_ title: String) -> some View {

@@ -1278,13 +1278,15 @@ extension ContentView {
                 .foregroundStyle(.primary)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            Picker("Pinned layout", selection: $pinnedLayout) {
-                Image(systemName: "list.bullet").help("List").tag("list")
-                Image(systemName: "rectangle.grid.1x2").help("Cards, one column").tag("cards1")
-                Image(systemName: "square.grid.2x2").help("Cards, two columns").tag("cards2")
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
-            .controlSize(.small)
+            MonochromeIconToggle(
+                selection: $pinnedLayout,
+                options: [
+                    .init(value: "list", icon: "list.bullet", label: "List"),
+                    .init(value: "cards1", icon: "rectangle.grid.1x2", label: "Cards, one column"),
+                    .init(value: "cards2", icon: "square.grid.2x2", label: "Cards, two columns"),
+                ],
+                compact: true
+            )
             .accessibilityIdentifier("pinned-layout")
         }
     }

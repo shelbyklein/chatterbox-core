@@ -643,6 +643,80 @@ enum HomeThreads {
 
 }
 
+/// Clean monochrome icon toggle (white/primary active pill with opposite icon color; no blue accent).
+struct MonochromeIconToggle<Value: Hashable>: View {
+    struct Option: Identifiable {
+        let value: Value
+        let icon: String
+        let label: String
+        var help: String? = nil
+        var id: Value { value }
+    }
+
+    @Binding var selection: Value
+    let options: [Option]
+    var compact: Bool = true
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let activeBackground = colorScheme == .dark ? Color.white : Color.black
+        let activeForeground = colorScheme == .dark ? Color.black : Color.white
+        let itemWidth: CGFloat = compact ? 23 : 28
+        let itemHeight: CGFloat = compact ? 18 : 22
+
+        HStack(spacing: 2) {
+            ForEach(options) { option in
+                let isSelected = selection == option.value
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        selection = option.value
+                    }
+                } label: {
+                    Image(systemName: option.icon)
+                        .font(.system(size: compact ? 10.5 : 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? activeForeground : Color.secondary)
+                        .frame(width: itemWidth, height: itemHeight)
+                        .background(
+                            RoundedRectangle(cornerRadius: compact ? 4.5 : 5.5, style: .continuous)
+                                .fill(isSelected ? activeBackground : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(option.help ?? option.label)
+                .accessibilityLabel(option.label)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: compact ? 6.5 : 7.5, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.08))
+        )
+    }
+}
+
+/// Standard monochrome List / Cards toggle used across sidebar and overview headers.
+struct ListCardsToggle: View {
+    @Binding var cards: Bool
+    var compact: Bool = true
+    var listIcon: String = "list.bullet"
+    var listLabel: String = "List"
+    var cardsIcon: String = "square.grid.2x2"
+    var cardsLabel: String = "Cards"
+
+    var body: some View {
+        MonochromeIconToggle(
+            selection: $cards,
+            options: [
+                .init(value: false, icon: listIcon, label: listLabel),
+                .init(value: true, icon: cardsIcon, label: cardsLabel),
+            ],
+            compact: compact
+        )
+    }
+}
+
 struct DesktopOverviewControls: View {
     var compact = false
     @Environment(AppModel.self) private var model
@@ -655,22 +729,8 @@ struct DesktopOverviewControls: View {
                 set: { if model.showingActivity { activityCards = $0 } else if model.studioSidebarID != nil { studioCards = $0 } else if model.showingChatsSidebar { chatsCards = $0 } else { projectsCards = $0 } })
     }
     var body: some View {
-        if compact {
-            Picker("Sidebar view", selection: cards) {
-                Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
-                Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Cards")
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
-            .controlSize(.small)
+        ListCardsToggle(cards: cards, compact: compact)
             .help("List or cards")
-        } else {
-            HStack(spacing: 8) {
-                Picker("Sidebar view", selection: cards) {
-                    Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
-                    Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Cards")
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 86).help("List or cards")
-            }
-        }
     }
 }
 

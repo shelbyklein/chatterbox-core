@@ -112,6 +112,7 @@ struct ActivitySidebar: View {
     var hideDockedChatterbox = false
     let menu: (ChatSession) -> AnyView
 
+    @AppStorage("macActivitySidebarCards") private var activityCardsPref = true
     @AppStorage("macActivityRecentCards") private var recentCards = true
 
     private let appearance = ReaderStyleSettings()
@@ -304,11 +305,13 @@ struct ActivitySidebar: View {
         let buckets = computeBuckets(includeRecent: false)
         let working = buckets.working, replies = buckets.replies, pinned = buckets.pinned
         if !working.isEmpty {
-            sectionView(title: "Working", count: working.count, spinning: true, entries: working)
+            sectionView(title: "Working", count: working.count, spinning: true,
+                        cardsOverride: $activityCardsPref, entries: working)
         }
         if !replies.isEmpty {
             sectionView(title: "New replies", count: replies.count, dotColor: .blue,
-                        trailingAction: ("Mark read", { markAllRead(replies) }), entries: replies)
+                        trailingAction: ("Mark read", { markAllRead(replies) }),
+                        cardsOverride: working.isEmpty ? $activityCardsPref : nil, entries: replies)
         }
         if working.isEmpty && replies.isEmpty {
             HStack(spacing: 7) {
@@ -320,7 +323,8 @@ struct ActivitySidebar: View {
             .padding(.horizontal, 4)
         }
         if !pinned.isEmpty {
-            sectionView(title: "Pinned", count: pinned.count, icon: "pin.fill", iconColor: .orange, entries: pinned)
+            sectionView(title: "Pinned", count: pinned.count, icon: "pin.fill", iconColor: .orange,
+                        cardsOverride: (working.isEmpty && replies.isEmpty) ? $activityCardsPref : nil, entries: pinned)
         }
     }
 
@@ -663,13 +667,8 @@ struct ActivitySidebar: View {
                         .help("Mark every unseen reply as read")
                 }
                 if let cardsOverride {
-                    Picker("\(title) view", selection: cardsOverride) {
-                        Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
-                        Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Cards")
-                    }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
-                    .controlSize(.small)
-                    .help("List or cards for \(title)")
+                    ListCardsToggle(cards: cardsOverride, compact: true)
+                        .help("List or cards for \(title)")
                 } else if showLayoutToggle {
                     DesktopOverviewControls(compact: true)
                 }

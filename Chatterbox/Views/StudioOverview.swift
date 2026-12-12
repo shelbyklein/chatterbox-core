@@ -191,12 +191,14 @@ struct ChatHomeView: View {
                         .accessibilityValue("\(Int(cardColumns)) to a row")
                     Image(systemName: "square.grid.2x2").font(.callout).foregroundStyle(.secondary)
                 }
-                Picker("Layout", selection: $layout) {
-                    Image(systemName: "list.bullet.rectangle").tag("list").accessibilityLabel("List")
-                    Image(systemName: "square.grid.2x2").tag("cards").accessibilityLabel("Cards")
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                .help(layout == "cards" ? "Show the session list and inspector" : "Show the sessions as cards")
+                MonochromeIconToggle(
+                    selection: $layout,
+                    options: [
+                        .init(value: "list", icon: "list.bullet.rectangle", label: "List", help: "Show the session list and inspector"),
+                        .init(value: "cards", icon: "square.grid.2x2", label: "Cards", help: "Show the sessions as cards"),
+                    ],
+                    compact: false
+                )
             }
         }
     }

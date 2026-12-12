@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Polished Mac sidebar toggles and the Desk status tooltip: added a List/Cards toggle to the collapsible sidebar Activity strip (and under Agents), switched all List/Cards/layout icon toggles from blue to inverted monochrome (white pill with dark icon in dark mode, black with white in light mode), and gave Desk status-change tooltip pills equal fixed widths centered inside the transition track.",
             "Redesigned the model picker on Mac and iPhone/Duo: added a 1-tap Quick Switch favorites strip (star or right-click/long-press any model card to pin up to 4 provider + model + effort combos), a compact colored provider rail, a 2-column model card grid with tier badges, a segmented effort bar replacing the slider, and a compact Fast mode and Permissions footer.",
             "Cleaned up the iPhone/Duo thread About panel: removed the Notes section and inline model picker, and added a Start Sidechat button (both in About → Actions → Start and the session ⋯ menu).",
             "Colored the primary Queue button in the composer with the session's provider accent color (e.g., purple for Gemini) whenever Queue is the default Return action, matching the composer border on Mac and iPhone/Duo.",

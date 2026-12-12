@@ -747,33 +747,14 @@ struct HubsSidebarView: View {
             .buttonStyle(.plain)
             Spacer(minLength: 4)
             if spacesExpanded, count > 0 {
-                HStack(spacing: 2) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) { spacesAsPills = true }
-                    } label: {
-                        Image(systemName: "capsule")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(spacesAsPills ? .primary : .tertiary)
-                            .frame(width: 20, height: 18)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(spacesAsPills ? Color.primary.opacity(0.10) : Color.clear))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Show Spaces as compact filter pills")
-                    .accessibilityLabel("Compact Space pills")
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) { spacesAsPills = false }
-                    } label: {
-                        Image(systemName: "square.grid.2x2")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(!spacesAsPills ? .primary : .tertiary)
-                            .frame(width: 20, height: 18)
-                            .background(RoundedRectangle(cornerRadius: 4).fill(!spacesAsPills ? Color.primary.opacity(0.10) : Color.clear))
-                    }
-                    .buttonStyle(.plain)
-                    .help("Show Spaces as full cards")
-                    .accessibilityLabel("Full Space cards")
-                }
+                MonochromeIconToggle(
+                    selection: $spacesAsPills,
+                    options: [
+                        .init(value: true, icon: "capsule", label: "Compact Space pills", help: "Show Spaces as compact filter pills"),
+                        .init(value: false, icon: "square.grid.2x2", label: "Full Space cards", help: "Show Spaces as full cards"),
+                    ],
+                    compact: true
+                )
             }
             if hub.kind == .vertical {
                 Button { linkingHub = hub } label: {
@@ -928,13 +909,8 @@ struct HubsSidebarView: View {
                 .foregroundStyle(.secondary)
                 .help("New thread in \(spoke.name)")
             }
-            Picker("Threads view", selection: $threadsAsCards) {
-                Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
-                Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Cards")
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
-            .controlSize(.small)
-            .help("Show Hub threads as list or cards")
+            ListCardsToggle(cards: $threadsAsCards, compact: true)
+                .help("Show Hub threads as list or cards")
         }
         .padding(.horizontal, 4)
     }
