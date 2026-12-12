@@ -1,6 +1,7 @@
 #if CHATTERBOX_RELAY
 import Foundation
 import Security
+import Network
 /// The QR pins a private authority. Trust is limited to this URLSession, for the
 /// paired endpoint only. Redirects never carry a token or invitation to another host.
 final class DevTrust: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
@@ -143,20 +144,44 @@ struct DevCredential: Codable {
     }
 }
 
+/// A single monitor serves the app's stores. Keep the normal retry envelope
+/// for every request, including when switching networks during a mutation.
+final class RelayNetwork: @unchecked Sendable {
+    static let shared = RelayNetwork()
+    private let monitor = NWPathMonitor()
+    private init() {
+        monitor.pathUpdateHandler = { _ in }
+        monitor.start(queue: DispatchQueue(label: "relay.network"))
+    }
+    var cellular: Bool {
+        #if RELAY_TEST && targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["TEST_CELLULAR"] == "1" { return true }
+        #endif
+        return monitor.currentPath.usesInterfaceType(.cellular)
+    }
+}
+
 enum DevRoute {
     static let prefix = "relay@"
     static func hosts(_ ips: [String]) -> [String] {
         let local = ips.filter(Flavor.localRelayAddress)
-        return local + local.map { prefix + $0 }
+        let internet = ips.first { InternetRelay.host($0) != nil }
+        return local + local.map { prefix + $0 } + [internet].compactMap { $0 }
+    }
+    static func label(_ route: String) -> String {
+        if InternetRelay.host(route) != nil { return "Internet relay" }
+        return route.hasPrefix(prefix) ? "Local relay" : "Direct"
     }
     static func url(_ route: String, _ path: String) -> URL {
+        let internet = InternetRelay.host(route)
         let relay = route.hasPrefix(prefix)
         let host = relay ? String(route.dropFirst(prefix.count)) : route
         #if RELAY_TEST && targetEnvironment(simulator)
-        let key = relay ? "TEST_RELAY" : "TEST_DIRECT"
+        let key = internet != nil ? "TEST_INTERNET" : relay ? "TEST_RELAY" : "TEST_DIRECT"
         guard let port = ProcessInfo.processInfo.environment[key].flatMap(UInt16.init), port > 0 else { return URL(string: "about:blank")! }
         return URL(string: "https://127.0.0.1:\(port)\(path)")!
         #else
+        if let internet, let url = URL(string: "https://\(internet):\(Flavor.current.internetPhonePort)\(path)") { return url }
         let port = relay ? Flavor.current.localRelayPort : Flavor.current.securePhonePort
         guard Flavor.localRelayAddress(host), let url = URL(string: "https://\(host):\(port)\(path)") else {
             return URL(string: "about:blank")!

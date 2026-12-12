@@ -1066,6 +1066,11 @@ final class CompanionServer {
             session.clearAllQueued()
             return .json(CompanionMapper.detail(session, model: model))
         case ("GET", 2) where parts[1] == "addresses":
+            #if CHATTERBOX_RELAY && CHATTERBOX_HEADLESS
+            if request.fromGateway, let remote = DevRelay.shared.internetRoute {
+                return .json(Companion.Addresses(addresses: Self.addresses + [remote]))
+            }
+            #endif
             return .json(Companion.Addresses(addresses: Self.addresses))
         case ("GET", 5) where parts[1] == "chats" && parts[3] == "thumbnail":
             guard let session = session(parts[2]), let id = UUID(uuidString: parts[4]),

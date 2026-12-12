@@ -66,11 +66,15 @@ final class MobileStore {
     private var companionSession: URLSession { secureSession ?? .shared }
     private(set) var encryptedConnection = false
     private(set) var relayOnly = false
+    private(set) var internetOnly = false
+    var hasInternetRelay: Bool { connection?.hosts.contains { InternetRelay.host($0) != nil } ?? false }
     private(set) var activeRoute: String?
+    @ObservationIgnored private var lastWasCellular = false
     private var pairingInProgress = false
 
-    func selectRelay(_ value: Bool) {
-        relayOnly = value
+    func selectRelay(_ value: Bool, internet: Bool = false) {
+        relayOnly = value && !internet
+        internetOnly = value && internet && hasInternetRelay
         activeRoute = nil
         lastAnswered = nil
         Task { await loadChats(force: true) }
@@ -81,7 +85,20 @@ final class MobileStore {
 
     private func routes(_ connection: Connection) -> [String] {
         #if CHATTERBOX_RELAY
+        if internetOnly { return connection.hosts.filter { InternetRelay.host($0) != nil } }
         if relayOnly { return connection.hosts.filter { $0.hasPrefix(DevRoute.prefix) } }
+        if encryptedConnection, let remote = connection.hosts.first(where: { InternetRelay.host($0) != nil }) {
+            let local = connection.hosts.filter { $0 != remote }
+            let cellular = RelayNetwork.shared.cellular
+            if lastWasCellular != cellular {
+                lastWasCellular = cellular
+                lastAnswered = nil
+            }
+            if cellular { return [remote] + local }
+            if lastAnswered?.host != remote || Date().timeIntervalSince(lastAnswered?.at ?? .distantPast) > 20 {
+                return local + [remote]
+            }
+        }
         #endif
         return connection.hosts
     }
@@ -216,6 +233,7 @@ final class MobileStore {
         // The simulator retains Keychain items even across app uninstalls.
         if ProcessInfo.processInfo.environment["RESET_TEST_IDENTITY"] == "yes" { DevCredential.clear() }
         #endif
+        _ = RelayNetwork.shared
         if let saved = DevCredential.read(), let identity = try? saved.identity() {
             secureSession = DevTrust(pin: saved.pin, identity: identity).session()
             encryptedConnection = true
@@ -302,11 +320,13 @@ final class MobileStore {
             let identity = try record.install()
             let verified = DevTrust(pin: record.pin, identity: identity).session()
             // Require proof that this device can use its new private key before entering the app.
+            var verifiedHosts = record.hosts
             let probe = request(host: address, path: "/v1/addresses", method: "GET", body: nil, token: record.token, secure: true)
             do {
                 let (bytes, answer) = try await verified.data(for: probe)
                 try checkStatus(bytes, answer)
-                _ = try Companion.decoder.decode(Companion.Addresses.self, from: bytes)
+                let reply = try Companion.decoder.decode(Companion.Addresses.self, from: bytes)
+                verifiedHosts += reply.addresses.filter { InternetRelay.host($0) != nil }
             } catch {
                 verified.invalidateAndCancel()
                 throw MobileError(message: "Couldn’t verify the new pairing. Remove the device on your Mac and scan a fresh invitation.")
@@ -316,11 +336,11 @@ final class MobileStore {
             encryptedConnection = true
             AppPreferences.defaults.removeObject(forKey: "connection")
             lastAnswered = nil
-            activeRoute = address.hasPrefix(DevRoute.prefix) ? "Local relay" : "Direct"
+            activeRoute = DevRoute.label(address)
             token = record.token
             Keychain.delete("token")
             resetWidgetUsage()
-            connection = Connection(macName: record.macName, hosts: DevRoute.hosts(record.hosts))
+            connection = Connection(macName: record.macName, hosts: DevRoute.hosts(verifiedHosts))
             saveConnection()
             problem = nil
             syncedPush = nil
@@ -495,6 +515,7 @@ final class MobileStore {
         DevCredential.clear()
         AppPreferences.defaults.removeObject(forKey: "devKnownAddresses")
         relayOnly = false
+        internetOnly = false
         activeRoute = nil
         #endif
         Keychain.delete("token")
@@ -650,6 +671,7 @@ final class MobileStore {
         guard self.token == tokenAtStart else { return }
         let hosts = encryptedConnection ? DevRoute.hosts(reply.addresses) : Self.prunedHosts(connection.hosts, current: reply.addresses)
         guard !hosts.isEmpty else { return }
+        if !hosts.contains(where: { InternetRelay.host($0) != nil }) { internetOnly = false }
         #else
         let hosts = Self.prunedHosts(connection.hosts, current: reply.addresses)
         #endif
@@ -1712,7 +1734,9 @@ final class MobileStore {
             })
             #if CHATTERBOX_RELAY
             guard self.token == token else { throw CancellationError() }
-            if encryptedConnection { activeRoute = result.host.hasPrefix(DevRoute.prefix) ? "Local relay" : "Direct" }
+            if encryptedConnection && routes(connection).contains(result.host) {
+                activeRoute = DevRoute.label(result.host)
+            }
             #endif
             lastAnswered = (result.host, Date())
             if result.host != connection.hosts.first { moveToFront(result.host) }
@@ -1729,7 +1753,8 @@ final class MobileStore {
             try Task.checkCancellation()
             #if CHATTERBOX_RELAY
             activeRoute = nil
-            let away = encryptedConnection ? "Keep both devices on the same local network." : "Away from home, check Tailscale."
+            let away = hasInternetRelay ? "Check your internet connection and the Mac’s relay." :
+                encryptedConnection ? "Keep both devices on the same local network." : "Away from home, check Tailscale."
             #else
             let away = connection.hosts.contains(where: Self.isTailscale)
                 ? "Away from home, turn on Tailscale."
@@ -1800,7 +1825,7 @@ final class MobileStore {
 
     private func moveToFront(_ host: String) {
         #if CHATTERBOX_RELAY
-        if relayOnly || (encryptedConnection && !DevRoute.hosts([host]).contains(host)) { return }
+        if relayOnly || internetOnly || (encryptedConnection && !DevRoute.hosts([host]).contains(host)) { return }
         #endif
         guard var connection else { return }
         connection.hosts.removeAll { $0 == host }
@@ -1812,7 +1837,7 @@ final class MobileStore {
     private func saveConnection() {
         #if CHATTERBOX_RELAY
         if encryptedConnection {
-            AppPreferences.defaults.set(connection?.hosts.filter(Flavor.localRelayAddress), forKey: "devKnownAddresses")
+            AppPreferences.defaults.set(connection?.hosts.filter { Flavor.localRelayAddress($0) || InternetRelay.host($0) != nil }, forKey: "devKnownAddresses")
             MobileSharedMedia.clearAccess()
             return
         }

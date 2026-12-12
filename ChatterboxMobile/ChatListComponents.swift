@@ -669,7 +669,14 @@ struct MobileSettingsSheet: View {
                         Label("End-to-end encrypted", systemImage: "lock.shield")
                         Toggle("Use local relay only", isOn: Binding(get: { store.relayOnly }, set: { store.selectRelay($0) }))
                             .accessibilityIdentifier("dev-relay-only")
-                        Text("Test the relay on this Wi-Fi. Turn this off to prefer a direct connection.").font(.caption).foregroundStyle(.secondary)
+                        if store.hasInternetRelay {
+                            Toggle("Use internet relay only", isOn: Binding(get: { store.internetOnly }, set: { store.selectRelay($0, internet: true) }))
+                                .accessibilityIdentifier("internet-relay-only")
+                            Text("Leave both off to try your local network first and use the internet relay when away.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Test the relay on this Wi-Fi. Turn this off to prefer a direct connection.").font(.caption).foregroundStyle(.secondary)
+                        }
                         }
                         #endif
                     }

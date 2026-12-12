@@ -2,6 +2,31 @@
 import CryptoKit
 import Foundation
 
+/// Only a reply from the paired Mac may advertise an internet route.
+/// Invitations always carry strictly local addresses.
+enum InternetRelay {
+    static let prefix = "internet@"
+
+    static func validHost(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4,
+              parts.allSatisfy({ UInt8($0).map { String($0) } == String($0) }),
+              let a = Int(parts[0]), let b = Int(parts[1]), let c = Int(parts[2]),
+              (1...223).contains(a), a != 127, !Flavor.localRelayAddress(ip) else { return false }
+        switch (a,b,c) {
+        case (100,64...127,_), (169,254,_), (192,0,0), (192,0,2), (192,88,99),
+             (198,18...19,_), (198,51,100), (203,0,113): return false
+        default: return true
+        }
+    }
+
+    static func host(_ route: String) -> String? {
+        guard route.hasPrefix(prefix) else { return nil }
+        let value = String(route.dropFirst(prefix.count))
+        return validHost(value) ? value : nil
+    }
+}
+
 /// An invitation is delivered out of band. The phone checks the CA pin before
 /// transmitting the single-use secret over TLS. Never put this value in a URL.
 struct DevInvitation {

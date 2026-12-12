@@ -85,6 +85,10 @@ enum Flavor: String, Sendable {
     var securePhonePort: UInt16 { isDev ? 47_422 : 47_322 }
     var localRelayPort: UInt16 { isDev ? 47_423 : 47_323 }
     var relayIngressPort: UInt16 { isDev ? 47_424 : 47_324 }
+    var internetPhonePort: UInt16 { isDev ? 47_425 : 443 }
+    var internetGatewayPort: UInt16 { isDev ? 47_426 : 47_326 }
+    var internetRelayConfig: URL { dataDirectory.appendingPathComponent("InternetRelay.json") }
+    var internetGatewayPublicKey: URL { dataDirectory.appendingPathComponent("InternetGateway.pub") }
     var invitationPrefix: String { isDev ? "CBDEV1" : "CBPAIR1" }
     var relayTLSName: String { isDev ? "chatterbox-dev.local" : "chatterbox.local" }
     var relayKeychain: String { keychainPrefix + ".local-relay" }

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "Paired phones can reach your Mac away from home when an internet relay is configured. Check the connection in iPhone Settings.",
             "The iPhone scanner now recognizes pairing codes from the regular Mac app and tells you if a code belongs to the other app.",
             "On iPhone, choose Pair securely in Settings and scan the QR code in Mac Settings → iPhone for encrypted connections on your local network.",
             "Mac and iPhone keep prompt attachments at original quality. A size meter shows how much of the 55 MB per message you're using.",
