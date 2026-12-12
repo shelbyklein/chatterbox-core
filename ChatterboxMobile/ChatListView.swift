@@ -142,8 +142,8 @@ struct ChatListView: View {
     @State private var newTitle = ""
     @State private var managementError: String?
     @State private var browsingProjects = false
+    @State private var askingSidechat = false
     @State private var creatingSidechat = false
-    @State private var sidechatError: String?
     @State private var showingArchive = false
     @State private var archivePick: Companion.ChatSummary?
     /// Wide (an iPad, an open iPhone Duo): About this thread is a column on the right, beside the
@@ -1527,9 +1527,9 @@ private extension ChatListView {
             .padding(.horizontal, 16).padding(.vertical, 12)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .alert("Couldn’t start sidechat", isPresented: Binding(get: { sidechatError != nil }, set: { if !$0 { sidechatError = nil } })) {
-            Button("OK", role: .cancel) { sidechatError = nil }
-        } message: { Text(sidechatError ?? "") }
+        .modifier(MobileSidechatPrompt(presented: $askingSidechat, creating: $creatingSidechat, parent: root.id) { chat in
+            if isSelected && chatterboxRoot?.id == root.id { open(chat) }
+        })
     }
 
     func mainThread(_ root: Companion.ChatSummary) -> some View {
@@ -1579,17 +1579,7 @@ private extension ChatListView {
     }
 
     @ViewBuilder func threadActions(_ root: Companion.ChatSummary) -> some View {
-        Button {
-            guard !creatingSidechat else { return }
-            creatingSidechat = true
-            Task {
-                defer { creatingSidechat = false }
-                do {
-                    let chat = try await store.startSidechat(of: root.id)
-                    if isSelected && chatterboxRoot?.id == root.id { open(chat.summary) }
-                } catch { sidechatError = error.localizedDescription }
-            }
-        } label: {
+        Button { askingSidechat = true } label: {
             HStack(spacing: 5) {
                 if creatingSidechat { ProgressView().controlSize(.small) } else { Image(systemName: "plus") }
                 Text("Sidechat")
@@ -1733,6 +1723,52 @@ extension View {
     /// the trailing icons and their full hit areas clear of the system rail.
     func closedDuoHeader(width: CGFloat) -> some View {
         padding(.leading, -10).frame(width: width > 160 ? width - 32 : nil)
+    }
+}
+
+/// The home card, conversation menu and About panel all name a sidechat before creating it.
+struct MobileSidechatPrompt: ViewModifier {
+    @Binding var presented: Bool
+    @Binding var creating: Bool
+    let parent: UUID
+    let open: (Companion.ChatSummary) -> Void
+    @Environment(MobileStore.self) private var store
+    @State private var name = ""
+    @State private var problem: String?
+
+    private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func body(content: Content) -> some View {
+        content
+            .alert("New Sidechat", isPresented: $presented) {
+                TextField("Thread name", text: $name)
+                    .accessibilityIdentifier("sidechat-name")
+                Button("Cancel", role: .cancel) { name = "" }
+                Button("Create") { create() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(title.isEmpty || creating)
+            }
+            .alert("Couldn’t start sidechat", isPresented: Binding(
+                get: { problem != nil }, set: { if !$0 { problem = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(problem ?? "") }
+    }
+
+    private func create() {
+        let requestedTitle = title
+        guard !creating, !requestedTitle.isEmpty else { return }
+        creating = true
+        Task {
+            defer { creating = false }
+            do {
+                let result = try await store.startSidechat(of: parent, title: requestedTitle)
+                name = ""
+                open(result.summary)
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
     }
 }
 

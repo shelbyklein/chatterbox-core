@@ -175,6 +175,8 @@ struct ChatDetailView: View {
     @State private var editingBrief = false
     @State private var briefText = ""
     @State private var askingSidequest = false
+    @State private var askingSidechat = false
+    @State private var creatingSidechat = false
     @State private var sidequestTask = ""
     /// Start a Work Thread's sheet (plans/work-threads.md), and Link to a Task's list.
     @State private var startingWork = false
@@ -437,6 +439,7 @@ struct ChatDetailView: View {
         } message: {
             Text("\(summary.otherAgentLabel) reads this session, does the task in its own sidequest, and its answer comes back here.")
         }
+        .modifier(MobileSidechatPrompt(presented: $askingSidechat, creating: $creatingSidechat, parent: chat.id, open: open))
         .sheet(isPresented: $startingWork) {
             MobileWorkStartSheet(summary: summary) { request in
                 _ = try await store.startWork(from: chat.id, request)
@@ -909,7 +912,8 @@ struct ChatDetailView: View {
             }
             Button { newTitle = summary.title; renaming = true } label: { Label("Rename", systemImage: "pencil") }
             if !summary.isSidequest, detail?.isArchived != true {
-                Button { startSidechat() } label: { Label("Start a Sidechat", systemImage: "bubble.left.and.bubble.right") }
+                Button { askingSidechat = true } label: { Label("Start a Sidechat", systemImage: "bubble.left.and.bubble.right") }
+                    .disabled(creatingSidechat)
                     .accessibilityIdentifier("menu-start-sidechat")
             }
             if !summary.isSidequest, summary.workOf == nil, detail?.isArchived != true {
@@ -976,7 +980,7 @@ struct ChatDetailView: View {
         case .settings: showingSettings = true
         case .brief: briefText = summary.brief ?? ""; editingBrief = true
         case .sidequest: sidequestTask = ""; askingSidequest = true
-        case .startSidechat: startSidechat()
+        case .startSidechat: if !creatingSidechat { askingSidechat = true }
         case .startWork: startingWork = true
         case .linkTask: linkingTask = true
         case .makeTask: deskChange { try await store.makeTask(chat.id) }
@@ -1067,16 +1071,6 @@ struct ChatDetailView: View {
         Task {
             do {
                 open(try await store.fork(chat.id).summary)
-            } catch {
-                self.error = error.localizedDescription
-            }
-        }
-    }
-
-    private func startSidechat() {
-        Task {
-            do {
-                open(try await store.startSidechat(of: chat.id).summary)
             } catch {
                 self.error = error.localizedDescription
             }

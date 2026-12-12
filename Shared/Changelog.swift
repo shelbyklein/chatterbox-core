@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "On iPhone and Duo, name a new sidechat before it opens. Cancel to leave your thread list unchanged.",
             "On iPhone and Duo, titles sit left and actions right. Search active and archived threads from any tab, the Desk, or a chat.",
             "In Mac Settings, Skills, MCP Servers, and Connectors now keep switches beside their labels in a grid that fits the window. Expand a Hub to see its Spaces below the row.",
             "Switching tabs on iPhone and Duo brings you back to the thread list. Unsent drafts stay with their threads.",
