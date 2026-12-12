@@ -21,6 +21,7 @@ struct MobileHubsView: View {
 
     @State private var selectedSpaceID: String? = nil
     @State private var spacesExpanded = true
+    @AppStorage("mobileHubSpacesAsPills") private var spacesAsPills = true
     @State private var showAllThreads = false
     @State private var viewingContext: ContextTarget? = nil
 
@@ -266,40 +267,14 @@ struct MobileHubsView: View {
                 hubAgentsStrip(hubAgents)
             }
 
-            // Spaces grid
             if !hub.spaces.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.18)) { spacesExpanded.toggle() }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: spacesExpanded ? "chevron.down" : "chevron.right")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                            Text("Spaces")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.primary)
-                            Text("\(hub.spaces.count)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if activeSpace != nil {
-                                Button("Show All") {
-                                    withAnimation(.easeOut(duration: 0.15)) { selectedSpaceID = nil }
-                                }
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(Color.accentColor)
-                            }
-                        }
-                        .padding(.horizontal, 2)
-                    }
-                    .buttonStyle(.plain)
-
+                VStack(alignment: .leading, spacing: 6) {
+                    spacesHeader(count: hub.spaces.count, filtered: activeSpace != nil)
                     if spacesExpanded {
-                        LazyVGrid(columns: spaceColumns, spacing: 10) {
-                            ForEach(hub.spaces) { space in
-                                spaceCard(space, in: hub, isSelected: selectedSpaceID == space.id)
-                            }
+                        if spacesAsPills {
+                            AboutFlow(spacing: 6) { spaceButtons(in: hub) }
+                        } else {
+                            LazyVGrid(columns: spaceColumns, spacing: 10) { spaceButtons(in: hub) }
                         }
                     }
                 }
@@ -391,82 +366,170 @@ struct MobileHubsView: View {
         }
     }
 
-    private func spaceCard(_ space: Companion.HubSpaceSummary, in hub: Companion.HubSummary, isSelected: Bool) -> some View {
-        let threads = space.threadIDs.compactMap { chatByID[$0] }
-        let waiting = threads.filter(\.isWaitingOnYou).count
-        let working = threads.filter(\.isRunning).count
-        return Button {
-            withAnimation(.easeOut(duration: 0.16)) {
-                selectedSpaceID = isSelected ? nil : space.id
-            }
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    MobileHubSpaceIcon(folder: space.folder, iconSymbol: space.iconSymbol, iconRevision: space.iconRevision)
-                        .environment(store)
-                    Spacer(minLength: 2)
-                    if working > 0 {
-                        Circle().fill(Color.green).frame(width: 6, height: 6)
-                    }
-                    if waiting > 0 {
-                        Text("\(waiting)")
-                            .font(.caption2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(Color.orange))
-                    }
+    private func spacesHeader(count: Int, filtered: Bool) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                withAnimation(.easeOut(duration: 0.18)) { spacesExpanded.toggle() }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: spacesExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                    Text("Spaces").font(.subheadline.weight(.semibold))
+                    Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
-                Text(space.name)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                HStack(spacing: 6) {
-                    if let pb = space.playbooks?.first {
-                        Text(pb)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(Color.primary.opacity(0.06)))
-                            .lineLimit(1)
-                    } else if let role = space.role, !role.isEmpty {
-                        Text(role)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 2)
-                    Text("\(threads.count)")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .padding(11)
-            .frame(maxWidth: .infinity, alignment: .topLeading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(isSelected ? Color.primary.opacity(0.45) : Color.clear, lineWidth: 1.5)
-            )
+            .accessibilityValue(spacesExpanded ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("hub-spaces-disclosure")
+            Spacer(minLength: 0)
+            if filtered {
+                Button("Show All") { filterSpace(nil) }
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(minHeight: 44)
+            }
+            if spacesExpanded {
+                HStack(spacing: 0) {
+                    layoutOption(pills: true)
+                    layoutOption(pills: false)
+                }
+                .padding(.horizontal, 3)
+                .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)).padding(.vertical, 4))
+            }
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            if let folder = space.folder {
-                if !hub.isPlaybookView {
-                    Button {
-                        startNewThread(hub.id, folder, space.name)
-                    } label: {
-                        Label("New Thread in \(space.name)", systemImage: "square.and.pencil")
-                    }
+    }
+
+    private func layoutOption(pills: Bool) -> some View {
+        let selected = spacesAsPills == pills
+        return Button {
+            withAnimation(.easeOut(duration: 0.18)) { spacesAsPills = pills }
+        } label: {
+            Image(systemName: pills ? "capsule" : "square.grid.2x2")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(selected ? Color(uiColor: .systemBackground) : .secondary)
+                .frame(width: 44, height: 30)
+                .background(selected ? Color.primary : .clear, in: Capsule())
+                .frame(height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(pills ? "Compact Space pills" : "Full Space cards")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier(pills ? "hub-spaces-pills" : "hub-spaces-cards")
+    }
+
+    private func filterSpace(_ id: String?) {
+        withAnimation(.easeOut(duration: 0.16)) {
+            selectedSpaceID = id
+            showAllThreads = false
+        }
+    }
+
+    private func spaceButtons(in hub: Companion.HubSummary) -> some View {
+        let byID = chatByID
+        return ForEach(hub.spaces) { space in
+            let threads = space.threadIDs.compactMap { byID[$0] }
+            let selected = selectedSpaceID == space.id
+            Button {
+                filterSpace(selected ? nil : space.id)
+            } label: {
+                if spacesAsPills {
+                    spacePill(space, count: threads.count, selected: selected)
+                } else {
+                    spaceCard(space, threads: threads, isSelected: selected)
                 }
-                Button {
-                    viewingContext = ContextTarget(hubID: hub.id, spaceFolder: folder)
-                } label: {
-                    Label("View CONTEXT.md", systemImage: "doc.text")
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityIdentifier("hub-space-\(space.id)")
+            .contextMenu {
+                if let folder = space.folder {
+                    if !hub.isPlaybookView {
+                        Button {
+                            startNewThread(hub.id, folder, space.name)
+                        } label: {
+                            Label("New Thread in \(space.name)", systemImage: "square.and.pencil")
+                        }
+                    }
+                    Button {
+                        viewingContext = ContextTarget(hubID: hub.id, spaceFolder: folder)
+                    } label: {
+                        Label("View CONTEXT.md", systemImage: "doc.text")
+                    }
                 }
             }
         }
+    }
+
+    private func spacePill(_ space: Companion.HubSpaceSummary, count: Int, selected: Bool) -> some View {
+        HStack(spacing: 6) {
+            MobileHubSpaceIcon(folder: space.folder, iconSymbol: space.iconSymbol, iconRevision: space.iconRevision, size: 16)
+                .accessibilityHidden(true)
+            Text(space.name).font(.subheadline.weight(selected ? .semibold : .medium)).lineLimit(1)
+            if count > 0 {
+                Text("\(count)").font(.caption.monospacedDigit()).opacity(0.7).fixedSize()
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: 260, minHeight: 36)
+        .foregroundStyle(selected ? Color(uiColor: .systemBackground) : .primary)
+        .background(selected ? Color.primary : Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75))
+        .contentShape(Capsule())
+    }
+
+    private func spaceCard(_ space: Companion.HubSpaceSummary, threads: [Companion.ChatSummary], isSelected: Bool) -> some View {
+        let waiting = threads.filter(\.isWaitingOnYou).count
+        let working = threads.filter(\.isRunning).count
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                MobileHubSpaceIcon(folder: space.folder, iconSymbol: space.iconSymbol, iconRevision: space.iconRevision)
+                    .environment(store)
+                Spacer(minLength: 2)
+                if working > 0 {
+                    Circle().fill(Color.green).frame(width: 6, height: 6)
+                }
+                if waiting > 0 {
+                    Text("\(waiting)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.orange))
+                }
+            }
+            Text(space.name)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            HStack(spacing: 6) {
+                if let pb = space.playbooks?.first {
+                    Text(pb)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                        .lineLimit(1)
+                } else if let role = space.role, !role.isEmpty {
+                    Text(role)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 2)
+                Text("\(threads.count)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(isSelected ? Color.primary.opacity(0.45) : Color.clear, lineWidth: 1.5)
+        )
     }
 
     // MARK: - Threads List / Cards
@@ -650,6 +713,7 @@ private struct MobileHubSpaceIcon: View {
     let folder: String?
     let iconSymbol: String?
     let iconRevision: String?
+    var size: CGFloat = 24
     @State private var image: UIImage?
 
     private var cacheKey: String? {
@@ -663,13 +727,13 @@ private struct MobileHubSpaceIcon: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 24, height: 24)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: size / 4, style: .continuous))
             } else {
                 Image(systemName: iconSymbol ?? "folder")
-                    .font(.subheadline.weight(.medium))
+                    .font(size < 24 ? .footnote.weight(.medium) : .subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
+                    .frame(width: size, height: size)
             }
         }
         .task(id: cacheKey) {
