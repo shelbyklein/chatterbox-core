@@ -95,7 +95,10 @@ struct ModelPopover: View {
     @State private var hoveredCardKey: String?
     @State private var hoveredFavoriteID: String?
     @FocusState private var focused: Bool
-    @Environment(\.readerStyle) private var readerStyle
+    // The transcript's readerStyle environment doesn't reach the composer popover.
+    // Observe the same Appearance preferences as the model pill.
+    private let appearance = ReaderStyleSettings()
+    private var readerStyle: ReaderStyle { appearance.style }
 
     enum ModelProvider: String, CaseIterable { case claude, codex, gemini, bedrock, open }
 
@@ -124,18 +127,12 @@ struct ModelPopover: View {
         case .codex: readerStyle.codexColor
         case .gemini: readerStyle.geminiColor
         case .bedrock: readerStyle.bedrockColor
-        case .open: Color.cyan
+        case .open: ReaderStyle.pcColor
         }
     }
 
-    private func accent(for backend: Backend) -> Color {
-        readerStyle.color(for: backend)
-    }
-
     private var activeAccent: Color {
-        if session.record.bedrockModel != nil { return readerStyle.bedrockColor }
-        if session.record.openModel != nil { return Color.cyan }
-        return accent(for: active)
+        readerStyle.color(for: session)
     }
 
     var body: some View {
@@ -320,8 +317,8 @@ struct ModelPopover: View {
 
     private func quickSwitchPill(_ fav: QuickModelFavorite) -> some View {
         let choice = favoriteChoice(fav)
-        let color = accent(for: choice.backend)
         let selected = isFavoriteActive(fav)
+        let color = selected ? activeAccent : readerStyle.color(for: choice.backend)
         let isLocked = locked(choice)
         let hovering = hoveredFavoriteID == fav.id
 
@@ -406,7 +403,7 @@ struct ModelPopover: View {
                 let color = accent(for: p)
                 Button { provider = p } label: {
                     HStack(spacing: 4) {
-                        providerIcon(p, color: isSelected ? color : .secondary)
+                        providerIcon(p, color: color)
                         Text(providerTitle(p))
                             .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                             .foregroundStyle(isSelected ? .primary : .secondary)
@@ -580,7 +577,7 @@ struct ModelPopover: View {
         let selected = choice == current && session.record.openModel == nil && session.record.bedrockModel == nil
         let other = choice.backend != active
         let note = other ? "Switches to \(choice.backend.label)" : detail
-        let color = accent(for: choice.backend)
+        let color = selected ? activeAccent : readerStyle.color(for: choice.backend)
         let cardKey = "\(choice.backend.rawValue)|\(choice.model ?? "")"
         let pinned = QuickModelFavorites.isPinned(backend: choice.backend.rawValue, model: choice.model ?? "", in: favorites)
         let hovering = hoveredCardKey == cardKey
@@ -768,7 +765,7 @@ struct ModelPopover: View {
             LazyVGrid(columns: gridColumns, spacing: 7) {
                 ForEach(pc.models, id: \.self) { model in
                     let selected = session.record.openModel == model
-                    let color = Color.cyan
+                    let color = ReaderStyle.pcColor
                     let isRec = model == PCModels.recommended
                     Button { session.setOpenModel(model) } label: {
                         VStack(alignment: .leading, spacing: 4) {
