@@ -29,6 +29,17 @@ struct DevPairing: View {
                     }
                     VStack(spacing: 14) {
                         Button {
+                            #if RELAY_TEST && targetEnvironment(simulator)
+                            // Feed a QR decoded by the Mac test harness into the real camera callback.
+                            if let payload = ProcessInfo.processInfo.environment["TEST_INVITE"] {
+                                let coordinator = DevScanner.Coordinator(scanned)
+                                coordinator.receive(nil)
+                                coordinator.receive("unrelated QR")
+                                coordinator.receive(payload)
+                                coordinator.receive(payload)
+                                return
+                            }
+                            #endif
                             Task {
                                 guard DataScannerViewController.isSupported,
                                       await AVCaptureDevice.requestAccess(for: .video),
@@ -68,16 +79,21 @@ struct DevPairing: View {
             .interactiveDismissDisabled(pairing)
             .sheet(isPresented: $scanning) {
                 NavigationStack {
-                    DevScanner { text in
-                        scanning = false
-                        if let text { pair(text) }
-                        else { error = "Camera unavailable. Paste an invitation instead." }
-                    }
+                    DevScanner(finish: scanned)
                     .navigationTitle("Scan your Mac’s code")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar { Button("Cancel") { scanning = false } }
                 }
             }
+        }
+    }
+
+    private func scanned(_ result: DevScanner.Scan) {
+        scanning = false
+        switch result {
+        case .invitation(let text): pair(text)
+        case .wrongApp: error = "Scan a code from \(Flavor.current.appName) on your Mac. Chatterbox and Chatterbox Dev use different codes."
+        case .unavailable: error = "Camera unavailable. Paste an invitation instead."
         }
     }
 
@@ -98,14 +114,15 @@ struct DevPairing: View {
 }
 
 private struct DevScanner: UIViewControllerRepresentable {
-    let finish: (String?) -> Void
+    enum Scan { case invitation(String), wrongApp, unavailable }
+    let finish: (Scan) -> Void
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let controller = DataScannerViewController(recognizedDataTypes: [.barcode(symbologies: [.qr])],
                                                    recognizesMultipleItems: false, isHighlightingEnabled: true)
         controller.delegate = context.coordinator
         Task { @MainActor in
-            do { try controller.startScanning() } catch { context.coordinator.complete(nil) }
+            do { try controller.startScanning() } catch { context.coordinator.complete(.unavailable) }
         }
         return controller
     }
@@ -115,20 +132,39 @@ private struct DevScanner: UIViewControllerRepresentable {
         controller.stopScanning()
     }
     @MainActor final class Coordinator: NSObject, DataScannerViewControllerDelegate {
-        var callback: ((String?) -> Void)?
-        init(_ finish: @escaping (String?) -> Void) { callback = finish }
-        func complete(_ code: String?) {
+        var callback: ((Scan) -> Void)?
+        init(_ finish: @escaping (Scan) -> Void) { callback = finish }
+        func complete(_ result: Scan) {
             let done = callback
             callback = nil
-            done?(code)
+            done?(result)
         }
-        func dataScanner(_ scanner: DataScannerViewController, didAdd added: [RecognizedItem], allItems: [RecognizedItem]) {
-            for case .barcode(let item) in added {
-                if let text = item.payloadStringValue, text.hasPrefix("CBDEV1|") { complete(text) }
+
+        func receive(_ payload: String?) {
+            guard callback != nil, let payload else { return }
+            // Use the same build identity as the Mac generator and the pairing parser.
+            if payload.hasPrefix(Flavor.current.invitationPrefix + "|") {
+                complete(.invitation(payload))
+            } else {
+                let other: Flavor = Flavor.current.isDev ? .real : .dev
+                if payload.hasPrefix(other.invitationPrefix + "|") { complete(.wrongApp) }
             }
         }
+
+        private func inspect(_ items: [RecognizedItem]) {
+            for case .barcode(let item) in items { receive(item.payloadStringValue) }
+        }
+        func dataScanner(_ scanner: DataScannerViewController, didAdd added: [RecognizedItem], allItems: [RecognizedItem]) {
+            inspect(added)
+        }
+        func dataScanner(_ scanner: DataScannerViewController, didUpdate updated: [RecognizedItem], allItems: [RecognizedItem]) {
+            inspect(updated)
+        }
+        func dataScanner(_ scanner: DataScannerViewController, didTapOn item: RecognizedItem) {
+            inspect([item])
+        }
         func dataScanner(_ scanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
-            complete(nil)
+            complete(.unavailable)
         }
     }
 }
