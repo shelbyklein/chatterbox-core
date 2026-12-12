@@ -125,6 +125,9 @@ struct ChatListView: View {
     @State private var promoting: ChatPromotionTarget?
     @State private var newTitle = ""
     @State private var managementError: String?
+    @State private var browsingProjects = false
+    @State private var creatingSidechat = false
+    @State private var sidechatError: String?
     @State private var showingArchived = false
     /// The archived session picked in Archived, opened once its sheet closes.
     @State private var archivedPick: Companion.ChatSummary?
@@ -230,7 +233,7 @@ struct ChatListView: View {
         // This tab's ⋯ menu for the open Duo's rail (MobileRail.swift), kept current as the
         // page, its Studio, its layout or its menu preferences change.
         .onAppear { registerRailMenu() }
-        .onChange(of: "\(page)|\(isSelected)|\(showsCards)|\(studioListMode)|\(visibleStudios.first?.id ?? "")|\(menuItemsRaw)") { registerRailMenu() }
+        .onChange(of: "\(page)|\(isSelected)|\(showsCards)|\(studioListMode)|\(visibleStudios.first?.id ?? "")|\(menuItemsRaw)|\(showingChatterbox)") { registerRailMenu() }
         .sheet(isPresented: $showingArchived, onDismiss: {
             if let chat = archivedPick { archivedPick = nil; open(chat) }
         }) { MobileArchivedSheet { archivedPick = $0 }.environment(store) }
@@ -524,12 +527,24 @@ struct ChatListView: View {
             }
     }
 
-    private var pageTitle: some View {
+    @ViewBuilder private var pageTitle: some View {
         Button {} label: {
             Text(fixedPage?.title ?? store.connection?.macName ?? "Chatterbox").font(.headline).lineLimit(1)
         }
         .buttonStyle(.plain)
         .accessibilityRemoveTraits(.isButton).accessibilityAddTraits(.isHeader)
+        if chatterboxRoot != nil {
+            Button {
+                search = ""
+                browsingProjects.toggle()
+            } label: {
+                Image(systemName: browsingProjects ? "xmark.circle.fill" : "magnifyingglass")
+                    .frame(width: 30, height: 36).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(browsingProjects ? "Return to Chatterbox" : "Search projects and threads")
+            .accessibilityIdentifier("chatterbox-browse")
+        }
     }
 
     /// The reserved division is expressed in the probe's coordinates, matching this view.
@@ -578,6 +593,8 @@ struct ChatListView: View {
                 chatActions: { chat in AnyView(chatActions(chat)) }
             )
             .environment(store)
+        } else if showingChatterbox, let root = chatterboxRoot {
+            chatterboxHome(root)
         } else if showsCards {
             chatCards
         } else if sizeClass == .regular {
@@ -1193,7 +1210,9 @@ struct ChatListView: View {
     /// The page's ⋯ items: its menu here, and the open Duo's rail menu (MobileRail).
     @ViewBuilder private var pageMenuItems: some View {
         connectionItems
-        if page == .hubs {
+        if showingChatterbox {
+            Button { browsingProjects = true } label: { Label("Browse Projects", systemImage: "folder") }
+        } else if page == .hubs {
             // Wide, the list/cards buttons beside the search field do this.
             if sizeClass != .regular {
                 Button { withAnimation { studioListMode.toggle() } } label: {
@@ -1485,5 +1504,267 @@ struct ChatListView: View {
     private var selectedChat: Companion.ChatSummary? {
         guard let selection else { return nil }
         return allChats.first { $0.id == selection } ?? (opened?.id == selection ? opened : nil)
+    }
+}
+
+// MARK: - Chatterbox tab
+
+private extension ChatListView {
+    var chatterboxRoot: Companion.ChatSummary? {
+        guard fixedPage == .projects else { return nil }
+        return store.chatList?.groups.lazy.filter { $0.kind == .projects }.flatMap(\.chats).first {
+            $0.agentID == nil && $0.nestedParentID == nil && $0.worktreeBranch == nil &&
+            ($0.project ?? $0.title).caseInsensitiveCompare("Chatterbox") == .orderedSame
+        }
+    }
+
+    var showingChatterbox: Bool { !browsingProjects && chatterboxRoot != nil }
+
+    func chatterboxHome(_ root: Companion.ChatSummary) -> some View {
+        // Resolve descendants across groups. Sidequests can be filed under Chats.
+        let chats = allChats.filter { $0.agentID == nil }
+        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let children = chats.filter { Self.nestingParent($0, in: byID) == root.id }
+            .sorted { $0.updatedAt > $1.updatedAt }
+        let sides = children.filter { $0.workOf == nil && $0.worktreeOf == nil && $0.sidequestOf == nil }
+        let work = children.filter { $0.workOf != nil || $0.worktreeOf != nil || $0.sidequestOf != nil }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                loadingStatus
+                if let problem = store.problem {
+                    MobileProblemCard(problem, updated: store.chatsUpdatedAt) { await store.loadChats() }
+                }
+                mainThread(root)
+                threadRows("Sidechats", sides)
+                threadRows("Work & branches", work)
+                ChatterboxUsageStrip(active: isSelected && isAppActive && !store.isStale)
+                if let day = Changelog.days.first {
+                    Button { menuSheet = .whatsNew } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("What’s New").font(.headline)
+                                Spacer()
+                                Text(day.title).font(.caption).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            }
+                            ForEach(day.changes.prefix(2), id: \.self) { change in
+                                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                    Image(systemName: "sparkle").font(.caption2).foregroundStyle(.secondary)
+                                    Text(change).font(.subheadline).foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.leading).lineLimit(3)
+                                }
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityIdentifier("chatterbox-changes")
+                }
+                if let pins = store.chatList?.pins, !pins.isEmpty { MobilePinPills(pins: pins) }
+                Button { browsingProjects = true } label: {
+                    Label("Browse all projects", systemImage: "folder")
+                        .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityIdentifier("chatterbox-projects")
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .alert("Couldn’t start sidechat", isPresented: Binding(get: { sidechatError != nil }, set: { if !$0 { sidechatError = nil } })) {
+            Button("OK", role: .cancel) { sidechatError = nil }
+        } message: { Text(sidechatError ?? "") }
+    }
+
+    func mainThread(_ root: Companion.ChatSummary) -> some View {
+        let accent = MobileConversationStyle.accent(for: root.displayBackend)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return VStack(alignment: .leading, spacing: 12) {
+            Button { open(root) } label: {
+                VStack(alignment: .leading, spacing: 9) {
+                    HStack(spacing: 7) {
+                        providerMark(root, size: 17)
+                        Text(root.bedrockModel == nil ? Backend.label(root.backend) : "Bedrock")
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(accent)
+                        if let count = Self.activityLine(root) { ActivityLine(text: count) }
+                        Spacer(minLength: 0)
+                        threadStatus(root)
+                    }
+                    HStack {
+                        Text("Main thread").font(.title2.bold())
+                        Spacer()
+                        Image(systemName: "arrow.up.right").font(.body.weight(.semibold)).foregroundStyle(.secondary)
+                    }
+                    if let text = root.subtitle, !text.isEmpty, text != root.title {
+                        Text(text).font(.subheadline).foregroundStyle(.secondary).lineLimit(3)
+                            .multilineTextAlignment(.leading)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("chat-\(root.id.uuidString)")
+            .contextMenu { chatActions(root) }
+            if let tasks = root.activeSubagents, !tasks.isEmpty {
+                MobileSubagentPills(tasks: tasks, backend: root.displayBackend, stale: store.isStale)
+            }
+            if let pins = root.pins, !pins.isEmpty { MobilePinPills(pins: pins) }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { threadActions(root) }
+                VStack(spacing: 8) { threadActions(root) }
+            }
+            .buttonStyle(.plain).font(.subheadline.weight(.semibold))
+        }
+        .padding(16)
+        .background {
+            shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+                .overlay(shape.fill(LinearGradient(colors: [accent.opacity(0.14), .clear], startPoint: .topLeading, endPoint: .bottomTrailing)))
+        }
+        .overlay(shape.strokeBorder(accent.opacity(selection == root.id ? 0.75 : 0.28)).allowsHitTesting(false))
+    }
+
+    @ViewBuilder func threadActions(_ root: Companion.ChatSummary) -> some View {
+        Button {
+            guard !creatingSidechat else { return }
+            creatingSidechat = true
+            Task {
+                defer { creatingSidechat = false }
+                do {
+                    let chat = try await store.startSidechat(of: root.id)
+                    if isSelected && chatterboxRoot?.id == root.id { open(chat.summary) }
+                } catch { sidechatError = error.localizedDescription }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                if creatingSidechat { ProgressView().controlSize(.small) } else { Image(systemName: "plus") }
+                Text("Sidechat")
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .foregroundStyle(Color(uiColor: .systemBackground))
+            .background(Color.primary, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .disabled(creatingSidechat || store.isStale)
+        .accessibilityLabel("New Sidechat").accessibilityIdentifier("chatterbox-new-sidechat")
+        Button { store.startFeedback() } label: {
+            Label("Screenshot", systemImage: "camera.viewfinder")
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+        }
+        .accessibilityLabel("Screenshot to Chatterbox").accessibilityIdentifier("chatterbox-feedback")
+    }
+
+    @ViewBuilder func threadRows(_ title: String, _ chats: [Companion.ChatSummary]) -> some View {
+        if !chats.isEmpty {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Text(title).font(.headline)
+                    Text("\(chats.count)").font(.subheadline).foregroundStyle(.secondary)
+                }
+                ForEach(chats) { chat in
+                    Button { open(chat) } label: {
+                        HStack(spacing: 10) {
+                            providerMark(chat, size: 18)
+                                .frame(width: 34, height: 34)
+                                .background(MobileConversationStyle.accent(for: chat.displayBackend).opacity(0.12),
+                                            in: RoundedRectangle(cornerRadius: 10))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(chat.worktreeBranch ?? chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                                if let text = chat.subtitle, text != chat.title, !text.isEmpty {
+                                    Text(text).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            threadStatus(chat)
+                        }
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(selection == chat.id && sizeClass == .regular ? Color.accentColor.opacity(0.15) :
+                                      Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).accessibilityIdentifier("chat-\(chat.id.uuidString)")
+                    .contextMenu { chatActions(chat) }
+                }
+            }
+        }
+    }
+
+    func providerMark(_ chat: Companion.ChatSummary, size: CGFloat) -> some View {
+        let image = chat.worktreeBranch != nil ? Image(systemName: "arrow.triangle.branch") :
+            chat.bedrockModel != nil ? Image(systemName: "cloud.fill") :
+            Image((Backend(rawValue: chat.backend) ?? .claude).iconName)
+        return image.resizable().scaledToFit().frame(width: size, height: size)
+            .foregroundStyle(MobileConversationStyle.accent(for: chat.displayBackend))
+    }
+
+    @ViewBuilder func threadStatus(_ chat: Companion.ChatSummary) -> some View {
+        if let count = chat.queuedCount, count > 0 { MobileQueuedBadge(count: count, isRunning: chat.isRunning) }
+        if chat.isWaitingOnYou {
+            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.attention).accessibilityLabel("Needs you")
+        } else if chat.isRunning {
+            MobileWorkingMark().accessibilityLabel("Working")
+        } else {
+            if isNewReply(chat) { Circle().fill(.blue).frame(width: 8, height: 8).accessibilityLabel("New reply") }
+            TimelineView(.periodic(from: .now, by: 60)) { time in
+                Text(ChatCard.shortAge(since: chat.updatedAt, now: time.date))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+            }
+        }
+    }
+}
+
+/// Read the same snapshot as Usage. Opening the tab never forces a provider refresh.
+private struct ChatterboxUsageStrip: View {
+    @Environment(MobileStore.self) private var store
+    let active: Bool
+    @State private var usage: Companion.Usage?
+
+    var body: some View {
+        Button { store.showingUsage = true } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Usage remaining").font(.headline)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                }
+                HStack(spacing: 12) {
+                    meter(.claude, usage?.claude)
+                    meter(.codex, usage?.codex)
+                    meter(.gemini, usage?.gemini)
+                }
+                .padding(14)
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityIdentifier("chatterbox-usage")
+        .task(id: active && !store.showingUsage) {
+            guard active, !store.showingUsage else {
+                if !active { usage = nil }
+                return
+            }
+            while !Task.isCancelled {
+                let latest = try? await store.usage()
+                guard !Task.isCancelled else { return }
+                usage = latest
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            }
+        }
+    }
+
+    private func meter(_ backend: Backend, _ windows: [Companion.Usage.Window]?) -> some View {
+        let color = MobileConversationStyle.accent(for: backend.rawValue)
+        let left = windows?.filter { ($0.resetsAt ?? .distantFuture) > Date() }
+            .compactMap(\.fraction).filter(\.isFinite).max().map { max(0, min(1, 1 - $0)) }
+        let percent = left.map { "\(Int(($0 * 100).rounded()))%" } ?? "—"
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Image(backend.iconName).resizable().scaledToFit().frame(width: 13, height: 13).foregroundStyle(color)
+                Text(backend.label).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            Text(percent).font(.headline.monospacedDigit())
+            ProgressView(value: left ?? 0).tint((left ?? 1) <= 0.1 ? .orange : color)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(backend.label + (left == nil ? " unavailable" : " " + percent + " left"))
     }
 }

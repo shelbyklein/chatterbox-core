@@ -215,7 +215,7 @@ struct ChatCard: View {
     var identifier: String? = nil
     var open: () -> Void
 
-    private static func shortAge(since date: Date, now: Date = Date()) -> String {
+    static func shortAge(since date: Date, now: Date = Date()) -> String {
         let seconds = max(0, Int(now.timeIntervalSince(date)))
         if seconds < 60 { return "now" }
         let minutes = seconds / 60
