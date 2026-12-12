@@ -87,7 +87,20 @@ struct ChatListView: View {
     private var listSearchField: AnyView? {
         let cards = page == .hubs ? Binding(get: { !studioListMode }, set: { studioListMode = !$0 }) : $showsCards
         return AnyView(HStack(spacing: 10) {
-            ListSearchField(text: $search, prompt: fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
+            if browsingProjects {
+                Button {
+                    search = ""
+                    browsingProjects = false
+                } label: {
+                    Image(systemName: "chevron.backward")
+                        .frame(width: 32, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Return to Chatterbox")
+                .accessibilityIdentifier("chatterbox-browse")
+            }
+            ListSearchField(text: $search, prompt: page == .projects ? "Search projects" :
+                            fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
             if sizeClass == .regular, page != .agents {
                 // List or cards, here on the open Duo instead of in the ⋯ menu (Shelby, 2026-11-20).
                 ListLayoutToggle(cards: cards)
@@ -128,9 +141,13 @@ struct ChatListView: View {
     @State private var browsingProjects = false
     @State private var creatingSidechat = false
     @State private var sidechatError: String?
-    @State private var showingArchived = false
-    /// The archived session picked in Archived, opened once its sheet closes.
-    @State private var archivedPick: Companion.ChatSummary?
+    private enum SessionSheet: String, Identifiable {
+        case archived, globalSearch
+        var id: String { rawValue }
+    }
+    @State private var sessionSheet: SessionSheet?
+    /// Open the result only after its sheet closes, including on the Duo shelf.
+    @State private var sessionPick: Companion.ChatSummary?
     /// Wide (an iPad, an open iPhone Duo): About this thread is a column on the right, beside the
     /// conversation, opened from the About button on the session's bar (or its title).
     @State private var aboutColumn = MobileAboutColumn()
@@ -223,7 +240,7 @@ struct ChatListView: View {
         .onChange(of: store.dismissSheetsToken) {
             showingSettings = false
             showingAutomations = false
-            showingArchived = false
+            sessionSheet = nil
             startingNewChat = false
             addingAgent = false
             editingStudio = nil
@@ -234,9 +251,14 @@ struct ChatListView: View {
         // page, its Studio, its layout or its menu preferences change.
         .onAppear { registerRailMenu() }
         .onChange(of: "\(page)|\(isSelected)|\(showsCards)|\(studioListMode)|\(visibleStudios.first?.id ?? "")|\(menuItemsRaw)|\(showingChatterbox)") { registerRailMenu() }
-        .sheet(isPresented: $showingArchived, onDismiss: {
-            if let chat = archivedPick { archivedPick = nil; open(chat) }
-        }) { MobileArchivedSheet { archivedPick = $0 }.environment(store) }
+        .sheet(item: $sessionSheet, onDismiss: {
+            if let chat = sessionPick { sessionPick = nil; open(chat) }
+        }) { sheet in
+            switch sheet {
+            case .archived: MobileArchivedSheet { sessionPick = $0 }.environment(store)
+            case .globalSearch: MobileGlobalSearch { sessionPick = $0 }.environment(store)
+            }
+        }
         .task(id: "\(MobilePushNotifications.shared.pendingChat?.uuidString ?? "")|\(isAppActive)|\(fixedPage?.rawValue ?? "")|\(isSelected)") {
             guard let id = MobilePushNotifications.shared.pendingChat, fixedPage == nil || isSelected else { return }
             await store.loadChats()
@@ -533,17 +555,14 @@ struct ChatListView: View {
         }
         .buttonStyle(.plain)
         .accessibilityRemoveTraits(.isButton).accessibilityAddTraits(.isHeader)
-        if chatterboxRoot != nil {
-            Button {
-                search = ""
-                browsingProjects.toggle()
-            } label: {
-                Image(systemName: browsingProjects ? "xmark.circle.fill" : "magnifyingglass")
-                    .frame(width: 30, height: 36).contentShape(Rectangle())
+        if fixedPage == .projects {
+            Button { sessionSheet = .globalSearch } label: {
+                Image(systemName: "magnifyingglass")
+                    .frame(width: 36, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(browsingProjects ? "Return to Chatterbox" : "Search projects and threads")
-            .accessibilityIdentifier("chatterbox-browse")
+            .accessibilityLabel("Global search")
+            .accessibilityIdentifier("chatterbox-search")
         }
     }
 
@@ -1246,7 +1265,7 @@ struct ChatListView: View {
                 .accessibilityIdentifier("menu-automations")
         }
         if enabled.contains(.archived) {
-            Button { showingArchived = true } label: { Label("Archived", systemImage: "archivebox") }
+            Button { sessionSheet = .archived } label: { Label("Archived", systemImage: "archivebox") }
                 .accessibilityIdentifier("menu-archived")
         }
         if enabled.contains(.secrets) {
@@ -1766,5 +1785,137 @@ private struct ChatterboxUsageStrip: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(backend.label + (left == nil ? " unavailable" : " " + percent + " left"))
+    }
+}
+
+/// Search all available summaries, independently of the current tab and project filter.
+/// Only the archive needs a network request, so active matches stay available offline.
+private struct MobileGlobalSearch: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @FocusState private var focused: Bool
+    @State private var archiveQuery = ""
+    @State private var archived: [Companion.ChatSummary] = []
+    @State private var archiveFailed = false
+    let pick: (Companion.ChatSummary) -> Void
+
+    private struct Match: Identifiable {
+        let chat: Companion.ChatSummary
+        let place: String
+        var id: UUID { chat.id }
+    }
+
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func activeResults(_ groups: [Companion.ChatGroup]) -> [Match] {
+        let words = term.split(whereSeparator: \.isWhitespace).map(String.init)
+        let parents = Dictionary(groups.flatMap(\.chats).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<UUID>()
+        var matches: [Match] = []
+        for group in groups {
+            for chat in group.chats {
+                let parent = chat.nestedParentID.flatMap { parents[$0] }
+                let location = [chat.hubName ?? group.title, chat.spaceName, parent?.title]
+                    .compactMap { $0 }.joined(separator: " › ")
+                let text = [chat.title, chat.project, chat.subtitle, location, chat.worktreeBranch,
+                            chat.threadFolder, parent?.project, chat.tags?.joined(separator: " ")]
+                    .compactMap { $0 }.joined(separator: " ")
+                guard words.allSatisfy({ text.localizedStandardContains($0) }),
+                      seen.insert(chat.id).inserted else { continue }
+                matches.append(Match(chat: chat, place: location))
+            }
+        }
+        return matches.sorted { $0.chat.updatedAt > $1.chat.updatedAt }
+    }
+
+    var body: some View {
+        let active = activeResults(store.chatList?.groups ?? [])
+        let current = term
+        let pending = archiveQuery != current
+        VStack(spacing: 12) {
+            HStack {
+                Text("Global search").font(.title2.bold())
+                Spacer()
+                Button("Done") { dismiss() }.accessibilityIdentifier("global-search-done")
+            }
+            .padding(.top, 20).padding(.horizontal)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search all sessions", text: $query)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .focused($focused).submitLabel(.search)
+                    .accessibilityIdentifier("global-search-field")
+                if !query.isEmpty {
+                    Button { query = ""; focused = true } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Clear search")
+                }
+            }
+            .padding(.horizontal, 12).frame(minHeight: 44)
+            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+            .padding(.horizontal)
+            List {
+                if !active.isEmpty {
+                    Section(current.isEmpty ? "Recent sessions" : "Active sessions") {
+                        ForEach(current.isEmpty ? Array(active.prefix(12)) : active) { match in
+                            result(match.chat, place: match.place)
+                        }
+                    }
+                }
+                if !current.isEmpty {
+                    if pending {
+                        ProgressView("Searching archives…").controlSize(.small)
+                    } else if archiveFailed {
+                        Text("Couldn’t search archived sessions.").foregroundStyle(.secondary)
+                    } else if !archived.isEmpty {
+                        Section("Archived") {
+                            ForEach(archived) { chat in
+                                result(chat, place: chat.project ?? "Archived")
+                            }
+                        }
+                    } else if active.isEmpty {
+                        ContentUnavailableView.search(text: current).listRowBackground(Color.clear)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped).contentMargins(.top, 0, for: .scrollContent)
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .onAppear { focused = true }
+        .task(id: current) {
+            archived = []
+            archiveFailed = false
+            archiveQuery = ""
+            guard !current.isEmpty else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(300))
+                let results = try await store.archivedChats(matching: current)
+                try Task.checkCancellation()
+                archived = results
+            } catch {
+                guard !Task.isCancelled else { return }
+                archiveFailed = true
+            }
+            archiveQuery = current
+        }
+    }
+
+    private func result(_ chat: Companion.ChatSummary, place: String) -> some View {
+        Button { pick(chat); dismiss() } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(chat.title).font(.body.weight(.semibold)).lineLimit(2)
+                if let preview = chat.subtitle, !preview.isEmpty, preview != chat.title {
+                    Text(preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .multilineTextAlignment(.leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("global-result-\(chat.id.uuidString)")
     }
 }

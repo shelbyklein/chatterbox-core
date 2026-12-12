@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "Tap the magnifying glass beside Chatterbox on iPhone or Duo to search active and archived sessions across the app.",
             "On iPhone and Duo, the Chatterbox tab gives the main thread and sidechats their own space, with shortcuts for feedback, usage and what’s new.",
             "In the Mac model picker, see how much usage each provider has left, save named shortcuts, search across providers and switch back to the previous model.",
             "The Mac model picker now uses the colors you choose in Settings → Appearance for Quick Switch, provider tabs, selected models and effort.",
