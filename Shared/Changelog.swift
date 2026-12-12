@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-11", changes: [
+            "Redesigned the model picker on Mac and iPhone/Duo: added a 1-tap Quick Switch favorites strip (star or right-click/long-press any model card to pin up to 4 provider + model + effort combos), a compact colored provider rail, a 2-column model card grid with tier badges, a segmented effort bar replacing the slider, and a compact Fast mode and Permissions footer.",
             "Cleaned up the iPhone/Duo thread About panel: removed the Notes section and inline model picker, and added a Start Sidechat button (both in About → Actions → Start and the session ⋯ menu).",
             "Colored the primary Queue button in the composer with the session's provider accent color (e.g., purple for Gemini) whenever Queue is the default Return action, matching the composer border on Mac and iPhone/Duo.",
             "Kept action buttons, interactive cards, and Next Steps suggestions live when you queue a message: unsent queued prompts no longer disable the latest reply's buttons before you tap them (Mac and iPhone/Duo).",

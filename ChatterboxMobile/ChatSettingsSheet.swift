@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// A chat's agent, model, effort, mode, and presets, as on the Mac. Each change applies
-/// right away, even mid-reply.
+/// A chat's agent, model, effort, mode, and quick-switch favorites, as on the Mac.
+/// Each change applies right away, even mid-reply.
 struct ChatSettingsSheet: View {
     let options: Companion.ChatOptions
     let apply: (Companion.SettingsRequest) -> Void
@@ -10,10 +10,25 @@ struct ChatSettingsSheet: View {
     var body: some View {
         NavigationStack {
             ChatSettingsForm(options: options, apply: apply)
-                .navigationTitle("Session Settings")
+                .navigationTitle("Model & Settings")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+    }
+}
+
+private func mobileProviderColor(_ provider: String) -> Color {
+    switch provider {
+    case "codex":
+        return MobileAppearance.chosen(for: "codex") ?? ReaderStyle.bubbleColor(ReaderStyle.codexDefault)
+    case "gemini":
+        return MobileAppearance.chosen(for: "gemini") ?? ReaderStyle.bubbleColor(ReaderStyle.geminiDefault)
+    case "bedrock":
+        return MobileAppearance.chosen(for: "bedrock") ?? ReaderStyle.bubbleColor(ReaderStyle.bedrockDefault)
+    case "open":
+        return Color.cyan
+    default:
+        return MobileAppearance.chosen(for: "claude") ?? ReaderStyle.bubbleColor(ReaderStyle.claudeDefault)
     }
 }
 
@@ -24,69 +39,78 @@ struct ChatSettingsForm<Leading: View>: View {
     let apply: (Companion.SettingsRequest) -> Void
     @ViewBuilder var leading: () -> Leading
 
-    /// Which provider's models the model menu lists ("claude", "codex" or "open").
+    /// Which provider's models the grid lists ("claude", "codex", "gemini", "bedrock", or "open").
     @State private var browsing: String?
     private var isCodex: Bool { options.backend == "codex" }
     /// The model in use among its agent's (Gemini's and Bedrock's too), for its effort levels.
     private var currentModel: Companion.ModelOption? { options.currentModel }
+    private var activeAccent: Color { mobileProviderColor(CompactModelPicker.provider(options)) }
 
     var body: some View {
-            Form {
-                leading()
-                Section {
-                    CompactModelPicker(options: options, browsing: $browsing, apply: apply)
-                } footer: {
-                    if CompactModelPicker.shownProvider(options, browsing) == "open" {
-                        Text("Run by \(isCodex ? "Codex" : "Claude Code") on the PC's graphics card, at medium effort.")
-                    } else if CompactModelPicker.shownProvider(options, browsing) == "bedrock" {
-                        Text("Runs on Amazon Bedrock using your Mac's AWS CLI credentials.")
-                    }
+        Form {
+            leading()
+            Section {
+                CompactModelPicker(options: options, browsing: $browsing, apply: apply)
+            } footer: {
+                if CompactModelPicker.shownProvider(options, browsing) == "open" {
+                    Text("Run by \(isCodex ? "Codex" : "Claude Code") on the PC's graphics card, at medium effort.")
+                } else if CompactModelPicker.shownProvider(options, browsing) == "bedrock" {
+                    Text("Runs on Amazon Bedrock using your Mac's AWS CLI credentials.")
                 }
-                if options.openModel == nil, let efforts = currentModel?.efforts, !efforts.isEmpty {
-                    Section {
-                        EffortSlider(efforts: efforts, effort: options.effort, defaultEffort: currentModel?.defaultEffort) {
-                            apply(.init(effort: $0))
-                        }
-                        .id(options.model)
-                        if let fast = options.fastMode {
-                            Toggle(isOn: Binding(get: { fast }, set: { apply(.init(fastMode: $0)) })) {
-                                Label("Fast mode", systemImage: "hare")
-                            }
-                        }
-                    } footer: {
-                        // The slider's row says "Effort": no header over it saying the same.
-                        if options.fastMode != nil {
-                            Text(isCodex ? "Fast mode gives faster replies with higher usage. Applies to the next reply; availability depends on your model and plan." : "Requires usage credits and account support; billed outside your subscription allowance. Applies after the current reply.")
-                        }
-                    }
-                }
-
-                if !options.modes.isEmpty {
-                    Section {
-                        PermissionsRow(modes: options.modes, selected: options.mode) { apply(.init(mode: $0)) }
-                    } footer: {
-                        // The risky choice says what it means, only once it's chosen.
-                        if options.modes.first(where: { $0.id == options.mode })?.isUnrestricted == true {
-                            Label("Runs commands and changes files without asking you first.", systemImage: "exclamationmark.triangle.fill")
-                                .foregroundStyle(Color.attention)
-                                .accessibilityIdentifier("permissions-caution")
-                        }
-                    }
-                }
-
             }
+
+            if options.openModel == nil, let efforts = currentModel?.efforts, !efforts.isEmpty {
+                Section {
+                    SegmentedEffortBar(
+                        efforts: efforts,
+                        effort: options.effort,
+                        defaultEffort: currentModel?.defaultEffort,
+                        accent: activeAccent
+                    ) {
+                        apply(.init(effort: $0))
+                    }
+                    .id(options.model)
+
+                    if let fast = options.fastMode {
+                        FastModeCompactRow(isOn: fast) {
+                            apply(.init(fastMode: $0))
+                        }
+                    }
+                } footer: {
+                    if options.fastMode != nil {
+                        Text(isCodex ? "Fast mode gives faster replies with higher usage. Applies to the next reply; availability depends on your model and plan." : "Requires usage credits and account support; billed outside your subscription allowance. Applies after the current reply.")
+                    }
+                }
+            }
+
+            if !options.modes.isEmpty {
+                Section {
+                    PermissionsRow(modes: options.modes, selected: options.mode, accent: activeAccent) {
+                        apply(.init(mode: $0))
+                    }
+                } footer: {
+                    // The risky choice says what it means, only once it's chosen.
+                    if options.modes.first(where: { $0.id == options.mode })?.isUnrestricted == true {
+                        Label("Runs commands and changes files without asking you first.", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(Color.attention)
+                            .accessibilityIdentifier("permissions-caution")
+                    }
+                }
+            }
+        }
     }
 }
 
-/// The model, compactly: the provider (Claude, Codex or the PC's open models), then one row
-/// with the model in use that drops down that provider's models, each with its detail line
-/// and the current one checked. Picking another provider's model switches to it. Two rows
-/// however many models there are; Chat Settings, New Chat and the Desk's start step use it.
+/// Concept A model picker for iPhone/Duo: 1-tap Quick Switch favorites, compact colored provider rail,
+/// and 2-column directly tappable model grid. Chat Settings, New Chat, and Desk start all use it.
 struct CompactModelPicker: View {
     let options: Companion.ChatOptions
-    /// Which provider's models the menu lists; nil: the one in use.
+    /// Which provider's models the grid lists; nil: the one in use.
     @Binding var browsing: String?
     let apply: (Companion.SettingsRequest) -> Void
+
+    @State private var favorites: [QuickModelFavorite] = QuickModelFavorites.load()
+    private let gridColumns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
 
     /// The provider in use: Bedrock, an open model, or the agent's.
     static func provider(_ options: Companion.ChatOptions) -> String {
@@ -114,10 +138,29 @@ struct CompactModelPicker: View {
         default: options.models(for: shownProvider)
         }
     }
-    /// The model in use, when the menu lists its provider's.
+    /// The model in use, when the grid lists its provider's.
     private var current: Companion.ModelOption? {
         guard shownProvider == provider else { return nil }
         return shownModels.first { $0.id == currentID }
+    }
+
+    private var availableProviders: [String] {
+        var list = ["claude", "codex"]
+        if options.geminiModels != nil { list.append("gemini") }
+        if options.bedrockModels != nil { list.append("bedrock") }
+        if options.openModels != nil { list.append("open") }
+        return list
+    }
+
+    private var visibleFavorites: [QuickModelFavorite] {
+        favorites.filter { fav in
+            switch fav.backend {
+            case "gemini": options.geminiModels != nil
+            case "codex": !options.codexModels.isEmpty
+            case "claude": !options.claudeModels.isEmpty
+            default: true
+            }
+        }
     }
 
     private var emptyNote: String {
@@ -141,70 +184,316 @@ struct CompactModelPicker: View {
 
     private func detail(for model: Companion.ModelOption) -> String {
         shownProvider == "open" || shownProvider == "bedrock" || shownProvider == options.backend ? model.detail
-            : "switches to \(Backend.label(shownProvider))"
+            : "Switches to \(Backend.label(shownProvider))"
+    }
+
+    private func resolvedOption(for fav: QuickModelFavorite) -> Companion.ModelOption? {
+        let models = options.models(for: fav.backend)
+        if let exact = models.first(where: { $0.id.caseInsensitiveCompare(fav.model) == .orderedSame }) {
+            return exact
+        }
+        if fav.backend == "claude", !fav.model.isEmpty {
+            let needle = fav.model.lowercased()
+            if let match = models.first(where: {
+                $0.id.lowercased().contains(needle) || $0.name.lowercased().contains(needle)
+            }) {
+                return match
+            }
+        }
+        return nil
+    }
+
+    private func isFavoriteActive(_ fav: QuickModelFavorite) -> Bool {
+        guard options.openModel == nil, options.bedrockModel == nil else { return false }
+        guard options.backend == fav.backend else { return false }
+        let targetID = resolvedOption(for: fav)?.id ?? fav.model
+        guard options.model.caseInsensitiveCompare(targetID) == .orderedSame else { return false }
+        if fav.effort.isEmpty { return options.effort.isEmpty }
+        return options.effort.caseInsensitiveCompare(fav.effort) == .orderedSame
+    }
+
+    private func applyFavorite(_ fav: QuickModelFavorite) {
+        let target = resolvedOption(for: fav)
+        let modelID = target?.id ?? fav.model
+        let effort: String = {
+            guard let efforts = target?.efforts, !efforts.isEmpty else { return fav.effort }
+            if fav.effort.isEmpty || efforts.contains(fav.effort) { return fav.effort }
+            return target?.defaultEffort ?? efforts.last ?? ""
+        }()
+        apply(.init(backend: fav.backend, model: modelID, effort: effort))
+        browsing = nil
+    }
+
+    private func togglePin(model: Companion.ModelOption) {
+        guard shownProvider == "claude" || shownProvider == "codex" || shownProvider == "gemini" else { return }
+        let effort: String = {
+            if shownProvider == options.backend && model.id == options.model {
+                return options.effort
+            }
+            if !options.effort.isEmpty && model.efforts.contains(options.effort) {
+                return options.effort
+            }
+            return model.defaultEffort ?? model.efforts.last ?? ""
+        }()
+        let item = QuickModelFavorite(backend: shownProvider, model: model.id, effort: effort, label: model.name)
+        favorites = QuickModelFavorites.toggle(item, in: favorites)
     }
 
     var body: some View {
-        // Titled inside its card like Effort's (Shelby, 2026-11-20: a header over the card
-        // looked off beside it). The provider first; its models drop down from the row under it.
-        VStack(alignment: .leading, spacing: 10) {
-            Label("Model", systemImage: "cpu")
-            Picker("Provider", selection: Binding(get: { shownProvider }, set: { browsing = $0 == provider ? nil : $0 })) {
-                Text("Claude").tag("claude")
-                Text("Codex").tag("codex")
-                if options.geminiModels != nil { Text("Gemini").tag("gemini") }
-                if options.bedrockModels != nil { Text("Bedrock").tag("bedrock") }
-                if options.openModels != nil { Text("Open models").tag("open") }
+        VStack(alignment: .leading, spacing: 12) {
+            if !visibleFavorites.isEmpty {
+                quickSwitchSection
             }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("model-provider")
-        }
-        .padding(.vertical, 4)
-        // The line under it runs the card's width, not from the label's text.
-        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-        if shownModels.isEmpty {
-            Text(emptyNote).foregroundStyle(.secondary)
-        } else {
-            Menu {
-                // Toggles: a menu checks the one in use and shows each detail under its name.
-                ForEach(shownModels) { model in
-                    Toggle(isOn: Binding(get: { model.id == current?.id }, set: { on in
-                        // The one in use, tapped again, stays.
-                        guard on else { return }
-                        apply(change(picking: model))
-                        browsing = nil
-                    })) {
-                        Text(model.name)
-                        if !detail(for: model).isEmpty { Text(detail(for: model)) }
+
+            providerRail
+
+            if shownModels.isEmpty {
+                Text(emptyNote)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                LazyVGrid(columns: gridColumns, spacing: 8) {
+                    ForEach(shownModels) { model in
+                        modelCard(model)
                     }
                 }
-            } label: {
-                row
             }
-            // The row in the text's own colors, not tinted like a button.
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("model-current")
+        }
+        .padding(.vertical, 4)
+        .onAppear { favorites = QuickModelFavorites.load() }
+    }
+
+    // MARK: - Quick Switch
+
+    private var quickSwitchSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("QUICK SWITCH")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if favorites != QuickModelFavorites.defaults {
+                    Button("Reset") {
+                        favorites = QuickModelFavorites.reset()
+                    }
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                } else {
+                    Text("1-tap")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            LazyVGrid(columns: gridColumns, spacing: 7) {
+                ForEach(visibleFavorites) { fav in
+                    quickSwitchPill(fav)
+                }
+            }
         }
     }
 
-    /// The model in use (or, browsing another provider, a prompt to pick one of its), with its detail.
-    private var row: some View {
-        let other = shownProvider == "open" ? "Choose an open model" : "Choose a \(Self.providerName(shownProvider)) model"
-        let title = current?.name ?? (shownProvider == provider ? (currentID.isEmpty ? "Default" : currentID) : other)
-        let line = current.map(detail(for:)) ?? (shownProvider == provider ? "" : shownProvider == "open" ? "Runs on the PC" : "Switches to \(Self.providerName(shownProvider))")
-        return HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).foregroundStyle(.primary)
-                if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.secondary) }
+    private func quickSwitchPill(_ fav: QuickModelFavorite) -> some View {
+        let color = mobileProviderColor(fav.backend)
+        let active = isFavoriteActive(fav)
+        let title = resolvedOption(for: fav)?.name ?? fav.label
+        let iconName = (Backend(rawValue: fav.backend) ?? .claude).iconName
+
+        return Button { applyFavorite(fav) } label: {
+            HStack(spacing: 6) {
+                Image(iconName)
+                    .resizable().scaledToFit()
+                    .frame(width: 13, height: 13)
+                    .foregroundStyle(color)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text("\(Backend.label(fav.backend)) \u{00B7} \(ModelTierBadge.shortEffort(fav.effort))")
+                        .font(.caption2)
+                        .foregroundStyle(active ? color : .secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if active {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(color)
+                }
             }
-            Spacer()
-            Image(systemName: "chevron.up.chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(active ? color.opacity(0.18) : Color.primary.opacity(0.055))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(active ? color.opacity(0.85) : Color.primary.opacity(0.09), lineWidth: active ? 1.3 : 0.8)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(line.isEmpty ? "Model: \(title)" : "Model: \(title), \(line)")
-        .accessibilityHint("Shows the \(shownProvider == "open" ? "open" : Self.providerName(shownProvider)) models")
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Remove from Quick Switch", role: .destructive) {
+                favorites = QuickModelFavorites.toggle(fav, in: favorites)
+            }
+            if favorites != QuickModelFavorites.defaults {
+                Button("Reset Quick Switch Defaults") {
+                    favorites = QuickModelFavorites.reset()
+                }
+            }
+        }
+    }
+
+    // MARK: - Provider Rail
+
+    private var providerRail: some View {
+        HStack(spacing: 3) {
+            ForEach(availableProviders, id: \.self) { p in
+                let isSelected = shownProvider == p
+                let color = mobileProviderColor(p)
+                let shortTitle = p == "open" ? "PC" : Self.providerName(p)
+                Button {
+                    browsing = p == provider ? nil : p
+                } label: {
+                    HStack(spacing: 4) {
+                        providerIcon(p, color: isSelected ? color : .secondary)
+                        Text(shortTitle)
+                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .primary : .secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .padding(.horizontal, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(isSelected ? color.opacity(0.18) : .clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(isSelected ? color.opacity(0.65) : .clear, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Self.providerName(p))
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
+        .accessibilityIdentifier("model-provider")
+    }
+
+    @ViewBuilder
+    private func providerIcon(_ p: String, color: Color) -> some View {
+        switch p {
+        case "claude", "codex", "gemini":
+            Image((Backend(rawValue: p) ?? .claude).iconName)
+                .resizable().scaledToFit()
+                .frame(width: 12, height: 12)
+                .foregroundStyle(color)
+        case "bedrock":
+            Image(systemName: "cloud.fill").font(.caption2).foregroundStyle(color)
+        default:
+            Image(systemName: "desktopcomputer").font(.caption2).foregroundStyle(color)
+        }
+    }
+
+    // MARK: - Model Grid Card
+
+    private func modelCard(_ model: Companion.ModelOption) -> some View {
+        let isSelected = model.id == current?.id
+        let color = mobileProviderColor(shownProvider)
+        let line = detail(for: model)
+        let badge = ModelTierBadge.badge(
+            backend: shownProvider,
+            id: model.id,
+            name: model.name,
+            isDefault: model.id.isEmpty || model.id == "default"
+        )
+        let canPin = shownProvider == "claude" || shownProvider == "codex" || shownProvider == "gemini"
+        let pinned = canPin && QuickModelFavorites.isPinned(backend: shownProvider, model: model.id, in: favorites)
+
+        return ZStack(alignment: .topTrailing) {
+            Button {
+                apply(change(picking: model))
+                browsing = nil
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(model.name)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                        .padding(.trailing, 18)
+
+                    HStack(spacing: 5) {
+                        if let badge {
+                            Text(badge)
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(isSelected ? color : .secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(isSelected ? color.opacity(0.18) : Color.primary.opacity(0.07)))
+                        }
+                        if !line.isEmpty {
+                            Text(line)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 11)
+                        .fill(isSelected ? color.opacity(0.16) : Color.primary.opacity(0.045))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11)
+                        .strokeBorder(isSelected ? color.opacity(0.85) : Color.primary.opacity(0.09), lineWidth: isSelected ? 1.4 : 0.8)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 11))
+            }
+            .buttonStyle(.plain)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(line.isEmpty ? "Model: \(model.name)" : "Model: \(model.name), \(line)")
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityIdentifier(isSelected ? "model-current" : "model-option-\(model.id)")
+
+            if canPin {
+                Button { togglePin(model: model) } label: {
+                    Image(systemName: pinned ? "star.fill" : (isSelected ? "checkmark" : "star"))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(pinned ? Color.orange : (isSelected ? color : Color.secondary.opacity(0.55)))
+                        .padding(8)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(pinned ? "Remove \(model.name) from Quick Switch" : "Pin \(model.name) to Quick Switch")
+            } else if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(color)
+                    .padding(8)
+            }
+        }
+        .contextMenu {
+            if canPin {
+                Button(pinned ? "Remove from Quick Switch" : "Pin to Quick Switch") {
+                    togglePin(model: model)
+                }
+            }
+        }
     }
 }
 
@@ -236,81 +525,108 @@ enum ChatSettingsLabels {
     }
 }
 
-/// Effort as a slider that snaps to the levels the model supports, weakest first. With no
-/// effort chosen it rests on the model's default; the change is sent when you let go.
-private struct EffortSlider: View {
+/// Concept A segmented effort bar: 1-tap stops tinted in the active provider's accent color.
+private struct SegmentedEffortBar: View {
     let efforts: [String]
     let effort: String
     let defaultEffort: String?
+    let accent: Color
     let choose: (String) -> Void
-    @State private var position: Double?
 
-    private var current: Int {
-        efforts.firstIndex(of: effort) ?? defaultEffort.flatMap { efforts.firstIndex(of: $0) } ?? 0
+    private var activeValue: String {
+        if !effort.isEmpty, efforts.contains(effort) { return effort }
+        if let def = defaultEffort, efforts.contains(def) { return def }
+        return efforts.first ?? ""
     }
-    private var shown: Int { position.map { Int($0.rounded()) } ?? current }
-    private var isDefault: Bool { position == nil && effort.isEmpty }
 
-    private func label(_ index: Int) -> String {
-        let name = ChatSettingsLabels.effort(efforts[index])
-        return isDefault && efforts[index] == defaultEffort ? "\(name) (default)" : name
+    private var activeLabel: String {
+        let name = ChatSettingsLabels.effort(activeValue)
+        return effort.isEmpty && activeValue == defaultEffort ? "\(name) (default)" : name
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Label("Effort", systemImage: "gauge.with.dots.needle.50percent")
                 Spacer()
-                Text(label(shown)).foregroundStyle(.secondary).monospacedDigit()
+                Text(activeLabel)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(accent)
             }
+
             if efforts.count > 1 {
-                Slider(
-                    value: Binding(get: { position ?? Double(current) }, set: { position = $0 }),
-                    in: 0...Double(efforts.count - 1),
-                    step: 1
-                ) {
-                    Text("Effort")
-                } minimumValueLabel: {
-                    Image(systemName: "tortoise").foregroundStyle(.secondary)
-                } maximumValueLabel: {
-                    Image(systemName: "brain").foregroundStyle(.secondary)
-                } onEditingChanged: { editing in
-                    guard !editing, let position else { return }
-                    let picked = efforts[Int(position.rounded())]
-                    if picked != effort { choose(picked) }
-                    // Keep showing the pick until the Mac's answer replaces `effort`.
-                }
-                .accessibilityValue(label(shown))
-                HStack {
-                    ForEach(efforts.indices, id: \.self) { index in
-                        Text(ChatSettingsLabels.effort(efforts[index]))
-                            .font(.caption2)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                            .foregroundStyle(index == shown ? .primary : .secondary)
-                            .frame(maxWidth: .infinity, alignment: index == 0 ? .leading : index == efforts.count - 1 ? .trailing : .center)
+                HStack(spacing: 4) {
+                    ForEach(efforts, id: \.self) { stop in
+                        let isSelected = stop == activeValue
+                        Button {
+                            if stop != effort { choose(stop) }
+                        } label: {
+                            Text(ModelTierBadge.shortEffort(stop))
+                                .font(.caption.weight(isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? .primary : .secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(isSelected ? accent.opacity(0.22) : .clear)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .strokeBorder(isSelected ? accent.opacity(0.85) : .clear, lineWidth: 1.2)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Effort: \(ChatSettingsLabels.effort(stop))")
+                        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
                     }
                 }
-                .padding(.horizontal, 20)
-                .accessibilityHidden(true)
+                .padding(3)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.06)))
             }
         }
         .padding(.vertical, 4)
-        .onChange(of: effort) { _, _ in position = nil }
     }
 }
 
+/// Compact Fast Mode pill toggle row inside the effort/footer section.
+private struct FastModeCompactRow: View {
+    let isOn: Bool
+    let toggle: (Bool) -> Void
 
+    var body: some View {
+        Button { toggle(!isOn) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "bolt.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(isOn ? Color.orange : Color.secondary)
+                Text("Fast mode")
+                    .foregroundStyle(.primary)
+                Spacer()
+                Text(isOn ? "On" : "Off")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isOn ? Color.orange : .secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(isOn ? Color.orange.opacity(0.18) : Color.primary.opacity(0.07)))
+                    .overlay(Capsule().strokeBorder(isOn ? Color.orange.opacity(0.75) : Color.primary.opacity(0.1), lineWidth: 1))
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Fast mode, \(isOn ? "on" : "off")")
+    }
+}
 
-/// The access levels as a list of named choices, each with what it means; the chosen one is
-/// checked. None is filled or loud: an unrestricted one is marked by its warning-tinted icon,
-/// and when chosen, its name takes the tint and the section's footer says what it means.
 /// The permission modes as one row of icons, titled in its card like Model and Effort
 /// (Shelby, 2026-11-20: five full-width rows were a screen's worth). The chosen one is filled
 /// in, and its name and what it does show under the row.
 private struct PermissionsRow: View {
     let modes: [Companion.ModeOption]
     let selected: String
+    let accent: Color
     let choose: (String) -> Void
 
     var body: some View {
@@ -321,13 +637,14 @@ private struct PermissionsRow: View {
                 Spacer()
                 if let current {
                     Text(current.title)
-                        .foregroundStyle(current.isUnrestricted ? Color.attention : Color.secondary)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(current.isUnrestricted ? Color.attention : accent)
                 }
             }
             HStack(spacing: 0) {
                 ForEach(modes) { mode in
                     let isOn = mode.id == selected
-                    let color = mode.isUnrestricted ? Color.attention : Color.accentColor
+                    let color = mode.isUnrestricted ? Color.attention : accent
                     Button { if !isOn { choose(mode.id) } } label: {
                         Image(systemName: mode.systemImage)
                             .font(.title3.weight(.medium))

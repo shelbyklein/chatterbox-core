@@ -150,3 +150,134 @@ enum QueueAnimationPreference {
         QueueAnimationStyle(rawValue: rawValue) ?? defaultStyle
     }
 }
+
+/// One 1-tap favorite combo in the model picker's Quick Switch strip (provider + model + effort).
+struct QuickModelFavorite: Codable, Identifiable, Equatable, Hashable, Sendable {
+    /// "claude", "codex", or "gemini".
+    var backend: String
+    /// Model id or alias ("opus", "gpt-6.2-sol", "gemini-4-neon", or "" for Codex default).
+    var model: String
+    /// Effort level ("high", "medium", or "" for default).
+    var effort: String
+    /// Fallback display name when the live catalog hasn't loaded yet.
+    var label: String
+
+    var id: String { "\(backend)|\(model)|\(effort)" }
+    var modelKey: String { "\(backend.lowercased())|\(model.lowercased())" }
+}
+
+/// Persistence and defaults for the model picker's Quick Switch favorites (up to 4 combos).
+enum QuickModelFavorites {
+    static let key = "quickModelFavorites"
+    static let maxCount = 4
+
+    static let defaults: [QuickModelFavorite] = [
+        QuickModelFavorite(backend: "claude", model: "opus", effort: "high", label: "Opus 5.5"),
+        QuickModelFavorite(backend: "codex", model: "gpt-6.2-sol", effort: "high", label: "GPT-6.2-Sol"),
+        QuickModelFavorite(backend: "gemini", model: "gemini-4-neon", effort: "high", label: "Gemini 4 Neon"),
+        QuickModelFavorite(backend: "claude", model: "sonnet", effort: "medium", label: "Sonnet 5.5"),
+    ]
+
+    static func load() -> [QuickModelFavorite] {
+        guard let data = AppPreferences.defaults.data(forKey: key)
+            ?? AppPreferences.defaults.string(forKey: key)?.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([QuickModelFavorite].self, from: data)
+        else {
+            return defaults
+        }
+        return Array(decoded.prefix(maxCount))
+    }
+
+    static func save(_ items: [QuickModelFavorite]) {
+        let clamped = Array(items.prefix(maxCount))
+        if let data = try? JSONEncoder().encode(clamped) {
+            AppPreferences.defaults.set(data, forKey: key)
+        }
+    }
+
+    static func reset() -> [QuickModelFavorite] {
+        AppPreferences.defaults.removeObject(forKey: key)
+        return defaults
+    }
+
+    static func isPinned(backend: String, model: String, in items: [QuickModelFavorite]) -> Bool {
+        let key = "\(backend.lowercased())|\(model.lowercased())"
+        return items.contains { $0.modelKey == key }
+    }
+
+    /// Pins or unpins a model combo; capping at `maxCount` drops the oldest entry so the 2×2 grid stays tidy.
+    static func toggle(_ item: QuickModelFavorite, in current: [QuickModelFavorite]) -> [QuickModelFavorite] {
+        var next = current
+        if let idx = next.firstIndex(where: { $0.modelKey == item.modelKey }) {
+            next.remove(at: idx)
+        } else {
+            next.append(item)
+            if next.count > maxCount {
+                next.removeFirst(next.count - maxCount)
+            }
+        }
+        save(next)
+        return next
+    }
+
+    /// Updates an existing favorite's effort in place if pinned.
+    static func updateEffort(_ effort: String, for backend: String, model: String, in current: [QuickModelFavorite]) -> [QuickModelFavorite] {
+        let key = "\(backend.lowercased())|\(model.lowercased())"
+        var next = current
+        guard let idx = next.firstIndex(where: { $0.modelKey == key }) else { return current }
+        next[idx].effort = effort
+        save(next)
+        return next
+    }
+}
+
+/// Short scannable tier badges for model cards in the 2-column picker grid.
+enum ModelTierBadge {
+    static func badge(backend: String, id: String, name: String, isDefault: Bool = false, isRecommended: Bool = false) -> String? {
+        if isDefault || id.isEmpty || id.lowercased() == "default" { return "Default" }
+        let lower = "\(id) \(name)".lowercased()
+        switch backend.lowercased() {
+        case "claude":
+            if lower.contains("opus") { return "Flagship" }
+            if lower.contains("sonnet") { return "Daily" }
+            if lower.contains("haiku") { return "Fast" }
+            if lower.contains("fable") { return "Creative" }
+        case "codex":
+            if lower.contains("sol") { return "Flagship" }
+            if lower.contains("astra") { return "Daily" }
+            if lower.contains("luna") { return "Fast" }
+            if lower.contains("terra") { return "Balanced" }
+            if lower.contains("opus") { return "Proxy" }
+            if lower.contains("sonnet") { return "Proxy" }
+        case "gemini":
+            if lower.contains("orchestrator") { return "Agentic" }
+            if lower.contains("neon") { return "Flagship" }
+            if lower.contains("carbon") { return "Daily" }
+            if lower.contains("hydrogen") || lower.contains("flash") { return "Fast" }
+        case "open":
+            if isRecommended { return "Fastest" }
+            return "Local"
+        case "bedrock":
+            if lower.contains("claude") || lower.contains("opus") || lower.contains("sonnet") || lower.contains("haiku") {
+                return "Native"
+            }
+            return "AWS"
+        default:
+            break
+        }
+        return nil
+    }
+
+    static func shortEffort(_ effort: String) -> String {
+        switch effort.lowercased() {
+        case "": return "Default"
+        case "minimal": return "Min"
+        case "low": return "Low"
+        case "medium": return "Med"
+        case "high": return "High"
+        case "xhigh": return "XHigh"
+        case "max": return "Max"
+        default: return effort.capitalized
+        }
+    }
+}
