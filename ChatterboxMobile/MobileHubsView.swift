@@ -280,50 +280,47 @@ struct MobileHubsView: View {
                 }
             }
 
-            // Selected Space quick bar
-            if let activeSpace {
-                HStack(spacing: 10) {
-                    Text(activeSpace.name)
+            // Keep the selected Space's actions beside its thread count even when Spaces is closed.
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Text(activeSpace.map { "\($0.name) Threads" } ?? "Threads")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    Spacer()
-                    if let folder = activeSpace.folder {
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(families.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                    Spacer(minLength: 0)
+                    if let activeSpace, let folder = activeSpace.folder {
                         Button {
                             viewingContext = ContextTarget(hubID: hub.id, spaceFolder: folder)
                         } label: {
-                            Label("Guide", systemImage: "doc.text")
-                                .font(.caption.weight(.medium))
+                            Image(systemName: "doc.text")
+                                .font(.body)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("View guide for \(activeSpace.name)")
+                        .accessibilityIdentifier("space-guide")
 
                         if !hub.isPlaybookView {
                             Button {
                                 startNewThread(hub.id, folder, activeSpace.name)
                             } label: {
-                                Label("New Thread", systemImage: "plus")
-                                    .font(.caption.weight(.medium))
+                                Image(systemName: "square.and.pencil")
+                                    .font(.title3)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityLabel("New thread in \(activeSpace.name)")
+                            .accessibilityIdentifier("space-new-thread")
                         }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-
-            // Threads section
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 6) {
-                    Text(activeSpace.map { "\($0.name) Threads" } ?? "Threads")
-                        .font(.subheadline.weight(.semibold))
-                    Text("\(families.count)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
+                .buttonStyle(.plain)
                 .padding(.horizontal, 2)
 
                 if families.isEmpty {

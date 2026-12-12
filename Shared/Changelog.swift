@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "On iPhone and Duo, the Guide and New Thread icons sit beside the selected Space’s thread count.",
             "In Hubs on iPhone and Duo, switch Spaces between compact pills and full cards. Your choice is remembered.",
             "Chatterbox and its related threads show up in Activity again on iPhone and Duo.",
             "On iPhone and Duo, write your first message right in New Chat. Change the destination or model there, and find Projects in Chatterbox’s ⋯ menu.",
