@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "Fixed an iPhone connection error that blocked the internet relay when you left home Wi-Fi.",
             "With the internet relay configured, paired phones can reach your Mac away from home. Check Last connection in Chatterbox Settings on your phone.",
             "The iPhone scanner now recognizes pairing codes from the regular Mac app and tells you if a code belongs to the other app.",
             "On iPhone, choose Pair securely in Settings and scan the QR code in Mac Settings → iPhone for encrypted connections on your local network.",
