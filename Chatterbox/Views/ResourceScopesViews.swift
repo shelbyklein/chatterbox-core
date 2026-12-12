@@ -19,6 +19,14 @@ struct ScopeEnablementView: View {
     @State private var activeOnly = false
     @State private var expandedHubs: Set<UUID> = []
     @State private var showThreads = false
+    @State private var columnCount = 1
+
+    private static let gutter: CGFloat = 12
+
+    static func columns(for width: CGFloat) -> Int {
+        let minimum: CGFloat = 260
+        return min(4, max(1, Int((width + gutter) / (minimum + gutter))))
+    }
 
     struct ScopeBadgeInfo {
         let text: String
@@ -62,12 +70,8 @@ struct ScopeEnablementView: View {
         }
     }
 
-    private var hubOwnedFolders: Set<String> {
-        Set(hubGroups.flatMap { $0.spaces.map(\.folder) })
-    }
-
-    private var standaloneProjects: [(name: String, folder: String, parentScopes: [ToolScope])] {
-        let owned = hubOwnedFolders
+    private func standaloneProjects(excluding hubs: [HubGroup]) -> [(name: String, folder: String, parentScopes: [ToolScope])] {
+        let owned = Set(hubs.flatMap { $0.spaces.map(\.folder) })
         var byNorm: [String: (String, String)] = [:]
         for session in model.sidebarProjects {
             guard let folder = session.record.projectFolder else { continue }
@@ -151,221 +155,199 @@ struct ScopeEnablementView: View {
                         globalCard
                     }
 
-                    // Playbooks
-                    let tags = tagRegistry.activeTags.filter {
-                        matches($0.name) && passesActiveFilter(.tag($0.id), parents: [.chatterbox])
-                    }
-                    if !tags.isEmpty {
-                        groupSection("Playbooks") {
-                            ForEach(tags) { tag in
-                                scopeRow(
-                                    title: tag.name,
-                                    subtitle: "#\(tag.id)",
-                                    icon: "books.vertical",
-                                    scope: .tag(tag.id),
-                                    parents: [.chatterbox]
-                                )
-                            }
-                        }
-                    }
-
-                    // Agents
-                    let agents = desk.agents.filter {
-                        matches($0.name) || matches($0.displayScopeLabel)
-                    }.filter {
-                        passesActiveFilter(.agent($0.id), parents: ToolScopes.agentParentScopes(for: $0))
-                    }
-                    if !agents.isEmpty {
-                        groupSection("Agents") {
-                            ForEach(agents) { agent in
-                                let parents = ToolScopes.agentParentScopes(for: agent)
-                                HStack(spacing: 10) {
-                                    DeskAgentAvatar(agent: agent, size: 22)
-                                    VStack(alignment: .leading, spacing: 1) {
-                                        Text(agent.name).font(.callout.weight(.medium))
-                                        Text(agent.displayScopeLabel).font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if let badge = statusBadge(.agent(agent.id), parents) {
-                                        pill(badge.text, accent: badge.accent)
-                                    }
-                                    Toggle("", isOn: Binding(
-                                        get: { isEffectiveOn(.agent(agent.id), parents) },
-                                        set: { onToggle(.agent(agent.id), parents, $0) }
-                                    ))
-                                    .labelsHidden()
-                                    .toggleStyle(.switch)
-                                    .controlSize(.small)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                            }
-                        }
-                    }
-
-                    // Hubs & Spaces (Folders)
-                    let matchingHubs = hubGroups.filter { group in
-                        let hubMatches = matches(group.hub.name) && passesActiveFilter(.hub(group.hub.id), parents: group.parentScopes)
-                        let spaceMatches = group.spaces.contains { matches($0.name) && passesActiveFilter(.project($0.folder), parents: $0.parentScopes) }
-                        return hubMatches || spaceMatches
-                    }
-                    if !matchingHubs.isEmpty {
-                        groupSection("Hubs & Spaces") {
-                            ForEach(matchingHubs) { group in
-                                let hubScope = ToolScope.hub(group.hub.id)
-                                let visibleSpaces = group.spaces.filter {
-                                    (matches($0.name) || matches(group.hub.name))
-                                        && passesActiveFilter(.project($0.folder), parents: $0.parentScopes)
-                                }
-                                let isExpanded = !scopeFilter.isEmpty || activeOnly || expandedHubs.contains(group.hub.id)
-                                VStack(spacing: 0) {
-                                    HStack(spacing: 8) {
-                                        if !group.spaces.isEmpty {
-                                            Button {
-                                                if expandedHubs.contains(group.hub.id) {
-                                                    expandedHubs.remove(group.hub.id)
-                                                } else {
-                                                    expandedHubs.insert(group.hub.id)
-                                                }
-                                            } label: {
-                                                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                                    .font(.system(size: 10, weight: .semibold))
-                                                    .foregroundStyle(.secondary)
-                                                    .frame(width: 14, height: 14)
-                                            }
-                                            .buttonStyle(.plain)
-                                        } else {
-                                            Color.clear.frame(width: 14, height: 14)
-                                        }
-                                        Image(systemName: group.hub.kind == .tagBacked ? "books.vertical" : "atom")
-                                            .font(.callout)
-                                            .foregroundStyle(Color.accentColor)
-                                            .frame(width: 18)
-                                        VStack(alignment: .leading, spacing: 1) {
-                                            Text(group.hub.name).font(.callout.weight(.medium))
-                                            if !group.spaces.isEmpty {
-                                                Text("\(group.spaces.count) space\(group.spaces.count == 1 ? "" : "s")")
-                                                    .font(.caption2)
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                        }
-                                        Spacer()
-                                        if let badge = statusBadge(hubScope, group.parentScopes) {
-                                            pill(badge.text, accent: badge.accent)
-                                        }
-                                        Toggle("", isOn: Binding(
-                                            get: { isEffectiveOn(hubScope, group.parentScopes) },
-                                            set: { onToggle(hubScope, group.parentScopes, $0) }
-                                        ))
-                                        .labelsHidden()
-                                        .toggleStyle(.switch)
-                                        .controlSize(.small)
-                                    }
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 8)
-
-                                    if isExpanded, !visibleSpaces.isEmpty {
-                                        ForEach(visibleSpaces) { space in
-                                            let spaceScope = ToolScope.project(space.folder)
-                                            HStack(spacing: 8) {
-                                                Image(systemName: space.icon)
-                                                    .font(.caption)
-                                                    .foregroundStyle(.secondary)
-                                                    .frame(width: 16)
-                                                Text(space.name)
-                                                    .font(.callout)
-                                                    .lineLimit(1)
-                                                Spacer()
-                                                if let badge = statusBadge(spaceScope, space.parentScopes) {
-                                                    pill(badge.text, accent: badge.accent)
-                                                }
-                                                Toggle("", isOn: Binding(
-                                                    get: { isEffectiveOn(spaceScope, space.parentScopes) },
-                                                    set: { onToggle(spaceScope, space.parentScopes, $0) }
-                                                ))
-                                                .labelsHidden()
-                                                .toggleStyle(.switch)
-                                                .controlSize(.small)
-                                            }
-                                            .padding(.leading, 38)
-                                            .padding(.trailing, 12)
-                                            .padding(.vertical, 6)
-                                            .background(Color.primary.opacity(0.02))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Standalone Projects / Folders
-                    let projects = standaloneProjects.filter {
-                        matches($0.name) && passesActiveFilter(.project($0.folder), parents: $0.parentScopes)
-                    }
-                    if !projects.isEmpty {
-                        groupSection("Standalone Folders") {
-                            ForEach(projects, id: \.folder) { project in
-                                scopeRow(
-                                    title: project.name,
-                                    subtitle: (project.folder as NSString).abbreviatingWithTildeInPath,
-                                    icon: "folder",
-                                    scope: .project(project.folder),
-                                    parents: project.parentScopes
-                                )
-                            }
-                        }
-                    }
-
-                    // Individual Threads (collapsible unless searching or expanded)
-                    let matchingThreads = recentThreads.filter { session in
-                        let parents = ToolScopes.scopes(for: session).filter { $0 != .chat(session.id) }
-                        return matches(session.title) && passesActiveFilter(.chat(session.id), parents: parents)
-                    }
-                    if !matchingThreads.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Button {
-                                    withAnimation(.easeOut(duration: 0.15)) { showThreads.toggle() }
-                                } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: (showThreads || !scopeFilter.isEmpty) ? "chevron.down" : "chevron.right")
-                                            .font(.caption2.weight(.semibold))
-                                        Text("THREADS (\(matchingThreads.count))")
-                                            .font(.caption2.weight(.semibold))
-                                    }
-                                    .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                Spacer()
-                            }
-                            if showThreads || !scopeFilter.isEmpty {
-                                VStack(spacing: 0) {
-                                    let visible = scopeFilter.isEmpty ? Array(matchingThreads.prefix(20)) : matchingThreads
-                                    ForEach(Array(visible.enumerated()), id: \.element.id) { idx, session in
-                                        let parents = ToolScopes.scopes(for: session).filter { $0 != .chat(session.id) }
-                                        scopeRow(
-                                            title: session.title,
-                                            subtitle: nil,
-                                            icon: "bubble.left",
-                                            scope: .chat(session.id),
-                                            parents: parents
-                                        )
-                                        if idx < visible.count - 1 { Divider().padding(.leading, 38) }
-                                    }
-                                }
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .fill(Color.primary.opacity(0.04))
-                                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-                                )
-                            }
-                        }
-                    }
+                    playbooks
+                    agents
+                    let groups = hubGroups
+                    hubs(groups)
+                    folders(excluding: groups)
+                    threads
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Measure the scroll content inside its margins. Only re-group Hubs
+                // when the column count changes, not on every pixel of a resize.
+                .onGeometryChange(for: Int.self) { Self.columns(for: $0.size.width) } action: {
+                    columnCount = $0
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 20)
             }
         }
+    }
+
+    @ViewBuilder private var playbooks: some View {
+        let tags = tagRegistry.activeTags.filter {
+            matches($0.name) && passesActiveFilter(.tag($0.id), parents: [.chatterbox])
+        }
+        if !tags.isEmpty {
+            groupSection("Playbooks") {
+                scopeGrid {
+                    ForEach(tags) { tag in
+                        scopeCell(tag.name, subtitle: "#\(tag.id)", path: tag.folder,
+                                  scope: .tag(tag.id), parents: [.chatterbox]) {
+                            symbol("books.vertical")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var agents: some View {
+        let visible = desk.agents.filter {
+            (matches($0.name) || matches($0.displayScopeLabel))
+                && passesActiveFilter(.agent($0.id), parents: ToolScopes.agentParentScopes(for: $0))
+        }
+        if !visible.isEmpty {
+            groupSection("Agents") {
+                scopeGrid {
+                    ForEach(visible) { agent in
+                        scopeCell(agent.name, subtitle: agent.displayScopeLabel,
+                                  scope: .agent(agent.id), parents: ToolScopes.agentParentScopes(for: agent)) {
+                            DeskAgentAvatar(agent: agent, size: 22).accessibilityHidden(true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var filteringHubs: Bool { !scopeFilter.isEmpty || activeOnly }
+
+    @ViewBuilder private func hubs(_ groups: [HubGroup]) -> some View {
+        let visible = groups.filter { group in
+            let hubMatches = matches(group.hub.name) && passesActiveFilter(.hub(group.id), parents: group.parentScopes)
+            return hubMatches || group.spaces.contains {
+                matches($0.name) && passesActiveFilter(.project($0.folder), parents: $0.parentScopes)
+            }
+        }
+        if !visible.isEmpty {
+            groupSection("Hubs & Spaces") {
+                // Each expansion spans the entire row. Expansion belongs to the Hub
+                // ID so multiple open Hubs can move between rows without closing.
+                ForEach(Array(stride(from: 0, to: visible.count, by: columnCount)), id: \.self) { start in
+                    let row = visible[start...].prefix(columnCount)
+                    scopeGrid {
+                        ForEach(row) { group in
+                            hubCell(group)
+                        }
+                    }
+                    ForEach(row) { group in
+                        if filteringHubs || expandedHubs.contains(group.id) {
+                            spaces(in: group)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func hubCell(_ group: HubGroup) -> some View {
+        let hub = group.hub
+        let count = group.spaces.count
+        let expanded = filteringHubs || expandedHubs.contains(hub.id)
+        return scopeCell(hub.name, subtitle: count == 0 ? nil : "\(count) space\(count == 1 ? "" : "s")",
+                         path: hub.folder, scope: .hub(hub.id), parents: group.parentScopes) {
+            if count > 0 {
+                Button {
+                    if expanded {
+                        expandedHubs.remove(hub.id)
+                    } else {
+                        expandedHubs.insert(hub.id)
+                    }
+                } label: {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(expanded ? "Hide" : "Show") \(hub.name) Spaces")
+                .disabled(filteringHubs)
+            }
+            symbol(hub.kind == .tagBacked ? "books.vertical" : "atom", color: .accentColor)
+        }
+    }
+
+    @ViewBuilder private func spaces(in group: HubGroup) -> some View {
+        let visible = group.spaces.filter {
+            (matches($0.name) || matches(group.hub.name))
+                && passesActiveFilter(.project($0.folder), parents: $0.parentScopes)
+        }
+        if !visible.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("\(group.hub.name) Spaces", systemImage: "arrow.turn.down.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 8)
+                scopeGrid {
+                    ForEach(visible) { space in
+                        scopeCell(space.name, path: space.folder,
+                                  scope: .project(space.folder), parents: space.parentScopes) {
+                            symbol(space.icon)
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder private func folders(excluding groups: [HubGroup]) -> some View {
+        let projects = standaloneProjects(excluding: groups).filter {
+            matches($0.name) && passesActiveFilter(.project($0.folder), parents: $0.parentScopes)
+        }
+        if !projects.isEmpty {
+            groupSection("Standalone Folders") {
+                scopeGrid {
+                    ForEach(projects, id: \.folder) { project in
+                        scopeCell(project.name, subtitle: (project.folder as NSString).abbreviatingWithTildeInPath,
+                                  path: project.folder, scope: .project(project.folder), parents: project.parentScopes) {
+                            symbol("folder")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var threads: some View {
+        let matching = recentThreads.filter { session in
+            matches(session.title) && (!activeOnly || isEffectiveOn(.chat(session.id), threadParents(session)))
+        }
+        if !matching.isEmpty {
+            let expanded = showThreads || !scopeFilter.isEmpty
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { showThreads.toggle() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        Text("THREADS (\(matching.count))")
+                    }
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(expanded ? "Hide Threads" : "Show Threads")
+                .disabled(!scopeFilter.isEmpty)
+                if expanded {
+                    scopeGrid {
+                        let visible = scopeFilter.isEmpty ? Array(matching.prefix(20)) : matching
+                        ForEach(visible) { session in
+                            scopeCell(session.title, scope: .chat(session.id), parents: threadParents(session)) {
+                                symbol("bubble.left")
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func threadParents(_ session: ChatSession) -> [ToolScope] {
+        ToolScopes.scopes(for: session).filter { $0 != .chat(session.id) }
     }
 
     private var globalCard: some View {
@@ -384,7 +366,7 @@ struct ScopeEnablementView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Toggle("", isOn: Binding(
+            Toggle("All Sessions (Global)", isOn: Binding(
                 get: { on },
                 set: { onToggle(.chatterbox, [], $0) }
             ))
@@ -404,48 +386,74 @@ struct ScopeEnablementView: View {
     }
 
     private func groupSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
-            VStack(spacing: 0) {
-                content()
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color.primary.opacity(0.04))
-                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
-            )
+            content()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func scopeRow(title: String, subtitle: String?, icon: String, scope: ToolScope, parents: [ToolScope]) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.callout).lineLimit(1)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.caption2).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+    private func scopeGrid<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let column = GridItem(.flexible(minimum: 0), spacing: Self.gutter)
+        return LazyVGrid(columns: Array(repeating: column, count: columnCount),
+                         alignment: .leading, spacing: 8, content: content)
+    }
+
+    private func symbol(_ name: String, color: Color = .secondary) -> some View {
+        Image(systemName: name)
+            .font(.callout)
+            .foregroundStyle(color)
+            .frame(width: 22)
+            .accessibilityHidden(true)
+    }
+
+    private func scopeCell<Leading: View>(
+        _ title: String, subtitle: String? = nil, path: String? = nil,
+        scope: ToolScope, parents: [ToolScope], @ViewBuilder leading: () -> Leading
+    ) -> some View {
+        let badge = statusBadge(scope, parents)
+        let detail = path ?? subtitle
+        return HStack(spacing: 8) {
+            leading()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if let badge {
+                        pill(badge.text, accent: badge.accent).fixedSize()
+                    }
                 }
             }
-            Spacer()
-            if let badge = statusBadge(scope, parents) {
-                pill(badge.text, accent: badge.accent)
-            }
-            Toggle("", isOn: Binding(
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(detail.map { "\(title)\n\($0)" } ?? title)
+            Toggle(title, isOn: Binding(
                 get: { isEffectiveOn(scope, parents) },
                 set: { onToggle(scope, parents, $0) }
             ))
             .labelsHidden()
             .toggleStyle(.switch)
             .controlSize(.small)
+            .fixedSize()
+            .accessibilityIdentifier("scope-\(scope.key)")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 10)
+        .frame(minHeight: 50)
+        .background(
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color.primary.opacity(0.04))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)))
+        )
     }
 
     private func pill(_ text: String, accent: Bool) -> some View {
