@@ -61,6 +61,29 @@ final class MobileStore {
     @ObservationIgnored private var widgetUsageTask: Task<Void, Never>?
     @ObservationIgnored private var widgetUsageChecked = Date.distantPast
     @ObservationIgnored private var token: String?
+    #if CHATTERBOX_DEV
+    @ObservationIgnored private var companionSession = DevTrust(pin: Data()).session()
+    private(set) var relayOnly = false
+    private(set) var activeRoute: String?
+    private var pairingInProgress = false
+
+    func selectRelay(_ value: Bool) {
+        relayOnly = value
+        activeRoute = nil
+        lastAnswered = nil
+        Task { await loadChats(force: true) }
+    }
+    #else
+    private var companionSession: URLSession { .shared }
+    #endif
+
+    private func routes(_ connection: Connection) -> [String] {
+        #if CHATTERBOX_DEV
+        if relayOnly { return connection.hosts.filter { $0.hasPrefix(DevRoute.prefix) } }
+        #endif
+        return connection.hosts
+    }
+
     /// Persisted text per chat. The shared composer writes this synchronously while typing
     /// and when a submitted draft is consumed, before any network suspension.
     @ObservationIgnored private(set) var drafts: [UUID: String] = [:]
@@ -186,6 +209,19 @@ final class MobileStore {
     var isPaired: Bool { connection != nil && token != nil }
 
     init() {
+        #if CHATTERBOX_DEV
+        #if RELAY_TEST && targetEnvironment(simulator)
+        // The simulator retains Keychain items even across app uninstalls.
+        if ProcessInfo.processInfo.environment["RESET_TEST_IDENTITY"] == "yes" { DevCredential.clear() }
+        #endif
+        if let saved = DevCredential.read(), let identity = try? saved.identity() {
+            companionSession.invalidateAndCancel()
+            companionSession = DevTrust(pin: saved.pin, identity: identity).session()
+            let known = AppPreferences.defaults.stringArray(forKey: "devKnownAddresses") ?? saved.hosts
+            connection = Connection(macName: saved.macName, hosts: DevRoute.hosts(known))
+            token = saved.token
+        }
+        #else
         if let data = AppPreferences.defaults.data(forKey: "connection") {
             connection = try? JSONDecoder().decode(Connection.self, from: data)
         }
@@ -200,6 +236,7 @@ final class MobileStore {
             token = env["CHATTERBOX_TEST_PAIR_TOKEN"]
         }
         #endif
+        #endif
         // Last session's chats, so they show (with their saved text) before the Mac answers.
         if isPaired {
             chatList = MobileTranscriptCache.loadList()
@@ -212,9 +249,66 @@ final class MobileStore {
 
     // MARK: - Pairing
 
+    #if CHATTERBOX_DEV
+    func pairEncrypted(_ input: String) async throws {
+        guard !isPaired, !pairingInProgress else { return }
+        let invitation = try DevInvitation(input)
+        pairingInProgress = true
+        defer { pairingInProgress = false }
+        let session = DevTrust(pin: invitation.authority).session()
+        defer { session.invalidateAndCancel() }
+        let body = try JSONEncoder().encode(Companion.PairRequest(code: invitation.secret, deviceName: UIDevice.current.name))
+        DevCredential.clear()
+        let publicKey = try DevCredential.makeKey()
+        var committed = false
+        defer { if !committed { DevCredential.clear() } }
+        for address in DevRoute.hosts(invitation.addresses) {
+            var req = request(host: address, path: "/v1/pair", method: "POST", body: body, token: nil)
+            req.setValue(publicKey.base64EncodedString(), forHTTPHeaderField: "X-Device-Key")
+            req.timeoutInterval = 6
+            let (data, response): (Data, URLResponse)
+            do { (data, response) = try await session.data(for: req) }
+            catch {
+                try Task.checkCancellation()
+                continue
+            }
+            try checkStatus(data, response)
+            guard let certificate = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Device-Certificate"),
+                  let der = Data(base64Encoded: certificate) else {
+                throw MobileError(message: "The Mac didn’t provide a device certificate.")
+            }
+            let reply = try Companion.decoder.decode(Companion.PairResponse.self, from: data)
+            let record = DevCredential(pin: invitation.authority, certificate: der, token: reply.token,
+                                       macName: reply.macName, hosts: invitation.addresses)
+            let identity = try record.install()
+            let verified = DevTrust(pin: record.pin, identity: identity).session()
+            // Require proof that this device can use its new private key before entering the app.
+            let probe = request(host: address, path: "/v1/addresses", method: "GET", body: nil, token: record.token)
+            do {
+                let (bytes, answer) = try await verified.data(for: probe)
+                try checkStatus(bytes, answer)
+                _ = try Companion.decoder.decode(Companion.Addresses.self, from: bytes)
+            } catch {
+                verified.invalidateAndCancel()
+                throw MobileError(message: "Couldn’t verify the new pairing. Remove the device on your Mac and scan a fresh invitation.")
+            }
+            committed = true
+            companionSession.invalidateAndCancel()
+            companionSession = verified
+            token = record.token
+            Keychain.delete("token")
+            resetWidgetUsage()
+            connection = Connection(macName: record.macName, hosts: DevRoute.hosts(record.hosts))
+            saveConnection()
+            problem = nil
+            return
+        }
+        throw MobileError(message: "Couldn’t verify this Mac. Check that both devices are on the same Wi-Fi and try a new invitation.")
+    }
+    #else
     func pair(host: String, code: String) async throws {
         let body = try JSONEncoder().encode(Companion.PairRequest(code: code, deviceName: UIDevice.current.name))
-        let (data, response) = try await URLSession.shared.data(for: request(host: host, path: "/v1/pair", method: "POST", body: body, token: nil))
+        let (data, response) = try await companionSession.data(for: request(host: host, path: "/v1/pair", method: "POST", body: body, token: nil))
         try checkStatus(data, response)
         let reply = try Companion.decoder.decode(Companion.PairResponse.self, from: data)
         resetWidgetUsage()
@@ -228,6 +322,8 @@ final class MobileStore {
         syncedPush = nil
         await syncPushRegistration(force: true)
     }
+
+    #endif
 
     @ObservationIgnored private var prefetched: [UUID: (updatedAt: Date, at: Date)] = [:]
     @ObservationIgnored private var prefetchedMediaKeys: Set<String> = []
@@ -323,12 +419,12 @@ final class MobileStore {
     private func rawReadBatch(_ path: String, body: Data) async throws -> Data {
         guard let connection, let token else { throw MobileError(message: "This device isn't paired.") }
         var lastError: Error = MobileError(message: "No saved Mac address is available.")
-        for host in connection.hosts {
+        for host in routes(connection) {
             try Task.checkCancellation()
             var req = request(host: host, path: path, method: "POST", body: body, token: token)
             req.timeoutInterval = 30
             do {
-                let (data, response) = try await URLSession.shared.data(for: req)
+                let (data, response) = try await companionSession.data(for: req)
                 if let http = response as? HTTPURLResponse {
                     if http.statusCode == 401 { forget(); throw MobileError(message: "Pair again.") }
                     if http.statusCode != 200 { throw MobileError(message: "Batch failed (\(http.statusCode))") }
@@ -360,10 +456,17 @@ final class MobileStore {
         // the device on the Mac always revokes it, even when this phone is offline.
         if let host = connection?.hosts.first, let token {
             let revoke = request(host: host, path: "/v1/push", method: "DELETE", body: nil, token: token)
-            URLSession.shared.dataTask(with: revoke).resume()
+            companionSession.dataTask(with: revoke).resume()
         }
         syncedPush = nil
 
+        #if CHATTERBOX_DEV
+        companionSession.invalidateAndCancel()
+        DevCredential.clear()
+        AppPreferences.defaults.removeObject(forKey: "devKnownAddresses")
+        relayOnly = false
+        activeRoute = nil
+        #endif
         Keychain.delete("token")
         MobileSharedMedia.clearAccess()
         prefetchedMediaKeys.removeAll()
@@ -510,7 +613,12 @@ final class MobileStore {
     private func refreshAddresses() async {
         addressesChecked = Date()
         guard let connection, let reply: Companion.Addresses = try? await call("/v1/addresses") else { return }
+        #if CHATTERBOX_DEV
+        let hosts = DevRoute.hosts(reply.addresses)
+        guard !hosts.isEmpty else { return }
+        #else
         let hosts = Self.prunedHosts(connection.hosts, current: reply.addresses)
+        #endif
         guard hosts != connection.hosts else { return }
         self.connection?.hosts = hosts
         saveConnection()
@@ -616,7 +724,12 @@ final class MobileStore {
             return base.appendingPathComponent("OfflineQueue-\(safe).json")
         }
         #endif
+        #if CHATTERBOX_DEV
+        // Do not replay queued plaintext-era requests against a newly paired identity.
+        return base.appendingPathComponent("EncryptedConnectionQueue.json")
+        #else
         return base.appendingPathComponent("OfflineQueue.json")
+        #endif
     }
 
     private static func loadOfflineQueue() -> [OfflineQueuedMessage] {
@@ -1125,10 +1238,10 @@ final class MobileStore {
             path += "&tab=\(enc)"
         }
         var lastError: Error?
-        for host in connection.hosts {
+        for host in routes(connection) {
             let req = request(host: host, path: path, method: "GET", body: nil, token: token)
             do {
-                let (data, response) = try await URLSession.shared.data(for: req)
+                let (data, response) = try await companionSession.data(for: req)
                 guard let http = response as? HTTPURLResponse else { continue }
                 if http.statusCode == 401 {
                     forget()
@@ -1188,12 +1301,12 @@ final class MobileStore {
                      progress: @escaping @MainActor @Sendable (Int64, Int64) -> Void) async throws -> MobilePDFCache.Entry {
         guard let connection, let token else { throw MobileError(message: "Pair this device with your Mac to download the PDF.") }
         var lastError: Error = MobileError(message: "Couldn't reach \(connection.macName).")
-        for host in connection.hosts {
+        for host in routes(connection) {
             try Task.checkCancellation()
             do {
                 var req = request(host: host, path: "/v1/chats/\(chat.uuidString)/files/\(file.id.uuidString)", method: "GET", body: nil, token: token)
                 req.timeoutInterval = 120
-                let (temporary, response) = try await URLSession.shared.download(for: req, delegate: PDFDownloadProgress(update: progress))
+                let (temporary, response) = try await companionSession.download(for: req, delegate: PDFDownloadProgress(update: progress))
                 defer { try? FileManager.default.removeItem(at: temporary) }
                 if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                     if http.statusCode == 401 { forget() }
@@ -1212,7 +1325,7 @@ final class MobileStore {
                 lastError = error
             }
         }
-        throw MobileError(message: "Couldn't download from \(connection.macName). Check that Chatterbox is open and Wi-Fi or Tailscale is connected. \(lastError.localizedDescription)")
+        throw MobileError(message: "Couldn't download from \(connection.macName). Check that your Mac is awake and reachable. \(lastError.localizedDescription)")
     }
 
     // MARK: The Desk (plans/front-desk.md)
@@ -1549,7 +1662,7 @@ final class MobileStore {
         let slow = Self.isSlowRead(path, method: method)
         let fresh = lastAnswered.flatMap { Date().timeIntervalSince($0.at) < 20 ? $0.host : nil }
         do {
-            let result = try await CompanionRetry.load(hosts: connection.hosts, method: method, request: { host, probe in
+            let result = try await CompanionRetry.load(hosts: routes(connection), method: method, request: { host, probe in
                 request(host: host, path: probe ? "/v1/addresses" : path,
                         method: probe ? "GET" : method, body: probe ? nil : body, token: token)
             }, validate: { data, response in
@@ -1560,9 +1673,12 @@ final class MobileStore {
                 try checkStatus(data, response)
             }, checkFirst: { slow && $0 != fresh }, send: { request in
                 // The quick address check is not part of the image's byte count.
-                guard let progress, request.url?.path != "/v1/addresses" else { return try await URLSession.shared.data(for: request) }
-                return try await URLSession.shared.data(for: request, delegate: DownloadProgress(report: progress))
+                guard let progress, request.url?.path != "/v1/addresses" else { return try await companionSession.data(for: request) }
+                return try await companionSession.data(for: request, delegate: DownloadProgress(report: progress))
             })
+            #if CHATTERBOX_DEV
+            activeRoute = result.host.hasPrefix(DevRoute.prefix) ? "Local relay" : "Direct"
+            #endif
             lastAnswered = (result.host, Date())
             if result.host != connection.hosts.first { moveToFront(result.host) }
             if problem != nil { problem = nil }
@@ -1576,9 +1692,14 @@ final class MobileStore {
             throw MobileError(message: error.message)
         } catch {
             try Task.checkCancellation()
+            #if CHATTERBOX_DEV
+            activeRoute = nil
+            let away = "Keep Chatterbox Dev on the same local network."
+            #else
             let away = connection.hosts.contains(where: Self.isTailscale)
                 ? "Away from home, turn on Tailscale."
                 : "Away from home, it needs Tailscale."
+            #endif
             throw MobileError(message: "Can't reach \(connection.macName). Is it awake, with Chatterbox open? \(away)", isUnreachable: true)
         }
     }
@@ -1592,8 +1713,12 @@ final class MobileStore {
     }
 
     private func request(host: String, path: String, method: String, body: Data?, token: String?) -> URLRequest {
+        #if CHATTERBOX_DEV
+        var request = URLRequest(url: DevRoute.url(host, path))
+        #else
         let address = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
         var request = URLRequest(url: URL(string: "http://\(address):\(Self.port)\(path)")!)
+        #endif
         // The chat revision protocol controls freshness; URLSession's HTTP cache must
         // never substitute an earlier transcript for an explicit refresh.
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -1628,6 +1753,9 @@ final class MobileStore {
     }
 
     private func moveToFront(_ host: String) {
+        #if CHATTERBOX_DEV
+        if relayOnly { return }
+        #endif
         guard var connection else { return }
         connection.hosts.removeAll { $0 == host }
         connection.hosts.insert(host, at: 0)
@@ -1636,14 +1764,19 @@ final class MobileStore {
     }
 
     private func saveConnection() {
+        #if CHATTERBOX_DEV
+        AppPreferences.defaults.set(connection?.hosts.filter(Flavor.localRelayAddress), forKey: "devKnownAddresses")
+        #else
         if let data = try? JSONEncoder().encode(connection) { AppPreferences.defaults.set(data, forKey: "connection") }
         syncExtensionAccess()
+        #endif
     }
 
     /// Mirrors Mac host addresses + token into the App Group container so the Notification Service
     /// Extension can pre-cache reply media and attach rich previews while the app is closed.
     private func syncExtensionAccess() {
-        guard let connection, let token, !connection.hosts.isEmpty else {
+        // Dev has no notification extension and no App Group. Never export its credentials.
+        guard !Flavor.current.isDev, let connection, let token, !connection.hosts.isEmpty else {
             MobileSharedMedia.clearAccess()
             return
         }

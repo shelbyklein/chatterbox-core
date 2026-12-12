@@ -20,11 +20,18 @@ struct CompanionSettingsView: View {
                     }
                 }
             } footer: {
+                #if CHATTERBOX_DEV
+                Text("Chatterbox Dev uses encrypted connections on this local network. Keep your Mac awake to stay connected.")
+                #else
                 Text("Your iPhone can read your sessions and send messages while Chatterbox’s background service runs on this Mac, even with the app closed. It connects over your home Wi-Fi, or through Tailscale.")
                     .foregroundStyle(.secondary)
+                #endif
             }
 
             if enabled {
+                #if CHATTERBOX_DEV
+                LocalRelaySettings()
+                #else
                 Section("Pair an iPhone") {
                     LabeledContent("Pairing code") {
                         HStack {
@@ -49,6 +56,7 @@ struct CompanionSettingsView: View {
                 }
 
                 MobilePushSettings()
+                #endif
 
                 Section("Paired iPhones") {
                     if server.devices.isEmpty {
@@ -84,3 +92,68 @@ private extension String {
     /// "123 456"
     var chunked: String { count == 6 ? prefix(3) + " " + suffix(3) : self }
 }
+
+#if CHATTERBOX_DEV
+
+private struct LocalRelaySettings: View {
+    @State private var message = "Checking the relay…"
+    @State private var invite: String?
+    @State private var expires = Date.distantPast
+    @State private var ready = false
+    @State private var waiting = false
+
+    var body: some View {
+        Section {
+            Label("Chatterbox Relay", systemImage: "lock.shield")
+                .font(.headline)
+            Text(message).foregroundStyle(.secondary)
+            if let invite, let code = invitationImage(invite) {
+                HStack(alignment: .center, spacing: 20) {
+                    Image(decorative: code, scale: 1)
+                        .interpolation(.none).resizable().frame(width: 185, height: 185)
+                        .padding(16).background(.white, in: RoundedRectangle(cornerRadius: 10))
+                        .accessibilityLabel("One-time pairing QR code")
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Scan with Chatterbox Dev on your phone.").font(.headline)
+                        Text("Expires \(expires, style: .relative) from now").foregroundStyle(.secondary)
+                        Button("Copy invitation") {
+                            let pasteboard = NSPasteboard.general
+                            pasteboard.clearContents()
+                            pasteboard.setString(invite, forType: .string)
+                        }
+                        Button("Cancel pairing") { Task { await refresh(cancel: true) } }
+                    }
+                }
+            } else {
+                Button("Pair a device…") { Task { await refresh(generate: true) } }
+                    .disabled(!ready || waiting)
+            }
+        } footer: {
+            Text("Each invitation works once for 10 minutes. Keep it private. Removing a device revokes its access.")
+        }
+        .task {
+            while !Task.isCancelled {
+                await refresh()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+    }
+
+    private func refresh(generate: Bool = false, cancel: Bool = false) async {
+        guard !waiting else { return }
+        waiting = true
+        defer { waiting = false }
+        do {
+            let status = try await RuntimeClient.shared.request("devRelayStatus", body: ["generate": .bool(generate), "cancel": .bool(cancel)])
+            ready = status["ready"]?.bool == true
+            message = status["message"]?.string ?? "Relay unavailable"
+            invite = status["invite"]?.string
+            expires = Date(timeIntervalSince1970: Double(status["expires"]?.int ?? 0))
+        } catch {
+            ready = false
+            invite = nil
+            message = "Waiting for the Dev service…"
+        }
+    }
+}
+#endif

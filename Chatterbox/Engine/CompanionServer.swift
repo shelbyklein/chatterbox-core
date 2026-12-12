@@ -158,11 +158,17 @@ final class CompanionServer {
         do {
             let parameters = NWParameters.tcp
             parameters.allowLocalEndpointReuse = true
+            #if CHATTERBOX_DEV
+            // HTTPS terminates in the Mac gateway. The old wire protocol never leaves loopback.
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: Self.port)!)
+            let listener = try NWListener(using: parameters)
+            #else
             let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: Self.port)!)
             // A test copy on its own port stays off Bonjour, so phones don't see a second Mac.
             if Self.port == Companion.port {
                 listener.service = NWListener.Service(name: Host.current().localizedName ?? "Chatterbox", type: Companion.serviceType)
             }
+            #endif
             listener.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in self?.listenerChanged(state) }
             }
@@ -177,6 +183,9 @@ final class CompanionServer {
     }
 
     func stop() {
+        #if CHATTERBOX_DEV && CHATTERBOX_HEADLESS
+        DevRelay.shared.stop()
+        #endif
         listener?.cancel()
         listener = nil
         isRunning = false
@@ -224,6 +233,9 @@ final class CompanionServer {
     private func listenerChanged(_ state: NWListener.State) {
         switch state {
         case .ready:
+            #if CHATTERBOX_DEV && CHATTERBOX_HEADLESS
+            if isEnabled, listener != nil { DevRelay.shared.start() }
+            #endif
             isRunning = true
             problem = nil
         case .failed(let error):
@@ -259,6 +271,13 @@ final class CompanionServer {
                 if buffer.bytes.count > Companion.maxRequestBytes || error != nil { return connection.cancel() }
                 switch HTTPRequest.parse(buffer.bytes) {
                 case .request(let request):
+                    #if CHATTERBOX_DEV && CHATTERBOX_HEADLESS
+                    guard self.isEnabled, !DevRelay.shared.access.isEmpty,
+                          request.headers["x-dev-gateway"] == DevRelay.shared.access else {
+                        connection.cancel()
+                        return
+                    }
+                    #endif
                     let started = Date()
                     let response = await self.respondAsync(to: request)
                     // Images and files the phone loads: which address, how big, how long, in the
@@ -1327,13 +1346,21 @@ final class CompanionServer {
         guard let body = try? Companion.decoder.decode(Companion.PairRequest.self, from: request.body) else {
             return .error(400, "Bad request.")
         }
+        #if CHATTERBOX_DEV && CHATTERBOX_HEADLESS
+        guard DevRelay.shared.redeem(body.code) else {
+            return .error(403, "This invitation expired or was already used. Create a new one in Dev on your Mac.")
+        }
+        #else
         guard body.code.trimmingCharacters(in: .whitespaces) == pairingCode else {
             failedPairings += 1
             if failedPairings >= 5 { newPairingCode() }
             return .error(403, "That code doesn't match. Check Chatterbox → Settings → iPhone.")
         }
+        #endif
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            return .error(503, "Couldn’t create a pairing. Generate a new code.")
+        }
         let token = bytes.map { String(format: "%02x", $0) }.joined()
         let name = body.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
         devices.append(Device(name: name.isEmpty ? "iPhone" : String(name.prefix(60)), tokenHash: Self.hash(token)))

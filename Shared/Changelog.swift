@@ -21,7 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
-        Day(id: "2026-12-12", changes: [
+        Day(id: "2026-12-12", changes: (Flavor.current.isDev ? [
+            "Pair Chatterbox Dev by scanning a one-time QR code in Mac Settings → iPhone. Try an encrypted direct or local relay connection on your phone."
+        ] : []) + [
             "Mac and iPhone keep prompt attachments at original quality. A size meter shows how much of the 55 MB per message you're using.",
             "In New Chat on iPhone and Duo, choose a Hub and then pick a Space or keep the chat in the Hub itself.",
             "On iPhone and Duo, the Guide and New Thread icons sit beside the selected Space’s thread count.",

@@ -654,7 +654,17 @@ struct MobileSettingsSheet: View {
         NavigationStack {
             List {
                 if let connection = store.connection {
-                    Section { LabeledContent("Connected to", value: connection.macName) }
+                    Section {
+                        LabeledContent("Connected to", value: connection.macName)
+                        #if CHATTERBOX_DEV
+                        LabeledContent("Last connection", value: store.activeRoute ?? "Checking…")
+                            .accessibilityIdentifier("dev-route-" + (store.activeRoute ?? "waiting"))
+                        Label("End-to-end encrypted", systemImage: "lock.shield")
+                        Toggle("Use local relay only", isOn: Binding(get: { store.relayOnly }, set: { store.selectRelay($0) }))
+                            .accessibilityIdentifier("dev-relay-only")
+                        Text("Test the relay on this Wi-Fi. Turn this off to prefer a direct connection.").font(.caption).foregroundStyle(.secondary)
+                        #endif
+                    }
                 }
                 Section {
                     NavigationLink { MobileNotificationSettings().environment(store) } label: { Label("Notifications", systemImage: "bell") }
