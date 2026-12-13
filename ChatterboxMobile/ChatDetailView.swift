@@ -419,9 +419,7 @@ struct ChatDetailView: View {
                     MobileThreadSearchButton(open: open)
                 }
                 browserButton
-                // Right beside the agent it stops (Shelby, 2026-12-08).
                 if summary.isRunning { stopTurnButton }
-                modelButton(pill: true)
             }
         })
         .alert("Restart Thread?", isPresented: $confirmingRestart) {
@@ -723,8 +721,6 @@ struct ChatDetailView: View {
             if let column {
                 content
                     .safeAreaInset(edge: .top, spacing: 0) {
-                        // The shelf's button, then the name on the left; the model pill at the
-                        // right end (Shelby, 2026-11-20).
                         HStack(spacing: 8) {
                             if column.listShelf {
                                 Button { withAnimation(.snappy(duration: 0.25)) { column.listShown.toggle() } } label: {
@@ -751,8 +747,7 @@ struct ChatDetailView: View {
         }
     }
 
-    /// Narrow: the name on the left and the model's pill on the right, across the bar (Shelby,
-    /// 2026-11-20; they were stacked in the middle).
+    /// The closed Duo puts header actions in the title row. iPhone uses trailing toolbar items.
     @ViewBuilder private var chatTitle: some View {
         if hasSideRail {
             HStack(spacing: 6) {
@@ -760,20 +755,12 @@ struct ChatDetailView: View {
                 Spacer(minLength: 4)
                 MobileThreadSearchButton(open: open)
                 browserButton
-                // Right beside the agent it stops (Shelby, 2026-12-08).
                 if summary.isRunning { stopTurnButton }
-                // The same pill as the open Duo's (Shelby, 2026-11-20).
-                modelButton(pill: true)
             }
             // As wide as the bar allows on closed Duo: Back, Sidebar and ⋯ all sit in iOS's right rail.
             .closedDuoHeader(width: barWidth)
         } else {
-            // A plain iPhone: Back and three buttons share the bar, so the name over the model,
-            // centered between them.
-            VStack(spacing: 0) {
-                titleButton
-                modelButton(pill: false)
-            }
+            titleButton
         }
     }
 
@@ -793,7 +780,7 @@ struct ChatDetailView: View {
         .accessibilityIdentifier("header-stop-turn")
     }
 
-    /// Permanent shortcut to the Mac's persistent Agent Browser, directly left of the provider icon.
+    /// Permanent shortcut to the Mac's persistent Agent Browser.
     private var browserButton: some View {
         Button { store.openAgentBrowser(for: chat.id) } label: {
             Image(systemName: "globe")
@@ -828,6 +815,7 @@ struct ChatDetailView: View {
                     MobileAgentAvatar(agent: headerAgent, size: 24)
                 }
                 Text(summary.project ?? summary.title).font(.headline).lineLimit(1).foregroundStyle(.primary)
+                MobileWorkingPill(count: workingCount)
                 Image(systemName: aboutShown ? "chevron.up" : "chevron.down")
                     .font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
             }
@@ -841,41 +829,30 @@ struct ChatDetailView: View {
 
     private var agentIconName: String { (Backend(rawValue: summary.backend) ?? .claude).iconName }
 
-    /// The agent's logo: tap for Session Settings (Shelby, 2026-12-01; was the model/effort text
-    /// pill). On plain iPhones, the compact text line stays under the centered title.
-    private func modelButton(pill: Bool) -> some View {
-        Button { if detail?.options != nil { showingSettings = true } } label: {
-            if pill {
-                HStack(spacing: 4) {
-                    if isBedrock {
-                        Image(systemName: "cloud.fill")
-                            .font(.system(size: 15, weight: .medium))
-                    } else {
-                        Image(agentIconName)
-                            .resizable().scaledToFit()
-                            .frame(width: 17, height: 17)
-                    }
-                    MobileWorkingPill(count: workingCount)
+    /// Keep the picker next to the actions for the message it will apply to.
+    private var modelButton: some View {
+        Button { showingSettings = true } label: {
+            Group {
+                if isBedrock {
+                    Image(systemName: "cloud.fill")
+                        .font(.system(size: 14, weight: .medium))
+                } else {
+                    Image(agentIconName)
+                        .resizable().scaledToFit()
+                        .frame(width: 16, height: 16)
                 }
-                .foregroundStyle(agentAccent)
-                .padding(.horizontal, workingCount > 0 ? 10 : 0)
-                .frame(minWidth: 34, minHeight: 34)
-                .background(Capsule().fill(agentAccent.opacity(0.1)))
-                .overlay(Capsule().strokeBorder(agentAccent, lineWidth: 1))
-                .contentShape(Capsule())
-            } else {
-                HStack(spacing: 4) {
-                    if let line = ChatSettingsLabels.chip(detail?.options) ?? detail?.settings { Text(line).lineLimit(1) }
-                    MobileWorkingPill(count: workingCount)
-                }
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .contentShape(Capsule())
             }
+            .foregroundStyle(agentAccent)
+            .frame(width: 30, height: 30)
+            .background(Circle().fill(agentAccent.opacity(0.1)))
+            .overlay(Circle().strokeBorder(agentAccent, lineWidth: 1))
+            .frame(width: 32, height: 32)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(detail?.options == nil)
         .accessibilityLabel("Model: " + (ChatSettingsLabels.chip(detail?.options) ?? detail?.settings ?? Backend.label(summary.backend)))
-        .accessibilityHint("Opens Session Settings")
+        .accessibilityHint("Opens Model & Settings")
         .accessibilityIdentifier("chat-model-line")
     }
 
@@ -888,10 +865,6 @@ struct ChatDetailView: View {
             } else {
                 ToolbarItem(placement: .principal) { chatTitle }
             }
-            // Narrow (a closed Duo's rail): Session Settings, its ⋯ actions, Feedback. Wide there's
-            // nothing here: iOS folded these into a floating pill over the chat, and each is
-            // elsewhere (the title opens About, which has the actions; the model is under the
-            // title; Feedback is on the list's bar).
             if aboutColumn == nil {
                 if !hasSideRail {
                     ToolbarItem(placement: .topBarTrailing) { MobileThreadSearchButton(open: open) }
@@ -900,8 +873,6 @@ struct ChatDetailView: View {
                 if !hasSideRail, summary.isRunning {
                     ToolbarItem(placement: .topBarTrailing) { stopTurnButton }
                 }
-                // The sidebar's button where the agent's glyph was (Shelby, 2026-11-20): the
-                // model text opens Session Settings.
                 ToolbarItem(placement: .topBarTrailing) { sidebarButton }
                 ToolbarItem(placement: .topBarTrailing) { chatMenu }
             }
@@ -909,6 +880,10 @@ struct ChatDetailView: View {
 
     /// The session's ⋯ items: its menu here, and the open Duo's rail menu (MobileRail).
     @ViewBuilder private var chatMenuItems: some View {
+            // A pending question temporarily replaces the message box.
+            if pendingQuestion != nil, detail?.options != nil {
+                Button { showingSettings = true } label: { Label("Model & Settings", systemImage: "slider.horizontal.3") }
+            }
             Button { Task { await refresh(force: true) } } label: {
                 Label("Refresh Session", systemImage: "arrow.clockwise")
             }
@@ -1703,10 +1678,10 @@ struct ChatDetailView: View {
                     TimelineView(.periodic(from: .now, by: 1)) { context in
                         let elapsed = durationText(Int(context.date.timeIntervalSince(started)))
                         if let fraction = detail.contextFraction {
-                            Text("Working \(elapsed) \u{00B7} \(Int((fraction * 100).rounded()))%")
+                            Text("\(elapsed) \u{00B7} \(Int((fraction * 100).rounded()))%")
                                 .monospacedDigit()
                         } else {
-                            Text("Working \(elapsed)")
+                            Text(elapsed)
                                 .monospacedDigit()
                         }
                     }
@@ -1722,6 +1697,7 @@ struct ChatDetailView: View {
             .lineLimit(1)
             .minimumScaleFactor(0.85)
             .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("composer-status")
         }
     }
 
@@ -1831,6 +1807,7 @@ struct ChatDetailView: View {
                 }
 
                 Spacer(minLength: 4)
+                modelButton
 
                 if defaultsToQueue {
                     Button { Task { await send(now: false, queue: true, sendNext: true, bypassQueuePrompt: true) } } label: {
