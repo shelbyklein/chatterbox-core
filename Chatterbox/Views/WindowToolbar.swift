@@ -2,29 +2,11 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// The first four views share a segmented control. Desk keeps its own badge and animation.
-enum MacToolbarView: String, CaseIterable, Identifiable {
-    case activity, hubs, chats, agents, desk
-    static let segments: [Self] = [.activity, .hubs, .chats, .agents]
-
-    var id: String { rawValue }
-    var title: String { rawValue.capitalized }
-    var defaultIcon: String {
-        switch self {
-        case .activity: "waveform.path"
-        case .hubs: "atom"
-        case .chats: "bubble.left"
-        case .agents: "person.2"
-        case .desk: "lamp.desk"
-        }
-    }
-}
-
-/// Mac-only preferences shared by Settings and every open window.
+/// Mac Settings owns the choices. The companion service reads them for paired devices.
 @MainActor @Observable
 final class MacViewIcons {
     static let shared = MacViewIcons()
-    private static let key = "macToolbarViewIcons"
+    private static let key = MacToolbarView.preferenceKey
     private let defaults: UserDefaults
     private var overrides: [String: String]
 

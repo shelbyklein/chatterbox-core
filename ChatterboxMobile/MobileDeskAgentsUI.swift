@@ -880,7 +880,7 @@ struct MobileAgentsList: View {
         } else {
             VStack(alignment: .leading, spacing: 12) {
                 ContentUnavailableView {
-                    Label("No Agents yet", systemImage: "person.2")
+                    Label("No Agents yet", systemImage: store.viewIcon(.agents))
                 } description: {
                     Text("Create a scoped Agent for a Studio, a project, or General work. Each keeps its own chat, memory, and automations.")
                 } actions: {
@@ -1084,7 +1084,7 @@ struct MobileAgentsList: View {
             if let onOpenDesk {
                 Button { onOpenDesk(scopeFilter) } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "lamp.desk")
+                        Image(systemName: store.viewIcon(.desk))
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(deskTint)
                         Text(scopeCounts.openTotal > 0 ? scopeCounts.summary : "Desk")
@@ -1276,7 +1276,7 @@ struct MobileAgentsList: View {
         let isSelected = selectedID == chat.id
         return Button { open(chat) } label: {
             HStack(spacing: 10) {
-                Image(systemName: "person.2")
+                Image(systemName: store.viewIcon(.agents))
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(chat.title).font(.headline).foregroundStyle(.primary).lineLimit(2)

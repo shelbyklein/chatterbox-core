@@ -1,5 +1,24 @@
 import Foundation
 
+/// The first four views share a segmented control. Desk keeps its own badge and animation.
+enum MacToolbarView: String, CaseIterable, Identifiable {
+    case activity, hubs, chats, agents, desk
+    static let preferenceKey = "macToolbarViewIcons"
+    static let segments: [Self] = [.activity, .hubs, .chats, .agents]
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var defaultIcon: String {
+        switch self {
+        case .activity: "waveform.path"
+        case .hubs: "atom"
+        case .chats: "bubble.left"
+        case .agents: "person.2"
+        case .desk: "lamp.desk"
+        }
+    }
+}
+
 /// What Chatterbox on the Mac and the Chatterbox iPhone app say to each other. The Mac
 /// serves this over HTTP on the home network and Tailscale; every call but pairing carries
 /// the token the phone got when it paired.
@@ -51,6 +70,9 @@ enum Companion {
         var pressure: Pressure? = nil
         /// When each chat was last viewed on Mac or phone, so unread marks stay in sync.
         var seenAt: [String: Date]? = nil
+        /// Mac toolbar overrides keyed by view identity, independent of mobile tab order.
+        /// Older Macs omit this field. An empty dictionary restores the built-in symbols.
+        var viewIcons: [String: String]? = nil
     }
 
     /// GET /v1/pressure (socket: operation "pressure"; event "pressure.changed"): how hard the
@@ -1991,6 +2013,7 @@ extension Companion.ChatList {
         pins = try c.decodeIfPresent([Companion.Pin].self, forKey: .pins)
         activity = try c.decodeIfPresent([Companion.TurnCompletion].self, forKey: .activity)
         pressure = try? c.decodeIfPresent(Companion.Pressure.self, forKey: .pressure)
+        viewIcons = try? c.decodeIfPresent([String: String].self, forKey: .viewIcons)
     }
 }
 

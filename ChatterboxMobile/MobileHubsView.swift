@@ -66,7 +66,7 @@ struct MobileHubsView: View {
                     if store.hasRefreshedChats {
                         ContentUnavailableView(
                             "No Hubs Yet",
-                            systemImage: "atom",
+                            systemImage: store.viewIcon(.hubs),
                             description: Text("Hubs you organize on your Mac show up here.")
                         )
                         .padding(.top, 48)
