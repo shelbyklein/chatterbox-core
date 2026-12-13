@@ -412,36 +412,22 @@ struct MobileQueuedMessagesTray: View {
     private func inlineActionStrip(for item: Companion.Item, index: Int?) -> some View {
         let isNext = isRunning && item.sendNext == true
         HStack(spacing: 6) {
-            Button {
+            MobileQueuedActionIconButton(
+                systemImage: "trash",
+                glyphSize: 12,
+                buttonSize: 30,
+                hitSize: 32,
+                label: "Remove queued message",
+                hint: "Removes this message from the queue",
+                style: .destructive,
+                identifier: "queued-remove"
+            ) {
                 withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
-                onSend(item.id)
-            } label: {
-                MobileComposerSendIcon(accent: sendAccent)
+                onRemove(item.id)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(sendLabel)
-            .accessibilityHint(isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message")
-            .accessibilityIdentifier("queued-send-now")
-
-            if isRunning && !autoResume {
-                inlineActionPill(
-                    title: isNext ? "Next ✓" : "Next",
-                    systemImage: "arrow.turn.down.right",
-                    style: isNext ? .filled(accent) : .neutral(emphasized: true),
-                    label: isNext ? "Sending Next" : "Send Next",
-                    hint: isNext
-                        ? "Auto-sends after this turn finishes; tap to cancel"
-                        : "Auto-sends right after the current turn finishes",
-                    identifier: "queued-send-next"
-                ) {
-                    withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
-                    onSendNext(item.id)
-                }
-            }
-
-            Spacer(minLength: 4)
 
             if let index, orderedItems.count > 1 {
+                Spacer(minLength: 4)
                 if index > 0 {
                     MobileQueuedActionIconButton(
                         systemImage: "chevron.up",
@@ -472,19 +458,34 @@ struct MobileQueuedMessagesTray: View {
                 }
             }
 
-            MobileQueuedActionIconButton(
-                systemImage: "trash",
-                glyphSize: 12,
-                buttonSize: 30,
-                hitSize: 32,
-                label: "Remove queued message",
-                hint: "Removes this message from the queue",
-                style: .destructive,
-                identifier: "queued-remove"
-            ) {
-                withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
-                onRemove(item.id)
+            Spacer(minLength: 4)
+
+            if isRunning && !autoResume {
+                inlineActionPill(
+                    title: isNext ? "Next ✓" : "Next",
+                    systemImage: "arrow.turn.down.right",
+                    style: isNext ? .filled(accent) : .neutral(emphasized: true),
+                    label: isNext ? "Sending Next" : "Send Next",
+                    hint: isNext
+                        ? "Auto-sends after this turn finishes; tap to cancel"
+                        : "Auto-sends right after the current turn finishes",
+                    identifier: "queued-send-next"
+                ) {
+                    withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
+                    onSendNext(item.id)
+                }
             }
+
+            Button {
+                withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
+                onSend(item.id)
+            } label: {
+                MobileComposerSendIcon(accent: sendAccent)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(sendLabel)
+            .accessibilityHint(isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message")
+            .accessibilityIdentifier("queued-send-now")
         }
         .padding(.top, 6)
         .padding(.bottom, 2)
