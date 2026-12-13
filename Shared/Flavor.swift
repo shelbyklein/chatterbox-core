@@ -81,6 +81,26 @@ enum Flavor: String, Sendable {
     /// The phone API, and its Bonjour type. Dev advertises its own type, so the real phone app
     /// never sees it and the Dev phone app sees only Dev.
     var companionPort: UInt16 { isDev ? 47_421 : 47_321 }
+    #if CHATTERBOX_RELAY
+    var securePhonePort: UInt16 { isDev ? 47_422 : 47_322 }
+    var localRelayPort: UInt16 { isDev ? 47_423 : 47_323 }
+    var relayIngressPort: UInt16 { isDev ? 47_424 : 47_324 }
+    var internetPhonePort: UInt16 { isDev ? 47_425 : 443 }
+    var internetGatewayPort: UInt16 { isDev ? 47_426 : 47_326 }
+    var internetRelayConfig: URL { dataDirectory.appendingPathComponent("InternetRelay.json") }
+    var internetGatewayPublicKey: URL { dataDirectory.appendingPathComponent("InternetGateway.pub") }
+    var invitationPrefix: String { isDev ? "CBDEV1" : "CBPAIR1" }
+    var relayTLSName: String { isDev ? "chatterbox-dev.local" : "chatterbox.local" }
+    var relayKeychain: String { keychainPrefix + ".local-relay" }
+
+    static func localRelayAddress(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4, parts.allSatisfy({ UInt8($0).map { String($0) } == String($0) }),
+              let second = UInt8(parts[1]) else { return false }
+        return parts[0] == "10" || (parts[0] == "192" && second == 168)
+            || (parts[0] == "172" && (16...31).contains(second))
+    }
+    #endif
     var bonjourType: String { isDev ? "_chatterbox-dev._tcp" : "_chatterbox._tcp" }
     /// Claude's connector, on loopback. Only the real one has a public tunnel.
     var connectorPort: UInt16 { isDev ? 47_431 : 47_331 }

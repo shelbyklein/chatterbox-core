@@ -649,12 +649,37 @@ struct MobileSettingsSheet: View {
     @AppStorage(QueueAnimationPreference.styleKey, store: AppPreferences.defaults) private var queueAnimationStyleRaw = QueueAnimationPreference.defaultStyle.rawValue
     @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
     @AppStorage(MobileMenuPreferences.itemsKey, store: AppPreferences.defaults) private var menuItemsRaw = MobileMenuPreferences.defaultRaw
+    @State private var showPairing = false
 
     var body: some View {
         NavigationStack {
             List {
                 if let connection = store.connection {
-                    Section { LabeledContent("Connected to", value: connection.macName) }
+                    Section {
+                        LabeledContent("Connected to", value: connection.macName)
+                        #if CHATTERBOX_RELAY
+                        if !store.encryptedConnection {
+                            Button { showPairing = true } label: {
+                                Label("Pair securely", systemImage: "qrcode.viewfinder")
+                            }
+                            .sheet(isPresented: $showPairing) { DevPairing(upgrade: true).environment(store) }
+                        } else {
+                        LabeledContent("Last connection", value: store.activeRoute ?? "Checking…")
+                            .accessibilityIdentifier("dev-route-" + (store.activeRoute ?? "waiting"))
+                        Label("End-to-end encrypted", systemImage: "lock.shield")
+                        Toggle("Use local relay only", isOn: Binding(get: { store.relayOnly }, set: { store.selectRelay($0) }))
+                            .accessibilityIdentifier("dev-relay-only")
+                        if store.hasInternetRelay {
+                            Toggle("Use internet relay only", isOn: Binding(get: { store.internetOnly }, set: { store.selectRelay($0, internet: true) }))
+                                .accessibilityIdentifier("internet-relay-only")
+                            Text("Leave both off to try your local network first and use the internet relay when away.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Test the relay on this Wi-Fi. Turn this off to prefer a direct connection.").font(.caption).foregroundStyle(.secondary)
+                        }
+                        }
+                        #endif
+                    }
                 }
                 Section {
                     NavigationLink { MobileNotificationSettings().environment(store) } label: { Label("Notifications", systemImage: "bell") }

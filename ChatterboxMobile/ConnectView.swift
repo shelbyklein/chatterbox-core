@@ -24,6 +24,9 @@ struct ConnectView: View {
     @State private var error: String?
 
     var body: some View {
+        #if CHATTERBOX_RELAY
+        DevPairing()
+        #else
         NavigationStack {
             Form {
                 Section {
@@ -91,7 +94,9 @@ struct ConnectView: View {
             .onAppear { finder.start() }
             .onDisappear { finder.stop() }
         }
+        #endif
     }
+    #if !CHATTERBOX_RELAY
 
     private var digits: String { code.filter(\.isNumber) }
 
@@ -113,4 +118,5 @@ struct ConnectView: View {
             self.error = error.localizedDescription
         }
     }
+    #endif
 }

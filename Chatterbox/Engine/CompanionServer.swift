@@ -24,6 +24,10 @@ final class CompanionServer {
         var push: Companion.PushRegistration? = nil
         /// Which app paired, on pairings saved by older versions. Only Chatterbox's are kept.
         var product: String? = nil
+        // Missing for existing pairings and connectors. New phone tokens are
+        // valid only after the gateway verifies the client certificate.
+        var encrypted: Bool? = nil
+        var replacing: UUID? = nil
     }
 
     static let enabledKey = "companionEnabled"
@@ -158,11 +162,17 @@ final class CompanionServer {
         do {
             let parameters = NWParameters.tcp
             parameters.allowLocalEndpointReuse = true
+            #if CHATTERBOX_DEV
+            // HTTPS terminates in the Mac gateway. The old wire protocol never leaves loopback.
+            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: Self.port)!)
+            let listener = try NWListener(using: parameters)
+            #else
             let listener = try NWListener(using: parameters, on: NWEndpoint.Port(rawValue: Self.port)!)
             // A test copy on its own port stays off Bonjour, so phones don't see a second Mac.
             if Self.port == Companion.port {
                 listener.service = NWListener.Service(name: Host.current().localizedName ?? "Chatterbox", type: Companion.serviceType)
             }
+            #endif
             listener.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor in self?.listenerChanged(state) }
             }
@@ -177,6 +187,9 @@ final class CompanionServer {
     }
 
     func stop() {
+        #if CHATTERBOX_RELAY && CHATTERBOX_HEADLESS
+        DevRelay.shared.stop()
+        #endif
         listener?.cancel()
         listener = nil
         isRunning = false
@@ -193,7 +206,7 @@ final class CompanionServer {
         #if !CHATTERBOX_HEADLESS
         if RuntimeClient.usesDaemon {RuntimeClient.shared.command("companion",body:["forget":.string(device.id.uuidString)]);return}
         #endif
-        devices.removeAll { $0.id == device.id }
+        devices.removeAll { $0.id == device.id || $0.replacing == device.id }
         saveDevices()
     }
 
@@ -224,6 +237,9 @@ final class CompanionServer {
     private func listenerChanged(_ state: NWListener.State) {
         switch state {
         case .ready:
+            #if CHATTERBOX_RELAY && CHATTERBOX_HEADLESS
+            if isEnabled, listener != nil { DevRelay.shared.start() }
+            #endif
             isRunning = true
             problem = nil
         case .failed(let error):
@@ -259,6 +275,24 @@ final class CompanionServer {
                 if buffer.bytes.count > Companion.maxRequestBytes || error != nil { return connection.cancel() }
                 switch HTTPRequest.parse(buffer.bytes) {
                 case .request(let request):
+                    #if CHATTERBOX_RELAY && CHATTERBOX_HEADLESS
+                    guard self.isEnabled else { connection.cancel(); return }
+                    var request = request
+                    if let credential = request.headers.removeValue(forKey: "x-chatterbox-gateway") {
+                        guard case .hostPort(.ipv4(let peer), _) = connection.endpoint,
+                              peer.rawValue == Data([127, 0, 0, 1]),
+                              !DevRelay.shared.access.isEmpty, credential == DevRelay.shared.access else {
+                            connection.cancel()
+                            return
+                        }
+                        request.fromGateway = true
+                    }
+                    // Only old, already registered phones may use the legacy listener.
+                    if !request.fromGateway && (Flavor.current.isDev || request.path == "/v1/pair") {
+                        connection.cancel()
+                        return
+                    }
+                    #endif
                     let started = Date()
                     let response = await self.respondAsync(to: request)
                     // Images and files the phone loads: which address, how big, how long, in the
@@ -1032,6 +1066,11 @@ final class CompanionServer {
             session.clearAllQueued()
             return .json(CompanionMapper.detail(session, model: model))
         case ("GET", 2) where parts[1] == "addresses":
+            #if CHATTERBOX_RELAY && CHATTERBOX_HEADLESS
+            if request.fromGateway, let remote = DevRelay.shared.internetRoute {
+                return .json(Companion.Addresses(addresses: Self.addresses + [remote]))
+            }
+            #endif
             return .json(Companion.Addresses(addresses: Self.addresses))
         case ("GET", 5) where parts[1] == "chats" && parts[3] == "thumbnail":
             guard let session = session(parts[2]), let id = UUID(uuidString: parts[4]),
@@ -1327,16 +1366,38 @@ final class CompanionServer {
         guard let body = try? Companion.decoder.decode(Companion.PairRequest.self, from: request.body) else {
             return .error(400, "Bad request.")
         }
+        #if CHATTERBOX_RELAY && CHATTERBOX_HEADLESS
+        guard request.fromGateway, DevRelay.shared.redeem(body.code) else {
+            return .error(403, "This invitation expired or was already used. Create a new one on your Mac.")
+        }
+        var replacing: UUID?
+        if let proof = request.headers[PairingUpgrade.header.lowercased()] {
+            guard let previous = devices.first(where: {
+                $0.encrypted != true && PairingUpgrade.matches(proof, hash: $0.tokenHash, secret: body.code)
+            }) else {
+                return .error(403, "Scan a fresh code from the Mac this phone is already paired with.")
+            }
+            replacing = previous.id
+        }
+        #else
         guard body.code.trimmingCharacters(in: .whitespaces) == pairingCode else {
             failedPairings += 1
             if failedPairings >= 5 { newPairingCode() }
             return .error(403, "That code doesn't match. Check Chatterbox → Settings → iPhone.")
         }
+        #endif
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            return .error(503, "Couldn’t create a pairing. Generate a new code.")
+        }
         let token = bytes.map { String(format: "%02x", $0) }.joined()
         let name = body.deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        devices.append(Device(name: name.isEmpty ? "iPhone" : String(name.prefix(60)), tokenHash: Self.hash(token)))
+        var device = Device(name: name.isEmpty ? "iPhone" : String(name.prefix(60)), tokenHash: Self.hash(token))
+        #if CHATTERBOX_RELAY && CHATTERBOX_HEADLESS
+        device.encrypted = true
+        device.replacing = replacing
+        #endif
+        devices.append(device)
         saveDevices()
         newPairingCode()
         return .json(Companion.PairResponse(token: token, macName: Host.current().localizedName ?? "Mac", addresses: Self.addresses))
@@ -1356,13 +1417,27 @@ final class CompanionServer {
     func device(forToken token: String) -> Device? {
         guard !token.isEmpty else { return nil }
         let hash = Self.hash(token)
-        return devices.first { $0.tokenHash == hash }
+        return devices.first { $0.tokenHash == hash && $0.encrypted != true }
     }
 
     private func authorize(_ request: HTTPRequest) -> Device? {
         guard let token = request.headers[Companion.tokenHeader.lowercased()], !token.isEmpty else { return nil }
         let hash = Self.hash(token)
-        return devices.first { $0.tokenHash == hash }
+        guard let index = devices.firstIndex(where: {
+            $0.tokenHash == hash && ($0.encrypted == true) == request.fromGateway
+        }) else { return nil }
+        var device = devices[index]
+        if let old = device.replacing {
+            // Retire the old token only once the new key has authenticated.
+            guard request.method == "GET", request.path == "/v1/addresses",
+                  let original = devices.first(where: { $0.id == old && $0.encrypted != true }) else { return nil }
+            device.push = original.push
+            device.replacing = nil
+            devices[index] = device
+            devices.removeAll { $0.id == old || $0.replacing == old }
+            saveDevices()
+        }
+        return device
     }
 
     func clearPush(_ device: UUID, token: String? = nil) {
@@ -2273,6 +2348,8 @@ struct HTTPRequest {
     var query: [String: String]
     var headers: [String: String]
     var body: Data
+    // Assigned only from the validated loopback connection, never parsed from HTTP.
+    var fromGateway = false
 
     enum Parse {
         /// More bytes are still coming.
