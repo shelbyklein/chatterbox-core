@@ -1282,12 +1282,16 @@ final class ChatSession: Identifiable {
             record.codex = CodexSettings(
                 folder: record.boundFolder ?? defaults.string(forKey: "codexFolder") ?? NSHomeDirectory(),
                 canEdit: false,
-                mode: PermissionModes.defaultCodex
+                mode: record.isReadOnlySidechat ? PermissionModes.readOnlyMode(for: .codex) : PermissionModes.defaultCodex
             )
             record.codex?.model = defaults.string(forKey: "codexDefaultModel").flatMap { $0.isEmpty ? nil : $0 }
             record.codex?.effort = defaults.string(forKey: "codexDefaultEffort").flatMap { $0.isEmpty ? nil : $0 }
         }
-        if backend == .gemini, record.gemini == nil { record.gemini = GeminiSettings.newChat() }
+        if backend == .gemini, record.gemini == nil {
+            var gemini = GeminiSettings.newChat()
+            if record.isReadOnlySidechat { gemini.mode = PermissionModes.readOnlyMode(for: .gemini) }
+            record.gemini = gemini
+        }
         if backend != .claude { record.bedrockModel = nil }
         record.activeBackend = backend
         // The incoming agent may not have seen the current tone.
@@ -1483,27 +1487,32 @@ final class ChatSession: Identifiable {
         onChange?(self)
     }
 
-    /// The active agent's permission mode.
+    /// The active agent's permission mode. Regular Sidechats stay locked to read-only / planning mode.
     var mode: PermissionMode {
+        if record.isReadOnlySidechat {
+            return PermissionModes.readOnlyPermission(for: record.backend)
+        }
         switch record.backend {
-        case .codex: PermissionModes.mode(record.codex?.modeID ?? PermissionModes.defaultCodex, for: .codex)
-        case .claude: PermissionModes.mode(record.claudeModeID, for: .claude)
-        case .gemini: PermissionModes.mode(geminiModeID, for: .gemini)
+        case .codex: return PermissionModes.mode(record.codex?.modeID ?? PermissionModes.defaultCodex, for: .codex)
+        case .claude: return PermissionModes.mode(record.claudeModeID, for: .claude)
+        case .gemini: return PermissionModes.mode(geminiModeID, for: .gemini)
         }
     }
 
     /// Sets the permission mode for the active agent. Takes effect right away, even mid-turn.
     func setMode(_ id: String) {
-        if let remoteCommand {remoteCommand("settings",["mode":.string(id)]);return}
+        let effectiveID = record.isReadOnlySidechat ? PermissionModes.readOnlyMode(for: record.backend) : id
+        if let remoteCommand {remoteCommand("settings",["mode":.string(effectiveID)]);return}
         switch record.backend {
         case .claude:
-            record.claudeMode = id
+            record.claudeMode = effectiveID
             claudeApplyPermissionMode()
         case .codex:
-            record.codex?.mode = id
+            record.codex?.mode = effectiveID
+            if record.isReadOnlySidechat { record.codex?.canEdit = false }
         case .gemini:
             if record.gemini == nil { record.gemini = GeminiSettings.newChat() }
-            record.gemini?.mode = id
+            record.gemini?.mode = effectiveID
             geminiApplySettings()
         }
         onChange?(self)
@@ -1658,8 +1667,10 @@ extension ChatSession {
         record.sidechatProjectFolder = parent.record.sidechatProjectFolder ?? parent.convertedProjectScope ?? parent.record.worktreeOf ?? parent.record.projectFolder
         record.activeBackend = parent.record.backend
         record.claudeFastMode = parent.record.claudeFastMode
-        record.claudeMode = parent.record.claudeMode
-        record.claudeCanEdit = parent.record.claudeCanEdit
+        // Regular Sidechats share the parent's folder, so keep them read-only / planning-only
+        // across every provider; they can inspect code and draft plans to send upstream.
+        record.claudeMode = PermissionModes.readOnlyMode(for: .claude)
+        record.claudeCanEdit = false
         record.tags = parent.record.tags
         record.studioID = parent.record.studioID
         record.studioFolder = parent.record.studioFolder
@@ -1668,6 +1679,13 @@ extension ChatSession {
         record.codex?.forkFrom = nil
         record.codex?.sentRoute = nil
         record.codex?.folder = parent.workingFolder
+        record.codex?.canEdit = false
+        record.codex?.mode = PermissionModes.readOnlyMode(for: .codex)
+        if var gemini = parent.record.gemini {
+            gemini.sessionId = nil
+            gemini.mode = PermissionModes.readOnlyMode(for: .gemini)
+            record.gemini = gemini
+        }
         record.prepareParentContext(from: parent)
         return record
     }

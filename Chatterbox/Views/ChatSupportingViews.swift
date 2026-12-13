@@ -113,6 +113,7 @@ struct ModePicker: View {
     let current: PermissionMode
     let header: String
     let showsIcons: Bool
+    var readOnlyLocked = false
     /// Bumped by Chat → Choose Mode (⌘⇧P) to toggle the popover.
     var openRequest = 0
     var handlesKeyboardRequest: () -> Bool = { true }
@@ -120,41 +121,54 @@ struct ModePicker: View {
     @State private var isOpen = false
 
     var body: some View {
-        Button { isOpen.toggle() } label: {
-            HStack(spacing: 3) {
-                HStack(spacing: 6) {
-                    Image(systemName: current.systemImage)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(width: 12, height: 12)
-                    Text(current.title)
-                }
-                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+        if readOnlyLocked {
+            HStack(spacing: 5) {
+                Image(systemName: "eye")
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 12, height: 12)
+                Text("Read-only")
             }
-            .foregroundStyle(current.isUnrestricted ? Color.orange : Color.secondary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("\(current.title): \(current.detail). Click to change (\u{2318}\u{21E7}P).")
-        .onChange(of: openRequest) {
-            if isOpen || handlesKeyboardRequest() { isOpen.toggle() }
-        }
-        .popover(isPresented: $isOpen, arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(header)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 4)
-                ForEach(Array(modes.enumerated()), id: \.element.id) { index, mode in
-                    ModeRow(mode: mode, number: index + 1, isCurrent: mode.id == current.id, showsIcon: showsIcons) {
-                        onSelect(mode.id)
-                        isOpen = false
+            .foregroundStyle(.secondary)
+            .help("Sidechats are read-only so they can't conflict with the parent thread's files. Draft plans here and send them upstream.")
+            .accessibilityLabel("Read-only sidechat")
+        } else {
+            Button { isOpen.toggle() } label: {
+                HStack(spacing: 3) {
+                    HStack(spacing: 6) {
+                        Image(systemName: current.systemImage)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 12, height: 12)
+                        Text(current.title)
+                    }
+                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                }
+                .foregroundStyle(current.isUnrestricted ? Color.orange : Color.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("\(current.title): \(current.detail). Click to change (\u{2318}\u{21E7}P).")
+            .onChange(of: openRequest) {
+                if isOpen || handlesKeyboardRequest() { isOpen.toggle() }
+            }
+            .popover(isPresented: $isOpen, arrowEdge: .top) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(header)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 4)
+                    ForEach(Array(modes.enumerated()), id: \.element.id) { index, mode in
+                        ModeRow(mode: mode, number: index + 1, isCurrent: mode.id == current.id, showsIcon: showsIcons) {
+                            onSelect(mode.id)
+                            isOpen = false
+                        }
                     }
                 }
+                .padding(10)
+                .frame(width: 380)
             }
-            .padding(10)
-            .frame(width: 380)
         }
     }
 }

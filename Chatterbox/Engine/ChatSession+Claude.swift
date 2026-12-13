@@ -200,7 +200,8 @@ extension ChatSession {
             permissionMode: claudePermissionMode,
             appendSystemPrompt: Prompts.fullInstructions(record.personality, backend: .claude, projectFolder: machine == nil ? record.boundFolder : nil,
                                                          studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
-                                                         contextTags: resolvedTags, hubContext: resolvedHub, threadFolder: record.threadFolder)
+                                                         contextTags: resolvedTags, hubContext: resolvedHub, threadFolder: record.threadFolder,
+                                                         readOnlySidechat: record.isReadOnlySidechat)
                 + pcInstructions(workspace: cwd),
             resumeSessionID: record.claudeSessionID,
             extraDirectories: machine == nil
@@ -253,7 +254,9 @@ extension ChatSession {
         record.boundFolder ?? AppPreferences.defaults.string(forKey: "codexFolder") ?? NSHomeDirectory()
     }
 
-    private var claudePermissionMode: String { record.claudeModeID }
+    private var claudePermissionMode: String {
+        record.isReadOnlySidechat ? PermissionModes.readOnlyMode(for: .claude) : record.claudeModeID
+    }
 
     // MARK: - Live settings
 

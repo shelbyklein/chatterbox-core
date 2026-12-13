@@ -370,6 +370,8 @@ struct ConversationRecord: Codable {
     /// nor a project converted into a Studio. Only project places act as orchestrators
     /// (plans/work-threads.md).
     var isInProject: Bool { studioID == nil && hubID == nil && (projectFolder != nil || sidechatProjectFolder != nil) }
+    /// True for regular Sidechats (sharing the parent's folder without a worktree; excludes sidequests and work threads).
+    var isReadOnlySidechat: Bool { sidechatOf != nil && sidequestOf == nil && workOf == nil }
 
     /// Where the chat sits in the sidebar, as AppModel's session index groups it.
     struct Place: Equatable {

@@ -2110,8 +2110,21 @@ enum CompanionMapper {
                 defaultEffort: $0.isClaude ? "medium" : nil
             )
         }
-        let modes = PermissionModes.modes(for: session.record.backend).map {
-            Companion.ModeOption(id: $0.id, title: $0.title, detail: $0.detail, systemImage: $0.systemImage, isUnrestricted: $0.isUnrestricted)
+        let modes: [Companion.ModeOption] = if session.record.isReadOnlySidechat {
+            [{
+                let ro = PermissionModes.readOnlyPermission(for: session.record.backend)
+                return Companion.ModeOption(
+                    id: ro.id,
+                    title: "Read-only",
+                    detail: "Sidechats are read-only so they can't conflict with parent files. Draft plans here to send upstream.",
+                    systemImage: "eye",
+                    isUnrestricted: false
+                )
+            }()]
+        } else {
+            PermissionModes.modes(for: session.record.backend).map {
+                Companion.ModeOption(id: $0.id, title: $0.title, detail: $0.detail, systemImage: $0.systemImage, isUnrestricted: $0.isUnrestricted)
+            }
         }
         let presets: [Companion.PresetOption] = []
         return .init(backend: session.record.backend.rawValue,

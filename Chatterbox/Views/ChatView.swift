@@ -2011,11 +2011,12 @@ struct ChatView: View {
     /// How much the active agent may do without asking. Changes apply right away.
     private var modeMenu: some View {
         ModePicker(
-            modes: PermissionModes.modes(for: session.record.backend),
+            modes: session.record.isReadOnlySidechat ? [session.mode] : PermissionModes.modes(for: session.record.backend),
             current: session.mode,
             // Named as New Chat and Session Settings name it, on the phone too.
             header: "Permissions",
             showsIcons: session.record.backend == .codex,
+            readOnlyLocked: session.record.isReadOnlySidechat,
             openRequest: commands.modePopoverRequests,
             handlesKeyboardRequest: { handlesKeyboard },
             onSelect: session.setMode

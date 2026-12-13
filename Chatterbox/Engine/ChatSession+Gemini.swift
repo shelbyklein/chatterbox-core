@@ -193,7 +193,8 @@ extension ChatSession {
             let resolvedHub = Hubs.resolved(for: self)
             var intro = Prompts.fullInstructions(record.personality, backend: .gemini, projectFolder: record.boundFolder,
                                                  studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
-                                                 contextTags: resolvedTags, hubContext: resolvedHub, threadFolder: record.threadFolder)
+                                                 contextTags: resolvedTags, hubContext: resolvedHub, threadFolder: record.threadFolder,
+                                                 readOnlySidechat: record.isReadOnlySidechat)
             if record.pendingHandoff == nil, earlierItems > 0 {
                 let transcript = Self.transcript(record.items[0..<earlierItems])
                 if !transcript.isEmpty {
@@ -228,7 +229,9 @@ extension ChatSession {
         process.requestNow("session/set_mode", ["sessionId": .string(session), "modeId": .string(Self.geminiAgyMode(geminiModeID))])
     }
 
-    var geminiModeID: String { record.gemini?.mode ?? PermissionModes.defaultGemini }
+    var geminiModeID: String {
+        record.isReadOnlySidechat ? PermissionModes.readOnlyMode(for: .gemini) : (record.gemini?.mode ?? PermissionModes.defaultGemini)
+    }
 
     /// Bypass is Chatterbox's own (it approves every request); agy runs it as Auto.
     static func geminiAgyMode(_ mode: String) -> String { mode == "bypass" ? "auto" : mode }

@@ -223,7 +223,7 @@ extension ChatSession {
                 "input": .array(input),
                 "cwd": .string(codexFolder(settings)),
                 "approvalPolicy": approvalPolicy(settings),
-                "approvalsReviewer": settings.modeID == "autoReview" ? "auto_review" : "user",
+                "approvalsReviewer": codexEffectiveModeID(settings) == "autoReview" ? "auto_review" : "user",
                 "sandboxPolicy": sandboxPolicy(settings),
             ]
             let turnModel = codexTurnModel(settings)
@@ -337,11 +337,12 @@ extension ChatSession {
         var params: [String: JSON] = [
             "cwd": .string(codexFolder(settings)),
             "approvalPolicy": approvalPolicy(settings),
-            "sandbox": .string(["readOnly": "read-only", "fullAccess": "danger-full-access"][settings.modeID] ?? "workspace-write"),
+            "sandbox": .string(["readOnly": "read-only", "fullAccess": "danger-full-access"][codexEffectiveModeID(settings)] ?? "workspace-write"),
             "developerInstructions": .string(Prompts.fullInstructions(record.personality, backend: .codex, projectFolder: runMachine == nil ? record.boundFolder : nil,
                                                                          studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
                                                                          contextTags: runMachine == nil ? ContextTags.resolvedTags(for: self) : [],
-                                                                         hubContext: resolvedHub, threadFolder: record.threadFolder) + pcInstructions(workspace: codexFolder(settings))),
+                                                                         hubContext: resolvedHub, threadFolder: record.threadFolder,
+                                                                         readOnlySidechat: record.isReadOnlySidechat) + pcInstructions(workspace: codexFolder(settings))),
         ]
         if let model = codexTurnModel(settings).model { params["model"] = .string(model) }
         // Always explicit, so a thread that used another connection switches cleanly.
@@ -782,8 +783,12 @@ extension ChatSession {
 
     // MARK: - Helpers
 
+    private func codexEffectiveModeID(_ settings: CodexSettings) -> String {
+        record.isReadOnlySidechat ? PermissionModes.readOnlyMode(for: .codex) : settings.modeID
+    }
+
     private func sandboxPolicy(_ settings: CodexSettings) -> JSON {
-        switch settings.modeID {
+        switch codexEffectiveModeID(settings) {
         case "fullAccess":
             return ["type": "dangerFullAccess"]
         case "readOnly":
@@ -801,7 +806,7 @@ extension ChatSession {
 
     /// Full access never asks; every other mode asks (or lets the auto reviewer decide).
     private func approvalPolicy(_ settings: CodexSettings) -> JSON {
-        settings.modeID == "fullAccess" ? "never" : "on-request"
+        codexEffectiveModeID(settings) == "fullAccess" ? "never" : "on-request"
     }
 
     private static func textInput(_ text: String) -> JSON {

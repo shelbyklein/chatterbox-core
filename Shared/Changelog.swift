@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "Sidechats are now read-only across Claude, Codex, and Gemini so parallel Sidechats never conflict with a parent thread's files — inspect code, research, and write plans to send upstream.",
+            "On iPhone and Duo, the Paste button on the Chatterbox main thread card opens the thread with your clipboard (image or text) pasted right into the message box.",
             "Fixed videos on iPhone and Duo getting stuck spinning when reopening a chat: cached videos now play directly without re-copying through memory and survive navigation transitions without getting cancelled.",
             "Smoother typing and searching on Mac and iPhone/Duo: cached attachment file sizes at import time, pre-indexed mobile Global Search so typing doesn't re-sort all sessions, and eliminated per-keystroke disk checks when filtering Mac Settings → Skills, MCP Servers, and Connectors.",
             "Codex now finds the skills enabled for each chat and shows them in the / menu, even when two chats share a folder.",

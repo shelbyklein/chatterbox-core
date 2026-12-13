@@ -15,6 +15,16 @@ extension ChatSession {
         record.activeBackend = backend
         record.sidequestOf = parent.id
         record.sidequestTask = task
+        // Sidequests inherit the parent's write-capable permissions (unlike read-only Sidechats).
+        record.claudeMode = parent.record.claudeMode
+        record.claudeCanEdit = parent.record.claudeCanEdit
+        if let parentCodex = parent.record.codex {
+            record.codex?.mode = parentCodex.mode
+            record.codex?.canEdit = parentCodex.canEdit
+        }
+        if let parentGemini = parent.record.gemini {
+            record.gemini?.mode = parentGemini.mode
+        }
         if backend == .codex, record.codex == nil {
             let defaults = AppPreferences.defaults
             record.codex = CodexSettings(folder: parent.workingFolder, canEdit: false, mode: PermissionModes.defaultCodex)

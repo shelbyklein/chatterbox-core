@@ -676,26 +676,42 @@ private struct PermissionsRow: View {
                         .foregroundStyle(current.isUnrestricted ? Color.attention : accent)
                 }
             }
-            HStack(spacing: 0) {
-                ForEach(modes) { mode in
-                    let isOn = mode.id == selected
-                    let color = mode.isUnrestricted ? Color.attention : accent
-                    Button { if !isOn { choose(mode.id) } } label: {
-                        Image(systemName: mode.systemImage)
-                            .font(.title3.weight(.medium))
-                            .foregroundStyle(isOn ? color : (mode.isUnrestricted ? Color.attention : Color.metadata))
-                            .frame(width: 48, height: 48)
-                            .background(Circle().fill(isOn ? color.opacity(0.18) : Color.primary.opacity(0.06)))
-                            .overlay(Circle().strokeBorder(isOn ? color : .clear, lineWidth: 1.5))
-                            .frame(maxWidth: .infinity)
-                            .contentShape(Rectangle())
+            if modes.count > 1 {
+                HStack(spacing: 0) {
+                    ForEach(modes) { mode in
+                        let isOn = mode.id == selected
+                        let color = mode.isUnrestricted ? Color.attention : accent
+                        Button { if !isOn { choose(mode.id) } } label: {
+                            Image(systemName: mode.systemImage)
+                                .font(.title3.weight(.medium))
+                                .foregroundStyle(isOn ? color : (mode.isUnrestricted ? Color.attention : Color.metadata))
+                                .frame(width: 48, height: 48)
+                                .background(Circle().fill(isOn ? color.opacity(0.18) : Color.primary.opacity(0.06)))
+                                .overlay(Circle().strokeBorder(isOn ? color : .clear, lineWidth: 1.5))
+                                .frame(maxWidth: .infinity)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(mode.title)
+                        .accessibilityHint(mode.detail)
+                        .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
+                        .accessibilityIdentifier("permission-\(mode.id)")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(mode.title)
-                    .accessibilityHint(mode.detail)
-                    .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
-                    .accessibilityIdentifier("permission-\(mode.id)")
                 }
+            } else if let sole = modes.first {
+                HStack(spacing: 8) {
+                    Image(systemName: sole.systemImage)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(accent)
+                    Text("Locked to \(sole.title.lowercased())")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+                .accessibilityIdentifier("permission-\(sole.id)")
             }
             if let detail = current?.detail, !detail.isEmpty {
                 Text(detail).font(.caption).foregroundStyle(Color.metadata)

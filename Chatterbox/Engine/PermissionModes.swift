@@ -51,6 +51,19 @@ enum PermissionModes {
         return all.first { $0.id == id } ?? all[1] // Manual / Ask for approval
     }
 
+    /// Read-only / planning mode for each agent (enforced on Sidechats so they never conflict with parent files).
+    static func readOnlyMode(for backend: Backend) -> String {
+        switch backend {
+        case .claude: "plan"
+        case .codex: "readOnly"
+        case .gemini: "plan"
+        }
+    }
+
+    static func readOnlyPermission(for backend: Backend) -> PermissionMode {
+        mode(readOnlyMode(for: backend), for: backend)
+    }
+
     /// Only for Studio creation (including New Chat reusing an empty slot).
     /// Initialize both agents so applying the first-chat preset keeps this default.
     static func applyNewStudioDefaults(to record: inout ConversationRecord, folder: String) {

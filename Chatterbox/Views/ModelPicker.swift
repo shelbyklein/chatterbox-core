@@ -875,33 +875,49 @@ struct ModelPopover: View {
                 Spacer(minLength: 0)
             }
 
-            Menu {
-                ForEach(modes) { option in
-                    Button {
-                        session.setMode(option.id)
-                    } label: {
-                        HStack {
-                            Label(option.title, systemImage: option.systemImage)
-                            if option.id == mode.id {
-                                Image(systemName: "checkmark")
+            if session.record.isReadOnlySidechat {
+                HStack(spacing: 4) {
+                    Image(systemName: "eye")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                    Text("Read-only")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                .help("Sidechats are read-only so they can't conflict with the parent thread's files. Draft plans here and send them upstream.")
+            } else {
+                Menu {
+                    ForEach(modes) { option in
+                        Button {
+                            session.setMode(option.id)
+                        } label: {
+                            HStack {
+                                Label(option.title, systemImage: option.systemImage)
+                                if option.id == mode.id {
+                                    Image(systemName: "checkmark")
+                                }
                             }
                         }
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: mode.systemImage)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(mode.isUnrestricted ? Color.orange : Color.secondary)
+                        Text(mode.title)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(mode.isUnrestricted ? Color.orange : .primary)
+                            .lineLimit(1)
+                    }
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: mode.systemImage)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(mode.isUnrestricted ? Color.orange : Color.secondary)
-                    Text(mode.title)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(mode.isUnrestricted ? Color.orange : .primary)
-                        .lineLimit(1)
-                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Permissions: \(mode.title) — \(mode.detail)")
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("Permissions: \(mode.title) — \(mode.detail)")
 
             Spacer(minLength: 0)
 
