@@ -877,10 +877,10 @@ struct ModelPopover: View {
 
             if session.record.isReadOnlySidechat {
                 HStack(spacing: 4) {
-                    Image(systemName: "eye")
+                    Image(systemName: PermissionModes.sidechatSystemImage)
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
-                    Text("Read-only")
+                    Text(PermissionModes.sidechatTitle)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

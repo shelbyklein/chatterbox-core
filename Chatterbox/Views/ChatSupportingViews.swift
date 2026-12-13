@@ -123,15 +123,15 @@ struct ModePicker: View {
     var body: some View {
         if readOnlyLocked {
             HStack(spacing: 5) {
-                Image(systemName: "eye")
+                Image(systemName: PermissionModes.sidechatSystemImage)
                     .resizable()
                     .scaledToFit()
                     .frame(width: 12, height: 12)
-                Text("Read-only")
+                Text(PermissionModes.sidechatTitle)
             }
             .foregroundStyle(.secondary)
             .help(PermissionModes.sidechatDetail)
-            .accessibilityLabel("Read-only sidechat")
+            .accessibilityLabel("Planning sidechat")
         } else {
             Button { isOpen.toggle() } label: {
                 HStack(spacing: 3) {

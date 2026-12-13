@@ -13,6 +13,16 @@ extension ChatSession {
         runMachine.map(pcWorkspace(on:)) ?? settings.folder
     }
 
+    /// Execution cwd passed to Codex: local Planning Sidechats execute in their own writable
+    /// Sidechat folder so macOS Seatbelt keeps the parent project folder read-only while allowing
+    /// plans, mockups, /tmp, and network access freely.
+    func codexExecutionFolder(_ settings: CodexSettings) -> String {
+        if record.isReadOnlySidechat, let sidechat = ensureSidechatWorkspace() {
+            return sidechat.path
+        }
+        return codexFolder(settings)
+    }
+
     /// An open model replaces Codex's own; its effort is limited to what Ollama accepts.
     private func codexTurnModel(_ settings: CodexSettings) -> (model: String?, effort: String?) {
         if let open = record.openModel { return (open, Self.openModelEffort(settings.effort)) }
@@ -227,7 +237,7 @@ extension ChatSession {
             var params: [String: JSON] = [
                 "threadId": .string(thread),
                 "input": .array(input),
-                "cwd": .string(codexFolder(settings)),
+                "cwd": .string(codexExecutionFolder(settings)),
                 "approvalPolicy": approvalPolicy(settings),
                 "approvalsReviewer": codexEffectiveModeID(settings) == "autoReview" ? "auto_review" : "user",
                 "sandboxPolicy": sandboxPolicy(settings),
@@ -306,7 +316,7 @@ extension ChatSession {
             if server.isThreadSubscribed(existing), codexLoadedConfiguration == configuration { return existing }
             do {
                 var params: [String: JSON] = [
-                    "threadId": .string(existing), "cwd": .string(codexFolder(settings)), "excludeTurns": true,
+                    "threadId": .string(existing), "cwd": .string(codexExecutionFolder(settings)), "excludeTurns": true,
                 ]
                 let threadParams = codexThreadParams(settings, skills: skills)
                 params["model"] = threadParams["model"]
@@ -344,15 +354,22 @@ extension ChatSession {
     /// Settings for a new (or forked) thread.
     private func codexThreadParams(_ settings: CodexSettings, skills: [JSON]) -> [String: JSON] {
         let resolvedHub = runMachine == nil ? Hubs.resolved(for: self) : Hubs.ResolvedContext(primary: nil, all: [], isHubRoot: false)
+        let sidechatDir = ensureSidechatWorkspace()?.path
+        let sandboxMode: String = if record.isReadOnlySidechat, sidechatDir != nil {
+            "workspace-write"
+        } else {
+            ["readOnly": "read-only", "fullAccess": "danger-full-access"][codexEffectiveModeID(settings)] ?? "workspace-write"
+        }
         var params: [String: JSON] = [
-            "cwd": .string(codexFolder(settings)),
+            "cwd": .string(codexExecutionFolder(settings)),
             "approvalPolicy": approvalPolicy(settings),
-            "sandbox": .string(["readOnly": "read-only", "fullAccess": "danger-full-access"][codexEffectiveModeID(settings)] ?? "workspace-write"),
+            "sandbox": .string(sandboxMode),
             "developerInstructions": .string(Prompts.fullInstructions(record.personality, backend: .codex, projectFolder: runMachine == nil ? record.boundFolder : nil,
                                                                          studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
                                                                          contextTags: runMachine == nil ? ContextTags.resolvedTags(for: self) : [],
                                                                          hubContext: resolvedHub, threadFolder: record.threadFolder,
-                                                                         readOnlySidechat: record.isReadOnlySidechat) + pcInstructions(workspace: codexFolder(settings))),
+                                                                         readOnlySidechat: record.isReadOnlySidechat,
+                                                                         sidechatFolder: sidechatDir) + pcInstructions(workspace: codexFolder(settings))),
         ]
         if let model = codexTurnModel(settings).model { params["model"] = .string(model) }
         // Always explicit, so a thread that used another connection switches cleanly.
@@ -386,15 +403,20 @@ extension ChatSession {
             config["model_context_window"] = .number(Double(window))
         }
         config["shell_environment_policy.set"] = .object(shellEnv.mapValues { .string($0) })
-        // Multi-directory mounting for Codex: spoke-scoped threads keep access to their parent Hub
-        // while keeping sibling spoke repos out of writable_roots, and threads with their own folder
-        // keep access to their parent Studio folder (for design.md).
-        var extraRoots = Hubs.codexWritableRoots(for: resolvedHub)
-        if record.threadFolder != nil, let sf = studio?.folder, !extraRoots.contains(sf) {
-            extraRoots.append(sf)
-        }
-        if !extraRoots.isEmpty {
-            config["sandbox_workspace_write.writable_roots"] = .array(extraRoots.map(JSON.string))
+        // Multi-directory mounting for Codex: Planning Sidechats stay strictly scoped to their own
+        // writable Sidechat folder (with network access enabled), while regular threads keep
+        // access to their Hub/Studio roots.
+        if record.isReadOnlySidechat, let sidechatDir {
+            config["sandbox_workspace_write.writable_roots"] = .array([.string(sidechatDir)])
+            config["sandbox_workspace_write.network_access"] = .bool(true)
+        } else {
+            var extraRoots = Hubs.codexWritableRoots(for: resolvedHub)
+            if record.threadFolder != nil, let sf = studio?.folder, !extraRoots.contains(sf) {
+                extraRoots.append(sf)
+            }
+            if !extraRoots.isEmpty {
+                config["sandbox_workspace_write.writable_roots"] = .array(extraRoots.map(JSON.string))
+            }
         }
         params["config"] = .object(config)
         return params
@@ -412,7 +434,8 @@ extension ChatSession {
         let computer = computerConfigurationKey.isEmpty ? "" : "|" + computerConfigurationKey
         let window = settings.flatMap { codexContextWindow($0) }
         let windowKey = window.map { "|contextWindow:\($0)" } ?? ""
-        return codexConnection.key + secrets + hubKey + computer + windowKey
+        let sidechatKey = record.isReadOnlySidechat && runMachine == nil ? "|sidechatPlanning:v2" : ""
+        return codexConnection.key + secrets + hubKey + computer + windowKey + sidechatKey
     }
 
     /// Routes the thread's events to this chat. After a relaunch, lines the saved transcript
@@ -941,7 +964,16 @@ extension ChatSession {
         record.isReadOnlySidechat ? PermissionModes.readOnlyMode(for: .codex) : settings.modeID
     }
 
-    private func sandboxPolicy(_ settings: CodexSettings) -> JSON {
+    func sandboxPolicy(_ settings: CodexSettings) -> JSON {
+        if record.isReadOnlySidechat, let sidechat = ensureSidechatWorkspace() {
+            return [
+                "type": "workspaceWrite",
+                "writableRoots": [.string(sidechat.path)],
+                "networkAccess": true,
+                "excludeTmpdirEnvVar": false,
+                "excludeSlashTmp": false,
+            ]
+        }
         switch codexEffectiveModeID(settings) {
         case "fullAccess":
             return ["type": "dangerFullAccess"]
@@ -958,9 +990,12 @@ extension ChatSession {
         }
     }
 
-    /// Full access never asks; every other mode asks (or lets the auto reviewer decide).
-    private func approvalPolicy(_ settings: CodexSettings) -> JSON {
-        codexEffectiveModeID(settings) == "fullAccess" ? "never" : "on-request"
+    /// Full access and kernel-sandboxed local Planning Sidechats never ask; every other mode asks.
+    func approvalPolicy(_ settings: CodexSettings) -> JSON {
+        if record.isReadOnlySidechat, runMachine == nil {
+            return "never"
+        }
+        return codexEffectiveModeID(settings) == "fullAccess" ? "never" : "on-request"
     }
 
     private static func textInput(_ text: String) -> JSON {

@@ -51,19 +51,32 @@ enum PermissionModes {
         return all.first { $0.id == id } ?? all[1] // Manual / Ask for approval
     }
 
-    /// Read-only / planning mode for each agent (enforced on Sidechats so they never conflict with parent files).
+    /// Sidechat planning mode (displayed across Mac and iPhone/Duo): full research, network,
+    /// mockups, and Sidechat-folder writes are allowed while project files stay protected.
+    static let sidechatModeID = "planning"
+    static let sidechatTitle = "Planning"
+    static let sidechatSystemImage = "list.bullet.clipboard"
+    static let sidechatDetail = "Planning Sidechat — can research, browse, inspect code, build mockups in its own folder, and send plans upstream. Project files can't be edited."
+
+    static var sidechatPermission: PermissionMode {
+        PermissionMode(id: sidechatModeID, title: sidechatTitle, detail: sidechatDetail, systemImage: sidechatSystemImage)
+    }
+
+    /// Underlying backend mode for a Planning Sidechat:
+    /// - Claude & Gemini use `"default"` so Chatterbox's permission hooks hard-block project edits
+    ///   while auto-allowing research, browser, MCPs, and Sidechat-folder writes.
+    /// - Codex uses `"workspace-write"` scoped to the Sidechat folder with `networkAccess: true`
+    ///   (falling back to `"readOnly"` on remote PCs without a local Sidechat folder).
     static func readOnlyMode(for backend: Backend) -> String {
         switch backend {
-        case .claude: "plan"
+        case .claude: "default"
         case .codex: "readOnly"
-        case .gemini: "plan"
+        case .gemini: "default"
         }
     }
 
-    static let sidechatDetail = "The project is read-only. This Sidechat can save its own files and message other Chatterbox sessions."
-
     static func readOnlyPermission(for backend: Backend) -> PermissionMode {
-        mode(readOnlyMode(for: backend), for: backend)
+        sidechatPermission
     }
 
     /// Only for Studio creation (including New Chat reusing an empty slot).

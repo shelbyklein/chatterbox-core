@@ -192,6 +192,7 @@ extension ChatSession {
         let resolvedTags = machine == nil ? ContextTags.resolvedTags(for: self) : []
         let resolvedHub = machine == nil ? Hubs.resolved(for: self) : Hubs.ResolvedContext(primary: nil, all: [], isHubRoot: false)
         let capabilitiesDir = machine == nil ? Prompts.ensureCapabilitiesShelf().path : nil
+        let sidechatDir = machine == nil ? ensureSidechatWorkspace()?.path : nil
         // A fresh id per process: a relaunch only ever reattaches to the one this chat recorded.
         try process.start(ClaudeCodeProcess.Config(
             cwd: cwd,
@@ -201,12 +202,14 @@ extension ChatSession {
             appendSystemPrompt: Prompts.fullInstructions(record.personality, backend: .claude, projectFolder: machine == nil ? record.boundFolder : nil,
                                                          studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
                                                          contextTags: resolvedTags, hubContext: resolvedHub, threadFolder: record.threadFolder,
-                                                         readOnlySidechat: record.isReadOnlySidechat)
+                                                         readOnlySidechat: record.isReadOnlySidechat,
+                                                         sidechatFolder: sidechatDir)
                 + pcInstructions(workspace: cwd),
             resumeSessionID: record.claudeSessionID,
             extraDirectories: machine == nil
                 ? ([Attachments.directory.path]
                    + (capabilitiesDir.map { [$0] } ?? [])
+                   + (sidechatDir.map { [$0] } ?? [])
                    + (record.agentID.map { [DeskMemory.forAgent($0).directory.path] } ?? [])
                    + ((record.threadFolder != nil ? studio?.folder : nil).map { [$0] } ?? [])
                    + Hubs.extraMountDirectories(for: resolvedHub)
@@ -255,7 +258,8 @@ extension ChatSession {
     }
 
     private var claudePermissionMode: String {
-        record.isReadOnlySidechat ? PermissionModes.readOnlyMode(for: .claude) : record.claudeModeID
+        guard record.isReadOnlySidechat else { return record.claudeModeID }
+        return runMachine == nil ? PermissionModes.readOnlyMode(for: .claude) : "plan"
     }
 
     // MARK: - Live settings
@@ -633,10 +637,44 @@ extension ChatSession {
 
     // MARK: - Permission prompts
 
+    /// Automatic permission decision for a Planning Sidechat (`nil` means show the UI card, e.g. AskUserQuestion).
+    func claudeSidechatDecision(tool: String, input: JSON) -> (allow: Bool, denyMessage: String?)? {
+        guard record.isReadOnlySidechat, runMachine == nil else { return nil }
+        if tool == "AskUserQuestion" { return nil }
+        let sidechatDir = ensureSidechatWorkspace()?.path
+        if tool == "ExitPlanMode" {
+            return (false, "This is a Planning Sidechat — keep scoping here or send your finished plan upstream to the parent thread instead of starting implementation.")
+        }
+        if ["Edit", "Write", "MultiEdit", "NotebookEdit"].contains(tool) {
+            let path = input["file_path"]?.string ?? input["notebook_path"]?.string ?? ""
+            if SidechatGuard.isWritablePath(path, workingFolder: claudeWorkingFolder, sidechatFolder: sidechatDir) {
+                return (true, nil)
+            }
+            return (false, SidechatGuard.denyMessage(sidechatFolder: sidechatDir))
+        }
+        if tool == "Bash" {
+            let command = input["command"]?.string ?? ""
+            if SidechatGuard.blocksShellCommand(command, workingFolder: claudeWorkingFolder, sidechatFolder: sidechatDir) {
+                return (false, SidechatGuard.denyMessage(sidechatFolder: sidechatDir))
+            }
+            return (true, nil)
+        }
+        // Research, web, browser, MCP, subagents, and read-only tools run freely in Planning Sidechats.
+        return (true, nil)
+    }
+
     /// The card keeps the whole request, so answering it never depends on in-memory state.
     private func showClaudeApproval(id: String, request: JSON) {
         let tool = request["tool_name"]?.string ?? "a tool"
         let input = request["input"] ?? [:]
+        if let decision = claudeSidechatDecision(tool: tool, input: input) {
+            if decision.allow {
+                claudeProcess?.respond(to: id, ["behavior": "allow", "updatedInput": input])
+            } else {
+                claudeProcess?.respond(to: id, ["behavior": "deny", "message": .string(decision.denyMessage ?? SidechatGuard.denyMessage(sidechatFolder: sidechatWorkspaceURL?.path))])
+            }
+            return
+        }
         let payload: JSON = ["id": .string(id), "tool": .string(tool), "input": input,
                              "suggestions": request["permission_suggestions"] ?? .null]
         if tool == "AskUserQuestion" {

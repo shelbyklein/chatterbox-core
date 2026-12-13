@@ -1491,10 +1491,10 @@ final class ChatSession: Identifiable {
         onChange?(self)
     }
 
-    /// The active agent's permission mode. Regular Sidechats stay locked to read-only / planning mode.
+    /// The active agent's permission mode. Regular Sidechats stay in Planning mode.
     var mode: PermissionMode {
         if record.isReadOnlySidechat {
-            return PermissionModes.readOnlyPermission(for: record.backend)
+            return PermissionModes.sidechatPermission
         }
         switch record.backend {
         case .codex: return PermissionModes.mode(record.codex?.modeID ?? PermissionModes.defaultCodex, for: .codex)
@@ -1505,18 +1505,22 @@ final class ChatSession: Identifiable {
 
     /// Sets the permission mode for the active agent. Takes effect right away, even mid-turn.
     func setMode(_ id: String) {
-        let effectiveID = record.isReadOnlySidechat ? PermissionModes.readOnlyMode(for: record.backend) : id
-        if let remoteCommand {remoteCommand("settings",["mode":.string(effectiveID)]);return}
+        if record.isReadOnlySidechat {
+            // Planning Sidechats ignore escalation so the project folder stays protected.
+            if record.backend == .codex { record.codex?.canEdit = false }
+            onChange?(self)
+            return
+        }
+        if let remoteCommand {remoteCommand("settings",["mode":.string(id)]);return}
         switch record.backend {
         case .claude:
-            record.claudeMode = effectiveID
+            record.claudeMode = id
             claudeApplyPermissionMode()
         case .codex:
-            record.codex?.mode = effectiveID
-            if record.isReadOnlySidechat { record.codex?.canEdit = false }
+            record.codex?.mode = id
         case .gemini:
             if record.gemini == nil { record.gemini = GeminiSettings.newChat() }
-            record.gemini?.mode = effectiveID
+            record.gemini?.mode = id
             geminiApplySettings()
         }
         onChange?(self)

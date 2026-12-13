@@ -144,8 +144,10 @@ extension ChatSession {
             let resolvedTags = ContextTags.resolvedTags(for: self)
             let resolvedHub = Hubs.resolved(for: self)
             let capabilitiesDir = Prompts.ensureCapabilitiesShelf().path
+            let sidechatDir = ensureSidechatWorkspace()?.path
             let addDirs = (geminiToolsSkillDir(tools).map { [$0] } ?? [])
                 + [capabilitiesDir]
+                + (sidechatDir.map { [$0] } ?? [])
                 + ((record.threadFolder != nil ? studio?.folder : nil).map { [$0] } ?? [])
                 + Hubs.extraMountDirectories(for: resolvedHub)
                 + resolvedTags.map(\.folder).filter { FileManager.default.fileExists(atPath: $0) }
@@ -183,9 +185,11 @@ extension ChatSession {
                 }
             }
         }
+        let sidechatDir = ensureSidechatWorkspace()?.path
         if record.isReadOnlySidechat, record.gemini?.sessionId != nil {
             // Resumed Gemini sessions otherwise keep their previous instructions.
-            record.pendingHandoff = Prompts.sidechatInstructions + (record.pendingHandoff.map { "\n\n" + $0 } ?? "")
+            let instructions = Prompts.sidechatInstructions(projectFolder: record.boundFolder, sidechatFolder: sidechatDir)
+            record.pendingHandoff = instructions + (record.pendingHandoff.map { "\n\n" + $0 } ?? "")
         }
         if record.gemini?.sessionId == nil {
             let result = try await process.request("session/new", ["cwd": .string(cwd), "mcpServers": .array(mcpServers)])
@@ -198,7 +202,8 @@ extension ChatSession {
             var intro = Prompts.fullInstructions(record.personality, backend: .gemini, projectFolder: record.boundFolder,
                                                  studio: studio, brief: record.brief, workThreads: record.isInProject, agentID: record.agentID,
                                                  contextTags: resolvedTags, hubContext: resolvedHub, threadFolder: record.threadFolder,
-                                                 readOnlySidechat: record.isReadOnlySidechat)
+                                                 readOnlySidechat: record.isReadOnlySidechat,
+                                                 sidechatFolder: sidechatDir)
             if record.pendingHandoff == nil, earlierItems > 0 {
                 let transcript = Self.transcript(record.items[0..<earlierItems])
                 if !transcript.isEmpty {
@@ -613,17 +618,60 @@ extension ChatSession {
 
     // MARK: - Permission requests
 
-    /// agy asks before an edit or command (per the mode). Bypass approves it here; otherwise
-    /// a card asks you, keeping the whole request so answering never depends on memory.
+    /// Automatic permission decision for a Planning Sidechat in Gemini (`agy`).
+    func geminiSidechatAllow(call: JSON) -> Bool {
+        let sidechatDir = ensureSidechatWorkspace()?.path
+        let kind = (call["kind"]?.string ?? "").lowercased()
+        let name = (call["name"]?.string ?? "").lowercased()
+        let input = call["rawInput"] ?? call["args"] ?? [:]
+        let isFileMutation = kind == "edit" || kind == "delete"
+            || ["write_file", "edit_file", "replace_file_content", "multi_replace_file_content", "delete_file"].contains(name)
+        if isFileMutation {
+            var paths: [String] = []
+            for loc in call["locations"]?.array ?? [] {
+                if let path = loc["path"]?.string, !path.isEmpty { paths.append(path) }
+            }
+            for content in call["content"]?.array ?? [] where content["type"]?.string == "diff" {
+                if let path = content["path"]?.string, !path.isEmpty { paths.append(path) }
+            }
+            for key in ["Path", "path", "file_path", "TargetFile", "target_file"] {
+                if let path = input[key]?.string, !path.isEmpty { paths.append(path) }
+            }
+            return !paths.isEmpty && paths.allSatisfy {
+                SidechatGuard.isWritablePath($0, workingFolder: geminiWorkingFolder, sidechatFolder: sidechatDir)
+            }
+        }
+        let isCommand = kind == "execute" || ["run_command", "bash", "shell", "execute"].contains(name)
+        if isCommand {
+            let command = input["CommandLine"]?.string ?? input["command"]?.string ?? call["title"]?.string ?? ""
+            return !SidechatGuard.blocksShellCommand(command, workingFolder: geminiWorkingFolder, sidechatFolder: sidechatDir)
+        }
+        return true
+    }
+
+    /// agy asks before an edit or command (per the mode). Bypass approves it here; Planning
+    /// Sidechats auto-allow research/mockups and hard-block project edits; otherwise a card asks you.
     private func geminiPermission(id: JSON, params: JSON) {
         let options = params["options"]?.array ?? []
         let allowID = options.first { $0["kind"]?.string == "allow_once" }?["optionId"]?.string
             ?? options.first { $0["kind"]?.string?.hasPrefix("allow") == true }?["optionId"]?.string
+        let rejectID = options.first { $0["kind"]?.string == "reject_once" }?["optionId"]?.string
+            ?? options.first { $0["kind"]?.string?.hasPrefix("reject") == true }?["optionId"]?.string
+        let call = params["toolCall"] ?? [:]
+        if record.isReadOnlySidechat {
+            if geminiSidechatAllow(call: call), let allowID {
+                geminiProcess?.respond(to: id, ["outcome": ["outcome": "selected", "optionId": .string(allowID)]])
+            } else if let rejectID {
+                geminiProcess?.respond(to: id, ["outcome": ["outcome": "selected", "optionId": .string(rejectID)]])
+            } else {
+                geminiProcess?.respond(to: id, ["outcome": ["outcome": "cancelled"]])
+            }
+            return
+        }
         if geminiModeID == "bypass", let allowID {
             geminiProcess?.respond(to: id, ["outcome": ["outcome": "selected", "optionId": .string(allowID)]])
             return
         }
-        let call = params["toolCall"] ?? [:]
         let title = "Gemini wants to " + Self.geminiToolLabel(call).prefix(1).lowercased() + Self.geminiToolLabel(call).dropFirst()
         var detail: [String] = []
         for content in call["content"]?.array ?? [] where content["type"]?.string == "diff" {

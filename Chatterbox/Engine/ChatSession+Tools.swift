@@ -9,8 +9,22 @@ extension ChatSession {
     /// Where generated per-chat files go; readable only by this user.
     static var toolFilesFolder: URL { RuntimePaths.data.appendingPathComponent("ToolConfigs", isDirectory: true) }
 
-    /// The ordinary provider sandbox stays read-only. Only this bundled helper
-    /// can save Sidechat documents, with the owner fixed at process launch.
+    /// This Sidechat's own writable folder (`~/Chatterbox/Sidechats/<id>/`), shared by direct
+    /// file tools and the `chatterbox_sidechat` helper. Nil for non-Sidechats or remote PC chats.
+    var sidechatWorkspaceURL: URL? {
+        guard record.isReadOnlySidechat, runMachine == nil else { return nil }
+        return RuntimePaths.sidechatsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
+    /// Creates this Sidechat's writable folder on demand and returns its URL.
+    @discardableResult
+    func ensureSidechatWorkspace() -> URL? {
+        guard let dir = sidechatWorkspaceURL else { return nil }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return dir
+    }
+
+    /// Bundled stdio helper for saving Sidechat documents and messaging other sessions.
     var sidechatServer: ToolServer? {
         guard record.isReadOnlySidechat, let parent = record.sidechatOf, runMachine == nil else { return nil }
         let script = Self.sidechatScript
@@ -323,4 +337,340 @@ extension ChatSession {
         return (own + added).contains { same($0, name) }
     }
 }
+
+/// Enforces Planning Sidechat boundaries: allows research, network, inspection, and writes inside
+/// the Sidechat's own folder (and temp dirs) while hard-blocking edits to project files, git
+/// mutations, and build/install commands.
+enum SidechatGuard {
+    /// Resolves `raw` relative to `base`, expanding `~` and resolving symlinks on the nearest
+    /// existing ancestor so symlink escapes cannot bypass folder containment.
+    static func resolvePath(_ raw: String, relativeTo base: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        let url: URL = expanded.hasPrefix("/")
+            ? URL(fileURLWithPath: expanded)
+            : URL(fileURLWithPath: base).appendingPathComponent(expanded)
+        let standardized = url.standardizedFileURL
+        var current = standardized
+        var tail: [String] = []
+        let fm = FileManager.default
+        while !fm.fileExists(atPath: current.path) {
+            let parent = current.deletingLastPathComponent()
+            if parent.path == current.path { break }
+            tail.append(current.lastPathComponent)
+            current = parent
+        }
+        var resolved = current.resolvingSymlinksInPath().standardizedFileURL
+        for component in tail.reversed() {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL.path
+    }
+
+    /// True only when `raw` resolves inside this Sidechat's folder, or inside a standard temp
+    /// directory outside `workingFolder` (so even projects living under `/tmp` stay protected).
+    static func isWritablePath(_ raw: String, workingFolder: String, sidechatFolder: String?) -> Bool {
+        func inside(_ path: String, root: String) -> Bool {
+            let cleanRoot = resolvePath(root, relativeTo: workingFolder)
+            guard !cleanRoot.isEmpty else { return false }
+            let trimmedRoot = cleanRoot.hasSuffix("/") && cleanRoot.count > 1 ? String(cleanRoot.dropLast()) : cleanRoot
+            return path == trimmedRoot || path.hasPrefix(trimmedRoot + "/")
+        }
+        let resolved = resolvePath(raw, relativeTo: workingFolder)
+        guard !resolved.isEmpty else { return false }
+        if let sidechatFolder, !sidechatFolder.isEmpty, inside(resolved, root: sidechatFolder) {
+            return true
+        }
+        if !workingFolder.isEmpty, workingFolder != "/", inside(resolved, root: workingFolder) {
+            return false
+        }
+        for tempRoot in ["/tmp", "/private/tmp", NSTemporaryDirectory()] {
+            if inside(resolved, root: tempRoot) { return true }
+        }
+        return false
+    }
+
+    static func denyMessage(sidechatFolder: String?) -> String {
+        if let sidechatFolder {
+            return "This is a Planning Sidechat — project files are read-only and commits/builds/installs are blocked. Save plans, notes, or mockups inside \(sidechatFolder) instead, or send your finished plan upstream to the parent thread."
+        }
+        return "This is a Planning Sidechat — project files are read-only and commits/builds/installs are blocked. Save plans or mockups in your Sidechat folder and send your finished plan upstream to the parent thread."
+    }
+
+    /// True when a shell command attempts git mutations, builds/installs, or file writes outside
+    /// the Sidechat folder and temp directories.
+    static func blocksShellCommand(_ command: String, workingFolder: String, sidechatFolder: String?) -> Bool {
+        let segments = splitShellSegments(command)
+        var currentCWD = workingFolder
+        for rawSegment in segments {
+            let segment = rawSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !segment.isEmpty else { continue }
+
+            // 1. Check output redirections (ignoring harmless stderr/devnull redirects).
+            let strippedRedirects = stripBenignRedirects(segment)
+            if hasDisallowedRedirect(strippedRedirects, workingFolder: currentCWD, sidechatFolder: sidechatFolder) {
+                return true
+            }
+
+            let tokens = tokenizeShell(strippedRedirects)
+            guard !tokens.isEmpty else { continue }
+
+            // Skip leading env assignments (KEY=VAL) and wrapper commands.
+            var index = 0
+            while index < tokens.count {
+                let t = tokens[index]
+                if t.contains("="), !t.hasPrefix("-"), !t.hasPrefix("/"), !t.hasPrefix(".") {
+                    index += 1
+                    continue
+                }
+                if ["env", "command", "builtin", "nohup"].contains(t) {
+                    index += 1
+                    continue
+                }
+                if t == "nice" {
+                    index += 1
+                    if index < tokens.count, tokens[index] == "-n", index + 1 < tokens.count { index += 2 }
+                    continue
+                }
+                break
+            }
+            guard index < tokens.count else { continue }
+            let args = Array(tokens[index...])
+            let binary = URL(fileURLWithPath: args[0]).lastPathComponent
+
+            // Track cd across chained segments.
+            if binary == "cd" {
+                let target = args.count > 1 ? args[1] : NSHomeDirectory()
+                if target != "-" {
+                    currentCWD = resolvePath(target, relativeTo: currentCWD)
+                }
+                continue
+            }
+
+            // 2. Always block build / install / ship scripts and patch tools.
+            if ["xcodebuild", "xcodegen", "apply_patch"].contains(binary) { return true }
+            if args.contains(where: isBlockedBuildScript) { return true }
+
+            // 3. Block mutating git subcommands.
+            if binary == "git" {
+                if blocksGitCommand(Array(args.dropFirst())) { return true }
+                continue
+            }
+
+            // 4. Block file-mutating commands targeting outside the Sidechat folder / temp dirs.
+            let rest = Array(args.dropFirst())
+            switch binary {
+            case "rm", "rmdir", "touch", "truncate", "tee", "mkdir":
+                let paths = filePathArgs(rest, valueFlags: binary == "mkdir" ? ["-m"] : (binary == "truncate" ? ["-s"] : (binary == "touch" ? ["-t", "-d", "-r"] : [])))
+                if paths.isEmpty || paths.contains(where: { !isWritablePath($0, workingFolder: currentCWD, sidechatFolder: sidechatFolder) }) {
+                    return true
+                }
+            case "chmod", "chown":
+                let nonFlags = filePathArgs(rest, valueFlags: [])
+                let paths = Array(nonFlags.dropFirst()) // first non-flag is mode/owner
+                if paths.isEmpty || paths.contains(where: { !isWritablePath($0, workingFolder: currentCWD, sidechatFolder: sidechatFolder) }) {
+                    return true
+                }
+            case "cp", "ln":
+                let dest = destinationPathArg(rest)
+                if dest == nil || !isWritablePath(dest!, workingFolder: currentCWD, sidechatFolder: sidechatFolder) {
+                    return true
+                }
+            case "mv":
+                let paths = filePathArgs(rest, valueFlags: ["-t"])
+                if paths.count < 2 || paths.contains(where: { !isWritablePath($0, workingFolder: currentCWD, sidechatFolder: sidechatFolder) }) {
+                    return true
+                }
+            case "sed", "perl":
+                let isInPlace = rest.contains { $0 == "-i" || $0.hasPrefix("-i") || $0 == "--in-place" || $0.hasPrefix("--in-place=") || $0 == "-pi" || $0.hasPrefix("-pi") }
+                if isInPlace {
+                    // Any in-place sed/perl must target a writable file (last non-flag arg).
+                    let candidates = rest.filter { !$0.hasPrefix("-") && !$0.isEmpty }
+                    guard let target = candidates.last,
+                          isWritablePath(target, workingFolder: currentCWD, sidechatFolder: sidechatFolder) else {
+                        return true
+                    }
+                }
+            case "dd":
+                if let ofArg = rest.first(where: { $0.hasPrefix("of=") }) {
+                    let target = String(ofArg.dropFirst(3))
+                    if !isWritablePath(target, workingFolder: currentCWD, sidechatFolder: sidechatFolder) { return true }
+                }
+            default:
+                break
+            }
+        }
+        return false
+    }
+
+    private static func isBlockedBuildScript(_ token: String) -> Bool {
+        let lower = token.lowercased()
+        let blocked = ["scripts/install", "scripts/ship", "scripts/testflight", "scripts/rollback", "scripts/restart-service"]
+        return blocked.contains { lower.contains($0) }
+    }
+
+    private static func blocksGitCommand(_ args: [String]) -> Bool {
+        var i = 0
+        while i < args.count {
+            let a = args[i]
+            if ["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix"].contains(a) {
+                i += 2; continue
+            }
+            if a.hasPrefix("-") { i += 1; continue }
+            break
+        }
+        guard i < args.count else { return false }
+        let sub = args[i].lowercased()
+        let subArgs = Array(args.dropFirst(i + 1))
+        let blocked: Set<String> = [
+            "commit", "push", "add", "rm", "mv", "checkout", "switch", "reset", "rebase",
+            "merge", "cherry-pick", "apply", "am", "clean", "revert", "restore", "pull",
+        ]
+        if blocked.contains(sub) { return true }
+        if sub == "stash" {
+            let action = subArgs.first?.lowercased() ?? "push"
+            return !["list", "show"].contains(action)
+        }
+        if sub == "worktree" {
+            let action = subArgs.first?.lowercased() ?? "list"
+            return ["add", "remove", "prune", "move", "lock", "unlock"].contains(action)
+        }
+        if sub == "branch" {
+            return subArgs.contains { ["-d", "-D", "-m", "-M", "-c", "-C", "--delete", "--move", "--copy"].contains($0) }
+        }
+        return false
+    }
+
+    private static func stripBenignRedirects(_ segment: String) -> String {
+        var s = segment
+        for benign in ["&>/dev/null", "2>/dev/null", "1>/dev/null", ">/dev/null", "2>&1", "1>&2", ">&2", ">&1"] {
+            s = s.replacingOccurrences(of: benign, with: " ")
+        }
+        return s
+    }
+
+    private static func hasDisallowedRedirect(_ segment: String, workingFolder: String, sidechatFolder: String?) -> Bool {
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        let chars = Array(segment)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if escaped { escaped = false; i += 1; continue }
+            if c == "\\" && !inSingle { escaped = true; i += 1; continue }
+            if c == "'" && !inDouble { inSingle.toggle(); i += 1; continue }
+            if c == "\"" && !inSingle { inDouble.toggle(); i += 1; continue }
+            if !inSingle && !inDouble && c == ">" {
+                var j = i + 1
+                if j < chars.count && (chars[j] == ">" || chars[j] == "|") { j += 1 }
+                while j < chars.count && chars[j].isWhitespace { j += 1 }
+                var target = ""
+                var q: Character?
+                while j < chars.count {
+                    let ch = chars[j]
+                    if let activeQ = q {
+                        if ch == activeQ { q = nil } else { target.append(ch) }
+                        j += 1
+                    } else if ch == "'" || ch == "\"" {
+                        q = ch; j += 1
+                    } else if ch.isWhitespace || ch == ";" || ch == "&" || ch == "|" {
+                        break
+                    } else {
+                        target.append(ch); j += 1
+                    }
+                }
+                if target == "/dev/null" { i = j; continue }
+                if target.hasPrefix("$TMPDIR/") || target.hasPrefix("${TMPDIR}/") { i = j; continue }
+                if target.isEmpty || !isWritablePath(target, workingFolder: workingFolder, sidechatFolder: sidechatFolder) {
+                    return true
+                }
+                i = j
+                continue
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func splitShellSegments(_ command: String) -> [String] {
+        var segments: [String] = []
+        var current = ""
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        let chars = Array(command)
+        var i = 0
+        while i < chars.count {
+            let c = chars[i]
+            if escaped { current.append(c); escaped = false; i += 1; continue }
+            if c == "\\" && !inSingle { current.append(c); escaped = true; i += 1; continue }
+            if c == "'" && !inDouble { inSingle.toggle(); current.append(c); i += 1; continue }
+            if c == "\"" && !inSingle { inDouble.toggle(); current.append(c); i += 1; continue }
+            if !inSingle && !inDouble {
+                if c == "\n" || c == ";" {
+                    segments.append(current); current = ""; i += 1; continue
+                }
+                if (c == "&" || c == "|") && i + 1 < chars.count && chars[i + 1] == c {
+                    segments.append(current); current = ""; i += 2; continue
+                }
+                if c == "|" && (i == 0 || chars[i - 1] != ">") {
+                    segments.append(current); current = ""; i += 1; continue
+                }
+            }
+            current.append(c)
+            i += 1
+        }
+        if !current.isEmpty { segments.append(current) }
+        return segments
+    }
+
+    private static func tokenizeShell(_ segment: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        for c in segment {
+            if escaped { current.append(c); escaped = false; continue }
+            if c == "\\" && !inSingle { escaped = true; continue }
+            if c == "'" && !inDouble { inSingle.toggle(); continue }
+            if c == "\"" && !inSingle { inDouble.toggle(); continue }
+            if !inSingle && !inDouble && c.isWhitespace {
+                if !current.isEmpty { tokens.append(current); current = "" }
+                continue
+            }
+            current.append(c)
+        }
+        if !current.isEmpty { tokens.append(current) }
+        return tokens
+    }
+
+    private static func filePathArgs(_ args: [String], valueFlags: Set<String>) -> [String] {
+        var paths: [String] = []
+        var i = 0
+        var afterDashDash = false
+        while i < args.count {
+            let a = args[i]
+            if !afterDashDash {
+                if a == "--" { afterDashDash = true; i += 1; continue }
+                if valueFlags.contains(a) { i += 2; continue }
+                if a.hasPrefix("-") { i += 1; continue }
+            }
+            if a.hasPrefix(">") || a.hasPrefix("<") { i += 1; continue }
+            paths.append(a)
+            i += 1
+        }
+        return paths
+    }
+
+    private static func destinationPathArg(_ args: [String]) -> String? {
+        for (i, a) in args.enumerated() where a == "-t" && i + 1 < args.count {
+            return args[i + 1]
+        }
+        return filePathArgs(args, valueFlags: ["-t"]).last
+    }
+}
+
 
