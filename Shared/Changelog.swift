@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-13", changes: [
+            "In Mac Settings, Model Providers now groups the connection settings for Claude Code, Codex, Gemini and Amazon Bedrock.",
             "Choose icons for Activity, Hubs, Chats, Agents and Desk in Mac Settings → Appearance → View icons.",
             "Removed Command Center from the Mac toolbar and Go menu, along with its ⌘5 shortcut.",
         ]),

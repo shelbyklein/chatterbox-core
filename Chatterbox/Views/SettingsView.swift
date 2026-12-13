@@ -60,7 +60,7 @@ struct SettingsView: View {
             case .iPhone: "iPhone"
             case .usage: "Usage"
             case .diagnostics: "Diagnostics"
-            case .agents: "Claude Code & Codex"
+            case .agents: "Model Providers"
             case .whatsNew: "What's New"
             }
         }
