@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-13", changes: [
+            "On iPhone and Duo, write your first message in New Chat, choose a destination and model, then send. If project setup fails, your draft stays available.",
             "Answer or dismiss optional Codex questions on Mac and iPhone while work continues. If the turn ends, add your answer to a follow-up draft.",
             "Sidechats can save their own plans and other documents and message other sessions while the shared project stays read-only.",
             "Tap with three fingers on iPhone or Duo to add notes or draw on a screenshot, then name the new Chatterbox Sidechat before opening the draft.",
