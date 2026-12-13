@@ -150,12 +150,12 @@ struct DeskView: View {
                         if anyAgentRunning {
                             ProgressView().controlSize(.small)
                         } else {
-                            Image(systemName: "person.2")
+                            Image(systemName: MacViewIcons.shared.icon(for: .agents))
                         }
                         Text(agentCount > 0 ? "Agents (\(agentCount))" : "Agents")
                     }
                 }
-                .help("Open Agents view (⌘5)")
+                .help("Open Agents view (⌘4)")
                 .deskFrame("agentsButton")
                 Button { Task { await desk.checkSources() } } label: {
                     HStack(spacing: 6) {

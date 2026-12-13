@@ -2,6 +2,57 @@ import AppKit
 import Observation
 import SwiftUI
 
+/// The first four views share a segmented control. Desk keeps its own badge and animation.
+enum MacToolbarView: String, CaseIterable, Identifiable {
+    case activity, hubs, chats, agents, desk
+    static let segments: [Self] = [.activity, .hubs, .chats, .agents]
+
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
+    var defaultIcon: String {
+        switch self {
+        case .activity: "waveform.path"
+        case .hubs: "atom"
+        case .chats: "bubble.left"
+        case .agents: "person.2"
+        case .desk: "lamp.desk"
+        }
+    }
+}
+
+/// Mac-only preferences shared by Settings and every open window.
+@MainActor @Observable
+final class MacViewIcons {
+    static let shared = MacViewIcons()
+    private static let key = "macToolbarViewIcons"
+    private let defaults: UserDefaults
+    private var overrides: [String: String]
+
+    init(defaults: UserDefaults = AppPreferences.defaults) {
+        self.defaults = defaults
+        let saved = defaults.dictionary(forKey: Self.key) as? [String: String] ?? [:]
+        overrides = saved.filter { Self.available($0.value) }
+    }
+
+    static func available(_ symbol: String) -> Bool {
+        !symbol.isEmpty && NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil
+    }
+
+    func icon(for view: MacToolbarView) -> String { overrides[view.id] ?? view.defaultIcon }
+    var isCustomized: Bool { !overrides.isEmpty }
+
+    func set(_ symbol: String, for view: MacToolbarView) {
+        guard Self.available(symbol), symbol != icon(for: view) else { return }
+        overrides[view.id] = symbol == view.defaultIcon ? nil : symbol
+        defaults.set(overrides, forKey: Self.key)
+    }
+
+    func reset() {
+        overrides = [:]
+        defaults.removeObject(forKey: Self.key)
+    }
+}
+
 /// The main window's toolbar, owned by AppKit (#29).
 ///
 /// SwiftUI rebuilds every item of a `.toolbar` — all of them, whichever view declares them —
@@ -17,10 +68,9 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         static let sidebar = NSToolbarItem.Identifier("chatterbox.sidebar")
         static let home = NSToolbarItem.Identifier("chatterbox.home")
         static let studios = NSToolbarItem.Identifier("chatterbox.studios")
-        static let commandCenter = NSToolbarItem.Identifier("chatterbox.commandCenter")
         static let settings = NSToolbarItem.Identifier("chatterbox.settings")
         static let newChat = NSToolbarItem.Identifier("chatterbox.newChat")
-        /// Chat view, Studios and Command Center, as one segmented group.
+        /// The main views in one segmented group.
         static let views = NSToolbarItem.Identifier("chatterbox.views")
         /// The window's title, drawn as the first item: macOS leaves a stretchy gap after its own
         /// title, which pushed the view buttons toward the middle.
@@ -39,7 +89,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         static let desk = NSToolbarItem.Identifier("chatterbox.desk")
         /// How hard the Mac is working (MacPressureViews.swift): a dot, "Mac busy" under pressure.
         static let pressure = NSToolbarItem.Identifier("chatterbox.pressure")
-        /// The views on the left (chat, Studios, Command Center), then the Desk; usage and the
+        /// The main views on the left, then the Desk; usage and the
         /// terminal; Settings, then New Chat (+) by itself at the far right. The thread sidebar
         /// toggle lives inside the session header.
         static let all: [NSToolbarItem.Identifier] = [title, views, desk, .flexibleSpace,
@@ -153,10 +203,8 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     private var lastViewCounts: Attention.ViewCounts?
     /// The view button apply() last highlighted; a click changes one, which tells pickView which.
     private var viewIndex = 0
-    /// Activity, Hubs, Chats, Agents, then Command Center. Automations has its own button, on the right.
-    /// Chatterbox (the only remaining project) is docked at the bottom of the left sidebar on every tab.
-    private static let viewSymbols = ["waveform.path", "atom", "bubble.left", "person.2", "rectangle.split.2x2"]
-    private static let viewLabels = ["Activity", "Hubs", "Chats", "Agents", "Command Center"]
+    private var lastViewIcons: [String] = []
+    private var lastDeskIcon: String?
 
     /// Fixed-size icons reserve badge space even when the count is zero.
     private static func viewImage(_ symbol: String, count: Int, tint: NSColor? = nil) -> NSImage {
@@ -229,9 +277,8 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
 
         // Which of the left-hand views is showing; none while Settings is.
         if let views = items[ID.views] as? NSToolbarItemGroup {
-            let index = model.showingArchive || model.showingSettings || model.showingAutomations || desk || model.showingHome ? -1
+            let index = model.showingArchive || model.showingSettings || model.showingAutomations || model.showingCommandCenter || desk || model.showingHome ? -1
                 : model.showingActivity ? 0
-                : model.showingCommandCenter ? 4
                 : model.showingAgentsSidebar ? 3
                 : model.showingHubs ? 1
                 : model.showingChatsSidebar ? 2 : 0
@@ -239,12 +286,13 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             viewIndex = index
             for i in views.subitems.indices where views.isSelected(at: i) != (i == index) { views.setSelected(i == index, at: i) }
             let counts = Attention.shared.viewCounts(in: model)
-            if counts != lastViewCounts {
+            let icons = MacToolbarView.segments.map { MacViewIcons.shared.icon(for: $0) }
+            if counts != lastViewCounts || icons != lastViewIcons {
+                lastViewIcons = icons
                 lastViewCounts = counts
-                let values = [counts.activity, counts.hubs, counts.chats, counts.agents, 0]
+                let values = [counts.activity, counts.hubs, counts.chats, counts.agents]
                 for (i, subitem) in views.subitems.enumerated() {
-                    guard i < 4 else { continue }
-                    subitem.image = Self.viewImage(Self.viewSymbols[i], count: values[i])
+                    subitem.image = Self.viewImage(icons[i], count: values[i])
                     if i == 0 {
                         subitem.toolTip = "Activity (⌘1)" + (values[i] > 0 ? " · \(values[i]) sessions need you or have new replies" : " · Working sessions and new replies")
                     } else if i == 1 {
@@ -252,7 +300,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
                     } else if i == 3 {
                         subitem.toolTip = "Agents (⌘4)" + (values[i] > 0 ? " · \(values[i]) agents need you or have new replies" : " · Scoped Desk Agents")
                     } else {
-                        subitem.toolTip = Self.viewLabels[i] + " (⌘3)" + (values[i] > 0 ? " · \(values[i]) sessions need you (unseen replies or pending requests)" : " · Nothing waiting for you")
+                        subitem.toolTip = MacToolbarView.segments[i].title + " (⌘3)" + (values[i] > 0 ? " · \(values[i]) sessions need you (unseen replies or pending requests)" : " · Nothing waiting for you")
                     }
                 }
             }
@@ -269,9 +317,11 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
 
         // The Desk's badge: what needs you and what waits to be placed.
         let deskCount = DeskModel.shared.badgeCount(in: model)
-        if deskCount != lastDeskCount, let item = items[ID.desk] {
+        let deskIcon = MacViewIcons.shared.icon(for: .desk)
+        if (deskCount != lastDeskCount || deskIcon != lastDeskIcon), let item = items[ID.desk] {
+            lastDeskIcon = deskIcon
             lastDeskCount = deskCount
-            item.image = Self.viewImage("lamp.desk", count: deskCount, tint: deskIconTint)
+            item.image = Self.viewImage(deskIcon, count: deskCount, tint: deskIconTint)
             item.toolTip = Self.deskTip + (deskCount > 0 ? " · \(deskCount) waiting on you or to be placed" : " · Nothing waiting")
         }
 
@@ -299,7 +349,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
                             guard let self else { return }
                             self.deskIconTint = tint
                             if let item = self.items[ID.desk] {
-                                item.image = Self.viewImage("lamp.desk", count: self.lastDeskCount ?? 0, tint: tint)
+                                item.image = Self.viewImage(MacViewIcons.shared.icon(for: .desk), count: self.lastDeskCount ?? 0, tint: tint)
                             }
                         }
                     )
@@ -333,8 +383,6 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             item = button(id, "square.grid.2x2", "Home", "Home: your Hubs, projects and sessions", #selector(showHome))
         case ID.studios:
             item = button(id, "paintpalette", "Studios", "Your Studios, as thumbnails", #selector(showStudios))
-        case ID.commandCenter:
-            item = button(id, "rectangle.split.2x2", "Command Center", "Several live sessions in one window", #selector(toggleCommandCenter))
         case ID.feedback:
             item = button(id, "exclamationmark.bubble", "Feedback", "Feedback: annotate a screenshot of this window, then finish your note in the Chatterbox session", #selector(sendFeedback))
         case ID.settings:
@@ -346,14 +394,12 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             item.isBordered = false
         case ID.views:
             let group = NSToolbarItemGroup(itemIdentifier: id,
-                                           images: Self.viewSymbols.map { Self.viewImage($0, count: 0) },
-                                           selectionMode: .selectAny, labels: Self.viewLabels,
+                                           images: MacToolbarView.segments.map { Self.viewImage(MacViewIcons.shared.icon(for: $0), count: 0) },
+                                           selectionMode: .selectAny, labels: MacToolbarView.segments.map(\.title),
                                            target: self, action: #selector(pickView(_:)))
             group.label = "View"
             group.paletteLabel = "View"
-            let tips = ["Activity: working sessions and new replies (⌘1)", "Projects and their sessions (⌘2)", "Hubs: your brands, Spaces, and Playbooks (⌘3)", "Standalone chat sessions (⌘4)", "Scoped Desk Agents (⌘5)", "Several live sessions in one window (⌘6)"]
-            for (sub, tip) in zip(group.subitems, tips) { sub.toolTip = tip }
-            group.selectedIndex = 1
+            group.selectedIndex = 0
             item = group
         case ID.newChat:
             item = button(id, "plus", "New Chat", "Start a new chat (⌘N)", #selector(startNewChat))
@@ -382,8 +428,9 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             item = button(id, "globe", "Browser", "Agent Browser (⌥⌘B) — View and control the persistent headless browser", #selector(toggleAgentBrowser))
             item.image = Self.browserImage(running: AgentBrowserClient.shared.isRunning)
         case ID.desk:
-            item = button(id, "lamp.desk", "Desk", Self.deskTip, #selector(showDeskPage))
-            item.image = Self.viewImage("lamp.desk", count: 0)
+            let symbol = MacViewIcons.shared.icon(for: .desk)
+            item = button(id, symbol, "Desk", Self.deskTip, #selector(showDeskPage))
+            item.image = Self.viewImage(symbol, count: 0)
         default:
             return nil
         }
@@ -445,9 +492,6 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             model.showView(.chats)
         case 3:
             model.showView(.agents)
-        case 4:
-            model.showingHome = false; model.showingHubs = false; model.showingActivity = false; model.showingSettings = false; model.showingAutomations = false
-            model.showingCommandCenter = true
         default:
             model.showActivity()
         }
@@ -481,7 +525,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     @objc private func showDeskPage() { deskTooltip.dismissImmediately(); model.showDesk(); apply() }
 
     /// Locates the native Desk toolbar button's exact screen frame so the animated status tooltip
-    /// points directly up into the Desk lamp icon.
+    /// points directly up into the Desk icon.
     private func deskButtonScreenRect() -> NSRect? {
         guard let window, let root = window.contentView?.superview else { return nil }
         func findButton(in view: NSView) -> NSView? {
@@ -500,7 +544,6 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         return window.convertToScreen(inWindow)
     }
     private static let deskTip = "Desk: what needs you, work to place, and what's working (\u{2318}0)"
-    @objc private func toggleCommandCenter() { model.showingCommandCenter.toggle() }
     @objc private func toggleSettings() { model.showingSettings.toggle() }
     @objc private func sendFeedback() { model.startFeedback(from: toolbar.items.first?.view?.window ?? NSApp.keyWindow ?? NSApp.mainWindow) }
     @objc private func toggleAutomations() { model.showingAutomations.toggle(); apply() }

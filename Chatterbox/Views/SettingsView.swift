@@ -568,6 +568,115 @@ struct SettingsPage: View {
     }
 }
 
+/// Each preview opens the same symbol chooser. Changes apply to the live Mac toolbar.
+struct ViewIconControls: View {
+    @State private var editing: MacToolbarView?
+    private let icons = MacViewIcons.shared
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(MacToolbarView.allCases) { view in
+                Button { editing = view } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: icons.icon(for: view))
+                            .font(.system(size: 18, weight: .medium))
+                            .frame(height: 22)
+                        HStack(spacing: 4) {
+                            Text(view.title).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Choose the icon for \(view.title)")
+                .accessibilityLabel("Change \(view.title) icon")
+                .accessibilityValue(icons.icon(for: view))
+                .popover(isPresented: Binding(get: { editing == view }, set: { if !$0 { editing = nil } })) {
+                    ViewIconPicker(view: view)
+                }
+            }
+        }
+    }
+}
+
+struct ViewIconPicker: View {
+    let view: MacToolbarView
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var hovered: String?
+    private let icons = MacViewIcons.shared
+    private static let symbols = [
+        "waveform.path", "atom", "bubble.left", "person.2", "lamp.desk", "square.grid.2x2", "sidebar.left",
+        "waveform", "chart.bar", "bolt", "flame", "bell", "clock", "heart",
+        "circle.hexagongrid", "square.stack.3d.up", "folder", "tray.2", "globe", "network", "cube",
+        "bubble.left.and.bubble.right", "message", "ellipsis.bubble", "text.bubble", "quote.bubble", "paperplane", "envelope",
+        "person", "person.2.circle", "person.3", "brain", "cpu", "sparkles", "terminal",
+        "checklist", "list.bullet", "rectangle.3.group", "calendar", "star", "flag", "bookmark"
+    ].filter { MacViewIcons.available($0) }
+
+    private var choices: [String] {
+        let name = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let current = icons.icon(for: view)
+        var list = Self.symbols
+        if !list.contains(current) { list.insert(current, at: 0) }
+        guard !name.isEmpty else { return list }
+        let matches = list.filter { $0 != name && $0.contains(name) }
+        return MacViewIcons.available(name) ? [name] + matches : matches
+    }
+
+    private func choose(_ name: String) {
+        icons.set(name, for: view)
+        dismiss()
+    }
+
+    var body: some View {
+        let matches = choices
+        let current = icons.icon(for: view)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("\(view.title) icon").font(.headline)
+                Spacer()
+                Button("Use Default") { choose(view.defaultIcon) }
+                    .disabled(current == view.defaultIcon)
+                    .controlSize(.small)
+            }
+            TextField("Search or enter an SF Symbol name", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { if let first = matches.first { choose(first) } }
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 7), spacing: 4) {
+                    ForEach(matches, id: \.self) { name in
+                        Button { choose(name) } label: {
+                            Image(systemName: name)
+                                .font(.system(size: 17))
+                                .frame(maxWidth: .infinity, minHeight: 36)
+                                .background(RoundedRectangle(cornerRadius: 8)
+                                    .fill(Color.primary.opacity(name == current ? 0.16 : hovered == name ? 0.08 : 0)))
+                                .overlay(RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(Color.primary.opacity(name == current ? 0.7 : 0)))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { inside in hovered = inside ? name : nil }
+                        .accessibilityLabel(name)
+                        .accessibilityAddTraits(name == current ? .isSelected : [])
+                    }
+                }
+            }
+            .frame(height: 238)
+            .overlay { if matches.isEmpty { Text("No matching symbols").foregroundStyle(.secondary) } }
+            Text(hovered ?? current).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .padding(16)
+        .frame(width: 340)
+    }
+}
+
 /// Settings → Appearance: how the transcript reads, with a live preview.
 private struct AppearanceSettingsView: View {
     private let settings = ReaderStyleSettings()
@@ -657,6 +766,18 @@ private struct AppearanceSettingsView: View {
                     Text("A dark background keeps Chatterbox in dark mode so text stays readable. The highlight marks selection, unread badges, progress, and main buttons.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Section {
+                    ViewIconControls()
+                } header: {
+                    HStack {
+                        Text("View icons")
+                        Spacer()
+                        Button("Reset Icons") { MacViewIcons.shared.reset() }
+                            .font(.callout)
+                            .buttonStyle(.link)
+                            .disabled(!MacViewIcons.shared.isCustomized)
+                    }
+                }
                 Section("Text") {
                     Picker("Font", selection: settings.$design) {
                         ForEach(ReaderStyle.designs, id: \.id) { Text($0.label).tag($0.id) }
@@ -699,7 +820,7 @@ private struct AppearanceSettingsView: View {
                            hint: "Extra room between rows in the sidebar")
                 }
                 Section {
-                    Button("Restore Defaults") { settings.reset(); sidebarLineSpacing = 2; sidebarRowSpacing = 0 }
+                    Button("Restore Defaults") { settings.reset(); MacViewIcons.shared.reset(); sidebarLineSpacing = 2; sidebarRowSpacing = 0 }
                 }
             }
             .formStyle(WideFormStyle())

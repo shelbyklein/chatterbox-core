@@ -21,6 +21,10 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-13", changes: [
+            "Choose icons for Activity, Hubs, Chats, Agents and Desk in Mac Settings → Appearance → View icons.",
+            "Removed Command Center from the Mac toolbar and Go menu, along with its ⌘5 shortcut.",
+        ]),
         Day(id: "2026-12-12", changes: [
             "On iPhone and Duo, a subtle highlight marks queued prompts set to send automatically, even with their actions closed.",
             "On iPhone and Duo, tap the model icon beside the send and queue buttons to switch models. The timer now shows elapsed time without the Working label.",
