@@ -19,6 +19,11 @@ extension ChatSession {
         return (settings.model, settings.effort)
     }
 
+    /// A per-thread override leaves Codex defaults, other models and local providers alone.
+    private func codexContextWindow(_ settings: CodexSettings) -> Int? {
+        record.openModel == nil && settings.model == "gpt-6.3-astra" ? 872_000 : nil
+    }
+
     // MARK: - Settings
 
     func setCodexFolder(_ path: String) {
@@ -140,7 +145,8 @@ extension ChatSession {
         guard let thread = record.codex?.threadId else { return }
         codexRegisterHandler(thread)
         let skills = try await prepareCodexSkills()
-        try await reloadIfSkillsChanged(thread, skills: skills)
+        let configuration = codexConfigurationKey(for: settings)
+        try await reloadIfConfigurationChanged(thread, skills: skills, configuration: configuration)
         var params = codexThreadParams(settings, skills: skills)
         params["threadId"] = .string(thread)
         params["excludeTurns"] = true
@@ -148,7 +154,7 @@ extension ChatSession {
         guard result["thread"]?["id"]?.string == thread else { throw CodexError(message: "Codex didn't reconnect to the original thread.") }
         server.markLoaded(thread)
         codexLoadedSkills = skills
-        codexLoadedConfiguration = codexConfigurationKey
+        codexLoadedConfiguration = configuration
     }
 
     /// A restored running flag may outlive its completed provider turn. Confirm the
@@ -188,7 +194,7 @@ extension ChatSession {
             // A PC chat's attachments are copied there first.
             let message = await uploadAttachments(Attachments.prepared(message, for: .codex), includingImages: true)
             try await preparePCWorkspace()
-            let thread = try await codexEnsureThread()
+            let thread = try await codexEnsureThread(settings)
             var input: [JSON] = []
             if record.sentPersonality != record.personality {
                 input.append(Self.textInput(Prompts.personalitySpec(record.personality)))
@@ -249,21 +255,23 @@ extension ChatSession {
         return Self.codexSkillConfig(tools, roots: roots)
     }
 
-    /// Codex ignores new selectors on resume while the thread is still loaded.
+    /// Codex can ignore new skills and context limits on resume while a thread is loaded.
     /// This runs between turns and leaves other threads and the server alone.
-    private func reloadIfSkillsChanged(_ thread: String, skills: [JSON]) async throws {
+    private func reloadIfConfigurationChanged(_ thread: String, skills: [JSON], configuration: String) async throws {
         await server.waitForThreadUnsubscribe(thread)
-        guard server.isThreadSubscribed(thread), (codexLoadedSkills ?? []) != skills else { return }
+        guard server.isThreadSubscribed(thread),
+              (codexLoadedSkills ?? []) != skills || codexLoadedConfiguration != configuration else { return }
         await server.unsubscribeIdleThread(thread)
         guard !server.isThreadSubscribed(thread) else {
-            throw CodexError(message: "Codex is still busy. Try again once the thread can refresh its skills.")
+            throw CodexError(message: "Codex is still busy. Try again once the thread can refresh its settings.")
         }
     }
 
-    private func codexEnsureThread() async throws -> String {
-        guard let settings = record.codex else { throw CodexError(message: "This session isn't set up for Codex.") }
+    private func codexEnsureThread(_ settings: CodexSettings) async throws -> String {
         try await server.ensureStarted()
         let skills = try await prepareCodexSkills()
+
+        let configuration = codexConfigurationKey(for: settings)
 
         // A forked chat branches its source thread, keeping everything Codex knew.
         if settings.threadId == nil, let source = settings.forkFrom {
@@ -278,7 +286,7 @@ extension ChatSession {
                     codexRegisterHandler(id)
                     server.markLoaded(id)
                     codexLoadedSkills = skills
-                    codexLoadedConfiguration = codexConfigurationKey
+                    codexLoadedConfiguration = configuration
                     onChange?(self)
                     return id
                 }
@@ -293,19 +301,20 @@ extension ChatSession {
         }
 
         if let existing = settings.threadId {
-            try await reloadIfSkillsChanged(existing, skills: skills)
+            try await reloadIfConfigurationChanged(existing, skills: skills, configuration: configuration)
             codexRegisterHandler(existing)
-            if server.isThreadSubscribed(existing), codexLoadedConfiguration == codexConfigurationKey { return existing }
+            if server.isThreadSubscribed(existing), codexLoadedConfiguration == configuration { return existing }
             do {
                 var params: [String: JSON] = [
                     "threadId": .string(existing), "cwd": .string(codexFolder(settings)), "excludeTurns": true,
                 ]
                 let threadParams = codexThreadParams(settings, skills: skills)
+                params["model"] = threadParams["model"]
                 params["config"] = threadParams["config"]
                 _ = try await server.request("thread/resume", .object(params))
                 server.markLoaded(existing)
                 codexLoadedSkills = skills
-                codexLoadedConfiguration = codexConfigurationKey
+                codexLoadedConfiguration = configuration
                 return existing
             } catch {
                 notice("Couldn't reopen the earlier Codex session, so this continues in a new one.")
@@ -326,7 +335,7 @@ extension ChatSession {
         codexRegisterHandler(id)
         server.markLoaded(id)
         codexLoadedSkills = skills
-        codexLoadedConfiguration = codexConfigurationKey
+        codexLoadedConfiguration = configuration
         onChange?(self)
         return id
     }
@@ -372,6 +381,9 @@ extension ChatSession {
             shellEnv["CHATTERBOX_ASSISTANT_ID"] = agentID.uuidString
         }
         var config = params["config"]?.object ?? [:]
+        if let window = codexContextWindow(settings) {
+            config["model_context_window"] = .number(Double(window))
+        }
         config["shell_environment_policy.set"] = .object(shellEnv.mapValues { .string($0) })
         // Multi-directory mounting for Codex: spoke-scoped threads keep access to their parent Hub
         // while keeping sibling spoke repos out of writable_roots, and threads with their own folder
@@ -387,15 +399,19 @@ extension ChatSession {
         return params
     }
 
-    /// What the thread was loaded with; a change (the proxy switched on or off) reloads it.
-    var codexConfigurationKey: String {
+    /// A change to a thread-level setting needs a reload before the next turn.
+    var codexConfigurationKey: String { codexConfigurationKey(for: record.codex) }
+
+    private func codexConfigurationKey(for settings: CodexSettings?) -> String {
         let tools = ToolScopes.fingerprint(for: self)
         let secrets = "|secrets:" + SecretVault.shared.fingerprint(for: self) + (tools.isEmpty ? "" : "|tools:" + tools)
         let hubRoots = runMachine == nil ? Hubs.codexWritableRoots(for: Hubs.resolved(for: self)).joined(separator: ",") : ""
         let subRoot = runMachine == nil ? (record.threadFolder ?? "") : ""
         let hubKey = (hubRoots.isEmpty ? "" : "|hubRoots:" + hubRoots) + (subRoot.isEmpty ? "" : "|threadFolder:" + subRoot)
         let computer = computerConfigurationKey.isEmpty ? "" : "|" + computerConfigurationKey
-        return codexConnection.key + secrets + hubKey + computer
+        let window = settings.flatMap { codexContextWindow($0) }
+        let windowKey = window.map { "|contextWindow:\($0)" } ?? ""
+        return codexConnection.key + secrets + hubKey + computer + windowKey
     }
 
     /// Routes the thread's events to this chat. After a relaunch, lines the saved transcript
