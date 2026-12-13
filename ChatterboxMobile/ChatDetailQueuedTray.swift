@@ -514,6 +514,29 @@ struct MobileQueuedMessagesTray: View {
         )
     }
 
+    private func scheduled(_ item: Companion.Item) -> Bool {
+        item.sendNext == true && (isRunning || autoResume) && !isPaused
+    }
+
+    /// Keep the send state visible after the brief enqueue animation ends.
+    @ViewBuilder
+    private func sendHighlight(for item: Companion.Item, single: Bool) -> some View {
+        if scheduled(item) {
+            RoundedRectangle(cornerRadius: single ? 0 : 10, style: .continuous)
+                .fill(accent.opacity(single ? 0.08 : 0.13))
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(accent.opacity(0.85))
+                        .frame(width: 2.5)
+                        .padding(.leading, single ? 5 : 3)
+                        .padding(.vertical, single ? 12 : 8)
+                }
+                .padding(.horizontal, single ? 0 : -9)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
     private var collapsibleCard: some View {
         let isNextArmed = (isRunning || autoResume) && armedItem != nil
         let singleItem = isSingle ? items.first : nil
@@ -536,6 +559,7 @@ struct MobileQueuedMessagesTray: View {
                         }
                 }
                 .frame(height: contentHeight > 0 ? min(contentHeight, maxBodyHeight) : min(60, maxBodyHeight))
+                .background { sendHighlight(for: singleItem, single: true) }
             } else {
                 // Header bar for 2+ queued prompts: Auto-resume far left, count, Send All + chevron on right;
                 // tapping anywhere on the header bar toggles expand/collapse (Shelby, 2026-12-08).
@@ -703,6 +727,7 @@ struct MobileQueuedMessagesTray: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityValue(scheduled(singleItem) ? "Sending next" : "")
                     .accessibilityHint("Tap to edit in message box")
                     moreButton(for: singleItem)
                 }
@@ -742,6 +767,7 @@ struct MobileQueuedMessagesTray: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityValue(scheduled(item) ? (autoResume ? "Selected for Auto-resume" : "Sending next") : "")
                             .accessibilityHint("Tap to edit in message box; touch and hold to reorder")
                             moreButton(for: item)
                         }
@@ -757,6 +783,7 @@ struct MobileQueuedMessagesTray: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(isDragging ? accent.opacity(0.12) : (highlightedItemID == item.id ? accent.opacity(0.18) : Color.clear))
                     )
+                    .background { sendHighlight(for: item, single: false) }
                     .contentShape(Rectangle())
                     .onDrag {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
