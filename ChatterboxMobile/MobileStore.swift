@@ -116,8 +116,8 @@ final class MobileStore {
     /// Prompts submitted while disconnected, persisted on-device and pushed into the Mac's queue on reconnect.
     private(set) var offlineQueue: [OfflineQueuedMessage] = []
     private(set) var flushingOfflineQueue = false
-    /// Most recent chat detail returned when an offline item synced into the Mac's queue.
-    private(set) var offlineFlushed: (chatID: UUID, detail: Companion.ChatDetail, seq: Int)?
+    /// Notify the open thread after sync without retaining a full transcript in the store.
+    private(set) var offlineFlushed: (chatID: UUID, seq: Int)?
 
     @ObservationIgnored private var composers: [UUID: MobileComposerDraft<PendingImage>] = [:]
     /// Prompts waiting out the send-delay countdown, shown at 50% opacity in their chat.
@@ -363,6 +363,7 @@ final class MobileStore {
             restoreLegacyConnection()
         }
         #endif
+        MobileTranscriptCache.compactExistingTranscripts()
         if isPaired {
             chatList = MobileTranscriptCache.loadList()
             syncExtensionAccess()
@@ -972,7 +973,7 @@ final class MobileStore {
                 saveOfflineQueue()
                 MobileTranscriptCache.save(detail)
                 let nextSeq = (offlineFlushed?.seq ?? 0) + 1
-                offlineFlushed = (item.chatID, detail, nextSeq)
+                offlineFlushed = (item.chatID, nextSeq)
             } catch let error as MobileError where error.isUnreachable {
                 // Still offline: stop flushing for now and keep remaining items safely on-device.
                 break
@@ -2106,6 +2107,9 @@ final class MobileChatHistory {
     private(set) var detail: Companion.ChatDetail?
     private(set) var problem: String?
     private(set) var refreshing = false
+    private(set) var loadingEarlier = false
+    private(set) var canLoadEarlier = false
+    @ObservationIgnored private var visibleTurns = MobileTranscriptCache.turnLimit
     /// Showing the copy saved on the last visit until the Mac's arrives.
     private(set) var isCached = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -2121,27 +2125,49 @@ final class MobileChatHistory {
         task?.cancel()
         task = nil
         refreshing = false
+        loadingEarlier = false
+    }
+
+    /// Only an explicit request expands the open view. Cache writes always
+    /// trim independently, including prefetches and mutation responses.
+    private func display(_ fresh: Companion.ChatDetail) {
+        let shown = fresh.keepingRecentTurns(visibleTurns)
+        detail = shown
+        canLoadEarlier = shown.items.count < fresh.items.count
+        MobileTranscriptCache.save(shown)
+    }
+
+    func loadEarlier(in store: MobileStore) async {
+        guard canLoadEarlier, !loadingEarlier else { return }
+        await refresh(in: store, force: true, expand: true).value
     }
 
     /// A mutation's returned transcript supersedes any older GET still in flight.
-    func apply(_ fresh: Companion.ChatDetail) {
+    func apply(_ fresh: Companion.ChatDetail, preserveReading: Bool = false) {
         cancel()
-        detail = fresh
+        // A drag while waiting for a send means the oldest visible turn can
+        // still be in use. Keep it for this visit only, just like Load earlier.
+        if preserveReading, let oldest = detail?.items.first(where: { $0.kind == .user && !$0.isQueued }),
+           let index = fresh.items.firstIndex(where: { $0.id == oldest.id }) {
+            let count = fresh.items[index...].lazy.filter { $0.kind == .user && !$0.isQueued }.count
+            visibleTurns = max(visibleTurns, count)
+        }
+        display(fresh)
         isCached = false
         problem = nil
-        MobileTranscriptCache.save(fresh)
     }
 
     @discardableResult
-    func refresh(in store: MobileStore, force: Bool = false) -> Task<Void, Never> {
-        if let task, !force { return task }
+    func refresh(in store: MobileStore, force: Bool = false, expand: Bool = false) -> Task<Void, Never> {
+        if let task, !force || loadingEarlier { return task }
         cancel()
+        loadingEarlier = expand
         let token = UUID()
         generation = token
         refreshing = true
         let request = Task { @MainActor in
             defer {
-                if generation == token { task = nil; refreshing = false }
+                if generation == token { task = nil; refreshing = false; loadingEarlier = false }
             }
             do {
                 // A saved copy's revision may predate a restart on the Mac: ask for the whole thing.
@@ -2149,9 +2175,9 @@ final class MobileChatHistory {
                 guard !Task.isCancelled, generation == token else { return }
                 if case .detail(let fresh) = response {
                     let wasRunning = detail?.summary.isRunning == true
-                    detail = fresh
+                    if expand { visibleTurns += MobileTranscriptCache.turnLimit }
+                    display(fresh)
                     store.applySummary(fresh.summary)
-                    MobileTranscriptCache.save(fresh)
                     // When an open turn finishes, pull the full list immediately so Activity,
                     // New Replies, and the widget get the new TurnCompletion right away.
                     if wasRunning && !fresh.summary.isRunning {

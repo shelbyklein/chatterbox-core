@@ -95,6 +95,8 @@ struct MobileTranscriptRows: View {
     let chat: UUID
     let backend: String
     let actions: ItemActions
+    let openingMessage: UUID?
+    let openingHeight: CGFloat
 
     var body: some View {
         let recentCutoff = max(0, items.count - 4)
@@ -102,6 +104,11 @@ struct MobileTranscriptRows: View {
             ItemRow(item: item, chat: chat, backend: backend, actions: actions,
                     replyActions: (item.kind == .assistant || item.kind == .notice) && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
                     isRecent: index >= recentCutoff)
+                // Reserve enough space below even a one-line answer to align its start
+                // with the visible top. Never constrain a long answer's natural height.
+                .padding(.top, item.id == openingMessage ? 10 : 0)
+                .frame(minHeight: item.id == openingMessage && index == items.count - 1 ? openingHeight : nil,
+                       alignment: .topLeading)
                 .id(item.id)
         }
     }

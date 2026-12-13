@@ -1,10 +1,39 @@
 import Foundation
 
-/// The last transcript of each chat this phone loaded, so opening one shows its text at once
+extension Companion.ChatDetail {
+    /// A sent prompt starts a turn. Tool calls, commentary and attachments stay
+    /// with it. Queued prompts and unanswered requests must remain actionable.
+    func keepingRecentTurns(_ count: Int = MobileTranscriptCache.turnLimit) -> Self {
+        var remaining = count
+        var start = items.startIndex
+        for i in items.indices.reversed() where items[i].kind == .user && !items[i].isQueued {
+            remaining -= 1
+            if remaining == 0 { start = i; break }
+        }
+        // A truncated or automated transcript can begin with replies without
+        // matching user rows. Bound that prefix by completed replies as well.
+        if remaining > 0 {
+            let firstPrompt = items.firstIndex { $0.kind == .user && !$0.isQueued } ?? items.endIndex
+            for i in items[..<firstPrompt].indices.reversed() where items[i].kind == .assistant && !items[i].isCommentary {
+                if remaining == 0 { start = i + 1; break }
+                remaining -= 1
+            }
+        }
+        guard start > items.startIndex else { return self }
+        var recent = self
+        recent.items = items[..<start].filter { $0.isQueued || $0.isPending }
+        recent.items.append(contentsOf: items[start...])
+        recent.earlierCount += items.count - recent.items.count
+        return recent
+    }
+}
+
+/// The last two turns of each chat this phone loaded, so opening one shows its text at once
 /// while the Mac's copy loads, and the last chat list, so they can be found without the Mac.
 /// The 30 most recent transcripts, in Caches; cleared when the phone disconnects.
 enum MobileTranscriptCache {
     static let limit = 30
+    static let turnLimit = 2
     private static let queue = DispatchQueue(label: "mobile.transcript-cache", qos: .utility)
     private static var directory: URL {
         #if DEBUG
@@ -48,18 +77,41 @@ enum MobileTranscriptCache {
 
     static func load(_ id: UUID) -> Companion.ChatDetail? {
         guard let data = try? Data(contentsOf: file(id)) else { return nil }
-        return try? Companion.decoder.decode(Companion.ChatDetail.self, from: data)
+        return try? Companion.decoder.decode(Companion.ChatDetail.self, from: data).keepingRecentTurns()
+    }
+
+    /// Shrink pre-update copies on the cache queue, including chats that are never reopened.
+    static func compactExistingTranscripts() {
+        let folder = directory
+        queue.async {
+            let fm = FileManager.default
+            let marker = folder.appendingPathComponent(".two-turns")
+            guard !fm.fileExists(atPath: marker.path),
+                  let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+            var finished = true
+            for url in files where url.pathExtension == "json" && UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {
+                do {
+                    let old = try Companion.decoder.decode(Companion.ChatDetail.self, from: Data(contentsOf: url))
+                    let recent = old.keepingRecentTurns()
+                    guard old.items.count != recent.items.count else { continue }
+                    let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+                    try Companion.encoder.encode(recent).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                    if let date { try fm.setAttributes([.modificationDate: date], ofItemAtPath: url.path) }
+                } catch { finished = false }
+            }
+            if finished { try? Data().write(to: marker, options: .atomic) }
+        }
     }
 
     static func save(_ detail: Companion.ChatDetail) {
-        guard let data = try? Companion.encoder.encode(detail) else { return }
+        guard let data = try? Companion.encoder.encode(detail.keepingRecentTurns()) else { return }
         let url = file(detail.summary.id)
         queue.async {
             let fm = FileManager.default
             try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             // Newest first; past the limit, the oldest go.
-            let files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+            let files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles)) ?? []
             guard files.count > limit else { return }
             let dated = files.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
             for (old, _) in dated.sorted(by: { $0.1 > $1.1 }).dropFirst(limit) { try? fm.removeItem(at: old) }

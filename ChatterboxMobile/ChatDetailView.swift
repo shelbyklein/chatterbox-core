@@ -74,14 +74,12 @@ private struct NearBottom: ViewModifier {
     }
 }
 
-/// Bottom alignment is useful on opening and for short chats. Applying it to every size change
-/// also shifts a reader upward when a new row is appended below them; following is explicit.
+/// The first position targets a message. Following later changes is explicit.
 private struct TranscriptAnchors: ViewModifier {
     var following: Bool
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
-            content.defaultScrollAnchor(.bottom)
-                .defaultScrollAnchor(.top, for: .sizeChanges)
+            content.defaultScrollAnchor(.top)
         } else {
             content.defaultScrollAnchor(following ? .bottom : .top)
         }
@@ -145,16 +143,14 @@ struct ChatDetailView: View {
     /// Visibility and intent are separate: the keyboard or a taller composer can temporarily
     /// cover the end without the reader choosing to stop following it.
     @State private var atBottom = true
-    @State private var followingNewest = true
+    @State private var followingNewest = false
     /// Counts the reader's drags: scroll work queued before one is dropped.
     @State private var scrollWork = ScrollWork()
     @State private var pinRequests = 0
     @State private var layoutRequests = 0
-    /// Whether the transcript has been scrolled to the end since it opened with messages in it.
-    /// On a slow connection the messages come long after the view does.
-    @State private var pinnedLoaded = false
-    /// A cover or navigation transition can make this same transcript appear again.
-    /// Only a genuinely new view gets the unconditional opening scroll.
+    /// A cached opening can be superseded by the first live response, until the reader moves.
+    @State private var openingMessage: UUID?
+    @State private var positionedLive = false
     @State private var opened = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var error: String?
@@ -262,7 +258,7 @@ struct ChatDetailView: View {
         // A review's Send filled the box: send it now, as the send button would.
         .onChange(of: store.offlineFlushed?.seq) { _, _ in
             guard let flushed = store.offlineFlushed, flushed.chatID == chat.id else { return }
-            history.apply(flushed.detail)
+            history.refresh(in: store, force: true)
             error = nil
         }
         .onChange(of: composerState.sendPending) { _, pending in if pending { sendIfPending() } }
@@ -490,6 +486,11 @@ struct ChatDetailView: View {
         #endif
     }
 
+    private var visibleItems: [Companion.Item] {
+        let question = pendingQuestion?.id
+        return (detail?.items ?? []).filter { !$0.isQueued && $0.id != question }
+    }
+
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -500,9 +501,20 @@ struct ChatDetailView: View {
                 // the at most Companion.itemLimit (300) rows once and never froze.
                 VStack(alignment: .leading, spacing: 14) {
                     if let detail {
-                        let activeQuestionID = pendingQuestion?.id
-                        let visibleItems = detail.items.filter { !($0.kind == .user && $0.isQueued) && $0.id != activeQuestionID }
-                        if detail.earlierCount > 0 {
+                        if history.canLoadEarlier {
+                            Button {
+                                followingNewest = false
+                                scrollWork.generation += 1
+                                Task { await history.loadEarlier(in: store) }
+                            } label: {
+                                Label(history.loadingEarlier ? "Loading earlier messages…" : "Load earlier messages",
+                                      systemImage: "chevron.up")
+                            }
+                            .disabled(history.loadingEarlier)
+                            .font(.caption)
+                            .frame(maxWidth: .infinity)
+                            .accessibilityIdentifier("load-earlier-messages")
+                        } else if detail.earlierCount > 0 {
                             Text("\(detail.earlierCount) earlier messages are on the Mac.")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity)
@@ -511,7 +523,11 @@ struct ChatDetailView: View {
                             items: visibleItems,
                             chat: chat.id,
                             backend: colorBackend,
-                            actions: actions
+                            actions: actions,
+                            openingMessage: openingMessage,
+                            // The trailing gap and bottom marker take 31pt. A live
+                            // turn also has the spinner row and a second gap.
+                            openingHeight: max(0, chatHeight - 31 - (summary.isRunning ? 36 : 0))
                         )
                         if let offer = detail.rateLimitRetry, !summary.isRunning {
                             rateLimitRetry(offer)
@@ -585,28 +601,25 @@ struct ChatDetailView: View {
             .modifier(TranscriptAnchors(following: followingNewest))
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await refresh(force: true) }
-            // New messages follow only if you're at the end (or it's just opened), so scrolling
-            // up to read isn't undone by the next update.
             .onChange(of: detail?.revision) {
                 prefetchNewestGridMedia()
-                if !pinnedLoaded, detail != nil {
-                    pinnedLoaded = true
-                    pin(proxy, for: 1.5)
-                } else if followingNewest {
+                if !positionedLive && scrollWork.generation == 0 {
+                    positionOnOpen(proxy)
+                } else if followingNewest || (openingMessage != nil && scrollWork.generation == 0 && atBottom && summary.isRunning) {
                     pin(proxy, for: 1.0)
                 }
             }
+            .onChange(of: history.isCached) { _, cached in
+                if !cached && !positionedLive && scrollWork.generation == 0 { positionOnOpen(proxy) }
+            }
             .onAppear {
                 prefetchNewestGridMedia()
-                if opened {
-                    if followingNewest { pin(proxy, for: 1.5) }
-                    return
+                if !opened {
+                    opened = true
+                    positionOnOpen(proxy)
+                } else if followingNewest {
+                    pin(proxy, for: 1.5)
                 }
-                opened = true
-                // A prefetched or cached detail is already covered by this opening pin.
-                // Otherwise its first subsequent update (often a send) looks like first load.
-                pinnedLoaded = detail != nil
-                pin(proxy, for: 1.5)
             }
             .onDisappear {
                 scrollWork.generation += 1
@@ -662,8 +675,9 @@ struct ChatDetailView: View {
                 withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
             }
             // The message box resizing the list: keep a reader at the end there, not one above it.
-            .onChange(of: layoutRequests) { if followingNewest { pin(proxy, for: 1.5) } }
-            .onChange(of: composing) { if followingNewest { pin(proxy, for: 1.5) } }
+            .onChange(of: layoutRequests) { maintainPosition(proxy) }
+            .onChange(of: composing) { maintainPosition(proxy) }
+            .onChange(of: keyboardHeight) { maintainPosition(proxy) }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 // App/overlay return must not take a reader away from older messages.
@@ -675,8 +689,6 @@ struct ChatDetailView: View {
 
     private static let measuresScroll: Bool = { if #available(iOS 18, *) { true } else { false } }()
 
-    /// Scrolls to the newest message, again a few times while lazy rows get measured. Only the
-    /// newest request can run; a reader drag cancels the whole batch.
     private func dismissKeyboard() {
         composing = false
         keyboardVisible = false
@@ -693,8 +705,34 @@ struct ChatDetailView: View {
         if overlap == 0 { keyboardVisible = false }
     }
 
+    private func maintainPosition(_ proxy: ScrollViewProxy) {
+        if followingNewest {
+            pin(proxy, for: 1.5)
+        } else if let openingMessage, scrollWork.generation == 0 {
+            scroll(proxy, to: openingMessage, anchor: .top, for: 0.35)
+        }
+    }
+
+    private func positionOnOpen(_ proxy: ScrollViewProxy) {
+        guard detail != nil else { return }
+        positionedLive = !history.isCached
+        let rows = visibleItems
+        let last = rows.last { $0.kind == .assistant || $0.kind == .user || $0.kind == .image } ?? rows.last
+        guard let last else { followingNewest = true; return }
+        followingNewest = false
+        openingMessage = last.id
+        scroll(proxy, to: last.id, anchor: .top, for: 1.5)
+    }
+
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
+        openingMessage = nil
+        positionedLive = true
         followingNewest = true
+        scroll(proxy, to: "bottom", anchor: .bottom, for: seconds)
+    }
+
+    /// Repeat during initial layout. A reader drag or newer request cancels all retries.
+    private func scroll<ID: Hashable>(_ proxy: ScrollViewProxy, to target: ID, anchor: UnitPoint, for seconds: Double) {
         scrollWork.request += 1
         let work = scrollWork, generation = work.generation
         let request = work.request
@@ -704,7 +742,7 @@ struct ChatDetailView: View {
                 var instant = Transaction()
                 instant.disablesAnimations = true
                 withTransaction(instant) {
-                    proxy.scrollTo("bottom", anchor: .bottom)
+                    proxy.scrollTo(target, anchor: anchor)
                 }
             }
         }
@@ -1273,7 +1311,7 @@ struct ChatDetailView: View {
                 images: rawImages,
                 seconds: SendDelayPreference.seconds,
                 onDelivered: { result in
-                    history.apply(result)
+                    history.apply(result, preserveReading: scrollWork.generation != generation)
                     if scrollWork.generation == generation { pinRequests += 1 }
                     error = nil
                 },
@@ -1293,7 +1331,7 @@ struct ChatDetailView: View {
                 images: rawImages,
                 now: now && summary.isRunning,
                 onDelivered: { result in
-                    history.apply(result)
+                    history.apply(result, preserveReading: scrollWork.generation != generation)
                     if scrollWork.generation == generation { pinRequests += 1 }
                     error = nil
                 },
@@ -1340,7 +1378,7 @@ struct ChatDetailView: View {
             let result = try await store.send(trimmedSubmission,
                                               images: submission.images.map(\.upload), now: now, queue: queue, sendNext: sendNext, to: chat.id)
             state.finish(submission)
-            history.apply(result)
+            history.apply(result, preserveReading: scrollWork.generation != generation)
             // Follow the actual message, after it exists. A reader who dragged while the send
             // was in flight keeps their chosen position instead.
             if scrollWork.generation == generation { pinRequests += 1 }
