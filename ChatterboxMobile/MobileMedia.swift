@@ -24,6 +24,61 @@ final class MobileMediaCache {
         FileManager.default.fileExists(atPath: Self.path(for: key, in: folder).path)
     }
 
+    func touch(_ key: String) {
+        let url = Self.path(for: key, in: folder)
+        Task.detached(priority: .utility) {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: url.path)
+        }
+    }
+
+    /// Returns an already-materialized playback copy in `tmp/` without reading the video into RAM.
+    func existingVideoURL(for key: String, ext: String) -> URL? {
+        let url = Self.temporaryVideoURL(for: key, ext: ext)
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+              let size = values.fileSize, size > 0 else { return nil }
+        touch(key)
+        return url
+    }
+
+    /// Clones a cached video from `Library/Caches/Media` into `tmp/<hash>.<ext>` via APFS copy-on-write
+    /// so `AVPlayer` gets a file with its extension without buffering megabytes in memory.
+    func materializeVideo(for key: String, ext: String) async -> URL? {
+        if let existing = existingVideoURL(for: key, ext: ext) { return existing }
+        let source = Self.path(for: key, in: folder)
+        let dest = Self.temporaryVideoURL(for: key, ext: ext)
+        return await Task.detached(priority: .userInitiated) { () -> URL? in
+            let fm = FileManager.default
+            guard let values = try? source.resourceValues(forKeys: [.fileSizeKey]),
+                  let size = values.fileSize, size > 0 else { return nil }
+            try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: source.path)
+            if let existingSize = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize), existingSize > 0 {
+                return dest
+            }
+            let staging = dest.deletingLastPathComponent()
+                .appendingPathComponent(".\(dest.lastPathComponent)-\(UUID().uuidString).tmp")
+            defer { try? fm.removeItem(at: staging) }
+            do {
+                try fm.copyItem(at: source, to: staging)
+                if fm.fileExists(atPath: dest.path) {
+                    _ = try fm.replaceItemAt(dest, withItemAt: staging)
+                } else {
+                    try fm.moveItem(at: staging, to: dest)
+                }
+                return dest
+            } catch {
+                if let existingSize = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize), existingSize > 0 {
+                    return dest
+                }
+                return nil
+            }
+        }.value
+    }
+
+    nonisolated static func temporaryVideoURL(for key: String, ext: String) -> URL {
+        let cleaned = ext.isEmpty ? "mp4" : ext
+        return FileManager.default.temporaryDirectory.appendingPathComponent(fileName(for: key) + "." + cleaned)
+    }
+
     func load(_ key: String) async -> Data? {
         let url = Self.path(for: key, in: folder)
         return await Task.detached(priority: .userInitiated) { () -> Data? in
@@ -78,6 +133,11 @@ struct RemoteMedia: View {
     @State private var loadedKey: String?
     @State private var failed = false
     @State private var retry = 0
+    /// Owned outside `.task` so `NavigationSplitView`'s transient compact-column transitions
+    /// cannot cancel an in-flight cache read or download and leave the spinner stuck forever.
+    @State private var loadTask: Task<Void, Never>?
+    @State private var activeRequest: LoadRequest?
+    @State private var loadToken = UUID()
     @Environment(\.colorScheme) private var scheme
 
     private struct LoadRequest: Hashable {
@@ -104,6 +164,10 @@ struct RemoteMedia: View {
         MobileSharedMedia.mediaCacheKey(chat: chat, fileID: file.id, revision: file.revision)
     }
 
+    private var loadRequest: LoadRequest {
+        LoadRequest(key: mediaKey, active: app.isActive, retry: retry, host: store.connection?.hosts.first)
+    }
+
     var body: some View {
         Group {
             switch loaded {
@@ -116,7 +180,7 @@ struct RemoteMedia: View {
                     .accessibilityLabel(file.name)
                     .accessibilityIdentifier("chat-media-\(file.id.uuidString.lowercased())")
             case .video(let url):
-                LoopingVideo(url: url).frame(maxWidth: 520)
+                LoopingVideo(url: url, fileID: file.id, fileName: file.name).frame(maxWidth: 520)
             case .page(let html):
                 HTMLPreview(source: .html(html), maxHeight: 480)
             case .model(let html):
@@ -140,69 +204,126 @@ struct RemoteMedia: View {
                             ProgressView()
                         }
                     }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        guard !failed, loadTask == nil else { return }
+                        activeRequest = nil
+                        ensureLoad(for: loadRequest)
+                    }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 10))
-        .task(id: LoadRequest(key: mediaKey, active: app.isActive, retry: retry, host: store.connection?.hosts.first)) {
-            await load()
+        .onAppear { ensureLoad(for: loadRequest) }
+        .onChange(of: loadRequest, initial: true) { _, request in
+            ensureLoad(for: request)
+        }
+        .onChange(of: app.isBackground) { _, background in
+            if background {
+                loadTask?.cancel()
+                loadTask = nil
+                if loaded == nil && !failed { activeRequest = nil }
+            } else {
+                ensureLoad(for: loadRequest)
+            }
         }
     }
 
-    private func load() async {
-        guard !Task.isCancelled else { return }
-        if loadedKey != mediaKey {
+    private func existingCachedVideoURL(for key: String) -> URL? {
+        guard MediaKind.of(name: file.name, contents: { nil }) == .video else { return nil }
+        let ext = (file.name as NSString).pathExtension
+        return MobileMediaCache.shared.existingVideoURL(for: key, ext: ext)
+    }
+
+    private func ensureLoad(for request: LoadRequest) {
+        if loadedKey != request.key {
+            loadTask?.cancel()
+            loadTask = nil
+            activeRequest = nil
             loaded = nil
             failed = false
-            loadedKey = mediaKey
+            loadedKey = request.key
         }
         guard loaded == nil else { return }
-        // Instant replay from disk cache when this animation was already fetched.
-        if let cached = await MobileMediaCache.shared.load(mediaKey) {
-            if Task.isCancelled { return }
-            if let decoded = await decode(cached) {
+        if let url = existingCachedVideoURL(for: request.key) {
+            loadTask?.cancel()
+            loadTask = nil
+            activeRequest = nil
+            loaded = .video(url)
+            failed = false
+            return
+        }
+        if loadTask != nil, activeRequest == request { return }
+        if failed, activeRequest == request { return }
+        loadTask?.cancel()
+        activeRequest = request
+        let token = UUID()
+        loadToken = token
+        loadTask = Task {
+            await runLoad(for: request, token: token)
+        }
+    }
+
+    private func runLoad(for request: LoadRequest, token: UUID) async {
+        defer {
+            if loadToken == token { loadTask = nil }
+        }
+        // Instant zero-copy playback for videos already in the shared disk cache.
+        if MediaKind.of(name: file.name, contents: { nil }) == .video {
+            let ext = (file.name as NSString).pathExtension
+            if let url = await MobileMediaCache.shared.materializeVideo(for: request.key, ext: ext) {
+                guard loadedKey == request.key else { return }
+                loaded = .video(url)
+                failed = false
+                return
+            }
+        } else if let cached = await MobileMediaCache.shared.load(request.key) {
+            // Match RemoteImage: never discard a completed disk-cache hit on cancellation.
+            if let decoded = await decode(cached, key: request.key) {
+                guard loadedKey == request.key else { return }
                 loaded = decoded
                 failed = false
                 return
             }
         }
-        guard app.isActive else { return }
+        guard !Task.isCancelled, loadToken == token, request.active else { return }
         failed = false
         for delay in [0.0, 0.75, 2.0] {
             do {
                 if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
                 let data = try await store.file(file, in: chat)
                 try Task.checkCancellation()
-                guard let decoded = await decode(data) else {
+                guard loadToken == token, loadedKey == request.key else { return }
+                guard let decoded = await decode(data, key: request.key) else {
                     failed = true
                     return
                 }
-                if Task.isCancelled { return }
-                MobileMediaCache.shared.store(data, as: mediaKey)
+                MobileMediaCache.shared.store(data, as: request.key)
+                guard loadedKey == request.key else { return }
                 loaded = decoded
                 failed = false
                 return
             } catch {
-                // Task cancellation (scroll, transcript refresh, host switch, backgrounding) is
-                // ordinary, not a broken file — keep the spinner so the next task loads it cleanly.
+                // Task cancellation (host switch, backgrounding, key change) is ordinary,
+                // not a broken file — keep the spinner so the next request loads it cleanly.
                 if Task.isCancelled { return }
             }
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, loadToken == token, loadedKey == request.key else { return }
         failed = true
     }
 
-    private func decode(_ data: Data) async -> Loaded? {
+    private func decode(_ data: Data, key: String) async -> Loaded? {
         let name = file.name
         let ext = (name as NSString).pathExtension
         let dark = scheme == .dark
-        let cacheStem = MobileMediaCache.fileName(for: mediaKey)
+        let cacheStem = MobileMediaCache.fileName(for: key)
         switch MediaKind.of(name: name, contents: { data }) {
         case .animatedImage:
             let image = await Task.detached(priority: .userInitiated) { Self.animatedImage(data) }.value
             return image.map { .gif($0) }
         case .video:
             // AVPlayer plays from a file: keep a copy in temporary storage.
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(cacheStem + "." + ext)
+            let url = MobileMediaCache.temporaryVideoURL(for: key, ext: ext)
             let ok = await Task.detached(priority: .userInitiated) { (try? data.write(to: url, options: .atomic)) != nil }.value
             return ok ? .video(url) : nil
         case .lottie:
@@ -274,25 +395,46 @@ struct AnimatedImageView: UIViewRepresentable {
 /// A video that plays muted and loops, with the usual controls.
 private struct LoopingVideo: View {
     let url: URL
+    let fileID: UUID
+    let fileName: String
     @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
+    @State private var loadedURL: URL?
     @State private var aspect: CGFloat = 16 / 9
+    @State private var aspectTask: Task<Void, Never>?
 
     var body: some View {
         VideoPlayer(player: player)
             .aspectRatio(aspect, contentMode: .fit)
-            .task(id: url) {
-                let queue = AVQueuePlayer()
-                queue.isMuted = true
-                looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: url))
-                player = queue
-                queue.play()
-                if let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
-                   let natural = try? await track.load(.naturalSize), let transform = try? await track.load(.preferredTransform) {
-                    let shown = natural.applying(transform)
-                    if abs(shown.height) > 0 { aspect = abs(shown.width) / abs(shown.height) }
+            .accessibilityLabel(fileName)
+            .accessibilityIdentifier("chat-media-\(fileID.uuidString.lowercased())")
+            .onAppear { ensurePlayer() }
+            .onChange(of: url) { _, _ in ensurePlayer() }
+            .onDisappear { player?.pause() }
+    }
+
+    private func ensurePlayer() {
+        if loadedURL == url, let player {
+            player.play()
+            return
+        }
+        aspectTask?.cancel()
+        loadedURL = url
+        let queue = AVQueuePlayer()
+        queue.isMuted = true
+        looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: url))
+        player = queue
+        queue.play()
+        let target = url
+        aspectTask = Task {
+            if let track = try? await AVURLAsset(url: target).loadTracks(withMediaType: .video).first,
+               let natural = try? await track.load(.naturalSize),
+               let transform = try? await track.load(.preferredTransform) {
+                let shown = natural.applying(transform)
+                if abs(shown.height) > 0, loadedURL == target {
+                    aspect = abs(shown.width) / abs(shown.height)
                 }
             }
-            .onDisappear { player?.pause() }
+        }
     }
 }
