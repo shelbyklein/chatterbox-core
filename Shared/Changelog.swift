@@ -22,7 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-13", changes: [
-            "Tap with three fingers on iPhone or Duo to open a new Chatterbox Sidechat with a screenshot ready to send.",
+            "Tap with three fingers on iPhone or Duo to add notes or draw on a screenshot, then name the new Chatterbox Sidechat before opening the draft.",
             "Finished threads on iPhone and Duo open at the first line of the final reply, even when files and notices follow it.",
             "Activity, Hubs, Chats, Agents and Desk on iPhone and Duo now follow the icons you choose in Mac Settings → Appearance → View icons.",
             "On iPhone and Duo, queued prompts now show Delete on the left and Next and Send together on the right.",
