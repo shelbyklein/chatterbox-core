@@ -1,5 +1,13 @@
 import SwiftUI
 
+extension MobileStore {
+    /// A Mac can offer a newer SF Symbol than this phone has.
+    func viewIcon(_ view: MacToolbarView) -> String {
+        if let name = chatList?.viewIcons?[view.id], UIImage(systemName: name) != nil { return name }
+        return view.defaultIcon
+    }
+}
+
 /// The Mac's chats on three pages, like the Mac's Home: Projects, Studios, and other Chats.
 /// On iPad the open chat sits beside them; on iPhone it opens over them.
 struct ChatListView: View {
@@ -14,14 +22,14 @@ struct ChatListView: View {
             default: rawValue.capitalized
             }
         }
-        var icon: String {
+        @MainActor func icon(in store: MobileStore) -> String {
             switch self {
             case .all: "tray.full"
-            case .activity: "waveform.path"
             case .projects: "apple.terminal"
-            case .hubs: "atom"
-            case .chats: "bubble.left.and.bubble.right"
-            case .agents: "person.2"
+            case .activity: store.viewIcon(.activity)
+            case .hubs: store.viewIcon(.hubs)
+            case .chats: store.viewIcon(.chats)
+            case .agents: store.viewIcon(.agents)
             }
         }
         /// The one kind of group the page lists (All and Activity list every non-Agent / all kind).
@@ -497,7 +505,7 @@ struct ChatListView: View {
             MobileThreadSearchButton(open: open)
             if let openDeskAction = effectiveOnOpenDesk {
                 Button { openDeskAction(.all) } label: {
-                    Image(systemName: "lamp.desk")
+                    Image(systemName: store.viewIcon(.desk))
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Open Desk")
@@ -784,7 +792,7 @@ struct ChatListView: View {
     private var emptyPage: some View {
         if store.chatList != nil, groups.isEmpty {
             if search.isEmpty {
-                ContentUnavailableView(page == .all ? "No Sessions" : "No \(page.title)", systemImage: page.icon,
+                ContentUnavailableView(page == .all ? "No Sessions" : "No \(page.title)", systemImage: page.icon(in: store),
                                        description: Text(page == .all ? "Hubs, projects and sessions from the Mac show up here." : page == .hubs ? "Hubs you make on the Mac show up here." :
                                                          page == .projects ? "Projects you open on the Mac show up here." :
                                                          "Chats outside a Hub or project show up here."))

@@ -145,7 +145,7 @@ struct MobileAboutPanel: View {
     var sessionActions = false
     @Environment(MobileStore.self) private var store
     @State private var viewing: ViewedImage?
-    @State private var reviewingPDF: Companion.File?
+    @State private var reviewingFile: Companion.File?
     @State private var page: PageRequest?
     @State private var showingImages = false
     /// The project's issue board (MobileIssueBoard.swift).
@@ -185,7 +185,7 @@ struct MobileAboutPanel: View {
             ImageViewer(image: shown.image, name: shown.name, series: seriesItems, seriesIndex: startIndex,
                         onComment: { store.composer(for: summary.id).add($0) })
         }
-        .fullScreenCover(item: $reviewingPDF) { file in MobilePDFViewer(file: file, chat: summary.id) }
+        .fullScreenCover(item: $reviewingFile) { file in MobileLinkedFileViewer(file: file, chat: summary.id) }
         .sheet(item: $page) { SafariView(url: $0.url).ignoresSafeArea() }
         .sheet(isPresented: $showingIssues) { MobileIssueBoardView(chat: summary.id).environment(store) }
         .sheet(isPresented: $showingImages) {
@@ -500,9 +500,9 @@ struct MobileAboutPanel: View {
 
     private func openOutput(_ output: MobileAboutOutputs.Output) {
         switch output.kind {
-        case .pdf(let file): reviewingPDF = file
+        case .pdf(let file), .file(let file): reviewingFile = file
         case .link(let url): page = PageRequest(url: url)
-        case .image, .file, .draft: perform(.reveal(output.item))
+        case .image, .draft: perform(.reveal(output.item))
         }
     }
     private func icon(_ kind: MobileAboutOutputs.Kind) -> String {
