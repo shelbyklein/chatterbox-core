@@ -44,7 +44,7 @@ final class CompanionServer {
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var failedPairings = 0
     @ObservationIgnored private let mutations = CompanionMutationLedger()
-    @ObservationIgnored private var chatListCache: (listRevision: Int, modelRevision: Int, pinned: [String], pressure: Companion.Pressure?, at: Date, response: HTTPResponse)?
+    @ObservationIgnored private var chatListCache: (listRevision: Int, modelRevision: Int, pinned: [String], viewIcons: [String: String], pressure: Companion.Pressure?, at: Date, response: HTTPResponse)?
     @ObservationIgnored private var chatListVersion = 0
 
     private final class CachedThumbnail: NSObject {
@@ -483,6 +483,7 @@ final class CompanionServer {
         switch (request.method, parts.count) {
         case ("GET", 2) where parts[1] == "chats":
             let modelRev = model.companionListRevision
+            let viewIcons = CompanionMapper.viewIcons
             let pinned = AppPreferences.defaults.stringArray(forKey: "macPinnedThreads") ?? []
             let pressure = PressureHooks.snapshot()
             let now = Date()
@@ -495,6 +496,7 @@ final class CompanionServer {
             if let cached = chatListCache,
                cached.modelRevision == modelRev,
                cached.pinned == pinned,
+               cached.viewIcons == viewIcons,
                samePressure(cached.pressure, pressure),
                now.timeIntervalSince(cached.at) < 60 {
                 if let since, since == cached.listRevision {
@@ -505,10 +507,10 @@ final class CompanionServer {
             chatListVersion += 1
             let baseRev = max(modelRev, chatListVersion)
             let nextRev = chatListCache.map { max(baseRev, $0.listRevision + 1) } ?? max(1, baseRev)
-            var list = CompanionMapper.chatList(model)
+            var list = CompanionMapper.chatList(model, viewIcons: viewIcons)
             list.revision = nextRev
             let response = HTTPResponse.json(list)
-            chatListCache = (nextRev, modelRev, pinned, pressure, now, response)
+            chatListCache = (nextRev, modelRev, pinned, viewIcons, pressure, now, response)
             return response
         case ("GET", 2) where parts[1] == "archived":
             // The phone's Archived list: newest archived first, with ?q= words to search by.
@@ -1520,7 +1522,26 @@ enum CompanionMapper {
         return found
     }
 
-    static func chatList(_ model: AppModel) -> Companion.ChatList {
+    // Read only the Mac app's icon key. The headless service has its own defaults
+    // domain, and Dev and isolated test harnesses must never read the real app's.
+    private static let iconDefaults: UserDefaults = {
+        #if CHATTERBOX_HEADLESS
+        if ProcessInfo.processInfo.environment["CHATTERBOX_PREFERENCES_SUITE"] == nil,
+           let app = UserDefaults(suiteName: Flavor.current.appBundleID) { return app }
+        #endif
+        return AppPreferences.defaults
+    }()
+
+    static var viewIcons: [String: String] {
+        guard let saved = iconDefaults.dictionary(forKey: MacToolbarView.preferenceKey) else { return [:] }
+        var result: [String: String] = [:]
+        for view in MacToolbarView.allCases {
+            if let symbol = saved[view.id] as? String, !symbol.isEmpty { result[view.id] = symbol }
+        }
+        return result
+    }
+
+    static func chatList(_ model: AppModel, viewIcons: [String: String]? = nil) -> Companion.ChatList {
         var groups: [Companion.ChatGroup] = []
         let pinned = AppPreferences.defaults.stringArray(forKey: "macPinnedThreads") ?? []
         func summary(_ session: ChatSession) -> Companion.ChatSummary {
@@ -1563,7 +1584,7 @@ enum CompanionMapper {
         let seen = model.seenByChat
         return Companion.ChatList(revision: model.companionListRevision, groups: groups,
                                   pins: nil, activity: Array(activity.prefix(500)), pressure: PressureHooks.snapshot(),
-                                  seenAt: seen.isEmpty ? nil : seen)
+                                  seenAt: seen.isEmpty ? nil : seen, viewIcons: viewIcons ?? Self.viewIcons)
     }
 
     // MARK: Automations

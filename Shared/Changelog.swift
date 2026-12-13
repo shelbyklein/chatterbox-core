@@ -22,12 +22,15 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-13", changes: [
+            "On iPhone and Duo, write your first message in New Chat, choose a destination and model, then send. If project setup fails, your draft stays available.",
             "Answer or dismiss optional Codex questions on Mac and iPhone while work continues. If the turn ends, add your answer to a follow-up draft.",
             "Sidechats can save their own plans and other documents and message other sessions while the shared project stays read-only.",
             "Tap with three fingers on iPhone or Duo to add notes or draw on a screenshot, then name the new Chatterbox Sidechat before opening the draft.",
             "Finished threads on Mac, iPhone and Duo open with the first line of the final reply at the top. Scroll up to see the prompt and work steps.",
+            "Activity, Hubs, Chats, Agents and Desk on iPhone and Duo now follow the icons you choose in Mac Settings → Appearance → View icons.",
             "On iPhone and Duo, queued prompts now show Delete on the left and Next and Send together on the right.",
             "On iPhone and Duo, chats open at the start of the latest message and keep only the two most recent turns on the device. Load earlier messages when needed.",
+            "On iPhone and Duo, tap a local file link in a reply to preview, save or share it through your paired Mac. This also works in older chats.",
             "In Mac Settings, Model Providers now groups the connection settings for Claude Code, Codex, Gemini and Amazon Bedrock.",
             "Choose icons for Activity, Hubs, Chats, Agents and Desk in Mac Settings → Appearance → View icons.",
             "Removed Command Center from the Mac toolbar and Go menu, along with its ⌘5 shortcut.",
