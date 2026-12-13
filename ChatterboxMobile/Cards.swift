@@ -225,7 +225,13 @@ struct QuestionsCard: View {
     @State private var other: [String: String] = [:]
     @State private var scrollContentHeight: CGFloat = 0
 
-    private var isPending: Bool { item.isPending }
+    let copyToPrompt: ((String) -> Void)?
+    private var delivery: Companion.AsyncQuestionState? { item.asyncQuestionState }
+    private var isPending: Bool { delivery?.acceptsInput ?? item.isPending }
+    private var primaryTitle: String {
+        if delivery == .ended { return "Add to draft" }
+        return delivery == nil ? "Send Answers" : "Send"
+    }
 
     init(
         item: Companion.Item,
@@ -233,6 +239,7 @@ struct QuestionsCard: View {
         maxScrollHeight: CGFloat? = nil,
         keyboardVisible: Bool = false,
         onDismissKeyboard: (() -> Void)? = nil,
+        copyToPrompt: ((String) -> Void)? = nil,
         answer: @escaping ([String: [String]]?) -> Void
     ) {
         self.item = item
@@ -240,13 +247,14 @@ struct QuestionsCard: View {
         self.maxScrollHeight = maxScrollHeight
         self.keyboardVisible = keyboardVisible
         self.onDismissKeyboard = onDismissKeyboard
+        self.copyToPrompt = copyToPrompt
         self.answer = answer
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label(isPending ? "Question" : "Answered", systemImage: isPending ? "questionmark.bubble.fill" : "checkmark.bubble")
+                Label(delivery?.label ?? (isPending ? "Question" : "Answered"), systemImage: isPending ? "questionmark.bubble.fill" : (delivery == .dismissed ? "xmark.bubble" : "checkmark.bubble"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(isPending ? Color.attention : Color.metadata)
                 Spacer()
@@ -286,20 +294,30 @@ struct QuestionsCard: View {
             }
             if isPending {
                 HStack(spacing: 10) {
-                    Button("Send Answers") {
+                    Button(primaryTitle) {
                         onDismissKeyboard?()
-                        answer(collected)
+                        if delivery == .ended {
+                            copyToPrompt?(Companion.AsyncQuestionState.message(questions.map { ($0.id, $0.question) }, answers: collected))
+                        } else {
+                            answer(collected)
+                        }
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(collected.isEmpty)
+                    .disabled(delivery == nil ? collected.isEmpty : collected.count != questions.count)
                     .accessibilityIdentifier("question-send-answers")
-                    Button("Skip") {
+                    Button(delivery == nil ? "Skip" : "Dismiss") {
                         onDismissKeyboard?()
                         answer(nil)
                     }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("question-skip")
                 }
+            } else if delivery == .uncertain {
+                HStack {
+                    Button("Check delivery") { answer([:]) }
+                    Button("Dismiss") { answer(nil) }
+                }
+                .buttonStyle(.bordered)
             }
         }
         .padding(14)
@@ -316,13 +334,14 @@ struct QuestionsCard: View {
                         Text(question.header.uppercased()).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     }
                     Text(question.question).font(.callout.weight(.medium))
+                        .fixedSize(horizontal: false, vertical: true)
                     if isPending {
                         ForEach(question.options, id: \.label) { option in optionRow(option, in: question) }
                         Group {
                             if question.isSecret {
                                 SecureField("Other answer", text: binding(for: question.id))
                             } else {
-                                TextField("Other answer", text: binding(for: question.id), axis: .vertical)
+                                TextField(delivery == nil ? "Other answer" : "Write your own answer…", text: binding(for: question.id), axis: .vertical)
                             }
                         }
                         .textFieldStyle(.roundedBorder)
@@ -345,6 +364,7 @@ struct QuestionsCard: View {
                 set = isOn ? [] : [option.label]
             }
             picked[question.id] = set
+            if delivery != nil && !set.isEmpty { other[question.id] = "" }
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: question.multiSelect ? (isOn ? "checkmark.square.fill" : "square") : (isOn ? "largecircle.fill.circle" : "circle"))
@@ -371,7 +391,10 @@ struct QuestionsCard: View {
     }
 
     private func binding(for id: String) -> Binding<String> {
-        Binding(get: { other[id] ?? "" }, set: { other[id] = $0 })
+        Binding(get: { other[id] ?? "" }, set: {
+            other[id] = $0
+            if delivery != nil && !$0.isEmpty { picked[id] = [] }
+        })
     }
 
     /// Picked options plus anything typed, by question.

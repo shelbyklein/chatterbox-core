@@ -239,7 +239,7 @@ struct ItemRow: View {
 
         case .questions:
             if let questions = item.questions, !questions.isEmpty {
-                QuestionsCard(item: item, questions: questions) { actions.answer(item.id, $0) }
+                QuestionsCard(item: item, questions: questions, copyToPrompt: actions.copyToPrompt) { actions.answer(item.id, $0) }
             }
 
         case .notice:

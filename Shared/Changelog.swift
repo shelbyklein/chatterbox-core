@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-13", changes: [
+            "Answer or dismiss optional Codex questions on Mac and iPhone while work continues. If the turn ends, add your answer to a follow-up draft.",
+            "Sidechats can save their own plans and other documents and message other sessions while the shared project stays read-only.",
             "Tap with three fingers on iPhone or Duo to add notes or draw on a screenshot, then name the new Chatterbox Sidechat before opening the draft.",
             "Finished threads on iPhone and Duo open at the first line of the final reply, even when files and notices follow it.",
             "Activity, Hubs, Chats, Agents and Desk on iPhone and Duo now follow the icons you choose in Mac Settings → Appearance → View icons.",

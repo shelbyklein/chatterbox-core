@@ -1800,6 +1800,30 @@ enum Companion {
         var itemIDs: [UUID]
     }
 
+    /// Nonblocking questions have no pending approval or request to resolve.
+    enum AsyncQuestionState: String, Codable, Hashable {
+        case open, sending, uncertain, answered, dismissed, ended
+
+        var acceptsInput: Bool { self == .open || self == .ended }
+        var label: String {
+            switch self {
+            case .open: "Optional question"
+            case .sending: "Sending answer…"
+            case .uncertain: "Delivery unconfirmed"
+            case .answered: "Answered"
+            case .dismissed: "Dismissed"
+            case .ended: "Turn ended · Follow up"
+            }
+        }
+
+        static func message(_ questions: [(String, String)], answers: [String: [String]]) -> String {
+            questions.compactMap { id, title -> String? in
+                guard let values = answers[id], !values.isEmpty else { return nil }
+                return "Question: " + title + "\nAnswer: " + values.joined(separator: ", ")
+            }.joined(separator: "\n\n")
+        }
+    }
+
     struct Item: Codable, Identifiable, Hashable {
         enum Kind: String, Codable { case user, assistant, thought, tool, plan, notice, approval, image, questions, shell }
         var id: UUID
@@ -1822,6 +1846,7 @@ enum Companion {
         var approval: Approval? = nil
         /// Question rows: what the agent asked, and the answers once sent.
         var questions: [Question]? = nil
+        var asyncQuestionState: AsyncQuestionState? = nil
         var answers: [String: [String]]? = nil
         /// Approval detail (the command, or the plan) and `!` command output.
         var detail: String? = nil
