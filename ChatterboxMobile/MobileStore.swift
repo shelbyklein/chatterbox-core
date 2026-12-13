@@ -172,12 +172,18 @@ final class MobileStore {
         return complete ? image : nil
     }
 
-    @ObservationIgnored private var creatingScreenshotSidechat = false
+    struct ScreenshotReview: Identifiable {
+        let id = UUID()
+        let parent: UUID
+        let image: UIImage
+    }
 
-    /// Capture synchronously, before a focus change, sheet dismissal or network refresh.
-    /// Only the title and parent go to the Mac. The PNG stays in the new local draft.
+    var screenshotReview: ScreenshotReview?
+    @ObservationIgnored private var presentingScreenshot = false
+
+    /// Capture the source window before closing a sheet or changing keyboard focus.
     func startScreenshotSidechat(in window: UIWindow) {
-        guard isPaired, !creatingScreenshotSidechat else { return }
+        guard isPaired, !presentingScreenshot, screenshotReview == nil else { return }
         guard !isStale else {
             screenshotProblem("Reconnect to your Mac and try again.", in: window)
             return
@@ -190,43 +196,38 @@ final class MobileStore {
             screenshotProblem("Couldn’t capture this window. Try again.", in: window)
             return
         }
-        creatingScreenshotSidechat = true
+        presentingScreenshot = true
         let pairing = pairingID
-        let title = "Screenshot · " + Date.now.formatted(.dateTime.month(.abbreviated).day().hour().minute())
         Task {
-            defer { creatingScreenshotSidechat = false }
-            let png = await Task.detached(priority: .userInitiated) { shot.pngData() }.value
+            defer { presentingScreenshot = false }
+            if let root = window.rootViewController, root.presentedViewController != nil {
+                await withCheckedContinuation { finished in
+                    root.dismiss(animated: false) { finished.resume() }
+                }
+                showingAgentBrowser = false
+                showingUsage = false
+                feedbackSketch = nil
+                dismissSheetsToken &+= 1
+            }
             guard isPaired, pairingID == pairing else { return }
-            guard let png, let image = PendingImage.make(from: png, name: "Screenshot.png") else {
-                screenshotProblem("Couldn’t prepare the screenshot. Try again.", in: window)
-                return
-            }
-            do {
-                let result = try await startSidechat(of: parent.id, title: title)
-                guard isPaired, pairingID == pairing else { return }
-                let id = result.summary.id
-                guard id != parent.id, result.summary.sidechatOf == parent.id else {
-                    screenshotProblem("The Mac didn’t return a Chatterbox Sidechat.", in: window)
-                    return
-                }
-                composer(for: id).add(MobileReviewResult(text: "", images: [image]), send: false)
-                if let root = window.rootViewController, root.presentedViewController != nil {
-                    await withCheckedContinuation { finished in
-                        root.dismiss(animated: false) { finished.resume() }
-                    }
-                    showingAgentBrowser = false
-                    showingUsage = false
-                    feedbackSketch = nil
-                    dismissSheetsToken &+= 1
-                }
-                guard isPaired, pairingID == pairing else { return }
-                pendingComposerFocus = id
-                MobilePushNotifications.shared.pendingChat = id
-            } catch {
-                guard isPaired, pairingID == pairing else { return }
-                screenshotProblem(error.localizedDescription, in: window)
-            }
+            screenshotReview = ScreenshotReview(parent: parent.id, image: shot)
         }
+    }
+
+    /// Only the confirmed name and parent go to the Mac. Notes and the PNG stay in the draft.
+    func createScreenshotSidechat(_ review: ScreenshotReview, title: String,
+                                  feedback: MobileReviewResult) async throws -> UUID {
+        guard isPaired, screenshotReview?.id == review.id, feedbackChat?.id == review.parent else {
+            throw MobileError(message: "The Chatterbox project is no longer available.")
+        }
+        let result = try await startSidechat(of: review.parent, title: title)
+        guard isPaired, screenshotReview?.id == review.id else { throw CancellationError() }
+        let id = result.summary.id
+        guard id != review.parent, result.summary.sidechatOf == review.parent else {
+            throw MobileError(message: "The Mac didn’t return a Chatterbox Sidechat.")
+        }
+        composer(for: id).add(feedback, send: false)
+        return id
     }
 
     /// Present over the source sheet without closing it or discarding the draft on failure.
@@ -682,6 +683,7 @@ final class MobileStore {
     }
 
     func forget() {
+        screenshotReview = nil
         pendingComposerFocus = nil
         resetWidgetUsage()
         listRefresh?.cancel()

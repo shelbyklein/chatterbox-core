@@ -132,6 +132,8 @@ struct MobileReviewView: View {
     /// When true (e.g. a newly captured screenshot), Done/Add is enabled even with zero marks or
     /// strokes and attaches the unannotated image on its own.
     let alwaysAttachImage: Bool
+    /// The screenshot shortcut keeps the editor mounted while asking for a thread name.
+    let dismissOnAdd: Bool
     let onAdd: (MobileReviewResult) -> Void
     @State private var extrasNote: String?
 
@@ -192,12 +194,13 @@ struct MobileReviewView: View {
 
     init(source: MobileReviewSource, extras: MobileReviewExtras? = nil, submitTitle: String = "Send",
          originalAttached: Bool = false, alwaysAttachImage: Bool = false, initialTool: ReviewToolMode = .browse,
-         onAdd: @escaping (MobileReviewResult) -> Void) {
+         dismissOnAdd: Bool = true, onAdd: @escaping (MobileReviewResult) -> Void) {
         self.source = source
         self.extras = extras
         self.submitTitle = submitTitle
         self.originalAttached = originalAttached
         self.alwaysAttachImage = alwaysAttachImage
+        self.dismissOnAdd = dismissOnAdd
         self.onAdd = onAdd
         _tool = State(initialValue: initialTool)
         switch source {
@@ -1182,7 +1185,7 @@ struct MobileReviewView: View {
 
     private func finish(_ result: MobileReviewResult) {
         onAdd(result)
-        dismiss()
+        if dismissOnAdd { dismiss() } else { adding = false }
     }
 
     private func failed() {
