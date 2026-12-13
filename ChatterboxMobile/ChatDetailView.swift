@@ -11,6 +11,19 @@ struct PendingImage: Identifiable {
     var upload: Companion.Upload
     var isVideo = false
     var durationText: String? = nil
+
+    static func make(from data: Data, name: String) -> PendingImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 192,
+        ]
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            return nil
+        }
+        return PendingImage(preview: UIImage(cgImage: thumb), upload: .init(name: name, data: data))
+    }
 }
 
 private struct PickedMovie: Transferable {
@@ -158,7 +171,10 @@ struct ChatDetailView: View {
     /// A pending image in the composer, tapped to add notes before sending.
     @State private var annotatingPending: PendingImage?
     @State private var preparingVideos = 0
-    @State private var attachmentProblem: String?
+    private var attachmentProblem: String? {
+        get { composerState.attachmentProblem }
+        nonmutating set { composerState.attachmentProblem = newValue }
+    }
     private var preparingMedia: Bool { preparingVideos > 0 || !photoPicks.isEmpty }
     @State private var photoPicks: [PhotosPickerItem] = []
     @State private var choosingPhotos = false
@@ -1431,17 +1447,11 @@ struct ChatDetailView: View {
     /// Keep the encoded representation supplied by Photos, Files, drop or paste.
     private func addImage(_ data: Data, name: String) {
         guard !exceedsFileLimit(data.count, name: name) else { return }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 192,
-        ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        guard let pending = PendingImage.make(from: data, name: name) else {
             attachmentProblem = "Couldn't read \(name)."
             return
         }
-        pendingImages.append(PendingImage(preview: UIImage(cgImage: thumb), upload: .init(name: name, data: data)))
+        pendingImages.append(pending)
     }
 
     // MARK: - Message box
@@ -1556,19 +1566,7 @@ struct ChatDetailView: View {
 
     /// From the + menu. iOS may ask "Allow Paste?" first.
     private func pasteImages() {
-        let board = UIPasteboard.general
-        for (index, provider) in board.itemProviders.enumerated() {
-            let item = IndexSet(integer: index)
-            let types = provider.registeredTypeIdentifiers
-            guard let type = types.first(where: { UTType($0)?.conforms(to: .image) == true }) else { continue }
-            if let data = board.data(forPasteboardType: type, inItemSet: item)?.first {
-                addImage(data, name: "Pasted image")
-            } else if let image = board.values(forPasteboardType: type, inItemSet: item)?.first as? UIImage,
-                      let data = image.pngData() {
-                // Some apps expose only rendered pixels on the clipboard.
-                addImage(data, name: "Pasted image")
-            }
-        }
+        store.pasteClipboard(into: chat.id, imagesOnly: true)
     }
 
     /// While the draft is "/" and part of a name: matching commands and skills.

@@ -1591,13 +1591,18 @@ private extension ChatListView {
         }
         .disabled(creatingSidechat || store.isStale)
         .accessibilityLabel("New Sidechat").accessibilityIdentifier("chatterbox-new-sidechat")
-        Button { store.startFeedback() } label: {
-            Label("Screenshot", systemImage: "camera.viewfinder")
+        Button { pasteToMainThread(root) } label: {
+            Label("Paste", systemImage: "doc.on.clipboard")
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
         }
-        .accessibilityLabel("Screenshot to Chatterbox").accessibilityIdentifier("chatterbox-feedback")
+        .accessibilityLabel("Paste clipboard to Main thread").accessibilityIdentifier("chatterbox-feedback")
+    }
+
+    private func pasteToMainThread(_ root: Companion.ChatSummary) {
+        store.pasteClipboard(into: root.id)
+        open(root)
     }
 
     @ViewBuilder func threadRows(_ title: String, _ chats: [Companion.ChatSummary]) -> some View {

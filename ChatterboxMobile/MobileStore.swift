@@ -3,6 +3,7 @@ import Network
 import Observation
 import Security
 import UIKit
+import UniformTypeIdentifiers
 
 struct MobileError: LocalizedError {
     var message: String
@@ -213,6 +214,116 @@ final class MobileStore {
             return
         }
         placeFeedback(MobileReviewResult(text: notes, images: [PendingImage(preview: image, upload: .init(name: "Screenshot", data: data))]))
+    }
+
+    private static let preferredClipboardImageTypes: [String] = [
+        UTType.png.identifier,
+        UTType.heic.identifier,
+        UTType.jpeg.identifier,
+        UTType.webP.identifier,
+        UTType.gif.identifier,
+    ]
+
+    /// Reads images (keeping original PNG/HEIC/JPEG/WebP/GIF bytes without recompressing) and,
+    /// unless `imagesOnly` is set, plain text / URLs from `UIPasteboard.general` into a chat's
+    /// composer draft without sending.
+    func pasteClipboard(into chatID: UUID, imagesOnly: Bool = false) {
+        let board = UIPasteboard.general
+        guard board.numberOfItems > 0 else { return }
+
+        var pastedImages: [PendingImage] = []
+        var pastedTexts: [String] = []
+        var problem: String?
+
+        func appendImageData(_ data: Data) -> Bool {
+            let usage = PromptUpload(bytes: data.count)
+            if usage.isOver {
+                problem = "Pasted image is too large (\(usage.label)). Choose a smaller file."
+                return true
+            }
+            guard let pending = PendingImage.make(from: data, name: "Pasted image") else { return false }
+            pastedImages.append(pending)
+            return true
+        }
+
+        for (index, types) in (board.types(forItemSet: nil) ?? []).enumerated() {
+            let item = IndexSet(integer: index)
+            let imageTypes = types.filter { UTType($0)?.conforms(to: .image) == true }
+            if !imageTypes.isEmpty {
+                var handled = false
+                let preferred = Self.preferredClipboardImageTypes.filter { imageTypes.contains($0) }
+                for type in preferred {
+                    if let data = board.data(forPasteboardType: type, inItemSet: item)?.first,
+                       appendImageData(data) {
+                        handled = true
+                        break
+                    }
+                }
+                if !handled {
+                    for type in imageTypes where !preferred.contains(type) {
+                        if let image = board.values(forPasteboardType: type, inItemSet: item)?.first as? UIImage,
+                           let png = image.pngData(),
+                           appendImageData(png) {
+                            handled = true
+                            break
+                        }
+                        if let data = board.data(forPasteboardType: type, inItemSet: item)?.first {
+                            if let png = UIImage(data: data)?.pngData(), appendImageData(png) {
+                                handled = true
+                                break
+                            }
+                            if appendImageData(data) {
+                                handled = true
+                                break
+                            }
+                        }
+                    }
+                }
+                continue
+            }
+
+            guard !imagesOnly else { continue }
+            if let type = types.first(where: { UTType($0)?.conforms(to: .plainText) == true }) {
+                let text = (board.values(forPasteboardType: type, inItemSet: item)?.first as? String)
+                    ?? board.data(forPasteboardType: type, inItemSet: item)?.first.flatMap { String(data: $0, encoding: .utf8) }
+                if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    pastedTexts.append(text)
+                }
+            } else if let type = types.first(where: { UTType($0)?.conforms(to: .url) == true }) {
+                let raw = board.values(forPasteboardType: type, inItemSet: item)?.first
+                let urlText = (raw as? URL)?.absoluteString
+                    ?? (raw as? String)
+                    ?? board.data(forPasteboardType: type, inItemSet: item)?.first.flatMap { String(data: $0, encoding: .utf8) }
+                if let urlText, !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    pastedTexts.append(urlText)
+                }
+            }
+        }
+
+        if pastedImages.isEmpty && pastedTexts.isEmpty && problem == nil {
+            if board.hasImages, let images = board.images {
+                for image in images {
+                    if let png = image.pngData() { _ = appendImageData(png) }
+                }
+            } else if !imagesOnly, board.hasStrings, let strings = board.strings {
+                pastedTexts.append(contentsOf: strings.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+            } else if !imagesOnly, board.hasURLs, let urls = board.urls {
+                pastedTexts.append(contentsOf: urls.map(\.absoluteString).filter { !$0.isEmpty })
+            }
+        }
+
+        let draft = composer(for: chatID)
+        if !pastedImages.isEmpty {
+            draft.images.append(contentsOf: pastedImages)
+        }
+        if !pastedTexts.isEmpty {
+            let joined = pastedTexts.joined(separator: "\n")
+            let existing = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            draft.text = existing.isEmpty ? joined : draft.text + "\n\n" + joined
+        }
+        if let problem {
+            draft.attachmentProblem = problem
+        }
     }
 
     func composer(for chat: UUID) -> MobileComposerDraft<PendingImage> {

@@ -14,6 +14,7 @@ final class MobileComposerDraft<Image> {
 
     var text: String { didSet { persistText(text) } }
     var images: [Image] { didSet { persistImages(images) } }
+    var attachmentProblem: String?
     private(set) var inFlight: UUID?
     var sending: Bool { inFlight != nil }
     /// Something filled the box to be sent at once (a review's Send): the chat sends it as
@@ -37,6 +38,7 @@ final class MobileComposerDraft<Image> {
         inFlight = submission.id
         text = ""
         images = []
+        attachmentProblem = nil
         return submission
     }
 
