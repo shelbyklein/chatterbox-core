@@ -1138,6 +1138,7 @@ final class AppModel {
     /// Hides a chat from the main lists and stops its agent. Nothing is removed; a project
     /// chat keeps its folder, and opening that folder again brings the chat back.
     func archive(_ session: ChatSession) {
+        guard !session.record.isMainChatterboxThread else { return }
         let discardEmpty = !session.hasMessages && session.record.projectFolder == nil && session.record.sidechatOf == nil && session.record.agentID == nil
         if selectedID == session.id {
             let home = showingHome, hubsOpen = showingHubs, activity = showingActivity, automations = showingAutomations, commandCenter = showingCommandCenter, archive = showingArchive
@@ -1157,6 +1158,7 @@ final class AppModel {
     }
 
     func delete(_ session: ChatSession, selectingReplacement: Bool = true) {
+        guard !session.record.isMainChatterboxThread else { return }
         if RuntimeClient.usesDaemon {
             RuntimeOutbox.shared.delete(session.id)
             // Gone from the lists now, not after the service's next full chat list (seconds

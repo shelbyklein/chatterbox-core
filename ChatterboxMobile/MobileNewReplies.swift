@@ -961,8 +961,6 @@ struct MobileNewReplies: View {
             .accessibilityAction { open(entry.chat) }
             .accessibilityAction(named: "Dismiss from Activity") { dismiss(entry) }
             .accessibilityAction(named: "Rename Session") { rename(entry.chat) }
-            .accessibilityAction(named: "Archive Session") { manage(entry.chat, deleting: false) }
-            .accessibilityAction(named: "Delete Session") { manage(entry.chat, deleting: true) }
             .contextMenu {
                 if entry.reply != nil {
                     Button { markRead(entry.chat.id) } label: { Label("Mark as Read", systemImage: "checkmark.circle") }
@@ -973,8 +971,10 @@ struct MobileNewReplies: View {
                     Label(entry.chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: entry.chat.pinnedRank == nil ? "pin" : "pin.slash")
                 }
                 Button { rename(entry.chat) } label: { Label("Rename", systemImage: "pencil") }
-                Button { manage(entry.chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }
-                Button(role: .destructive) { manage(entry.chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
+                if !entry.chat.isMainChatterboxThread {
+                    Button { manage(entry.chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }
+                    Button(role: .destructive) { manage(entry.chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
+                }
             }
             .disabled(busy.contains(entry.chat.id))
         }
@@ -1213,12 +1213,17 @@ private struct MobileActivityRows: UIViewRepresentable {
             let entry = parent.entries[indexPath.row]
             let busy = parent.busy.contains(entry.chat.id)
             (cell as? MobileActivityCell)?.configure(entry, busy: busy, now: parent.now, stale: parent.stale)
-            cell.accessibilityCustomActions = [
+            var actions = [
                 UIAccessibilityCustomAction(name: "Rename Session") { [weak self] _ in self?.parent.rename(entry.chat); return true },
-                UIAccessibilityCustomAction(name: "Dismiss from Activity") { [weak self] _ in self?.parent.dismiss(entry); return true },
-                UIAccessibilityCustomAction(name: "Archive Session") { [weak self] _ in self?.parent.archive(entry.chat); return true },
-                UIAccessibilityCustomAction(name: "Delete Session") { [weak self] _ in self?.parent.delete(entry.chat); return true }
+                UIAccessibilityCustomAction(name: "Dismiss from Activity") { [weak self] _ in self?.parent.dismiss(entry); return true }
             ]
+            if !entry.chat.isMainChatterboxThread {
+                actions += [
+                    UIAccessibilityCustomAction(name: "Archive Session") { [weak self] _ in self?.parent.archive(entry.chat); return true },
+                    UIAccessibilityCustomAction(name: "Delete Session") { [weak self] _ in self?.parent.delete(entry.chat); return true }
+                ]
+            }
+            cell.accessibilityCustomActions = actions
         }
         func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
             let chat = parent.entries[indexPath.row].chat
@@ -1228,12 +1233,17 @@ private struct MobileActivityRows: UIViewRepresentable {
             let entry = parent.entries[indexPath.row]
             guard !parent.busy.contains(entry.chat.id) else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-                UIMenu(children: [
+                var items: [UIMenuElement] = [
                     UIAction(title: "Rename", image: UIImage(systemName: "pencil")) { _ in self?.parent.rename(entry.chat) },
-                    UIAction(title: "Dismiss from Activity", image: UIImage(systemName: "checkmark")) { _ in self?.parent.dismiss(entry) },
-                    UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in self?.parent.archive(entry.chat) },
-                    UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in self?.parent.delete(entry.chat) }
-                ])
+                    UIAction(title: "Dismiss from Activity", image: UIImage(systemName: "checkmark")) { _ in self?.parent.dismiss(entry) }
+                ]
+                if !entry.chat.isMainChatterboxThread {
+                    items += [
+                        UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in self?.parent.archive(entry.chat) },
+                        UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in self?.parent.delete(entry.chat) }
+                    ]
+                }
+                return UIMenu(children: items)
             }
         }
         /// Swiping left clears the row from Activity: all the way, or partway and tap Dismiss.
@@ -1257,7 +1267,7 @@ private struct MobileActivityRows: UIViewRepresentable {
         /// runs on a full swipe.
         func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
             let entry = parent.entries[indexPath.row]
-            guard !parent.busy.contains(entry.chat.id) else { return nil }
+            guard !parent.busy.contains(entry.chat.id), !entry.chat.isMainChatterboxThread else { return nil }
             let archive = UIContextualAction(style: .normal, title: "Archive") { [weak self] _, _, done in
                 done(true)
                 tableView.setEditing(false, animated: false)

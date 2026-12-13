@@ -312,6 +312,13 @@ enum Companion {
 
         /// Effective provider identity for colors and icons ("bedrock" when on Bedrock).
         var displayBackend: String { bedrockModel != nil ? "bedrock" : backend }
+        /// True for the permanent top-level Chatterbox project thread (cannot be archived or deleted).
+        var isMainChatterboxThread: Bool {
+            guard worktreeBranch == nil, worktreeOf == nil, sidechatOf == nil, sidequestOf == nil, workOf == nil, agentID == nil else {
+                return false
+            }
+            return project?.caseInsensitiveCompare("Chatterbox") == .orderedSame
+        }
     }
 
     /// One chat, with its recent transcript.

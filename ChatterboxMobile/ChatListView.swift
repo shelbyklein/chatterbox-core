@@ -1345,6 +1345,7 @@ struct ChatListView: View {
     }
 
     private func archive(_ chat: Companion.ChatSummary) {
+        guard !chat.isMainChatterboxThread else { return }
         Task {
             _ = try? await store.setArchived(true, chat: chat.id)
             if selection == chat.id { closeChat() }
@@ -1400,7 +1401,9 @@ struct ChatListView: View {
             .listRowSeparator(regular ? .automatic : .hidden)
             .contextMenu { chatActions(chat) }
             .swipeActions(edge: .trailing) {
-                Button(role: .destructive) { archive(chat) } label: { Label("Archive", systemImage: "archivebox") }
+                if !chat.isMainChatterboxThread {
+                    Button(role: .destructive) { archive(chat) } label: { Label("Archive", systemImage: "archivebox") }
+                }
             }
     }
 
@@ -1435,7 +1438,9 @@ struct ChatListView: View {
             Button { promoting = .init(chat: chat, kind: .project) } label: { Label("Make Project…", systemImage: "folder.badge.plus") }
                 .disabled(chat.isRunning)
         }
-        Button(role: .destructive) { archive(chat) } label: { Label("Archive", systemImage: "archivebox") }
+        if !chat.isMainChatterboxThread {
+            Button(role: .destructive) { archive(chat) } label: { Label("Archive", systemImage: "archivebox") }
+        }
     }
 
     /// Opens a chat, even one the list doesn't show yet (a new, empty chat).

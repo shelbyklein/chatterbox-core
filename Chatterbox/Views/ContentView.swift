@@ -784,16 +784,20 @@ extension ContentView {
                     }
                 }
             }
-            Button(session.record.automationID != nil ? "End Automation Thread" : session.record.sidechatOf != nil ? "End Sidechat" : "Archive Session",
-                   systemImage: "archivebox") {
-                model.archive(session)
+            if !session.record.isMainChatterboxThread {
+                Button(session.record.automationID != nil ? "End Automation Thread" : session.record.sidechatOf != nil ? "End Sidechat" : "Archive Session",
+                       systemImage: "archivebox") {
+                    model.archive(session)
+                }
             }
         } else {
             Button("Unarchive Session", systemImage: "tray.and.arrow.up") { model.unarchive(session) }
         }
-        Divider()
-        Button(role: .destructive) { pendingDelete = session } label: {
-            Label("Delete Session\u{2026}", systemImage: "trash")
+        if !session.record.isMainChatterboxThread {
+            Divider()
+            Button(role: .destructive) { pendingDelete = session } label: {
+                Label("Delete Session\u{2026}", systemImage: "trash")
+            }
         }
     }
 }

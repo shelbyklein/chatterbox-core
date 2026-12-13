@@ -973,12 +973,13 @@ struct ChatDetailView: View {
             if detail?.canFork == true {
                 Button { forkChat() } label: { Label("Fork", systemImage: "arrow.triangle.branch") }
             }
-            Divider()
             if detail?.isArchived == true {
+                Divider()
                 Button { perform { try await store.setArchived(false, chat: chat.id) } } label: {
                     Label("Unarchive", systemImage: "tray.and.arrow.up")
                 }
-            } else {
+            } else if !summary.isMainChatterboxThread {
+                Divider()
                 Button(role: .destructive) {
                     Task {
                         do { _ = try await store.setArchived(true, chat: chat.id); closeChat(); await store.loadChats() }
@@ -1046,6 +1047,7 @@ struct ChatDetailView: View {
         case .fork: forkChat()
         case .unarchive: perform { try await store.setArchived(false, chat: chat.id) }
         case .archive:
+            guard !summary.isMainChatterboxThread else { return }
             Task {
                 do { _ = try await store.setArchived(true, chat: chat.id); closeChat(); await store.loadChats() }
                 catch { self.error = error.localizedDescription }

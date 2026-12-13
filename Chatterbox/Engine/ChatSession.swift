@@ -1581,6 +1581,7 @@ final class ChatSession: Identifiable {
     }
 
     func setArchived(_ archived: Bool) {
+        if archived, record.isMainChatterboxThread { return }
         if let remoteCommand {
             remoteCommand("archive",["archived":.bool(archived)])
             // Show it now rather than after the service's round trip, which can take seconds

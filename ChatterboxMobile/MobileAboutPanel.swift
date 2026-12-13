@@ -428,7 +428,7 @@ struct MobileAboutPanel: View {
                     }
                     if detail?.isArchived == true {
                         actionChip("Unarchive", "Unarchive", "tray.and.arrow.up", "about-unarchive") { perform(.unarchive) }
-                    } else {
+                    } else if !summary.isMainChatterboxThread {
                         actionChip("Archive", "Archive", "archivebox", "about-archive") { perform(.archive) }
                     }
                 }

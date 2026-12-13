@@ -523,6 +523,7 @@ final class CompanionServer {
             return .json(CompanionMapper.detail(session, model: model))
         case ("DELETE", 3) where parts[1] == "chats":
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            if session.record.isMainChatterboxThread { return .error(403, "The main Chatterbox thread can't be deleted.") }
             #if CHATTERBOX_HEADLESS
             do { try model.runtime.remove(session.id) }
             catch { return .error(503, "Couldn't delete the chat. Try again after reconnecting.") }
@@ -953,6 +954,9 @@ final class CompanionServer {
             #endif
         case ("POST", 4) where parts[1] == "chats" && (parts[3] == "archive" || parts[3] == "unarchive"):
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            if parts[3] == "archive", session.record.isMainChatterboxThread {
+                return .error(403, "The main Chatterbox thread can't be archived.")
+            }
             let shown = model.selectedID
             if parts[3] == "archive" { model.archive(session) } else { session.setArchived(false) }
             if let shown, shown != session.id, model.sessions.contains(where: { $0.id == shown }) { model.selectedID = shown }

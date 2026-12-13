@@ -379,6 +379,18 @@ struct ConversationRecord: Codable {
     var isInProject: Bool { studioID == nil && hubID == nil && (projectFolder != nil || sidechatProjectFolder != nil) }
     /// True for regular Sidechats (sharing the parent's folder without a worktree; excludes sidequests and work threads).
     var isReadOnlySidechat: Bool { sidechatOf != nil && sidequestOf == nil && workOf == nil }
+    /// True for the permanent top-level Chatterbox project thread (cannot be archived or deleted).
+    var isMainChatterboxThread: Bool {
+        guard worktreeOf == nil, sidechatOf == nil, sidequestOf == nil, workOf == nil, agentID == nil, automationID == nil else {
+            return false
+        }
+        if let nick = projectNickname, nick.caseInsensitiveCompare("Chatterbox") == .orderedSame { return true }
+        if let folder = projectFolder {
+            let name = URL(fileURLWithPath: folder).lastPathComponent
+            if name.caseInsensitiveCompare("Chatterbox") == .orderedSame { return true }
+        }
+        return false
+    }
 
     /// Where the chat sits in the sidebar, as AppModel's session index groups it.
     struct Place: Equatable {
