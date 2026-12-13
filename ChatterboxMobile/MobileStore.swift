@@ -149,7 +149,7 @@ final class MobileStore {
         }
         showingAgentBrowser = true
     }
-    /// One widget-created chat may request the keyboard after its composer mounts.
+    /// A new chat may request the keyboard after its composer mounts.
     var pendingComposerFocus: UUID?
     /// Feedback (from the menu): the app's screenshot open in Mark Up.
     var feedbackSketch: SketchRequest?
@@ -163,6 +163,81 @@ final class MobileStore {
             .first { ($0.project ?? $0.title) == "Chatterbox" && $0.worktreeBranch == nil && $0.sidechatOf == nil }
     }
 
+    private func captureWindow(_ window: UIWindow) -> UIImage? {
+        guard !window.isHidden, !window.bounds.isEmpty else { return nil }
+        var complete = false
+        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            complete = window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        }
+        return complete ? image : nil
+    }
+
+    @ObservationIgnored private var creatingScreenshotSidechat = false
+
+    /// Capture synchronously, before a focus change, sheet dismissal or network refresh.
+    /// Only the title and parent go to the Mac. The PNG stays in the new local draft.
+    func startScreenshotSidechat(in window: UIWindow) {
+        guard isPaired, !creatingScreenshotSidechat else { return }
+        guard !isStale else {
+            screenshotProblem("Reconnect to your Mac and try again.", in: window)
+            return
+        }
+        guard let parent = feedbackChat else {
+            screenshotProblem("Open the Chatterbox project on your Mac and try again.", in: window)
+            return
+        }
+        guard let shot = captureWindow(window) else {
+            screenshotProblem("Couldn’t capture this window. Try again.", in: window)
+            return
+        }
+        creatingScreenshotSidechat = true
+        let pairing = pairingID
+        let title = "Screenshot · " + Date.now.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        Task {
+            defer { creatingScreenshotSidechat = false }
+            let png = await Task.detached(priority: .userInitiated) { shot.pngData() }.value
+            guard isPaired, pairingID == pairing else { return }
+            guard let png, let image = PendingImage.make(from: png, name: "Screenshot.png") else {
+                screenshotProblem("Couldn’t prepare the screenshot. Try again.", in: window)
+                return
+            }
+            do {
+                let result = try await startSidechat(of: parent.id, title: title)
+                guard isPaired, pairingID == pairing else { return }
+                let id = result.summary.id
+                guard id != parent.id, result.summary.sidechatOf == parent.id else {
+                    screenshotProblem("The Mac didn’t return a Chatterbox Sidechat.", in: window)
+                    return
+                }
+                composer(for: id).add(MobileReviewResult(text: "", images: [image]), send: false)
+                if let root = window.rootViewController, root.presentedViewController != nil {
+                    await withCheckedContinuation { finished in
+                        root.dismiss(animated: false) { finished.resume() }
+                    }
+                    showingAgentBrowser = false
+                    showingUsage = false
+                    feedbackSketch = nil
+                    dismissSheetsToken &+= 1
+                }
+                guard isPaired, pairingID == pairing else { return }
+                pendingComposerFocus = id
+                MobilePushNotifications.shared.pendingChat = id
+            } catch {
+                guard isPaired, pairingID == pairing else { return }
+                screenshotProblem(error.localizedDescription, in: window)
+            }
+        }
+    }
+
+    /// Present over the source sheet without closing it or discarding the draft on failure.
+    private func screenshotProblem(_ message: String, in window: UIWindow) {
+        var presenter = window.rootViewController
+        while let next = presenter?.presentedViewController { presenter = next }
+        let alert = UIAlertController(title: "Couldn’t Start Screenshot Sidechat", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        presenter?.present(alert, animated: true)
+    }
+
     /// Feedback, step 1: a picture of the app as it looks now, opened in Mark Up.
     func startFeedback() {
         guard feedbackSketch == nil else { return }
@@ -171,8 +246,9 @@ final class MobileStore {
             .flatMap(\.windows)
         guard let window = windows.first(where: { $0.isKeyWindow && !$0.isHidden })
             ?? windows.first(where: { !$0.isHidden }) else { return }
-        let shot = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            window.drawHierarchy(in: window.bounds, afterScreenUpdates: false)
+        guard let shot = captureWindow(window) else {
+            feedbackProblem = "Couldn’t capture this window. Try again."
+            return
         }
         let hadModal = showingAgentBrowser || showingUsage || window.rootViewController?.presentedViewController != nil
         if hadModal {
