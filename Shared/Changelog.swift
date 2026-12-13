@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-13", changes: [
+            "On iPhone and Duo, queued prompts set to Send Next now show the Send Next icon on the left instead of a vertical line.",
             "Protected the main Chatterbox thread from being archived or deleted on Mac, iPhone, and Duo (its Sidechats and work threads can still be archived or deleted as usual).",
             "On iPhone and Duo, write your first message in New Chat, choose a destination and model, then send. If project setup fails, your draft stays available.",
             "Answer or dismiss optional Codex questions on Mac and iPhone while work continues. If the turn ends, add your answer to a follow-up draft.",

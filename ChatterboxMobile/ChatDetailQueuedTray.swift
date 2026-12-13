@@ -525,17 +525,20 @@ struct MobileQueuedMessagesTray: View {
         if scheduled(item) {
             RoundedRectangle(cornerRadius: single ? 0 : 10, style: .continuous)
                 .fill(accent.opacity(single ? 0.08 : 0.13))
-                .overlay(alignment: .leading) {
-                    Capsule()
-                        .fill(accent.opacity(0.85))
-                        .frame(width: 2.5)
-                        .padding(.leading, single ? 5 : 3)
-                        .padding(.vertical, single ? 12 : 8)
-                }
                 .padding(.horizontal, single ? 0 : -9)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
+    }
+
+    private var sendingNextBadge: some View {
+        Image(systemName: "arrow.turn.down.right")
+            .font(.system(size: 10.5, weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: 20, height: 20)
+            .background(Circle().fill(accent))
+            .accessibilityLabel("Sending next")
+            .accessibilityIdentifier("queued-sending-next-icon")
     }
 
     private var collapsibleCard: some View {
@@ -706,6 +709,10 @@ struct MobileQueuedMessagesTray: View {
                         .padding(.bottom, 8)
                 }
                 HStack(alignment: .top, spacing: 8) {
+                    if scheduled(singleItem) && !autoResume {
+                        sendingNextBadge
+                            .frame(height: 32)
+                    }
                     Button {
                         expandedActionsItemID = nil
                         onEdit(singleItem)
@@ -822,12 +829,14 @@ struct MobileQueuedMessagesTray: View {
             .buttonStyle(.plain)
             .accessibilityLabel(isSelected ? "Selected for Auto-resume" : "Not selected for Auto-resume")
             .accessibilityIdentifier("queued-auto-checkbox")
+        } else if isNext && !isPaused {
+            sendingNextBadge
         } else {
             Text("\(idx + 1)")
                 .font(.caption2.weight(.bold).monospacedDigit())
-                .foregroundStyle(isNext ? .white : .secondary)
-                .frame(width: 18, height: 18)
-                .background(Circle().fill(isNext ? accent : Color.primary.opacity(0.10)))
+                .foregroundStyle(.secondary)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.primary.opacity(0.10)))
         }
     }
 
