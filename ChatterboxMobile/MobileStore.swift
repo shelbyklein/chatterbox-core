@@ -1473,7 +1473,17 @@ final class MobileStore {
     /// Writes the network response to disk, then atomically installs a validated local PDF.
     func downloadPDF(_ file: Companion.File, in chat: UUID,
                      progress: @escaping @MainActor @Sendable (Int64, Int64) -> Void) async throws -> MobilePDFCache.Entry {
-        guard let connection, let token else { throw MobileError(message: "Pair this device with your Mac to download the PDF.") }
+        try await downloadFile(file, in: chat, progress: progress) { url in
+            try MobilePDFCache.save(url, file: file, chat: chat)
+        }
+    }
+
+    /// All original files use the same paired routes, progress and cancellation as PDFs.
+    /// Consume the session's temporary file before URLSession cleanup, without buffering it in RAM.
+    func downloadFile<Result: Sendable>(_ file: Companion.File, in chat: UUID,
+                     progress: @escaping @MainActor @Sendable (Int64, Int64) -> Void,
+                     consume: @escaping @Sendable (URL) throws -> Result) async throws -> Result {
+        guard let connection, let token else { throw MobileError(message: "Pair this device with your Mac to download the file.") }
         var lastError: Error = MobileError(message: "Couldn't reach \(connection.macName).")
         for host in routes(connection) {
             try Task.checkCancellation()
@@ -1490,7 +1500,7 @@ final class MobileStore {
                     try checkStatus(data, response)
                 }
                 try Task.checkCancellation()
-                let entry = try await Task.detached { try MobilePDFCache.save(temporary, file: file, chat: chat) }.value
+                let entry = try await Task.detached { try consume(temporary) }.value
                 if host != connection.hosts.first { moveToFront(host) }
                 return entry
             } catch let error as MobileError { throw error }

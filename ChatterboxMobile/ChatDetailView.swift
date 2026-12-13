@@ -179,7 +179,7 @@ struct ChatDetailView: View {
     @State private var photoPicks: [PhotosPickerItem] = []
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
-    @State private var reviewingPDF: Companion.File?
+    @State private var reviewingFile: Companion.File?
     /// Web link tapped in the transcript: lets you open in Agent Browser or Safari.
     @State private var pendingWebLink: URL?
     /// Shown when submitting a new prompt while a queue already exists, letting the user choose Do Now vs Add to Queue.
@@ -290,8 +290,14 @@ struct ChatDetailView: View {
             if scheme == "chatterbox-document" {
                 if let id = url.host.flatMap(UUID.init(uuidString:)),
                    let file = detail?.items.flatMap(\.attachments).first(where: { $0.id == id }) {
-                    reviewingPDF = file
-                } else { error = "That PDF is no longer listed in this chat. Refresh the chat and try again." }
+                    reviewingFile = file
+                } else { error = "That file is no longer listed in this chat. Refresh the chat and try again." }
+                return .handled
+            }
+            // The service resolves local Markdown destinations to file IDs. An unconverted
+            // path (removed file or older Mac) has no meaning on the phone.
+            if scheme.isEmpty || scheme == PathLinks.scheme {
+                error = "This file isn’t available from your Mac. Check that it still exists and refresh the chat."
                 return .handled
             }
             if scheme == "file" || scheme == "chatterbox-path" {
@@ -348,7 +354,7 @@ struct ChatDetailView: View {
                  ? "Run this prompt right away (stopping the current turn), send it automatically right after this turn finishes, or add it to the queue?"
                  : "Run this prompt now or add it to the queue?")
         }
-        .fullScreenCover(item: $reviewingPDF) { file in MobilePDFViewer(file: file, chat: chat.id) }
+        .fullScreenCover(item: $reviewingFile) { file in MobileLinkedFileViewer(file: file, chat: chat.id) }
         .fullScreenCover(item: $sketch) { request in
             SketchView(request: request) { image, notes in
                 if let data = image.pngData() {
