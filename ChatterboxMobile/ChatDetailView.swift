@@ -1741,6 +1741,7 @@ struct ChatDetailView: View {
             if let detail, !queuedItems.isEmpty {
                 MobileQueuedMessagesTray(
                     items: queuedItems,
+                    sendAccent: agentAccent,
                     isRunning: summary.isRunning,
                     autoResume: detail.autoResumeQueued == true,
                     autoResumePausedReason: detail.autoResumePausedReason,
@@ -1905,13 +1906,7 @@ struct ChatDetailView: View {
 
                     // While the agent works, the send button adds to the reply; hold it to Send Now.
                     Button { Task { await send() } } label: {
-                        Image(systemName: sending ? "ellipsis" : "arrow.up")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundStyle(canSend ? Color.white : Color.secondary)
-                            .frame(width: 30, height: 30)
-                            .background(Circle().fill(canSend ? agentAccent : Color.primary.opacity(0.11)))
-                            .frame(width: 32, height: 32)
-                            .contentShape(Rectangle())
+                        MobileComposerSendIcon(accent: agentAccent, canSend: canSend, sending: sending)
                     }
                     .buttonStyle(.plain)
                     .disabled(!canSend)

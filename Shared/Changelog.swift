@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "On iPhone and Duo, queued prompts now have the same round Send arrow as the message box, on the left of the action row.",
             "GPT-6.3-Astra now uses an 872K context window by default, so it can keep more of a long conversation in view.",
             "Sidechats are now read-only across Claude, Codex, and Gemini so parallel Sidechats never conflict with a parent thread's files — inspect code, research, and write plans to send upstream.",
             "On iPhone and Duo, the Paste button on the Chatterbox main thread card opens the thread with your clipboard (image or text) pasted right into the message box.",

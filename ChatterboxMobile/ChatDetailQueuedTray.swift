@@ -119,8 +119,26 @@ struct MobileOfflineQueueTray: View {
     }
 }
 
+/// Shared by the composer and individual queued prompts.
+struct MobileComposerSendIcon: View {
+    let accent: Color
+    var canSend = true
+    var sending = false
+
+    var body: some View {
+        Image(systemName: sending ? "ellipsis" : "arrow.up")
+            .font(.system(size: 14, weight: .bold))
+            .foregroundStyle(canSend ? Color.white : Color.secondary)
+            .frame(width: 30, height: 30)
+            .background(Circle().fill(canSend ? accent : Color.primary.opacity(0.11)))
+            .frame(width: 32, height: 32)
+            .contentShape(Rectangle())
+    }
+}
+
 struct MobileQueuedMessagesTray: View {
     let items: [Companion.Item]
+    let sendAccent: Color
     let isRunning: Bool
     let autoResume: Bool
     let autoResumePausedReason: String?
@@ -389,11 +407,22 @@ struct MobileQueuedMessagesTray: View {
         .accessibilityIdentifier(identifier)
     }
 
-    /// Inline labeled action strip that slides open directly below the prompt row (never covering its text).
+    /// Inline action strip that slides open directly below the prompt row (never covering its text).
     @ViewBuilder
     private func inlineActionStrip(for item: Companion.Item, index: Int?) -> some View {
         let isNext = isRunning && item.sendNext == true
         HStack(spacing: 6) {
+            Button {
+                withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
+                onSend(item.id)
+            } label: {
+                MobileComposerSendIcon(accent: sendAccent)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(sendLabel)
+            .accessibilityHint(isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message")
+            .accessibilityIdentifier("queued-send-now")
+
             if isRunning && !autoResume {
                 inlineActionPill(
                     title: isNext ? "Next ✓" : "Next",
@@ -408,18 +437,6 @@ struct MobileQueuedMessagesTray: View {
                     withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
                     onSendNext(item.id)
                 }
-            }
-
-            inlineActionPill(
-                title: "Send",
-                systemImage: "arrow.up",
-                style: isRunning ? .neutral(emphasized: true) : .filled(accent),
-                label: sendLabel,
-                hint: isRunning ? "Stops the current turn and sends immediately" : "Sends the queued message",
-                identifier: "queued-send-now"
-            ) {
-                withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }
-                onSend(item.id)
             }
 
             Spacer(minLength: 4)
