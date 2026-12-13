@@ -25,6 +25,7 @@ enum Changelog {
             "Activity, Hubs, Chats, Agents and Desk on iPhone and Duo now follow the icons you choose in Mac Settings → Appearance → View icons.",
             "On iPhone and Duo, queued prompts now show Delete on the left and Next and Send together on the right.",
             "On iPhone and Duo, chats open at the start of the latest message and keep only the two most recent turns on the device. Load earlier messages when needed.",
+            "On iPhone and Duo, tap a local file link in a reply to preview, save or share it through your paired Mac. This also works in older chats.",
             "In Mac Settings, Model Providers now groups the connection settings for Claude Code, Codex, Gemini and Amazon Bedrock.",
             "Choose icons for Activity, Hubs, Chats, Agents and Desk in Mac Settings → Appearance → View icons.",
             "Removed Command Center from the Mac toolbar and Go menu, along with its ⌘5 shortcut.",

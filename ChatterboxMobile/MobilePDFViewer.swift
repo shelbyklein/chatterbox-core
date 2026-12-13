@@ -1,4 +1,6 @@
 import PDFKit
+import QuickLook
+import WebKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -109,8 +111,8 @@ struct MobilePDFViewer: View {
                         .disabled(document == nil)
                 }
             }
-            .sheet(isPresented: $exporting) { if let entry { PDFExportPicker(url: entry.url) } }
-            .sheet(isPresented: $sharing) { if let entry { PDFShareSheet(url: entry.url) } }
+            .sheet(isPresented: $exporting) { if let entry { FileExportPicker(url: entry.url) } }
+            .sheet(isPresented: $sharing) { if let entry { FileShareSheet(url: entry.url) } }
             .fullScreenCover(item: $commenting) { request in
                 MobileReviewView(source: request.source, initialTool: .comment) { result in
                     // Into this session's message box, then back to the session to send it.
@@ -226,7 +228,7 @@ private struct PDFReviewSurface: UIViewRepresentable {
     }
 }
 
-private struct PDFExportPicker: UIViewControllerRepresentable {
+private struct FileExportPicker: UIViewControllerRepresentable {
     let url: URL
     @Environment(\.dismiss) private var dismiss
     func makeCoordinator() -> Coordinator { Coordinator { dismiss() } }
@@ -243,8 +245,162 @@ private struct PDFExportPicker: UIViewControllerRepresentable {
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finished() }
     }
 }
-private struct PDFShareSheet: UIViewControllerRepresentable {
+private struct FileShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+/// Keep PDF review and its offline library separate from temporary downloads.
+struct MobileLinkedFileViewer: View {
+    let file: Companion.File
+    let chat: UUID
+
+    var body: some View {
+        if file.mediaType == "application/pdf" || (file.name as NSString).pathExtension.lowercased() == "pdf" {
+            MobilePDFViewer(file: file, chat: chat)
+        } else {
+            LinkedFileDownload(file: file, chat: chat)
+        }
+    }
+}
+
+/// Each presentation owns a private directory, even for same-named files in different chats.
+private final class DownloadedFile: Sendable {
+    let url: URL
+
+    init(_ source: URL, name: String) throws {
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let leaf = (name as NSString).lastPathComponent
+        guard !leaf.isEmpty, leaf != ".", leaf != "..", !leaf.contains("/") else {
+            throw MobileError(message: "Invalid file name.")
+        }
+        url = folder.appendingPathComponent(leaf)
+        do {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+            try fm.moveItem(at: source, to: url)
+        } catch {
+            try? fm.removeItem(at: folder)
+            throw MobileError(message: "Couldn’t save this download. Check the available storage on your device.")
+        }
+    }
+
+    deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+}
+
+private struct LinkedFileDownload: View {
+    let file: Companion.File
+    let chat: UUID
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var downloaded: DownloadedFile?
+    @State private var problem: String?
+    @State private var attempt = 0
+    @State private var progress: Double?
+    @State private var exporting = false
+    @State private var sharing = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let downloaded {
+                    preview(downloaded.url)
+                } else if let problem {
+                    VStack(spacing: 16) {
+                        Text(problem).multilineTextAlignment(.center)
+                        Button("Try Again") { attempt += 1 }
+                    }.padding()
+                } else {
+                    VStack(spacing: 12) {
+                        ProgressView(value: progress)
+                        Text("Downloading from Mac…").foregroundStyle(.secondary)
+                    }.padding()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle(file.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(downloaded == nil && problem == nil ? "Cancel" : "Done") { dismiss() }
+                }
+                if downloaded != nil {
+                    ToolbarItemGroup(placement: .bottomBar) {
+                        Button { exporting = true } label: { Label("Save to Files", systemImage: "folder.badge.plus") }
+                            .accessibilityIdentifier("linked-file-save")
+                        Spacer()
+                        Button { sharing = true } label: { Label("Share", systemImage: "square.and.arrow.up") }
+                            .accessibilityIdentifier("linked-file-share")
+                    }
+                }
+            }
+            .sheet(isPresented: $exporting) { if let downloaded { FileExportPicker(url: downloaded.url) } }
+            .sheet(isPresented: $sharing) { if let downloaded { FileShareSheet(url: downloaded.url) } }
+        }
+        .task(id: attempt) {
+            guard downloaded == nil else { return }
+            problem = nil
+            progress = nil
+            do {
+                let name = file.name
+                let result = try await store.downloadFile(file, in: chat) { received, total in
+                    if total > 0 { progress = min(1, Double(received) / Double(total)) }
+                } consume: { try DownloadedFile($0, name: name) }
+                try Task.checkCancellation()
+                downloaded = result
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
+        }
+    }
+
+    @ViewBuilder private func preview(_ url: URL) -> some View {
+        let ext = url.pathExtension.lowercased()
+        if ["html", "htm", "svg", "gif"].contains(ext) {
+            LinkedWebPreview(url: url)
+        } else if ext != "zip", QLPreviewController.canPreview(url as NSURL) {
+            LinkedQuickLook(url: url).accessibilityIdentifier("linked-file-preview")
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: ext == "zip" ? "doc.zipper" : "doc").font(.largeTitle)
+                Text(file.name).font(.headline).multilineTextAlignment(.center)
+                if let bytes = file.byteCount {
+                    Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)).foregroundStyle(.secondary)
+                }
+                Button("Save to Files") { exporting = true }.buttonStyle(.borderedProminent)
+            }.padding()
+        }
+    }
+}
+
+private struct LinkedQuickLook: UIViewControllerRepresentable {
+    let url: URL
+    func makeCoordinator() -> Source { Source(url) }
+    func makeUIViewController(context: Context) -> QLPreviewController {
+        let controller = QLPreviewController()
+        controller.dataSource = context.coordinator
+        return controller
+    }
+    func updateUIViewController(_ controller: QLPreviewController, context: Context) {}
+
+    final class Source: NSObject, QLPreviewControllerDataSource {
+        let url: URL
+        init(_ url: URL) { self.url = url }
+        func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+        func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { url as NSURL }
+    }
+}
+
+private struct LinkedWebPreview: UIViewRepresentable {
+    let url: URL
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: config)
+        // A standalone document, with no access to the authenticated session or sibling files.
+        view.loadFileURL(url, allowingReadAccessTo: url)
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {}
 }
