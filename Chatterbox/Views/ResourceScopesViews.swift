@@ -20,6 +20,44 @@ struct ScopeEnablementView: View {
     @State private var expandedHubs: Set<UUID> = []
     @State private var showThreads = false
     @State private var columnCount = 1
+    @State private var cachedHubGroups: [HubGroup] = []
+    @State private var cachedStandaloneProjects: [StandaloneProject] = []
+    @State private var cachedRecentThreads: [ChatSession] = []
+
+    private struct StandaloneProject: Identifiable {
+        let name: String
+        let folder: String
+        let parentScopes: [ToolScope]
+        var id: String { folder }
+    }
+
+    private struct CacheKey: Equatable {
+        let hubIDs: [UUID]
+        let spokeCount: Int
+        let projectScopeKeys: [String]
+        let sessionCount: Int
+        let tagCount: Int
+    }
+
+    private var cacheKey: CacheKey {
+        let activeHubs = model.activeHubs
+        return CacheKey(
+            hubIDs: activeHubs.map(\.id),
+            spokeCount: activeHubs.reduce(0) { $0 + $1.spokes.count },
+            projectScopeKeys: sets.keys.filter { $0.hasPrefix("project:") }.sorted(),
+            sessionCount: model.sessions.count,
+            tagCount: tagRegistry.activeTags.count
+        )
+    }
+
+    private func rebuildScopeCache() {
+        let groups = buildHubGroups()
+        cachedHubGroups = groups
+        cachedStandaloneProjects = buildStandaloneProjects(excluding: groups)
+        cachedRecentThreads = model.sessions
+            .filter { $0.record.archivedAt == nil && $0.record.agentID == nil }
+            .sorted { $0.record.updatedAt > $1.record.updatedAt }
+    }
 
     private static let gutter: CGFloat = 12
 
@@ -48,7 +86,7 @@ struct ScopeEnablementView: View {
         var id: UUID { hub.id }
     }
 
-    private var hubGroups: [HubGroup] {
+    private func buildHubGroups() -> [HubGroup] {
         let icons = SpaceIcons.shared
         return model.activeHubs.map { hub in
             let hubParents: [ToolScope] = [.chatterbox] + (hub.tagSlug.map { [.tag($0)] } ?? [])
@@ -70,7 +108,7 @@ struct ScopeEnablementView: View {
         }
     }
 
-    private func standaloneProjects(excluding hubs: [HubGroup]) -> [(name: String, folder: String, parentScopes: [ToolScope])] {
+    private func buildStandaloneProjects(excluding hubs: [HubGroup]) -> [StandaloneProject] {
         let owned = Set(hubs.flatMap { $0.spaces.map(\.folder) })
         var byNorm: [String: (String, String)] = [:]
         for session in model.sidebarProjects {
@@ -89,14 +127,8 @@ struct ScopeEnablementView: View {
             .sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
             .map { name, norm in
                 let tags = tagRegistry.slugs(forProject: norm).filter { tagRegistry.tag(for: $0) != nil }.sorted()
-                return (name, norm, [.chatterbox] + tags.map { .tag($0) })
+                return StandaloneProject(name: name, folder: norm, parentScopes: [.chatterbox] + tags.map { .tag($0) })
             }
-    }
-
-    private var recentThreads: [ChatSession] {
-        model.sessions
-            .filter { $0.record.archivedAt == nil && $0.record.agentID == nil }
-            .sorted { $0.record.updatedAt > $1.record.updatedAt }
     }
 
     private func matches(_ text: String) -> Bool {
@@ -157,9 +189,8 @@ struct ScopeEnablementView: View {
 
                     playbooks
                     agents
-                    let groups = hubGroups
-                    hubs(groups)
-                    folders(excluding: groups)
+                    hubs(cachedHubGroups)
+                    folders
                     threads
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -172,6 +203,7 @@ struct ScopeEnablementView: View {
                 .padding(.bottom, 20)
             }
         }
+        .onChange(of: cacheKey, initial: true) { rebuildScopeCache() }
     }
 
     @ViewBuilder private var playbooks: some View {
@@ -293,14 +325,14 @@ struct ScopeEnablementView: View {
         }
     }
 
-    @ViewBuilder private func folders(excluding groups: [HubGroup]) -> some View {
-        let projects = standaloneProjects(excluding: groups).filter {
+    @ViewBuilder private var folders: some View {
+        let projects = cachedStandaloneProjects.filter {
             matches($0.name) && passesActiveFilter(.project($0.folder), parents: $0.parentScopes)
         }
         if !projects.isEmpty {
             groupSection("Standalone Folders") {
                 scopeGrid {
-                    ForEach(projects, id: \.folder) { project in
+                    ForEach(projects) { project in
                         scopeCell(project.name, subtitle: (project.folder as NSString).abbreviatingWithTildeInPath,
                                   path: project.folder, scope: .project(project.folder), parents: project.parentScopes) {
                             symbol("folder")
@@ -312,7 +344,7 @@ struct ScopeEnablementView: View {
     }
 
     @ViewBuilder private var threads: some View {
-        let matching = recentThreads.filter { session in
+        let matching = cachedRecentThreads.filter { session in
             matches(session.title) && (!activeOnly || isEffectiveOn(.chat(session.id), threadParents(session)))
         }
         if !matching.isEmpty {

@@ -18,6 +18,8 @@ struct Attachment: Codable, Identifiable, Equatable, Hashable {
     var path: String
     var mediaType: String
     var kind: Kind
+    /// Cached on-disk byte size populated at import time so composer upload meters avoid per-keystroke disk stats.
+    var byteCount: Int? = nil
 
     var url: URL { URL(fileURLWithPath: path) }
 }
@@ -35,7 +37,12 @@ enum Attachments {
     }
 
     private static func fileSize(_ file: Attachment) -> Int {
-        (try? file.url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if let cached = file.byteCount { return cached }
+        return fileSize(at: file.url)
+    }
+
+    private static func fileSize(at url: URL) -> Int {
+        (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
     }
 
     static let directory: URL = {
@@ -63,7 +70,8 @@ enum Attachments {
         let dest = try folder(for: id).appendingPathComponent(safeName(name))
         try FileManager.default.copyItem(at: source, to: dest)
         return Attachment(id: id, name: name, path: dest.path,
-                          mediaType: type.preferredMIMEType ?? "application/octet-stream", kind: kind(of: type, at: dest))
+                          mediaType: type.preferredMIMEType ?? "application/octet-stream", kind: kind(of: type, at: dest),
+                          byteCount: fileSize(at: dest))
     }
 
     static let rasterTypes: [UTType] = [.png, .jpeg, .gif, .webP, .heic, .heif, .tiff, .bmp]
@@ -103,7 +111,8 @@ enum Attachments {
         let dest = try folder(for: id).appendingPathComponent(safeName(filename))
         try FileManager.default.copyItem(at: source, to: dest)
         return Attachment(id: id, name: filename, path: dest.path,
-                          mediaType: type.preferredMIMEType ?? "application/octet-stream", kind: .image)
+                          mediaType: type.preferredMIMEType ?? "application/octet-stream", kind: .image,
+                          byteCount: fileSize(at: dest))
     }
 
     enum ImageTarget { case claude, bedrock, gemini, codex }
@@ -250,7 +259,9 @@ enum Attachments {
     static func reference(_ url: URL) -> Attachment {
         let type = UTType(filenameExtension: url.pathExtension) ?? .data
         return Attachment(name: url.lastPathComponent, path: url.path,
-                          mediaType: type.preferredMIMEType ?? "text/html", kind: type.conforms(to: .image) && url.pathExtension.lowercased() != "svg" ? .image : .text)
+                          mediaType: type.preferredMIMEType ?? "text/html",
+                          kind: type.conforms(to: .image) && url.pathExtension.lowercased() != "svg" ? .image : .text,
+                          byteCount: fileSize(at: url))
     }
 
     // MARK: - Pasteboard

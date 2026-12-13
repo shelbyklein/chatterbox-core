@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-12", changes: [
+            "Smoother typing and searching on Mac and iPhone/Duo: cached attachment file sizes at import time, pre-indexed mobile Global Search so typing doesn't re-sort all sessions, and eliminated per-keystroke disk checks when filtering Mac Settings → Skills, MCP Servers, and Connectors.",
             "Codex now finds the skills enabled for each chat and shows them in the / menu, even when two chats share a folder.",
             "On iPhone and Duo, name a new sidechat before it opens. Cancel to leave your thread list unchanged.",
             "On iPhone and Duo, titles sit left and actions right. Search active and archived threads from any tab, the Desk, or a chat.",

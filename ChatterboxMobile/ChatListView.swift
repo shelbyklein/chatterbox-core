@@ -1810,6 +1810,7 @@ private struct MobileGlobalSearch: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @FocusState private var focused: Bool
+    @State private var indexed: [Match] = []
     @State private var archiveQuery = ""
     @State private var archived: [Companion.ChatSummary] = []
     @State private var archiveFailed = false
@@ -1818,35 +1819,45 @@ private struct MobileGlobalSearch: View {
     private struct Match: Identifiable {
         let chat: Companion.ChatSummary
         let place: String
+        let haystack: String
         var id: UUID { chat.id }
     }
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private func activeResults(_ groups: [Companion.ChatGroup]) -> [Match] {
-        let words = term.split(whereSeparator: \.isWhitespace).map(String.init)
+    /// Precomputes deduplicated, recency-sorted search entries once per chat list update
+    /// so typing filters in-memory strings without rebuilding parent maps or re-sorting.
+    private func rebuildIndex() {
+        let groups = store.chatList?.groups ?? []
         let parents = Dictionary(groups.flatMap(\.chats).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var seen = Set<UUID>()
         var matches: [Match] = []
+        matches.reserveCapacity(parents.count)
         for group in groups {
-            for chat in group.chats {
+            for chat in group.chats where seen.insert(chat.id).inserted {
                 let parent = chat.nestedParentID.flatMap { parents[$0] }
                 let location = [chat.hubName ?? group.title, chat.spaceName, parent?.title]
                     .compactMap { $0 }.joined(separator: " › ")
                 let text = [chat.title, chat.project, chat.subtitle, location, chat.worktreeBranch,
                             chat.threadFolder, parent?.project, chat.tags?.joined(separator: " ")]
                     .compactMap { $0 }.joined(separator: " ")
-                guard words.allSatisfy({ text.localizedStandardContains($0) }),
-                      seen.insert(chat.id).inserted else { continue }
-                matches.append(Match(chat: chat, place: location))
+                matches.append(Match(chat: chat, place: location, haystack: text))
             }
         }
-        return matches.sorted { $0.chat.updatedAt > $1.chat.updatedAt }
+        indexed = matches.sorted { $0.chat.updatedAt > $1.chat.updatedAt }
+    }
+
+    private func filteredActive(_ queryTerm: String) -> [Match] {
+        guard !queryTerm.isEmpty else { return Array(indexed.prefix(12)) }
+        let words = queryTerm.split(whereSeparator: \.isWhitespace).map(String.init)
+        return indexed.filter { entry in
+            words.allSatisfy { entry.haystack.localizedStandardContains($0) }
+        }
     }
 
     var body: some View {
-        let active = activeResults(store.chatList?.groups ?? [])
         let current = term
+        let active = filteredActive(current)
         let pending = archiveQuery != current
         VStack(spacing: 12) {
             HStack {
@@ -1874,7 +1885,7 @@ private struct MobileGlobalSearch: View {
             List {
                 if !active.isEmpty {
                     Section(current.isEmpty ? "Recent sessions" : "Active sessions") {
-                        ForEach(current.isEmpty ? Array(active.prefix(12)) : active) { match in
+                        ForEach(active) { match in
                             result(match.chat, place: match.place)
                         }
                     }
@@ -1900,6 +1911,7 @@ private struct MobileGlobalSearch: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .onAppear { focused = true }
+        .onChange(of: store.chatListRevision, initial: true) { rebuildIndex() }
         .task(id: current) {
             archived = []
             archiveFailed = false

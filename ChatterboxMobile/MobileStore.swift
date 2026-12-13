@@ -39,8 +39,12 @@ final class MobileStore {
     }
 
     private(set) var connection: Connection?
+    private(set) var chatListRevision = 0
     private(set) var chatList: Companion.ChatList? {
-        didSet { MobileWidgetSync.update(chatList, macName: connection?.macName ?? "") }
+        didSet {
+            chatListRevision &+= 1
+            MobileWidgetSync.update(chatList, macName: connection?.macName ?? "")
+        }
     }
     private(set) var hubList: Companion.HubList?
     private(set) var skills: [Companion.SkillSummary] = []
