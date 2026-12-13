@@ -717,7 +717,13 @@ struct ChatDetailView: View {
         guard detail != nil else { return }
         positionedLive = !history.isCached
         let rows = visibleItems
-        let last = rows.last { $0.kind == .assistant || $0.kind == .user || $0.kind == .image } ?? rows.last
+        // A finished turn can end with generated files or notices. Never reach
+        // past a newer unanswered prompt to find an older response.
+        let reply = summary.isRunning || summary.isWaitingOnYou ? nil : rows.reversed()
+            .prefix { $0.kind != .user }
+            .first { $0.kind == .assistant && !$0.isCommentary && !$0.isStreaming
+                && (!$0.text.isEmpty || !$0.attachments.isEmpty) }
+        let last = reply ?? rows.last { $0.kind == .assistant || $0.kind == .user || $0.kind == .image } ?? rows.last
         guard let last else { followingNewest = true; return }
         followingNewest = false
         openingMessage = last.id

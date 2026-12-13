@@ -263,6 +263,9 @@ struct ChatView: View {
     @State private var pendingTurnJumpID: UUID? = nil
     /// Token invalidating older delayed scroll-to-turn retries when the user clicks again or scrolls manually.
     @State private var scrollJumpToken = UUID()
+    @State private var openingReply: UUID?
+    @State private var openingScrollToken: UUID?
+    @State private var transcriptHeight: CGFloat = 0
     /// True while the transcript viewport is near the newest messages; false when scrolled up reading earlier history.
     @State private var isNearBottom = true
     /// ⌘F: searching this chat (ChatFind.swift).
@@ -629,213 +632,267 @@ struct ChatView: View {
 
     // MARK: - Transcript
 
-    private var transcript: some View {
-        ScrollViewReader { proxy in
-            let page = findWindow.map(windowPage) ?? transcriptPage()
-            let allTurns = session.transcriptLoaded ? session.allTurns : []
-            let firstShownIndex = session.transcriptStart + page.start
-            ScrollView {
-                if !session.transcriptLoaded {
-                    VStack(spacing: 12) {
-                        if let problem = session.transcriptProblem {
-                            Text("Couldn’t load this conversation").font(.headline)
-                            Text(problem).font(.caption).foregroundStyle(.secondary)
-                            Button("Retry") { model.loadTranscript(session) }
-                        } else { ProgressView("Loading recent messages…") }
-                    }
-                    .frame(maxWidth: .infinity).padding(.top, 60)
-                } else if session.items.isEmpty && model.delayedPrompts[session.id] == nil {
-                    EmptyChatView(session: session) { draft = $0; submit() }
-                        .padding(.top, 60)
-                } else {
-                    // Only the drawn tail is grouped and badged; long histories aren't walked per render.
-                    // The rows take the chat's width; the widest one can't widen the column.
-                    FlexibleWidth {
-                    Group {
-                    let agents = page.agents
-                    // A bounded eager stack keeps WebKit views and hit regions in the same
-                    // layout pass. LazyVStack + bottom anchoring can blank the transcript
-                    // on macOS 26 when offscreen web previews change size.
-                    VStack(alignment: .leading, spacing: 0) {
-                        if findWindow != nil {
-                            Button { findWindow = nil; isNearBottom = true; keepBottom(proxy) } label: {
-                                Label("Showing messages around a match \u{00B7} Back to latest", systemImage: "arrow.down.to.line")
-                                    .font(.callout)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
-                            .frame(maxWidth: .infinity)
-                            .padding(.bottom, 10)
-                        }
-                        // Long chats draw only their newest turns; clicking reveals the previous prompt + reply.
-                        if page.hasEarlier || session.hasEarlierTranscript {
-                            let earlierTurns = allTurns.filter { $0.index < firstShownIndex }
-                            let previousTurn = earlierTurns.last
-                            let helpText: String = {
-                                if let previousTurn {
-                                    let more = earlierTurns.count > 1 ? " (\(earlierTurns.count) earlier turns)" : ""
-                                    return "Load previous prompt & reply\(more): \(previousTurn.preview)"
-                                }
-                                let earlier = earlierRowCount(before: page.start) + session.transcriptStart
-                                return "\(earlier) earlier rows in this session"
-                            }()
-                            Button {
-                                loadPreviousTurn(page: page, proxy: proxy)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    ZStack {
-                                        if session.loadingEarlierTranscript {
-                                            ProgressView().controlSize(.mini)
-                                        } else {
-                                            Image(systemName: "arrow.up.circle")
-                                        }
-                                    }
-                                    .frame(width: 14, height: 14)
-                                    Text(session.loadingEarlierTranscript ? "Loading earlier messages…" : "Load earlier messages")
-                                }
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(session.loadingEarlierTranscript)
-                            .frame(maxWidth: .infinity)
-                            .padding(.bottom, 10)
-                            .id("loadEarlierMessages")
-                            .accessibilityIdentifier("loadEarlierMessages")
-                            .help(helpText)
-                            if let problem = session.transcriptProblem {
-                                Text(problem).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        ForEach(page.rows) { row in
-                            switch row {
-                            case .item(let item):
-                                Group {
-                                    if isWaitingOnYou(item) {
-                                        waitingMarker(item)
-                                    } else {
-                                        ItemView(item: item, isActive: session.isRunning && item.id == session.items.last?.id,
-                                                 agent: agents[item.id] ?? session.record.backend,
-                                                 onApproval: session.resolveApproval, onAnswer: session.answerQuestions,
-                                                 onSendNow: session.sendQueuedNow,
-                                                 onEditItem: session.updateItemText)
-                                    }
-                                }
-                                .padding(.vertical, rowPadding(item))
-                                .background(findHighlight([item.id]))
-                                .id(item.id)
-                            case .steps(let steps, let seconds, let active):
-                                StepGroup(steps: steps, seconds: seconds, isActive: active,
-                                          expanded: Binding(get: { openStepGroups.contains(row.id) },
-                                                            set: { if $0 { openStepGroups.insert(row.id) } else { openStepGroups.remove(row.id) } })) { item in
-                                    ItemView(item: item, isActive: active && item.id == session.items.last?.id,
-                                             agent: agents[item.id] ?? session.record.backend)
-                                        .padding(.vertical, rowPadding(item))
-                                }
-                                .padding(.vertical, appearance.style.paragraphSpacing / 2)
-                                .background(findHighlight(steps.map(\.id)))
-                                .id(row.id)
-                            }
-                        }
-                        if let delayed = model.delayedPrompts[session.id] {
-                            DelayedPromptRow(
-                                prompt: delayed,
-                                agent: session.record.backend,
-                                onRecall: { recallDelayedPrompt() },
-                                onSendNow: { model.flushDelayedPrompt(for: session, now: false) }
-                            )
-                            .id("delayed-\(delayed.id)")
-                        }
-                        if session.isRunning && !isVisiblyWorking {
-                            TypingIndicator()
-                        }
-                        // The transcript's bottom margin is this marker, so scrolling to it reaches the very end
-                        // (and the view stays pinned there as the typing dots and replies arrive).
-                        Color.clear.frame(height: compact ? 12 : 20).id("bottom")
-                    }
-                    }
-                    .padding(.horizontal, compact ? 20 : 24)
-                    .padding(.top, compact ? 12 : 20)
-                    .frame(maxWidth: appearance.style.contentWidth)
-                    .environment(\.readerStyle, appearance.style)
-                    .environment(\.bubbleTint, session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : nil)
-                    .environment(\.reviewImage, ImageReviewAction { reviewing = $0 })
-                    .environment(\.replyActionResolver, ReplyActionResolver(
-                        items: session.items,
-                        send: { [weak session] in
-                            pinVisibleStartIfNeeded()
-                            isNearBottom = true
-                            session?.send($0)
-                        },
-                        tint: appearance.style.agentColor(for: session),
-                        copyToPrompt: { text in
-                            draft = SendDelayPreference.combine(draft, with: text)
-                            composerFocused = true
-                        }
-                    ))
-                    .environment(\.openAgentBrowser) {
-                        AgentBrowserClient.shared.selectSessionTab(session.id)
-                        model.showingAgentBrowser = true
-                    }
-                    .environment(\.pinMessage, PinMessageAction(chat: showsPins ? session.record.id : nil))
-                    .environment(\.openChat, OpenChatAction { [session] id in
-                        if compact || tileContext != nil { model.selectedID = id } else { model.peek(id, from: session.id) }
-                    })
-                    .frame(maxWidth: .infinity)
+    private func transcriptRows(_ rows: ArraySlice<TranscriptRow>, agents: [UUID: Backend]) -> some View {
+        ForEach(rows) { row in
+            switch row {
+            case .item(let item):
+                Group {
+                    if isWaitingOnYou(item) {
+                        waitingMarker(item)
+                    } else {
+                        ItemView(item: item, isActive: session.isRunning && item.id == session.items.last?.id,
+                                 agent: agents[item.id] ?? session.record.backend,
+                                 onApproval: session.resolveApproval, onAnswer: session.answerQuestions,
+                                 onSendNow: session.sendQueuedNow,
+                                 onEditItem: session.updateItemText)
                     }
                 }
-            }
-            .defaultScrollAnchor(.bottom)
-            .modifier(TranscriptScrollTracker(isNearBottom: $isNearBottom) {
-                scrollJumpToken = UUID()
-            })
-            .overlay(alignment: .leading) {
-                if !compact, session.transcriptLoaded, findWindow == nil, allTurns.count >= 2 {
-                    TurnDotsRail(
-                        turns: allTurns,
-                        firstShownIndex: firstShownIndex,
-                        loadingTurnID: pendingTurnJumpID,
-                        availableHeight: chatHeight,
-                        accent: appearance.style.agentColor(for: session)
-                    ) { turn in
-                        jumpToTurn(turn, page: page, proxy: proxy)
-                    }
-                    .padding(.leading, 6)
-                    .zIndex(20)
+                .padding(.vertical, rowPadding(item))
+                .background(findHighlight([item.id]))
+                .id(item.id)
+            case .steps(let steps, let seconds, let active):
+                StepGroup(steps: steps, seconds: seconds, isActive: active,
+                          expanded: Binding(get: { openStepGroups.contains(row.id) },
+                                            set: { if $0 { openStepGroups.insert(row.id) } else { openStepGroups.remove(row.id) } })) { item in
+                    ItemView(item: item, isActive: active && item.id == session.items.last?.id,
+                             agent: agents[item.id] ?? session.record.backend)
+                        .padding(.vertical, rowPadding(item))
                 }
+                .padding(.vertical, appearance.style.paragraphSpacing / 2)
+                .background(findHighlight(steps.map(\.id)))
+                .id(row.id)
             }
-            .task(id: session.id) {
-                pinVisibleStartIfNeeded()
-                // The eager stack needs its first layout before ScrollViewReader can
-                // find the bottom. Do this only on entry, not when loading older rows.
-                await Task.yield()
-                guard !Task.isCancelled else { return }
-                pinVisibleStartIfNeeded()
-                proxy.scrollTo("bottom", anchor: .bottom)
-                Diagnostics.signposts.emitEvent("Chat shown")
-                keepBottom(proxy)
+        }
+    }
+
+    @ViewBuilder
+    private func transcriptPageRows(_ rows: [TranscriptRow], agents: [UUID: Backend]) -> some View {
+        let start = openingReply.flatMap { id in rows.lastIndex { $0.id == id } } ?? rows.endIndex
+        transcriptRows(rows[..<start], agents: agents)
+        if start < rows.endIndex {
+            // Leave any spare space below the reply and its files.
+            VStack(alignment: .leading, spacing: 0) {
+                transcriptRows(rows[start...], agents: agents)
             }
-            .onChange(of: session.transcriptLoaded) { _, loaded in
-                if loaded { pinVisibleStartIfNeeded() }
+            .frame(minHeight: max(0, transcriptHeight - (compact ? 12 : 20)), alignment: .topLeading)
+        }
+    }
+
+    private func positionOnOpen(_ proxy: ScrollViewProxy) async {
+        openingReply = nil
+        guard session.transcriptLoaded else { return }
+        // Wait for the initial page, including chats loaded from the service.
+        await Task.yield()
+        guard !Task.isCancelled, !find.isOpen, pinJump == nil,
+              !pendingTurnReveal, pendingTurnJumpID == nil else { return }
+        pinVisibleStartIfNeeded()
+        Diagnostics.signposts.emitEvent("Chat shown")
+        if !session.isRunning, !session.isWaitingOnYou, model.delayedPrompts[session.id] == nil,
+           let id = TranscriptPaging.finalReplyID(in: session.items) {
+            openingReply = id
+            alignOpeningReply(id, proxy: proxy)
+        } else {
+            keepBottom(proxy)
+        }
+    }
+
+    private func alignOpeningReply(_ id: UUID, proxy: ScrollViewProxy) {
+        reinforceScroll(to: id, proxy: proxy, animated: false)
+        openingScrollToken = scrollJumpToken
+    }
+
+    private func observeTranscript(_ proxy: ScrollViewProxy) -> some View {
+        let loadedID: UUID? = session.transcriptLoaded ? session.id : nil
+        return transcriptScroll(proxy)
+            .task(id: loadedID) {
+                await positionOnOpen(proxy)
             }
             .onChange(of: session.isRunning) { _, running in
                 if !running { stopStatus = nil; requestingStop = false }
                 // The typing dots appear when the agent starts, after the message showed: keep them in view
                 // only when the reader is already following the bottom (never yank them away from earlier history).
-                else if !find.isOpen && isNearBottom && !pendingTurnReveal && pendingTurnJumpID == nil { keepBottom(proxy) }
+                else {
+                    openingReply = nil
+                    scrollJumpToken = UUID()
+                    if !find.isOpen && isNearBottom && !pendingTurnReveal && pendingTurnJumpID == nil { keepBottom(proxy) }
+                }
             }
             .onChange(of: session.items.count) {
                 pinVisibleStartIfNeeded()
-                if find.isOpen { find.recompute() }
+                if self.find.isOpen { self.find.recompute() }
             }
             .onChange(of: session.items.last?.id) { oldID, newID in
                 guard !find.isOpen, oldID != nil, newID != nil, oldID != newID else { return }
+                if openingReply != nil, TranscriptPaging.finalReplyID(in: session.items) != openingReply {
+                    openingReply = nil
+                    scrollJumpToken = UUID()
+                }
                 if isNearBottom && olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil {
                     scrollToBottom(proxy)
                 }
             }
+    }
+
+    private func transcriptScroll(_ proxy: ScrollViewProxy) -> some View {
+        let page = findWindow.map(windowPage) ?? transcriptPage()
+        let allTurns = session.transcriptLoaded ? session.allTurns : []
+        let firstShownIndex = session.transcriptStart + page.start
+        return ScrollView {
+            if !session.transcriptLoaded {
+                VStack(spacing: 12) {
+                    if let problem = session.transcriptProblem {
+                        Text("Couldn’t load this conversation").font(.headline)
+                        Text(problem).font(.caption).foregroundStyle(.secondary)
+                        Button("Retry") { model.loadTranscript(session) }
+                    } else { ProgressView("Loading recent messages…") }
+                }
+                .frame(maxWidth: .infinity).padding(.top, 60)
+            } else if session.items.isEmpty && model.delayedPrompts[session.id] == nil {
+                EmptyChatView(session: session) { draft = $0; submit() }
+                    .padding(.top, 60)
+            } else {
+                // Only the drawn tail is grouped and badged; long histories aren't walked per render.
+                // The rows take the chat's width; the widest one can't widen the column.
+                FlexibleWidth {
+                Group {
+                let agents = page.agents
+                // A bounded eager stack keeps WebKit views and hit regions in the same
+                // layout pass. LazyVStack + bottom anchoring can blank the transcript
+                // on macOS 26 when offscreen web previews change size.
+                VStack(alignment: .leading, spacing: 0) {
+                    if findWindow != nil {
+                        Button { findWindow = nil; isNearBottom = true; keepBottom(proxy) } label: {
+                            Label("Showing messages around a match \u{00B7} Back to latest", systemImage: "arrow.down.to.line")
+                                .font(.callout)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 10)
+                    }
+                    // Long chats draw only their newest turns; clicking reveals the previous prompt + reply.
+                    if page.hasEarlier || session.hasEarlierTranscript {
+                        let earlierTurns = allTurns.filter { $0.index < firstShownIndex }
+                        let previousTurn = earlierTurns.last
+                        let helpText: String = {
+                            if let previousTurn {
+                                let more = earlierTurns.count > 1 ? " (\(earlierTurns.count) earlier turns)" : ""
+                                return "Load previous prompt & reply\(more): \(previousTurn.preview)"
+                            }
+                            let earlier = earlierRowCount(before: page.start) + session.transcriptStart
+                            return "\(earlier) earlier rows in this session"
+                        }()
+                        Button {
+                            loadPreviousTurn(page: page, proxy: proxy)
+                        } label: {
+                            HStack(spacing: 6) {
+                                ZStack {
+                                    if session.loadingEarlierTranscript {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Image(systemName: "arrow.up.circle")
+                                    }
+                                }
+                                .frame(width: 14, height: 14)
+                                Text(session.loadingEarlierTranscript ? "Loading earlier messages…" : "Load earlier messages")
+                            }
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(session.loadingEarlierTranscript)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 10)
+                        .id("loadEarlierMessages")
+                        .accessibilityIdentifier("loadEarlierMessages")
+                        .help(helpText)
+                        if let problem = session.transcriptProblem {
+                            Text(problem).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    transcriptPageRows(page.rows, agents: agents)
+                    if let delayed = model.delayedPrompts[session.id] {
+                        DelayedPromptRow(
+                            prompt: delayed,
+                            agent: session.record.backend,
+                            onRecall: { recallDelayedPrompt() },
+                            onSendNow: { model.flushDelayedPrompt(for: session, now: false) }
+                        )
+                        .id("delayed-\(delayed.id)")
+                    }
+                    if session.isRunning && !isVisiblyWorking {
+                        TypingIndicator()
+                    }
+                    // The transcript's bottom margin is this marker, so scrolling to it reaches the very end
+                    // (and the view stays pinned there as the typing dots and replies arrive).
+                    Color.clear.frame(height: compact ? 12 : 20).id("bottom")
+                }
+                }
+                .padding(.horizontal, compact ? 20 : 24)
+                .padding(.top, compact ? 12 : 20)
+                .frame(maxWidth: appearance.style.contentWidth)
+                .environment(\.readerStyle, appearance.style)
+                .environment(\.bubbleTint, session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : nil)
+                .environment(\.reviewImage, ImageReviewAction { reviewing = $0 })
+                .environment(\.replyActionResolver, ReplyActionResolver(
+                    items: session.items,
+                    send: { [weak session] in
+                        pinVisibleStartIfNeeded()
+                        isNearBottom = true
+                        session?.send($0)
+                    },
+                    tint: appearance.style.agentColor(for: session),
+                    copyToPrompt: { text in
+                        draft = SendDelayPreference.combine(draft, with: text)
+                        composerFocused = true
+                    }
+                ))
+                .environment(\.openAgentBrowser) {
+                    AgentBrowserClient.shared.selectSessionTab(session.id)
+                    model.showingAgentBrowser = true
+                }
+                .environment(\.pinMessage, PinMessageAction(chat: showsPins ? session.record.id : nil))
+                .environment(\.openChat, OpenChatAction { [session] id in
+                    if compact || tileContext != nil { model.selectedID = id } else { model.peek(id, from: session.id) }
+                })
+                .frame(maxWidth: .infinity)
+                }
+            }
+        }
+        .defaultScrollAnchor(openingReply == nil ? .bottom : .top)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            transcriptHeight = height
+            // The composer can finish sizing after the opening scroll. Respect
+            // any intervening reader scroll, search or jump to another turn.
+            if let id = openingReply, openingScrollToken == scrollJumpToken, !find.isOpen {
+                alignOpeningReply(id, proxy: proxy)
+            }
+        }
+        .modifier(TranscriptScrollTracker(isNearBottom: $isNearBottom) {
+            scrollJumpToken = UUID()
+        })
+        .overlay(alignment: .leading) {
+            if !compact, session.transcriptLoaded, findWindow == nil, allTurns.count >= 2 {
+                TurnDotsRail(
+                    turns: allTurns,
+                    firstShownIndex: firstShownIndex,
+                    loadingTurnID: pendingTurnJumpID,
+                    availableHeight: chatHeight,
+                    accent: appearance.style.agentColor(for: session)
+                ) { turn in
+                    jumpToTurn(turn, page: page, proxy: proxy)
+                }
+                .padding(.leading, 6)
+                .zIndex(20)
+            }
+        }
+    }
+
+    private var transcript: some View {
+        ScrollViewReader { proxy in
+            observeTranscript(proxy)
             .onChange(of: model.delayedPrompts[session.id]) { _, delayed in
                 if delayed != nil, !find.isOpen { isNearBottom = true; scrollToBottom(proxy) }
             }
