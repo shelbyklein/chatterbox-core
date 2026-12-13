@@ -99,16 +99,25 @@ struct MobileTranscriptRows: View {
     let openingHeight: CGFloat
 
     var body: some View {
-        let recentCutoff = max(0, items.count - 4)
-        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+        let start = openingMessage.flatMap { id in items.lastIndex { $0.id == id } } ?? items.endIndex
+        rows(in: items[..<start])
+        if start < items.endIndex {
+            // Give the entire response one viewport, keeping trailing files
+            // and notices next to the text even when the reply is short.
+            VStack(alignment: .leading, spacing: 14) {
+                rows(in: items[start...])
+            }
+            .frame(minHeight: openingHeight, alignment: .topLeading)
+        }
+    }
+
+    private func rows(in slice: ArraySlice<Companion.Item>) -> some View {
+        let recentCutoff = items.count - 4
+        return ForEach(Array(zip(slice.indices, slice)), id: \.1.id) { index, item in
             ItemRow(item: item, chat: chat, backend: backend, actions: actions,
                     replyActions: (item.kind == .assistant || item.kind == .notice) && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
                     isRecent: index >= recentCutoff)
-                // Reserve enough space below even a one-line answer to align its start
-                // with the visible top. Never constrain a long answer's natural height.
                 .padding(.top, item.id == openingMessage ? 10 : 0)
-                .frame(minHeight: item.id == openingMessage && index == items.count - 1 ? openingHeight : nil,
-                       alignment: .topLeading)
                 .id(item.id)
         }
     }
