@@ -50,10 +50,13 @@ final class ScrollWork {
 }
 
 /// Reports whether the visible part of a scroll view is within a couple of lines of its end,
-/// measured from the scroll geometry (iOS 18 and later).
+/// and tracks user scroll direction via phase transitions without redrawing on every scroll frame.
 private struct NearBottom: ViewModifier {
     var report: (Bool) -> Void
-    var settled: (Bool) -> Void
+    var onDirection: (Bool, Bool) -> Void
+    var settled: (Bool, CGFloat) -> Void
+    @State private var dragStartY: CGFloat?
+
     @available(iOS 18, *)
     private func nearBottom(_ geometry: ScrollGeometry) -> Bool {
         geometry.contentSize.height - geometry.visibleRect.maxY < 40
@@ -63,9 +66,27 @@ private struct NearBottom: ViewModifier {
             content.onScrollGeometryChange(for: Bool.self) { nearBottom($0) } action: { _, near in
                 report(near)
             }
-            .onScrollPhaseChange { _, phase, context in
-                if phase == .idle {
-                    settled(nearBottom(context.geometry))
+            .onScrollPhaseChange { oldPhase, phase, context in
+                let near = nearBottom(context.geometry)
+                let y = context.geometry.contentOffset.y
+                switch phase {
+                case .tracking, .interacting:
+                    if oldPhase == .idle || oldPhase == .animating || dragStartY == nil {
+                        dragStartY = y
+                    }
+                case .decelerating:
+                    if let start = dragStartY {
+                        let delta = y - start
+                        if abs(delta) >= 12 {
+                            onDirection(delta > 0, near)
+                        }
+                    }
+                case .idle:
+                    let delta = dragStartY.map { y - $0 } ?? 0
+                    dragStartY = nil
+                    settled(near, delta)
+                case .animating:
+                    break
                 }
             }
         } else {
@@ -144,6 +165,9 @@ struct ChatDetailView: View {
     /// cover the end without the reader choosing to stop following it.
     @State private var atBottom = true
     @State private var followingNewest = false
+    /// Shown while scrolling down toward the bottom away from the end, and briefly after settling.
+    @State private var showScrollToBottom = false
+    @State private var scrollToBottomHideTask: Task<Void, Never>?
     /// Counts the reader's drags: scroll work queued before one is dropped.
     @State private var scrollWork = ScrollWork()
     @State private var pinRequests = 0
@@ -582,10 +606,27 @@ struct ChatDetailView: View {
             .accessibilityIdentifier("chatTranscript")
             .modifier(NearBottom(report: { near in
                 atBottom = near
-            }, settled: { near in
+                if near { hideScrollToBottom() }
+            }, onDirection: { towardNewest, near in
+                if towardNewest && !near {
+                    revealScrollToBottom()
+                } else {
+                    hideScrollToBottom()
+                }
+            }, settled: { near, delta in
+                atBottom = near
+                if near {
+                    hideScrollToBottom()
+                } else if delta >= 12 {
+                    revealScrollToBottom()
+                    scheduleHideScrollToBottom()
+                } else if delta <= -12 {
+                    hideScrollToBottom()
+                } else if showScrollToBottom {
+                    scheduleHideScrollToBottom()
+                }
                 guard scrollWork.dragging else { return }
                 scrollWork.dragging = false
-                atBottom = near
                 // A drag toward older messages means "let me read", even if it ends inside
                 // the bottom tolerance. Resume only when the reader deliberately returns.
                 followingNewest = near && scrollWork.towardNewest
@@ -594,14 +635,26 @@ struct ChatDetailView: View {
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
                 scrollWork.generation += 1
                 scrollWork.dragging = true
-                scrollWork.towardNewest = drag.translation.height < 0
+                let towardNewest = drag.translation.height < 0
+                scrollWork.towardNewest = towardNewest
                 followingNewest = false
+                if drag.translation.height <= -12 && !atBottom {
+                    revealScrollToBottom()
+                } else if drag.translation.height >= 12 {
+                    hideScrollToBottom()
+                }
             }.onEnded { _ in
                 // On modern iOS use the actual settled geometry, after deceleration. The
                 // last Boolean delivered during a drag can still describe the old viewport.
                 if !Self.measuresScroll {
                     scrollWork.dragging = false
                     followingNewest = atBottom && scrollWork.towardNewest
+                    if !atBottom && scrollWork.towardNewest {
+                        revealScrollToBottom()
+                        scheduleHideScrollToBottom()
+                    } else {
+                        hideScrollToBottom()
+                    }
                 }
             })
             .modifier(TranscriptAnchors(following: followingNewest))
@@ -630,6 +683,7 @@ struct ChatDetailView: View {
             .onDisappear {
                 scrollWork.generation += 1
                 scrollWork.dragging = false
+                hideScrollToBottom()
                 keyboardVisible = false
                 keyboardHeight = 0
             }
@@ -644,9 +698,10 @@ struct ChatDetailView: View {
                 keyboardVisible = false
                 keyboardHeight = 0
             }
-            // Above the message box: a hide-keyboard pill while the keyboard is open.
+            // Above the message box: a hide-keyboard pill while the keyboard is open, and a
+            // scroll-to-bottom button when scrolling down toward the end of the thread.
             .overlay(alignment: .bottomTrailing) {
-                Group {
+                HStack(spacing: 0) {
                     if keyboardShown {
                         Button {
                             dismissKeyboard()
@@ -666,10 +721,32 @@ struct ChatDetailView: View {
                         .accessibilityHint("Closes the keyboard")
                         .accessibilityIdentifier("dismiss-keyboard")
                     }
+                    if showScrollToBottom && !atBottom && detail != nil {
+                        Button {
+                            hideScrollToBottom()
+                            pin(proxy, for: 0.8)
+                        } label: {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 13, weight: .semibold))
+                                .frame(width: 32, height: 32)
+                                .background(.regularMaterial, in: Circle())
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12)))
+                                .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                        .accessibilityLabel("Scroll to bottom")
+                        .accessibilityHint("Jumps to the end of the session")
+                        .accessibilityIdentifier("scroll-to-bottom")
+                    }
                 }
                 .padding(.trailing, 8)
                 .padding(.bottom, 6)
                 .animation(.easeOut(duration: 0.18), value: keyboardShown)
+                .animation(.easeOut(duration: 0.18), value: showScrollToBottom)
+                .animation(.easeOut(duration: 0.18), value: atBottom)
             }
             .onChange(of: pinRequests) { pin(proxy, for: 1.5) }
             // About's Outputs: the message a file or draft is in.
@@ -694,6 +771,28 @@ struct ChatDetailView: View {
     }
 
     private static let measuresScroll: Bool = { if #available(iOS 18, *) { true } else { false } }()
+
+    private func revealScrollToBottom() {
+        guard !atBottom, detail != nil else { return }
+        scrollToBottomHideTask?.cancel()
+        scrollToBottomHideTask = nil
+        if !showScrollToBottom { showScrollToBottom = true }
+    }
+
+    private func scheduleHideScrollToBottom(after seconds: Double = 2.5) {
+        scrollToBottomHideTask?.cancel()
+        scrollToBottomHideTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, !scrollWork.dragging else { return }
+            showScrollToBottom = false
+        }
+    }
+
+    private func hideScrollToBottom() {
+        scrollToBottomHideTask?.cancel()
+        scrollToBottomHideTask = nil
+        if showScrollToBottom { showScrollToBottom = false }
+    }
 
     private func dismissKeyboard() {
         composing = false
