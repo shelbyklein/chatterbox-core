@@ -501,6 +501,9 @@ extension ChatSession {
         }
         codexRunningCommands = [:]
         for index in record.items.indices {
+            if record.items[index].asyncQuestion?.state == .open {
+                record.items[index].asyncQuestion?.state = .ended
+            }
             if record.items[index].kind == .tool, record.items[index].toolState == .running,
                !carriedOn.contains(record.items[index].id) {
                 record.items[index].toolState = .failed
@@ -541,12 +544,14 @@ extension ChatSession {
                 codexTurnDidGetID()
             }
 
-        case "item/started":
-            codexItemStarted(params["item"])
+        case "item/started", "item/completed":
+            if handleAsyncQuestionEvent(params) { return }
+            if method == "item/started" { codexItemStarted(params["item"]) }
+            else { codexItemCompleted(params["item"]) }
 
         case "item/agentMessage/delta":
             if let itemID = params["itemId"]?.string, let id = codexItems[itemID], let delta = params["delta"]?.string {
-                updateItem(id) { $0.text += delta }
+                updateItem(id) { if $0.asyncQuestion == nil { $0.text += delta } }
             }
 
         case "item/reasoning/summaryTextDelta":
@@ -557,9 +562,6 @@ extension ChatSession {
                 return new
             }()
             updateItem(id) { $0.text += delta }
-
-        case "item/completed":
-            codexItemCompleted(params["item"])
 
         case "turn/plan/updated":
             let steps = (params["plan"]?.array ?? []).compactMap { step -> PlanStep? in
@@ -600,6 +602,141 @@ extension ChatSession {
 
         default:
             break
+        }
+    }
+
+    /// A request_user_input_async call is delivered as an agentMessage. The
+    /// provider has already acknowledged the tool call and keeps working.
+    func handleAsyncQuestionEvent(_ params: JSON) -> Bool {
+        guard let item = params["item"], let key = item["id"]?.string, !key.isEmpty,
+              let turn = params["turnId"]?.string, !turn.isEmpty,
+              let thread = params["threadId"]?.string, thread == record.codex?.threadId else { return false }
+        if item["type"]?.string == "userMessage", let client = item["clientId"]?.string,
+           let id = UUID(uuidString: client) {
+            confirmAsyncAnswer(id, thread: thread, turn: turn)
+            return false
+        }
+        guard item["type"]?.string == "agentMessage" else { return false }
+        let existing = codexItems[key]
+        if let existing, record.items.last(where: { $0.id == existing })?.asyncQuestion != nil { return true }
+        guard item["delivery"]?.string == "async", let raw = item["questions"]?.array, !raw.isEmpty else { return false }
+        var questions: [AgentQuestion] = []
+        for (index, entry) in raw.enumerated() {
+            guard let title = entry["title"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty else { return false }
+            var seen = Set<String>()
+            let options = (entry["options"]?.array ?? []).compactMap { value -> AgentQuestion.Option? in
+                guard let label = value.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !label.isEmpty, seen.insert(label).inserted else { return nil }
+                return .init(label: label, detail: "")
+            }
+            questions.append(.init(id: "\(key)-\(index)", header: "", question: title,
+                                   options: options, multiSelect: false, isSecret: false))
+        }
+        if let saved = record.items.last(where: { $0.asyncQuestion?.callID == key && $0.asyncQuestion?.threadID == thread }) {
+            // A replay can start with a plain placeholder before the structured completion.
+            if let existing, existing != saved.id {
+                record.items.removeAll { $0.id == existing && $0.kind == .assistant }
+                codexTurnMessageItems.removeAll { $0 == existing }
+            }
+            codexItems[key] = saved.id
+            return true
+        }
+        let live = isRunning && codexTurnID == turn
+        var card = DisplayItem(kind: .questions, text: item["text"]?.string ?? questions.map(\.question).joined(separator: "\n"))
+        card.asyncQuestion = .init(callID: key, threadID: thread, turnID: turn, state: live ? .open : .ended)
+        card.questions = questions
+        if let existing {
+            // Some versions fill in the structured fields only on completion.
+            card.id = existing
+            updateItem(existing) { $0 = card }
+            codexTurnMessageItems.removeAll { $0 == existing }
+        } else {
+            codexItems[key] = appendItem(card)
+        }
+        onChange?(self)
+        return true
+    }
+
+    /// Claim the card synchronously on the service before the first suspension.
+    /// Never use the ordinary steer fallback, which can enqueue a new turn.
+    func answerAsyncQuestion(_ item: DisplayItem, question: DisplayItem.AsyncQuestion, answers: [String: [String]]?) {
+        let id = item.id
+        guard question.state.acceptsInput || question.state == .uncertain else { return }
+        guard let answers else {
+            updateItem(id) { $0.asyncQuestion?.state = .dismissed; $0.answers = nil }
+            onChange?(self)
+            return
+        }
+        if question.state == .uncertain {
+            Task { await reconcileAsyncAnswer(id, question: question) }
+            return
+        }
+        guard question.state == .open else { return }
+        guard record.backend == .codex, record.codex?.threadId == question.threadID,
+              isRunning, codexTurnID == question.turnID else {
+            updateItem(id) { $0.asyncQuestion?.state = .ended }
+            onChange?(self)
+            return
+        }
+        let questions = item.questions ?? []
+        var selected: [String: [String]] = [:]
+        for q in questions {
+            let values = (answers[q.id] ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard !values.isEmpty else { return }
+            selected[q.id] = values
+        }
+        let text = Companion.AsyncQuestionState.message(questions.map { ($0.id, $0.question) }, answers: selected)
+        guard !text.isEmpty else { return }
+        updateItem(id) { $0.asyncQuestion?.state = .sending; $0.answers = selected }
+        onChange?(self)
+        let endpoint = server
+        Task {
+            // The turn can finish between the synchronous claim and this task.
+            guard isRunning, codexTurnID == question.turnID, record.codex?.threadId == question.threadID,
+                  record.backend == .codex else {
+                updateItem(id) { $0.asyncQuestion?.state = .ended; $0.answers = nil }
+                onChange?(self)
+                return
+            }
+            do {
+                let result = try await endpoint.request("turn/steer", [
+                    "threadId": .string(question.threadID), "expectedTurnId": .string(question.turnID),
+                    "clientUserMessageId": .string(id.uuidString), "input": .array([Self.textInput(text)])
+                ], timeout: .seconds(25))
+                if result["turnId"]?.string == question.turnID {
+                    confirmAsyncAnswer(id, thread: question.threadID, turn: question.turnID)
+                    return
+                }
+            } catch { /* The request may have been applied even if the reply was lost. */ }
+            await reconcileAsyncAnswer(id, question: question)
+        }
+    }
+
+    private func confirmAsyncAnswer(_ id: UUID, thread: String, turn: String) {
+        guard let question = record.items.last(where: { $0.id == id })?.asyncQuestion,
+              question.threadID == thread, question.turnID == turn,
+              question.state == .sending || question.state == .uncertain else { return }
+        updateItem(id) { $0.asyncQuestion?.state = .answered }
+        onChange?(self)
+    }
+
+    /// An echoed client ID is proof of delivery. Missing history is not proof
+    /// of failure, so a reconnect or another tap must never resend the answer.
+    func reconcileAsyncAnswer(_ id: UUID, question: DisplayItem.AsyncQuestion) async {
+        guard let current = record.items.last(where: { $0.id == id })?.asyncQuestion,
+              current.state == .sending || current.state == .uncertain else { return }
+        updateItem(id) { $0.asyncQuestion?.state = .uncertain }
+        onChange?(self)
+        guard record.codex?.threadId == question.threadID, record.backend == .codex,
+              let result = try? await server.request("thread/turns/list", [
+                "threadId": .string(question.threadID), "limit": 4, "itemsView": "full"
+              ], timeout: .seconds(10)) else { return }
+        let original = result["data"]?.array?.first { $0["id"]?.string == question.turnID }
+        if original?["items"]?.array?.contains(where: {
+            $0["type"]?.string == "userMessage" && $0["clientId"]?.string == id.uuidString
+        }) == true {
+            confirmAsyncAnswer(id, thread: question.threadID, turn: question.turnID)
         }
     }
 

@@ -1018,7 +1018,9 @@ final class CompanionServer {
             guard let session = session(parts[2]), let itemID = UUID(uuidString: parts[4]) else { return .error(404, "That session is gone.") }
             guard let body = try? Companion.decoder.decode(Companion.AnswersRequest.self, from: request.body) else { return .error(400, "Bad answers.") }
             session.ensureHistory()
-            guard session.items.contains(where: { $0.id == itemID && $0.approvalState == .pending }) else {
+            // The session arbitrates simultaneous answers. A second device gets
+            // the current card state even if the first has already submitted.
+            guard session.items.contains(where: { $0.id == itemID && ($0.asyncQuestion != nil || $0.approvalState == .pending) }) else {
                 return .error(409, "Those questions were already answered.")
             }
             session.answerQuestions(itemID, answers: body.answers)
@@ -2347,6 +2349,7 @@ enum CompanionMapper {
                                options: q.options.map { .init(label: $0.label, detail: $0.detail) },
                                multiSelect: q.multiSelect, isSecret: q.isSecret)
                      },
+                     asyncQuestionState: item.asyncQuestion?.state,
                      answers: item.answers,
                      detail: item.kind == .approval || item.kind == .shell ? item.detail.map { String($0.suffix(20_000)) } : nil,
                      planSteps: item.kind == .plan ? item.planSteps.map { .init(step: $0.step, status: $0.status) } : nil,

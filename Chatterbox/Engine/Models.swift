@@ -113,6 +113,13 @@ struct DisplayItem: Identifiable, Codable, Equatable {
     /// for an MCP tool, else the agent's own name for it ("Bash", "shell"). Older rows have none.
     var tool: String?
     /// Question rows: what the agent asked, and your answers by question id once sent.
+    struct AsyncQuestion: Codable, Equatable {
+        let callID: String
+        let threadID: String
+        let turnID: String
+        var state: Companion.AsyncQuestionState
+    }
+    var asyncQuestion: AsyncQuestion?
     var questions: [AgentQuestion]?
     var answers: [String: [String]]?
     /// Approval rows: which buttons to show. nil is the usual Allow / Allow for This Chat / Deny.

@@ -168,6 +168,12 @@ extension ChatSession {
         case .gemini: alive = geminiAlive
         }
         if !alive { settleInterruptedWork() }
+        if codexAlive {
+            for item in record.items {
+                guard let question = item.asyncQuestion, question.state == .sending else { continue }
+                Task { await reconcileAsyncAnswer(item.id, question: question) }
+            }
+        }
         if codexAlive, record.backend == .codex, isRunning, codexTurnID == nil {
             Task { try? await codexReconcileMissingTurn() }
         }
@@ -186,6 +192,10 @@ extension ChatSession {
             changed = true
         }
         for index in record.items.indices {
+            if let state = record.items[index].asyncQuestion?.state, state == .open || state == .sending {
+                record.items[index].asyncQuestion?.state = state == .open ? .ended : .uncertain
+                changed = true
+            }
             if record.items[index].approvalState == .pending && !record.items[index].isChatterboxApproval {
                 record.items[index].approvalState = .expired
                 changed = true

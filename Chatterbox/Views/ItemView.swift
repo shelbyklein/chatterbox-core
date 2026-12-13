@@ -849,6 +849,8 @@ private struct QuestionCard: View {
     @Environment(\.readerStyle) private var style
     @Environment(\.bubbleTint) private var bubbleTint
 
+    @Environment(\.replyActionResolver) private var resolver
+    private var delivery: Companion.AsyncQuestionState? { item.asyncQuestion?.state }
     @State private var index = 0
     @State private var picks: [String: Set<String>]
     @State private var other: [String: String]
@@ -865,7 +867,7 @@ private struct QuestionCard: View {
     }
 
     var body: some View {
-        if item.approvalState == .pending, questions.indices.contains(index) {
+        if (delivery?.acceptsInput ?? (item.approvalState == .pending)), questions.indices.contains(index) {
             asking(questions[index])
                 .padding(14)
                 .frame(maxWidth: fillsWidth ? .infinity : 560, alignment: .leading)
@@ -879,7 +881,7 @@ private struct QuestionCard: View {
     private func asking(_ question: AgentQuestion) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label(question.header.isEmpty ? "Question" : question.header, systemImage: "questionmark.bubble")
+                Label(delivery?.label ?? (question.header.isEmpty ? "Question" : question.header), systemImage: "questionmark.bubble")
                     .font(.caption.weight(.semibold)).foregroundStyle(Color.highlight)
                 Spacer()
                 if questions.count > 1 {
@@ -901,20 +903,20 @@ private struct QuestionCard: View {
                 if question.isSecret {
                     SecureField("Type your answer", text: binding(for: question))
                 } else {
-                    TextField(question.options.isEmpty ? "Type your answer" : "Other\u{2026}", text: binding(for: question), axis: .vertical)
+                    TextField(delivery != nil ? "Write your own answer…" : (question.options.isEmpty ? "Type your answer" : "Other\u{2026}"), text: binding(for: question), axis: .vertical)
                         .lineLimit(1...4)
                 }
             }
             .textFieldStyle(.roundedBorder)
             .focused($otherFocused)
-            .onSubmit(advance)
+            .onSubmit { if delivery == nil { advance() } }
 
             HStack {
-                Button("Skip") { submit(nil) }.help("Don't answer; the agent carries on without these")
+                Button(delivery == nil ? "Skip" : "Dismiss") { submit(nil) }
                 Spacer()
                 if index > 0 { Button("Back") { index -= 1 } }
-                Button(index == questions.count - 1 ? "Submit" : "Next", action: advance)
-                    .keyboardShortcut(.return, modifiers: .command)
+                Button(primaryTitle, action: advance)
+                    .keyboardShortcut(delivery == nil ? KeyboardShortcut(.return, modifiers: .command) : nil)
                     .buttonStyle(HighlightButtonStyle())
                     .disabled(answer(for: question).isEmpty)
             }
@@ -934,6 +936,7 @@ private struct QuestionCard: View {
             }
             // Selecting only marks the choice; Next or Submit sends it.
             picks[question.id] = set
+            if delivery != nil && !set.isEmpty { other[question.id] = "" }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: question.multiSelect ? (selected ? "checkmark.square.fill" : "square") : (selected ? "largecircle.fill.circle" : "circle"))
@@ -960,10 +963,16 @@ private struct QuestionCard: View {
     /// color of the agent that asked.
     private var answered: some View {
         VStack(alignment: .trailing, spacing: 3) {
-            Label(item.approvalState == .approved ? "Answered" : item.approvalState == .denied ? "Skipped" : "No longer needed",
-                  systemImage: item.approvalState == .approved ? "checkmark.circle" : "questionmark.bubble")
+            Label(delivery?.label ?? (item.approvalState == .approved ? "Answered" : item.approvalState == .denied ? "Skipped" : "No longer needed"),
+                  systemImage: delivery == .answered || item.approvalState == .approved ? "checkmark.circle" : "questionmark.bubble")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
+            if delivery == .uncertain {
+                HStack {
+                    Button("Check delivery") { submit([:]) }
+                    Button("Dismiss") { submit(nil) }
+                }
+            }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(questions) { question in
                     VStack(alignment: .leading, spacing: 1) {
@@ -987,7 +996,10 @@ private struct QuestionCard: View {
     }
 
     private func binding(for question: AgentQuestion) -> Binding<String> {
-        Binding(get: { other[question.id] ?? "" }, set: { other[question.id] = $0 })
+        Binding(get: { other[question.id] ?? "" }, set: {
+            other[question.id] = $0
+            if delivery != nil && !$0.isEmpty { picks[question.id] = [] }
+        })
     }
 
     /// Picked options, plus anything typed.
@@ -997,12 +1009,24 @@ private struct QuestionCard: View {
         return chosen + (typed.isEmpty ? [] : [typed])
     }
 
+    private var primaryTitle: String {
+        if index < questions.count - 1 { return "Next" }
+        if delivery == .ended { return "Add to draft" }
+        return delivery == nil ? "Submit" : "Send"
+    }
+
     private func advance() {
         guard questions.indices.contains(index), !answer(for: questions[index]).isEmpty else { return }
         if index < questions.count - 1 {
             index += 1
         } else {
-            submit(Dictionary(uniqueKeysWithValues: questions.map { ($0.id, answer(for: $0)) }))
+            let answers = Dictionary(uniqueKeysWithValues: questions.map { ($0.id, answer(for: $0)) })
+            if delivery == .ended {
+                let message = Companion.AsyncQuestionState.message(questions.map { ($0.id, $0.question) }, answers: answers)
+                resolver?.copyToPrompt?(message)
+            } else {
+                submit(answers)
+            }
         }
     }
 }

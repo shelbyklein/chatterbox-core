@@ -206,7 +206,7 @@ struct ChatDetailView: View {
     /// Keeps keyboard overlap subtracted from the active question composer height.
 
     private var pendingQuestion: Companion.Item? {
-        detail?.items.first { $0.kind == .questions && $0.isPending && !($0.questions ?? []).isEmpty }
+        detail?.items.first { $0.kind == .questions && $0.asyncQuestionState == nil && $0.isPending && !($0.questions ?? []).isEmpty }
     }
 
     private var queuedItems: [Companion.Item] {
@@ -723,7 +723,9 @@ struct ChatDetailView: View {
             .prefix { $0.kind != .user }
             .first { $0.kind == .assistant && !$0.isCommentary && !$0.isStreaming
                 && (!$0.text.isEmpty || !$0.attachments.isEmpty) }
-        let last = reply ?? rows.last { $0.kind == .assistant || $0.kind == .user || $0.kind == .image } ?? rows.last
+        let last = reply ?? rows.last {
+            $0.kind == .assistant || $0.kind == .user || $0.kind == .image || $0.asyncQuestionState == .open
+        } ?? rows.last
         guard let last else { followingNewest = true; return }
         followingNewest = false
         openingMessage = last.id

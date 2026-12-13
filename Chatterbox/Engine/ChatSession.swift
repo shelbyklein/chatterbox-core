@@ -1139,6 +1139,10 @@ final class ChatSession: Identifiable {
             remoteCommand("answer", .object(body)); return
         }
         ensureHistory()
+        if let item = record.items.last(where: { $0.id == itemID }), let question = item.asyncQuestion {
+            answerAsyncQuestion(item, question: question, answers: answers)
+            return
+        }
         switch record.backend {
         case .codex: codexAnswer(itemID, answers: answers)
         case .claude: claudeAnswer(itemID, answers: answers)
