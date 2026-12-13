@@ -9,6 +9,28 @@ extension ChatSession {
     /// Where generated per-chat files go; readable only by this user.
     static var toolFilesFolder: URL { RuntimePaths.data.appendingPathComponent("ToolConfigs", isDirectory: true) }
 
+    /// The ordinary provider sandbox stays read-only. Only this bundled helper
+    /// can save Sidechat documents, with the owner fixed at process launch.
+    var sidechatServer: ToolServer? {
+        guard record.isReadOnlySidechat, let parent = record.sidechatOf, runMachine == nil else { return nil }
+        let script = Self.sidechatScript
+        return ToolServer(id: id, name: "chatterbox_sidechat", kind: .command,
+                          command: "/usr/bin/python3",
+                          args: ["-I", script.path, RuntimePaths.sidechatsDirectory.path,
+                                 RuntimePaths.data.path, id.uuidString, parent.uuidString])
+    }
+
+    // Both the app and its embedded service run out of Contents/MacOS.
+    // Never look up executable code relative to the project being inspected.
+    private static let sidechatScript: URL = {
+        if let executable = Bundle.main.executableURL {
+            let script = executable.deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Resources/bin/sidechat-tools")
+            if FileManager.default.isExecutableFile(atPath: script.path) { return script }
+        }
+        return URL(fileURLWithPath: "/Applications/\(Flavor.current.appName).app/Contents/Resources/bin/sidechat-tools")
+    }()
+
     // MARK: Claude
 
     /// The servers this chat adds, as an `--mcp-config` file (values from Secrets stay out of

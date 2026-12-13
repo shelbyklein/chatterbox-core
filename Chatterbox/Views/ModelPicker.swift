@@ -888,7 +888,7 @@ struct ModelPopover: View {
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
                 .background(Capsule().fill(Color.primary.opacity(0.06)))
-                .help("Sidechats are read-only so they can't conflict with the parent thread's files. Draft plans here and send them upstream.")
+                .help(PermissionModes.sidechatDetail)
             } else {
                 Menu {
                     ForEach(modes) { option in

@@ -183,6 +183,10 @@ extension ChatSession {
                 }
             }
         }
+        if record.isReadOnlySidechat, record.gemini?.sessionId != nil {
+            // Resumed Gemini sessions otherwise keep their previous instructions.
+            record.pendingHandoff = Prompts.sidechatInstructions + (record.pendingHandoff.map { "\n\n" + $0 } ?? "")
+        }
         if record.gemini?.sessionId == nil {
             let result = try await process.request("session/new", ["cwd": .string(cwd), "mcpServers": .array(mcpServers)])
             guard let sessionID = result["sessionId"]?.string else { throw GeminiError(message: "Gemini didn't open a session.") }

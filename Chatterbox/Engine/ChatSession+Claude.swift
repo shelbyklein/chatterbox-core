@@ -213,7 +213,7 @@ extension ChatSession {
                    + resolvedTags.map(\.folder).filter { FileManager.default.fileExists(atPath: $0) })
                 : [],
             forkSession: record.claudeForkPending == true,
-            toolsMCPConfig: local ? claudeToolsMCPConfigFile(tools) : nil,
+            toolsMCPConfig: local ? claudeToolsMCPConfigFile(tools) : sidechatServer.flatMap { claudeToolsMCPConfigFile(EffectiveTools(servers: [$0])) },
             disallowedTools: Self.claudeDisallowedTools(tools),
             pluginDirs: local ? claudeToolsPluginDir(tools).map { [$0] } ?? [] : [],
             strictMCPConfig: record.openModel != nil || nonClaudeBedrock,

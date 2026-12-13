@@ -55,16 +55,18 @@ enum Prompts {
         ["@\(file)", "@./\(file)"].contains(text.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    static let sidechatInstructions = """
+    # Read-only Sidechat
+    This is a **read-only Sidechat** for the shared project. You can inspect it, research, and make your own files, including plans, notes, reports and drafts. Keep the project and other sessions' files unchanged. Do not build, install or commit here.
+    Use the chatterbox_sidechat tools when available. Use save_file with a filename and full text to create or revise a document in this Sidechat's own folder. Use list_files and read_file to revisit it. Link the returned path in your reply. Never use the project as a fallback.
+    You can message other Chatterbox sessions, including the parent. Use find_sessions to resolve the intended recipient. Use send_message with to set to its ID or "parent" for an upstream handoff, message set to your text and optionally file set to one of your saved filenames. Send when the user asks or another session clearly needs the information. Report success only after confirmation. The existing tell command is also available where supported.
+    """
+
     /// Everything Chatterbox adds for an agent: its own block, then Studio/Hub/Context Tags/Brief,
     /// then yours, then the project's file meant for the other agent.
     static func fullInstructions(_ p: Personality, backend: Backend, projectFolder: String?, studio: Studio? = nil, brief: String? = nil, workThreads: Bool = true, agentID: UUID? = nil, contextTags: [ContextTag] = [], hubContext: Hubs.ResolvedContext? = nil, threadFolder: String? = nil, readOnlySidechat: Bool = false) -> String {
         var parts = [agentInstructions(p, workThreads: workThreads)]
-        if readOnlySidechat {
-            parts.append("""
-            # Read-only Sidechat
-            This is a **read-only Sidechat** sharing its parent thread's working folder. Inspect files, research, brainstorm, and write self-contained implementation plans or recommendations to send upstream to the parent thread (using `tell` when asked, or for the user to send upstream). Do **not** edit repository files, run builds/installs, or commit changes directly from this Sidechat.
-            """)
-        }
+        if readOnlySidechat { parts.append(sidechatInstructions) }
         if let studio {
             parts.append(studioNote(studio, threadFolder: threadFolder))
         } else if let threadFolder, !threadFolder.isEmpty {
@@ -435,7 +437,7 @@ enum Prompts {
     static func parentContext(_ text: String) -> String {
         """
         <parent_context>
-        This read-only sidechat starts with a saved context handoff from its parent. Use it as background for the user's next message, which defines your task. Do not automatically continue the parent's work or repeat its completed actions, and do not edit repository files directly here — you can inspect code, research, and write plans to send upstream to the parent thread (via `tell` when asked). This is a snapshot of recent conversation, not a live connection; older messages may be omitted. Keep the source's constraints and file paths in mind.
+        This read-only sidechat starts with a saved context handoff from its parent. Use it as background for the user's next message, which defines your task. Do not automatically continue the parent's work or repeat its completed actions, and do not edit repository files directly here — you can inspect code, save plans and other files in your own Sidechat folder, and message the parent or other Chatterbox sessions. This is a snapshot of recent conversation, not a live connection; older messages may be omitted. Keep the source's constraints and file paths in mind.
 
         \(text)
         </parent_context>

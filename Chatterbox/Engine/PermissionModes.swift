@@ -60,6 +60,8 @@ enum PermissionModes {
         }
     }
 
+    static let sidechatDetail = "The project is read-only. This Sidechat can save its own files and message other Chatterbox sessions."
+
     static func readOnlyPermission(for backend: Backend) -> PermissionMode {
         mode(readOnlyMode(for: backend), for: backend)
     }

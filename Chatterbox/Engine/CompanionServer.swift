@@ -2116,7 +2116,7 @@ enum CompanionMapper {
                 return Companion.ModeOption(
                     id: ro.id,
                     title: "Read-only",
-                    detail: "Sidechats are read-only so they can't conflict with parent files. Draft plans here to send upstream.",
+                    detail: PermissionModes.sidechatDetail,
                     systemImage: "eye",
                     isUnrestricted: false
                 )

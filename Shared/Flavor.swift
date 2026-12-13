@@ -67,6 +67,7 @@ enum Flavor: String, Sendable {
     var tagsDirectory: URL { homeFolder.appendingPathComponent("Tags", isDirectory: true) }
     var hubsDirectory: URL { homeFolder.appendingPathComponent("Hubs", isDirectory: true) }
     var skillsDirectory: URL { homeFolder.appendingPathComponent("Skills", isDirectory: true) }
+    var sidechatsDirectory: URL { homeFolder.appendingPathComponent("Sidechats", isDirectory: true) }
     var chatsDirectory: URL { homeFolder.appendingPathComponent("Chats", isDirectory: true) }
     var pcMirrorDirectory: URL { homeFolder.appendingPathComponent("PC", isDirectory: true) }
 

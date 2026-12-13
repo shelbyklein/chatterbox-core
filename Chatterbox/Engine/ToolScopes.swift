@@ -320,7 +320,12 @@ enum ToolScopes {
     }
 
     @MainActor static func effective(for session: ChatSession) -> EffectiveTools {
-        effective(scopes(for: session), sets: load())
+        var tools = effective(scopes(for: session), sets: load())
+        if let server = session.sidechatServer {
+            tools.servers.removeAll { $0.name == server.name }
+            tools.servers.append(server)
+        }
+        return tools
     }
 
     /// Changes whenever what a chat would get changes, so its agent restarts or reloads.

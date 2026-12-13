@@ -130,7 +130,7 @@ struct ModePicker: View {
                 Text("Read-only")
             }
             .foregroundStyle(.secondary)
-            .help("Sidechats are read-only so they can't conflict with the parent thread's files. Draft plans here and send them upstream.")
+            .help(PermissionModes.sidechatDetail)
             .accessibilityLabel("Read-only sidechat")
         } else {
             Button { isOpen.toggle() } label: {

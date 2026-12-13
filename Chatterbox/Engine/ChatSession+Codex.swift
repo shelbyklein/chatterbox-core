@@ -311,6 +311,7 @@ extension ChatSession {
                 let threadParams = codexThreadParams(settings, skills: skills)
                 params["model"] = threadParams["model"]
                 params["config"] = threadParams["config"]
+                if record.isReadOnlySidechat { params["developerInstructions"] = threadParams["developerInstructions"] }
                 _ = try await server.request("thread/resume", .object(params))
                 server.markLoaded(existing)
                 codexLoadedSkills = skills
@@ -366,7 +367,7 @@ extension ChatSession {
         // The Tools settings for this chat's levels: servers to add, what to turn off.
         // The Tools settings name Mac commands and folders, so a PC chat or open model goes without.
         let tools = runMachine != nil ? [:]
-            : codexToolsConfig(record.openModel == nil ? ToolScopes.effective(for: self) : EffectiveTools(),
+            : codexToolsConfig(record.openModel == nil ? ToolScopes.effective(for: self) : EffectiveTools(servers: sidechatServer.map { [$0] } ?? []),
                                codexServers: ToolDiscovery.codexServerNames(projectFolder: settings.folder), skillConfig: skills)
         if !tools.isEmpty {
             var config = params["config"]?.object ?? [:]
