@@ -519,6 +519,24 @@ final class CompanionServer {
             let response = HTTPResponse.json(list)
             chatListCache = (nextRev, modelRev, pinned, viewIcons, pressure, now, response)
             return response
+        case ("GET", 2) where parts[1] == "recently-deleted",
+             ("POST", 4) where parts[1] == "recently-deleted" && parts[3] == "restore",
+             ("DELETE", 3) where parts[1] == "recently-deleted":
+            #if CHATTERBOX_HEADLESS
+            let owner = model.runtime
+            #else
+            guard !RuntimeClient.usesDaemon else { return .error(503, "Reconnect to the background service.") }
+            let owner = model
+            #endif
+            do {
+                if request.method == "GET" { return .json(try owner.recentlyDeleted()) }
+                guard let id = UUID(uuidString: parts[2]) else { return .error(400, "Invalid deletion ID.") }
+                if request.method == "POST" { try owner.restoreDeleted(id) }
+                else { try owner.purgeDeleted(id) }
+                return .json(["ok": true])
+            } catch let error as RuntimeFailure {
+                return .error(409, error.localizedDescription)
+            } catch { return .error(409, "Couldn't update Recently Deleted. Refresh and try again.") }
         case ("GET", 2) where parts[1] == "archived":
             // The phone's Archived list: newest archived first, with ?q= words to search by.
             return .json(CompanionMapper.archived(model, query: request.query["q"] ?? ""))
@@ -535,7 +553,8 @@ final class CompanionServer {
             do { try model.runtime.remove(session.id) }
             catch { return .error(503, "Couldn't delete the chat. Try again after reconnecting.") }
             #else
-            model.delete(session)
+            do { try model.moveToRecentlyDeleted(session) }
+            catch { return .error(503, "Couldn't move the conversation to Recently Deleted.") }
             #endif
             return .json(["ok": true])
         case ("POST", 4) where parts[1] == "chats" && parts[3] == "retry-rate-limit":

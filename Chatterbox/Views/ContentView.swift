@@ -25,6 +25,7 @@ struct ContentView: View {
     @AppStorage("sidebarChatsCollapsed") private var chatsCollapsed = false
     /// While a divider is dragged: the weights it started from.
     @State private var dragStartWeights: [Double]?
+    @State private var showingRecentlyDeleted = false
     @State private var pendingDelete: ChatSession?
     @State private var renamingProject: ChatSession?
     /// The project whose Automations window is open.
@@ -402,7 +403,7 @@ struct ContentView: View {
             Button("Delete Session", role: .destructive) { model.delete(session) }
             Button("Archive Instead") { model.archive(session) }
         } message: { _ in
-            Text("The conversation and its attachments are removed permanently. Archiving keeps them out of the way instead.")
+            Text("You can restore this conversation from Recently Deleted for 30 days. Any current reply will stop.")
         }
         // Git status for every project folder (branch, sync, drift from main): when the
         // projects arrive from the background service or change, and every 10 minutes.
@@ -1369,6 +1370,12 @@ extension ContentView {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
+        .sheet(isPresented: $showingRecentlyDeleted) {
+            RecentlyDeletedView(load: model.loadDeletedThreads, update: model.updateDeletedThread)
+        }
+        .alert("Couldn't delete thread", isPresented: Binding(get: { model.deletionError != nil }, set: { if !$0 { model.deletionError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(model.deletionError ?? "") }
         .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 1) }
     }
 
@@ -1412,6 +1419,18 @@ extension ContentView {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.archive = $0 }
                 #endif
             }
+            Button { showingRecentlyDeleted = true } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "trash")
+                    if labels { Text("Recently Deleted") }
+                }
+                .font(.caption.weight(.medium)).fixedSize()
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.primary.opacity(0.08), in: Capsule())
+            }
+            .buttonStyle(.plain).foregroundStyle(.secondary)
+            .help("Recently Deleted").accessibilityLabel("Recently Deleted")
+            .accessibilityIdentifier("open-recently-deleted")
         }
     }
 }

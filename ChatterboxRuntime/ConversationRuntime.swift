@@ -403,7 +403,12 @@ struct CommandReceipt: Codable {
         }
     }
 
+    private var nextTrashSweep = Date.distantPast
     private func scheduleIdleSweep() {
+        if Date() >= nextTrashSweep {
+            _ = try? recentlyDeleted()
+            nextTrashSweep = Date().addingTimeInterval(3600)
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
             guard let self else { return }
             self.releaseIdleAgents()
@@ -506,16 +511,46 @@ struct CommandReceipt: Codable {
         let s=ChatSession(record:record);sessions.insert(s,at:0);attach(s)
         dirty.insert(s.id);publish(s,kind:"chat.created");try flush();return s
     }
+    private var trash: RecentlyDeletedStore { RecentlyDeletedStore(root: root) }
+
+    func recentlyDeleted() throws -> [Companion.DeletedThread] { try trash.list() }
+    func purgeDeleted(_ id: UUID) throws { try trash.purge(id) }
+
+    func restoreDeleted(_ id: UUID) throws {
+        let (record, draft) = try trash.restore(id, among: sessions)
+        let s = ChatSession(record: record)
+        s.draft = draft.text
+        s.draftAttachments = draft.attachments
+        state.draftByChat[s.id.uuidString] = draft
+        sessions.insert(s, at: 0)
+        attach(s)
+        if let stamp = ConversationIndex.stamp(of: file(s.id)) {
+            indexStore.upsert([.make(from: record, stamp: stamp, workingFolder: s.workingFolder)], sync: true)
+        }
+        publish(s, kind: "chat.created")
+        try persistState()
+    }
+
     func remove(_ id: UUID) throws {
-        guard let s=session(id) else { throw RuntimeFailure("Conversation not found") }
-        s.shutdown();sessions.removeAll { $0.id == id };dirty.remove(id)
-        navigationSnapshots[id] = nil;navigationJSON[id] = nil
-        // Retain attachments: deletion can otherwise destroy files used by forks or a retry.
-        // After any save still queued for it, so the file doesn't come back.
-        let url=file(id)
-        try saveQueue.sync { try FileManager.default.removeItem(at: url) }
+        guard let s = session(id) else { throw RuntimeFailure("Conversation not found") }
+        guard !s.record.isMainChatterboxThread else { throw RuntimeFailure("The main Chatterbox thread can't be deleted.") }
+        // Drain background saves before loading a cold transcript and moving its file.
+        saveQueue.sync {}
+        guard s.ensureHistory() else { throw RuntimeFailure("Couldn't load this thread to move it to Recently Deleted.") }
+        s.prepareForSave()
+        try trash.move(s.record, draft: RuntimeDraft(text: s.draft, attachments: s.draftAttachments))
+        s.onChange = nil
+        s.onStreamed = nil
+        s.shutdown()
+        sessions.removeAll { $0.id == id }
+        dirty.remove(id)
+        state.draftByChat[id.uuidString] = nil
+        navigationSnapshots[id] = nil
+        navigationJSON[id] = nil
+        wasRunning[id] = nil
         indexStore.remove(id)
-        publish(s,kind:"chat.deleted");try persistState()
+        publish(s, kind: "chat.deleted")
+        try persistState()
     }
     func updateDraft(_ s: ChatSession, text: String, attachments: [Attachment]) {
         s.draft=text;s.draftAttachments=attachments

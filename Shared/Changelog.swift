@@ -24,6 +24,7 @@ enum Changelog {
         Day(id: "2026-12-14", changes: [
             "Search and pin Agent Browser tabs on Mac, iPhone and Duo. Review clutter, reopen recently closed links or turn on automatic cleanup in Agent Browser settings.",
             "On iPhone and Duo, tap the down arrow to read the latest reply from its first line. Tap again within three seconds to jump to the bottom.",
+            "You can restore deleted threads for 30 days from Recently Deleted in the Mac sidebar or the ⋯ menu on iPhone and Duo.",
         ]),
         Day(id: "2026-12-13", changes: [
             "On iPhone and Duo, the + attachment menu in chats and New Chat now includes Take Photo.",

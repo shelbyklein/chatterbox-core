@@ -1167,15 +1167,51 @@ final class AppModel {
             if selectingReplacement, selectedID == session.id { selectedID = activeSessions.first?.id }
             return
         }
+        do { try moveToRecentlyDeleted(session, selectingReplacement: selectingReplacement) }
+        catch { deletionError = error.localizedDescription }
+    }
+
+    var deletionError: String?
+    private var trash: RecentlyDeletedStore { RecentlyDeletedStore(root: directory.deletingLastPathComponent()) }
+
+    func moveToRecentlyDeleted(_ session: ChatSession, selectingReplacement: Bool = true) throws {
+        guard !RuntimeClient.usesDaemon, sessions.contains(where: { $0 === session }), session.ensureHistory()
+        else { throw RuntimeFailure("Couldn't load this conversation.") }
+        session.prepareForSave()
+        try trash.move(session.record, draft: RuntimeDraft(text: session.draft, attachments: session.draftAttachments))
+        session.onChange = nil
+        session.onStreamed = nil
         session.shutdown()
         unsaved.remove(session.id)
-        // A fork shares its original's attachment files; keep any another chat still shows.
-        let inUse = Set(sessions.filter { $0.id != session.id }.flatMap(\.allAttachments).map(\.path))
-        Attachments.remove(session.allAttachments.filter { !inUse.contains($0.path) })
         sessions.removeAll { $0.id == session.id }
-        try? FileManager.default.removeItem(at: fileURL(session.id))
+        companionListRevision += 1
         if selectingReplacement, selectedID == session.id { selectedID = activeSessions.first?.id }
         if selectingReplacement, activeSessions.isEmpty { newChat() }
+    }
+
+    func recentlyDeleted() throws -> [Companion.DeletedThread] { try trash.list() }
+    func purgeDeleted(_ id: UUID) throws { try trash.purge(id) }
+    func restoreDeleted(_ id: UUID) throws {
+        let (record, draft) = try trash.restore(id, among: sessions)
+        let session = makeSession(record)
+        session.draft = draft.text
+        session.draftAttachments = draft.attachments
+        sessions.insert(session, at: 0)
+        companionListRevision += 1
+    }
+
+    func loadDeletedThreads() async throws -> [Companion.DeletedThread] {
+        guard RuntimeClient.usesDaemon else { return try recentlyDeleted() }
+        return try await RuntimeClient.shared.request("recentlyDeleted").decode([Companion.DeletedThread].self)
+    }
+
+    func updateDeletedThread(_ id: UUID, restore: Bool) async throws {
+        if RuntimeClient.usesDaemon {
+            _ = try await RuntimeClient.shared.request(restore ? "restoreDeleted" : "purgeDeleted",
+                                                       body: ["deletedID": .string(id.uuidString)])
+            if restore { _ = await resyncOnce() }
+        } else if restore { try restoreDeleted(id) }
+        else { try purgeDeleted(id) }
     }
 
     // MARK: - Projects
