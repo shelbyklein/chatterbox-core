@@ -725,13 +725,13 @@ struct ChatDetailView: View {
                             pin(proxy, for: 0.8)
                         } label: {
                             Image(systemName: "arrow.down")
-                                .font(.system(size: 13, weight: .semibold))
-                                .frame(width: 32, height: 32)
+                                .font(.system(size: 16, weight: .semibold))
+                                .frame(width: 42, height: 42)
                                 .background(.regularMaterial, in: Circle())
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.12)))
-                                .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Circle())
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.14)))
+                                .shadow(color: .black.opacity(0.22), radius: 6, y: 2)
+                                .frame(width: 56, height: 56)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
@@ -740,8 +740,8 @@ struct ChatDetailView: View {
                         .accessibilityIdentifier("scroll-to-bottom")
                     }
                 }
-                .padding(.trailing, 8)
-                .padding(.bottom, 6)
+                .padding(.trailing, 4)
+                .padding(.bottom, 2)
                 .animation(.easeOut(duration: 0.18), value: keyboardShown)
                 .animation(.easeOut(duration: 0.18), value: showScrollToBottom)
                 .animation(.easeOut(duration: 0.18), value: atBottom)
