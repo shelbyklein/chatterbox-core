@@ -629,6 +629,7 @@ struct ChatDetailView: View {
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
                 scrollWork.generation += 1
                 scrollWork.dragging = true
+                if keyboardShown { dismissKeyboard() }
                 let towardNewest = drag.translation.height < 0
                 scrollWork.towardNewest = towardNewest
                 followingNewest = false
@@ -656,7 +657,7 @@ struct ChatDetailView: View {
                 }
             })
             .modifier(TranscriptAnchors(following: followingNewest))
-            .scrollDismissesKeyboard(.interactively)
+            .scrollDismissesKeyboard(.immediately)
             .refreshable { await refresh(force: true) }
             .onChange(of: detail?.revision) {
                 prefetchNewestGridMedia()
