@@ -383,30 +383,75 @@ private struct TableView: View {
     let paths: PathLinks
     @Environment(\.readerStyle) private var style
 
+    #if os(iOS)
+    @State private var viewport: CGFloat = 0
+    #endif
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
-                    ForEach(header.indices, id: \.self) { column in
-                        cell(header[column], column: column).fontWeight(.semibold)
-                    }
-                }
-                .background(Color.primary.opacity(0.06))
-                ForEach(rows.indices, id: \.self) { row in
-                    Divider().gridCellUnsizedAxes(.horizontal)
-                    GridRow {
-                        ForEach(header.indices, id: \.self) { column in
-                            cell(rows[row][column], column: column)
-                        }
-                    }
-                    .background(row.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.025))
-                }
-            }
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            table
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
         }
+        #if os(iOS)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewport = $0 }
+        #endif
     }
 
+    @ViewBuilder private var table: some View {
+        #if os(iOS)
+        MobileTableLayout(columns: header.count, viewport: viewport, minimum: 20 + 5 * style.textSize) {
+            ForEach(header.indices, id: \.self) { column in
+                mobileCell(header[column], column: column, row: -1)
+                    .fontWeight(.semibold)
+            }
+            ForEach(rows.indices, id: \.self) { row in
+                ForEach(header.indices, id: \.self) { column in
+                    mobileCell(rows[row][column], column: column, row: row)
+                }
+            }
+        }
+        #else
+        Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            GridRow {
+                ForEach(header.indices, id: \.self) { column in
+                    cell(header[column], column: column).fontWeight(.semibold)
+                }
+            }
+            .background(Color.primary.opacity(0.06))
+            ForEach(rows.indices, id: \.self) { row in
+                Divider().gridCellUnsizedAxes(.horizontal)
+                GridRow {
+                    ForEach(header.indices, id: \.self) { column in
+                        cell(rows[row][column], column: column)
+                    }
+                }
+                .background(row.isMultiple(of: 2) ? Color.clear : Color.primary.opacity(0.025))
+            }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private func mobileCell(_ text: String, column: Int, row: Int) -> some View {
+        let alignment = alignments[column]
+        let value = MarkdownText.inline(text, style: style, paths: paths)
+        let compactNumber = value.characters.count <= 20 && value.characters.contains(where: \.isNumber)
+            && !value.characters.contains(where: \.isWhitespace)
+        return Text(value)
+            .font(style.secondary)
+            .lineSpacing(style.lineSpacing * 0.6)
+            .multilineTextAlignment(alignment == .trailing ? .trailing : alignment == .center ? .center : .leading)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(row < 0 ? 0.06 : row.isMultiple(of: 2) ? 0 : 0.025))
+            .overlay(alignment: .top) { if row >= 0 { Divider() } }
+            .layoutValue(key: TableNumber.self, value: compactNumber)
+    }
+    #else
     private func cell(_ text: String, column: Int) -> some View {
         let alignment = alignments[column]
         // Measured at the width it wraps to: inside the sideways scroll view a cell gets no
@@ -425,7 +470,79 @@ private struct TableView: View {
             .padding(.vertical, 6)
             .gridColumnAlignment(alignment)
     }
+    #endif
 }
+
+#if os(iOS)
+private struct TableNumber: LayoutValueKey {
+    static let defaultValue = false
+}
+
+/// A horizontal ScrollView proposes unlimited width. Share its actual viewport
+/// across columns, reserving room for short numbers before wrapping prose.
+private struct MobileTableLayout: Layout {
+    let columns: Int
+    let viewport: CGFloat
+    let minimum: CGFloat
+
+    struct Metrics {
+        var widths: [CGFloat]
+        var heights: [CGFloat]
+    }
+
+    func makeCache(subviews: Subviews) -> Metrics {
+        Metrics(widths: [], heights: [])
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Metrics) -> CGSize {
+        guard columns > 0 else { return .zero }
+        var widths = Array(repeating: CGFloat(60), count: columns)
+        var ideal = widths
+        for (index, cell) in subviews.enumerated() {
+            let column = index % columns
+            let natural = min(380, ceil(cell.sizeThatFits(.unspecified).width))
+            ideal[column] = max(ideal[column], natural)
+            widths[column] = max(widths[column], cell[TableNumber.self] ? natural : min(natural, minimum))
+        }
+        // Only compress when the whole table can fit. For wider tables keep
+        // their natural column widths and scroll rather than making tall rows.
+        var spare = viewport - widths.reduce(0, +)
+        if spare < 0 || ideal.reduce(0, +) <= viewport {
+            widths = ideal
+        } else {
+            let order = widths.indices.sorted { ideal[$0] - widths[$0] < ideal[$1] - widths[$1] }
+            for (offset, column) in order.enumerated() {
+                let extra = min(ideal[column] - widths[column], spare / CGFloat(columns - offset))
+                widths[column] += extra
+                spare -= extra
+            }
+        }
+        var heights = Array(repeating: CGFloat.zero, count: (subviews.count + columns - 1) / columns)
+        for (index, cell) in subviews.enumerated() {
+            let size = cell.sizeThatFits(.init(width: widths[index % columns], height: nil))
+            heights[index / columns] = max(heights[index / columns], ceil(size.height))
+        }
+        cache = Metrics(widths: widths, heights: heights)
+        return CGSize(width: widths.reduce(0, +), height: heights.reduce(0, +))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Metrics) {
+        guard columns > 0 else { return }
+        var point = bounds.origin
+        for (index, cell) in subviews.enumerated() {
+            let column = index % columns
+            let height = cache.heights[index / columns]
+            let width = cache.widths[column]
+            cell.place(at: point, proposal: .init(width: width, height: height))
+            point.x += width
+            if column == columns - 1 {
+                point.x = bounds.minX
+                point.y += height
+            }
+        }
+    }
+}
+#endif
 
 /// Lays text out no wider than `maxWidth`, and reports the height it takes at that width,
 /// even when the parent offers no width (as a sideways scroll view doesn't).
