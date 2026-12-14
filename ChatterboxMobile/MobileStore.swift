@@ -1284,6 +1284,20 @@ final class MobileStore {
         try await call("/v1/chats/\(chat.uuidString)/\(archived ? "archive" : "unarchive")", method: "POST", body: Data("{}".utf8))
     }
 
+    func loadDeletedThreads() async throws -> [Companion.DeletedThread] {
+        try await call("/v1/recently-deleted")
+    }
+
+    func updateDeletedThread(_ id: UUID, restore: Bool) async throws {
+        let path = "/v1/recently-deleted/\(id.uuidString)"
+        if restore {
+            _ = try await raw(path + "/restore", method: "POST", body: Data("{}".utf8))
+            await loadChats(force: true)
+        } else {
+            _ = try await raw(path, method: "DELETE")
+        }
+    }
+
     func deleteChat(_ chat: UUID) async throws {
         _ = try await raw("/v1/chats/\(chat.uuidString)", method: "DELETE")
     }
