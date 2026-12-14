@@ -510,26 +510,35 @@ struct MobileNewChatSheet: View {
             ?? Image(systemName: provider == "open" ? "desktopcomputer" : "cloud.fill")
         let modelTitle = ChatSettingsLabels.modelName(options) ?? options.model
         let effortTitle = ChatSettingsLabels.effortLabel(options)
+        let card = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return Button {
             typing = false
             showingSettings = true
         } label: {
             HStack(spacing: 8) {
-                icon.resizable().scaledToFit().frame(width: 20, height: 20).foregroundStyle(accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(modelTitle).font(.subheadline.weight(.semibold))
+                icon.resizable().scaledToFit().frame(width: 16, height: 16)
+                    .foregroundStyle(accent)
+                    .frame(width: 30, height: 30)
+                    .background(accent.opacity(0.1), in: Circle())
+                    .overlay(Circle().strokeBorder(accent, lineWidth: 1))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(modelTitle).font(.caption.weight(.semibold))
                         .lineLimit(1).minimumScaleFactor(0.85)
                     if effortTitle != nil || options.fastMode == true {
                         HStack(spacing: 4) {
                             if options.fastMode == true { Image(systemName: "bolt.fill") }
-                            if let effortTitle { Text(effortTitle).lineLimit(1) }
+                            if let effortTitle { Text(effortTitle).lineLimit(1).minimumScaleFactor(0.85) }
                         }
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
             }
-            .multilineTextAlignment(.leading).frame(minHeight: 44).contentShape(Rectangle())
+            .padding(.leading, 7).padding(.trailing, 12).padding(.vertical, 6)
+            .frame(minHeight: 44)
+            .background(Color.primary.opacity(0.055), in: card)
+            .overlay(card.strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.8))
+            .contentShape(card)
         }
         .accessibilityHint("Change model, effort and permissions")
         .accessibilityIdentifier("new-chat-model")

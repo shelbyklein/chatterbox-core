@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-13", changes: [
+            "In New Chat on iPhone and Duo, tap the compact model card to change settings. The provider icon now matches the circle in a thread, with smaller model and effort text and no dropdown arrow.",
             "On iPhone and Duo, New Chat now includes a + button to attach photos, files, sketches, or paste from the clipboard, shows effort in smaller text without the permissions label, and uses a model-colored up arrow to start or send.",
             "On iPhone and Duo, scrolling a thread now dismisses the keyboard immediately.",
             "On iPhone and Duo, scrolling down toward the end of a thread now shows a Scroll to bottom button so you can jump straight to the latest message.",
