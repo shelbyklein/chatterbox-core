@@ -304,9 +304,10 @@ final class MobileStore {
     /// Reads images (keeping original PNG/HEIC/JPEG/WebP/GIF bytes without recompressing) and,
     /// unless `imagesOnly` is set, plain text / URLs from `UIPasteboard.general` into a chat's
     /// composer draft without sending.
-    func pasteClipboard(into chatID: UUID, imagesOnly: Bool = false) {
+    /// Reads clipboard images (and optionally text/URLs) without requiring an existing chat ID.
+    func readClipboard(imagesOnly: Bool = false) -> (images: [PendingImage], texts: [String], problem: String?) {
         let board = UIPasteboard.general
-        guard board.numberOfItems > 0 else { return }
+        guard board.numberOfItems > 0 else { return ([], [], nil) }
 
         var pastedImages: [PendingImage] = []
         var pastedTexts: [String] = []
@@ -388,17 +389,21 @@ final class MobileStore {
                 pastedTexts.append(contentsOf: urls.map(\.absoluteString).filter { !$0.isEmpty })
             }
         }
+        return (pastedImages, pastedTexts, problem)
+    }
 
+    func pasteClipboard(into chatID: UUID, imagesOnly: Bool = false) {
+        let result = readClipboard(imagesOnly: imagesOnly)
         let draft = composer(for: chatID)
-        if !pastedImages.isEmpty {
-            draft.images.append(contentsOf: pastedImages)
+        if !result.images.isEmpty {
+            draft.images.append(contentsOf: result.images)
         }
-        if !pastedTexts.isEmpty {
-            let joined = pastedTexts.joined(separator: "\n")
+        if !result.texts.isEmpty {
+            let joined = result.texts.joined(separator: "\n")
             let existing = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
             draft.text = existing.isEmpty ? joined : draft.text + "\n\n" + joined
         }
-        if let problem {
+        if let problem = result.problem {
             draft.attachmentProblem = problem
         }
     }

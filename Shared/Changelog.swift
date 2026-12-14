@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-13", changes: [
+            "On iPhone and Duo, New Chat now includes a + button to attach photos, files, sketches, or paste from the clipboard, shows effort in smaller text without the permissions label, and uses a model-colored up arrow to start or send.",
             "On iPhone and Duo, scrolling a thread now dismisses the keyboard immediately.",
             "On iPhone and Duo, scrolling down toward the end of a thread now shows a Scroll to bottom button so you can jump straight to the latest message.",
             "Sidechats now run in Planning mode across Claude, Codex, and Gemini: they can browse, research, run inspection commands, and save plans or mockups in their own folder freely while project files remain protected from edits.",

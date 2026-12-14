@@ -1,4 +1,7 @@
+import AVFoundation
+import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A widget tap creates a blank ordinary chat, without sending a message or agent turn.
 struct MobileWidgetNewChat: View {
@@ -89,6 +92,15 @@ struct MobileNewChatSheet: View {
     @State private var createFolder = true
     @State private var folderName = ""
     @State private var browsing = false
+    /// Attachments queued to send with the opening message.
+    @State private var pendingImages: [PendingImage] = []
+    @State private var attachmentProblem: String?
+    @State private var photoPicks: [PhotosPickerItem] = []
+    @State private var choosingPhotos = false
+    @State private var choosingFiles = false
+    @State private var preparingVideos = 0
+    @State private var sketch: SketchRequest?
+    @State private var annotatingPending: PendingImage?
 
     private var destination: String {
         if newProject { return "New Project" }
@@ -132,16 +144,26 @@ struct MobileNewChatSheet: View {
         !newProject || (!folder.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && (!createFolder || !projectFolderName.isEmpty))
     }
 
+    private var preparingMedia: Bool { preparingVideos > 0 || !photoPicks.isEmpty }
+
+    private var uploadUsage: PromptUpload {
+        PromptUpload(bytes: pendingImages.reduce(0) { $0 + $1.upload.data.count })
+    }
+
     private var hasMessage: Bool {
         !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var hasContent: Bool {
+        hasMessage || !pendingImages.isEmpty
+    }
+
     private var hasDraft: Bool {
-        hasMessage || !name.isEmpty || !folderName.isEmpty || !deskGoal.isEmpty
+        hasContent || !name.isEmpty || !folderName.isEmpty || !deskGoal.isEmpty
     }
 
     private var ready: Bool {
-        loadedRevision == revision && options != nil && !starting && projectReady
+        loadedRevision == revision && options != nil && !starting && projectReady && !preparingMedia && !uploadUsage.isOver
     }
 
     private var accent: Color {
@@ -239,6 +261,60 @@ struct MobileNewChatSheet: View {
                     ChatSettingsSheet(options: options, apply: choose)
                 }
             }
+            .fullScreenCover(item: $sketch) { request in
+                SketchView(request: request) { image, notes in
+                    if let data = image.pngData() {
+                        addImage(data, name: "Sketch")
+                    }
+                    if !notes.isEmpty {
+                        message = SendDelayPreference.combine(message, with: notes)
+                    }
+                }
+            }
+            .fullScreenCover(item: $annotatingPending) { pending in
+                let fullImage = UIImage(data: pending.upload.data) ?? pending.preview
+                MobileReviewView(
+                    source: .image(fullImage, name: pending.upload.name),
+                    extras: MobileReviewExtras(image: fullImage),
+                    submitTitle: "Add",
+                    originalAttached: true
+                ) { result in
+                    if !result.images.isEmpty { pendingImages.append(contentsOf: result.images) }
+                    if !result.text.isEmpty { message = SendDelayPreference.combine(message, with: result.text) }
+                }
+            }
+            .photosPicker(isPresented: $choosingPhotos, selection: $photoPicks, maxSelectionCount: 6, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+            .onChange(of: photoPicks) { _, picks in
+                guard !picks.isEmpty else { return }
+                Task { await addPhotos(picks) }
+            }
+            .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.image, .movie], allowsMultipleSelection: true) { result in
+                guard case .success(let urls) = result else { return }
+                for url in urls {
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                       exceedsFileLimit(size, name: url.lastPathComponent) { continue }
+                    let ext = url.pathExtension.lowercased()
+                    let utType = UTType(filenameExtension: ext)
+                    let isVideo = MediaKind.videoExtensions.contains(ext) || utType?.conforms(to: .movie) == true || utType?.conforms(to: .video) == true
+                    if isVideo {
+                        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("file-\(UUID().uuidString).\(ext.isEmpty ? "mp4" : ext)")
+                        let copied = (try? FileManager.default.copyItem(at: url, to: temp)) != nil
+                        if copied { Task { await addVideo(at: temp, name: url.lastPathComponent) } }
+                        else { attachmentProblem = "Couldn't read \(url.lastPathComponent)." }
+                    } else {
+                        let data = try? Data(contentsOf: url)
+                        if let data { addImage(data, name: url.lastPathComponent) }
+                        else { attachmentProblem = "Couldn't read \(url.lastPathComponent)." }
+                    }
+                }
+            }
+            .dropDestination(for: Data.self) { items, _ in
+                let before = pendingImages.count
+                for data in items { addImage(data, name: "Image") }
+                return pendingImages.count > before
+            }
         }
         .interactiveDismissDisabled(hasDraft || starting)
         .alert("Couldn’t set up the project", isPresented: Binding(
@@ -247,7 +323,7 @@ struct MobileNewChatSheet: View {
         ), presenting: unpromotedChat) { chat in
             Button("Open Chat") { dismiss(); start(chat) }
         } message: { _ in
-            Text([problem, hasMessage ? "Your message is saved as an unsent draft." : nil,
+            Text([problem, hasContent ? "Your message is saved as an unsent draft." : nil,
                   "The chat is in Chats. Use Make Project in its menu to try again."].compactMap { $0 }.joined(separator: " "))
         }
     }
@@ -286,11 +362,40 @@ struct MobileNewChatSheet: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let attachmentProblem {
+                HStack {
+                    Label(attachmentProblem, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                    Spacer(minLength: 0)
+                    Button("Dismiss", systemImage: "xmark.circle.fill") { self.attachmentProblem = nil }
+                        .labelStyle(.iconOnly).foregroundStyle(.secondary)
+                }
+            }
+            if !pendingImages.isEmpty || preparingMedia { pendingTray }
+            if !pendingImages.isEmpty {
+                PromptUploadMeter(usage: uploadUsage, accent: accent, includesDelayed: false)
+            }
             TextField("What would you like to do?", text: $message, axis: .vertical)
                 .font(.body).lineLimit(3...7).focused($typing)
                 .accessibilityIdentifier("new-chat-message")
             Divider()
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Menu {
+                    Button { typing = false; choosingPhotos = true } label: { Label("Photos & Videos", systemImage: "photo.on.rectangle") }
+                    Button { typing = false; choosingFiles = true } label: { Label("Files", systemImage: "folder") }
+                    Button { pasteFromClipboard() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+                    Button { typing = false; sketch = SketchRequest(background: nil) } label: { Label("Sketch", systemImage: "pencil.tip.crop.circle") }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Color.primary.opacity(0.11)))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("Add a photo, video, file, or sketch")
+                .accessibilityIdentifier("new-chat-attach")
+
                 if let options {
                     modelButton(options)
                 } else {
@@ -299,19 +404,23 @@ struct MobileNewChatSheet: View {
                 }
                 Spacer(minLength: 0)
                 Button { begin() } label: {
-                    HStack(spacing: 5) {
-                        if starting { ProgressView().controlSize(.small) }
-                        else {
-                            Text(hasMessage ? "Send" : "Start").font(.subheadline.bold())
-                            Image(systemName: hasMessage ? "arrow.up" : "arrow.right").font(.subheadline.bold())
+                    Group {
+                        if starting {
+                            ProgressView().controlSize(.small).tint(.white)
+                        } else {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
                         }
                     }
-                    .fixedSize().frame(minWidth: 78, minHeight: 44)
-                    .foregroundStyle(Color(uiColor: .systemBackground))
-                    .background(Color.primary, in: Capsule())
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(accent))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
                     .opacity(ready ? 1 : 0.35)
                 }
                 .disabled(!ready)
+                .accessibilityLabel(hasContent ? "Send" : "Start")
                 .accessibilityIdentifier("new-chat-start")
             }
         }
@@ -320,28 +429,103 @@ struct MobileNewChatSheet: View {
         .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(accent.opacity(typing ? 0.85 : 0.42), lineWidth: 1.25))
     }
 
+    private var pendingTray: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(pendingImages) { pending in
+                    HStack(spacing: 6) {
+                        if pending.isVideo {
+                            HStack(spacing: 6) {
+                                Image(uiImage: pending.preview)
+                                    .resizable().aspectRatio(contentMode: .fill)
+                                    .frame(width: 28, height: 28)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .overlay {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .shadow(radius: 1.5)
+                                    }
+                                Text(pending.durationText.map { "\(pending.upload.name) \u{00B7} \($0)" } ?? pending.upload.name)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .frame(maxWidth: 160, alignment: .leading)
+                            }
+                        } else {
+                            Button { typing = false; annotatingPending = pending } label: {
+                                HStack(spacing: 6) {
+                                    Image(uiImage: pending.preview)
+                                        .resizable().aspectRatio(contentMode: .fill)
+                                        .frame(width: 28, height: 28)
+                                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    Text(pending.upload.name)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: 160, alignment: .leading)
+                                    Image(systemName: "pencil")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Annotate \(pending.upload.name)")
+                        }
+                        Button { pendingImages.removeAll { $0.id == pending.id } } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .frame(minWidth: 24, minHeight: 28)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Remove \(pending.upload.name)")
+                    }
+                    .font(.callout)
+                    .padding(.leading, 4)
+                    .padding(.trailing, 6)
+                    .padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(uiColor: .secondarySystemFill)))
+                }
+                if preparingMedia {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Preparing files\u{2026}").font(.callout).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(uiColor: .secondarySystemFill)))
+                }
+            }
+            .padding(.vertical, 2)
+        }
+        .accessibilityIdentifier("new-chat-attachment-tray")
+    }
+
     private func modelButton(_ options: Companion.ChatOptions) -> some View {
-        let mode = options.modes.first { $0.id == options.mode }
         let provider = CompactModelPicker.provider(options)
         let icon = Backend(rawValue: provider).map { Image($0.iconName) }
             ?? Image(systemName: provider == "open" ? "desktopcomputer" : "cloud.fill")
+        let modelTitle = ChatSettingsLabels.modelName(options) ?? options.model
+        let effortTitle = ChatSettingsLabels.effortLabel(options)
         return Button {
             typing = false
             showingSettings = true
         } label: {
             HStack(spacing: 8) {
                 icon.resizable().scaledToFit().frame(width: 20, height: 20).foregroundStyle(accent)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(ChatSettingsLabels.chip(options) ?? options.model).font(.subheadline.weight(.semibold))
-                        .lineLimit(2).minimumScaleFactor(0.88)
-                    HStack(spacing: 4) {
-                        if options.fastMode == true { Image(systemName: "bolt.fill") }
-                        if let mode {
-                            Image(systemName: mode.isUnrestricted ? "exclamationmark.shield" : "shield")
-                            Text(mode.title).lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(modelTitle).font(.subheadline.weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.85)
+                    if effortTitle != nil || options.fastMode == true {
+                        HStack(spacing: 4) {
+                            if options.fastMode == true { Image(systemName: "bolt.fill") }
+                            if let effortTitle { Text(effortTitle).lineLimit(1) }
                         }
+                        .font(.caption).foregroundStyle(.secondary)
                     }
-                    .font(.caption).foregroundStyle(mode?.isUnrestricted == true ? Color.orange : .secondary)
                 }
                 Image(systemName: "chevron.down").font(.caption2.bold()).foregroundStyle(.secondary)
             }
@@ -428,16 +612,21 @@ struct MobileNewChatSheet: View {
                             newFolderName: createFolder ? projectFolderName : nil))
                     } catch {
                         // Creation succeeded. Don't offer another Send into a different chat.
-                        if hasMessage { store.composer(for: detail.summary.id).text = message }
+                        if hasContent {
+                            let draft = store.composer(for: detail.summary.id)
+                            draft.text = message
+                            draft.images = pendingImages
+                        }
                         problem = error.localizedDescription
                         unpromotedChat = detail
                         await store.loadChats(force: true)
                         return
                     }
                 }
-                if hasMessage {
+                if hasContent {
                     let draft = store.composer(for: detail.summary.id)
                     draft.text = message
+                    draft.images = pendingImages
                     draft.sendPending = true
                 }
                 dismiss()
@@ -449,5 +638,90 @@ struct MobileNewChatSheet: View {
                 starting = false
             }
         }
+    }
+
+    private func pasteFromClipboard() {
+        let result = store.readClipboard(imagesOnly: false)
+        if !result.images.isEmpty {
+            pendingImages.append(contentsOf: result.images)
+        }
+        if !result.texts.isEmpty {
+            let joined = result.texts.joined(separator: "\n")
+            let existing = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = existing.isEmpty ? joined : message + "\n\n" + joined
+        }
+        if let problem = result.problem {
+            attachmentProblem = problem
+        } else if result.images.isEmpty && result.texts.isEmpty {
+            attachmentProblem = "Nothing to paste from the clipboard."
+        }
+    }
+
+    private func addPhotos(_ picks: [PhotosPickerItem]) async {
+        for pick in picks {
+            let isVideo = pick.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
+            if isVideo {
+                if let movie = try? await pick.loadTransferable(type: PickedMovie.self) {
+                    let ext = movie.url.pathExtension.isEmpty ? "mov" : movie.url.pathExtension
+                    await addVideo(at: movie.url, name: "Video.\(ext)")
+                } else {
+                    attachmentProblem = "Couldn't load that video from Photos."
+                }
+            } else if let data = try? await pick.loadTransferable(type: Data.self) {
+                addImage(data, name: "Photo")
+            } else {
+                attachmentProblem = "Couldn't load that photo."
+            }
+        }
+        photoPicks = []
+    }
+
+    private func addVideo(at url: URL, name: String) async {
+        preparingVideos += 1
+        defer {
+            preparingVideos -= 1
+            try? FileManager.default.removeItem(at: url)
+        }
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+           exceedsFileLimit(size, name: name) { return }
+        let asset = AVURLAsset(url: url)
+        let duration = (try? await asset.load(.duration)).map(CMTimeGetSeconds) ?? 0
+        let durationText: String? = duration.isFinite && duration > 0
+            ? String(format: "%d:%02d", Int(duration) / 60, Int(duration.rounded()) % 60)
+            : nil
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 512, height: 512)
+        let thumb: UIImage
+        if let cg = try? await generator.image(at: .zero).image {
+            thumb = UIImage(cgImage: cg)
+        } else {
+            thumb = UIGraphicsImageRenderer(size: CGSize(width: 128, height: 128)).image { ctx in
+                UIColor.secondarySystemFill.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 128, height: 128))
+            }
+        }
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else {
+            attachmentProblem = "Couldn't read \(name)."
+            return
+        }
+        guard !exceedsFileLimit(data.count, name: name) else { return }
+        pendingImages.append(PendingImage(preview: thumb, upload: .init(name: name, data: data), isVideo: true, durationText: durationText))
+    }
+
+    private func exceedsFileLimit(_ size: Int, name: String) -> Bool {
+        let usage = PromptUpload(bytes: size)
+        guard usage.isOver else { return false }
+        attachmentProblem = "\(name) is too large (\(usage.label)). Choose a smaller file."
+        return true
+    }
+
+    private func addImage(_ data: Data, name: String) {
+        guard !exceedsFileLimit(data.count, name: name) else { return }
+        guard let pending = PendingImage.make(from: data, name: name) else {
+            attachmentProblem = "Couldn't read \(name)."
+            return
+        }
+        pendingImages.append(pending)
     }
 }

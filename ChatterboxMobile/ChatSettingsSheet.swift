@@ -545,9 +545,8 @@ enum ChatSettingsLabels {
     /// "xhigh" → "Extra High", the way the Mac names them.
     static func effort(_ effort: String) -> String { EffortNames.label(effort) }
 
-    /// The model chip, as the Mac's reads: "Opus 5.5 · Medium". Nil without the options (an
-    /// older Mac): its settings line instead.
-    static func chip(_ options: Companion.ChatOptions?) -> String? {
+    /// The model display name alone (e.g. "GPT-6.3-Astra", "Opus 5.5").
+    static func modelName(_ options: Companion.ChatOptions?) -> String? {
         guard let options else { return nil }
         if let bedrock = options.bedrockModel {
             let name = options.bedrockModels?.first(where: { $0.id == bedrock })?.name ?? bedrock
@@ -555,11 +554,23 @@ enum ChatSettingsLabels {
         }
         if let open = options.openModel { return "\(open) \u{00B7} PC" }
         let models = options.models(for: options.backend)
-        guard let model = models.first(where: { $0.id == options.model }) else { return nil }
-        guard !model.efforts.isEmpty else { return model.name }
-        // With none chosen, the level the model uses by default.
-        let level = options.effort.isEmpty ? model.defaultEffort.map(effort) ?? "Default effort" : effort(options.effort)
-        return "\(model.name) \u{00B7} \(level)"
+        return models.first(where: { $0.id == options.model })?.name
+    }
+
+    /// The active effort level label (e.g. "Extra High"), or nil if the model doesn't use effort.
+    static func effortLabel(_ options: Companion.ChatOptions?) -> String? {
+        guard let options, options.bedrockModel == nil, options.openModel == nil else { return nil }
+        let models = options.models(for: options.backend)
+        guard let model = models.first(where: { $0.id == options.model }), !model.efforts.isEmpty else { return nil }
+        return options.effort.isEmpty ? model.defaultEffort.map(effort) ?? "Default effort" : effort(options.effort)
+    }
+
+    /// The model chip, as the Mac's reads: "Opus 5.5 · Medium". Nil without the options (an
+    /// older Mac): its settings line instead.
+    static func chip(_ options: Companion.ChatOptions?) -> String? {
+        guard let name = modelName(options) else { return nil }
+        guard let level = effortLabel(options) else { return name }
+        return "\(name) \u{00B7} \(level)"
     }
 }
 

@@ -26,7 +26,7 @@ struct PendingImage: Identifiable {
     }
 }
 
-private struct PickedMovie: Transferable {
+struct PickedMovie: Transferable {
     let url: URL
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(contentType: .movie) { movie in
