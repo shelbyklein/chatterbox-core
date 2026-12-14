@@ -333,6 +333,13 @@ final class CompanionServer {
     func respondAsync(to request:HTTPRequest) async -> HTTPResponse {
         if request.path == "/v1/browser" || request.path.hasPrefix("/v1/browser/") {
             guard authorize(request) != nil else { return .error(401, "Pair this device again.") }
+            if request.path == "/v1/browser/library", request.method == "POST" {
+                guard let model, let action = try? Companion.decoder.decode(BrowserLibrary.Request.self, from: request.body) else {
+                    return .error(400, "Invalid tab request.")
+                }
+                do { return .json(try await BrowserHousekeeping.shared.perform(action) { model.sessions }) }
+                catch { return .error(409, error.localizedDescription) }
+            }
             return await DaemonBrowserBridge.shared.handle(request) { [weak self] in
                 for session in self?.model?.sessions ?? [] where session.record.backend == .claude {
                     session.restartClaudeForNewTools()
@@ -2604,7 +2611,7 @@ final class CompanionProjectIconCache {
 final class DaemonBrowserBridge {
     static let shared = DaemonBrowserBridge()
 
-    private struct RawTab: Decodable {
+    struct RawTab: Decodable {
         let id: String
         let title: String
         let url: String
@@ -2647,6 +2654,8 @@ final class DaemonBrowserBridge {
     private var latestFrameContentType = "image/jpeg"
     private var frameSeq = 0
     private var settleCaptureTask: Task<Void, Never>?
+    var viewedTabID: String? { Date().timeIntervalSince(lastActivity) < 20 ? selectedTabID : nil }
+    private var lastViewed: (id: String, time: Date)?
     private var lastActivity = Date.distantPast
     private var nextMessageID = 1
     private var pendingCalls: [Int: CheckedContinuation<[String: Any], Error>] = [:]
@@ -2664,7 +2673,7 @@ final class DaemonBrowserBridge {
         return URLSession(configuration: cfg)
     }()
 
-    private var browserRoot: URL {
+    var browserRoot: URL {
         if let dir = ProcessInfo.processInfo.environment["CHATTERBOX_BROWSER_DIR"], !dir.isEmpty {
             return URL(fileURLWithPath: dir, isDirectory: true)
         }
@@ -2694,7 +2703,7 @@ final class DaemonBrowserBridge {
         return Flavor.current.agentBrowserPort
     }
 
-    private var baseHTTPURL: String { "http://127.0.0.1:\(activePort)" }
+    var baseHTTPURL: String { "http://127.0.0.1:\(activePort)" }
 
     func handle(_ request: HTTPRequest, onSecretSaved: (() -> Void)? = nil) async -> HTTPResponse {
         let parts = request.path.split(separator: "/").map(String.init)
@@ -2759,7 +2768,7 @@ final class DaemonBrowserBridge {
         return merged.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    private func fetchRawTabs() async -> [RawTab]? {
+    func fetchRawTabs() async -> [RawTab]? {
         guard let url = URL(string: "\(baseHTTPURL)/json/list") else { return nil }
         var req = URLRequest(url: url)
         req.timeoutInterval = 2.0
@@ -2771,7 +2780,7 @@ final class DaemonBrowserBridge {
         return decoded.filter { ($0.type ?? "page") == "page" && $0.webSocketDebuggerUrl != nil }
     }
 
-    private func readBrowserMode(running: Bool) -> String {
+    func readBrowserMode(running: Bool) -> String {
         guard running else { return "stopped" }
         if let data = try? Data(contentsOf: stateFileURL),
            let parsed = try? JSONDecoder().decode(StateFile.self, from: data),
@@ -2856,7 +2865,7 @@ final class DaemonBrowserBridge {
         )
     }
 
-    private func createChromeTab(url targetURL: String) async -> String? {
+    func createChromeTab(url targetURL: String) async -> String? {
         let encoded = targetURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "about:blank"
         if let endpoint = URL(string: "\(baseHTTPURL)/json/new?\(encoded)") {
             var req = URLRequest(url: endpoint)
@@ -2930,6 +2939,10 @@ final class DaemonBrowserBridge {
         guard let target, let wsString = target.webSocketDebuggerUrl, let wsURL = URL(string: wsString) else {
             detach()
             return false
+        }
+        if lastViewed?.id != target.id || Date().timeIntervalSince(lastViewed?.time ?? .distantPast) > 10 {
+            lastViewed = (target.id, Date())
+            BrowserHousekeeping.shared.viewed(target.id, onMac: false)
         }
         if connectedTabID == target.id, wsTask != nil { return true }
 
@@ -3446,14 +3459,10 @@ final class DaemonBrowserBridge {
 
         case "closeTab":
             guard let id = action.tabID else { return .error(400, "Missing tabID") }
-            let closedURL = (await fetchRawTabs())?.first(where: { $0.id == id })?.url
-            _ = groupStore.recordTabClosed(id, url: closedURL)
             let wasSelected = id == selectedTabID
-            if let endpoint = URL(string: "\(baseHTTPURL)/json/close/\(id)") {
-                var req = URLRequest(url: endpoint)
-                req.httpMethod = "GET"
-                _ = try? await urlSession.data(for: req)
-            }
+            guard let model = CompanionServer.shared.model else { return .error(503, "Browser is starting.") }
+            do { _ = try await BrowserHousekeeping.shared.perform(.init(action: .close, id: id)) { model.sessions } }
+            catch { return .error(409, error.localizedDescription) }
             if wasSelected {
                 tearDownSocket(clearFrame: true)
                 selectedTabID = nil
@@ -3514,15 +3523,13 @@ final class DaemonBrowserBridge {
 
         case "closeGroup":
             guard let gid = action.groupID else { return .error(400, "Missing groupID") }
-            let removed = groupStore.removeGroupForClosing(gid)
-            let closedSet = Set(removed.tabIDs)
-            for tid in removed.tabIDs {
-                if let endpoint = URL(string: "\(baseHTTPURL)/json/close/\(tid)") {
-                    var req = URLRequest(url: endpoint)
-                    req.httpMethod = "GET"
-                    _ = try? await urlSession.data(for: req)
-                }
-            }
+            guard let model = CompanionServer.shared.model else { return .error(503, "Browser is starting.") }
+            let closedSet: Set<String>
+            do {
+                let before = Set(groupStore.loadGroups().first { $0.id == gid }?.tabIDs ?? [])
+                let result = try await BrowserHousekeeping.shared.perform(.init(action: .closeGroup, id: gid)) { model.sessions }
+                closedSet = before.subtracting(result.rows.map(\.id))
+            } catch { return .error(409, error.localizedDescription) }
             if let sel = selectedTabID, closedSet.contains(sel) {
                 tearDownSocket(clearFrame: true)
                 selectedTabID = nil

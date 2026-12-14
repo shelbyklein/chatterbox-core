@@ -67,7 +67,34 @@ final class AgentBrowserClient {
     private(set) var browserMode: String = "stopped"
     private(set) var tabs: [Tab] = []
     private(set) var groups: [Companion.BrowserTabGroup] = []
-    private(set) var selectedTabID: String?
+    private(set) var selectedTabID: String? {
+        didSet { if oldValue != selectedTabID { noteViewedTab() } }
+    }
+    @ObservationIgnored private var lastViewReport = Date.distantPast
+
+    private func noteViewedTab() {
+        guard isAttached, let id = selectedTabID else { return }
+        lastViewReport = Date()
+        BrowserHousekeeping.shared.viewed(id, onMac: true)
+    }
+
+    func tabLibrary(_ request: BrowserLibrary.Request) async throws -> BrowserLibrary {
+        var request = request
+        if isAttached { request.current = selectedTabID }
+        if RuntimeClient.usesDaemon {
+            let reply = try await RuntimeClient.shared.request("browserLibrary", body: .value(request), timeout: .seconds(60))
+            return try reply.decode(BrowserLibrary.self)
+        }
+        return try await BrowserHousekeeping.shared.perform(request) { CompanionServer.shared.model?.sessions ?? [] }
+    }
+
+    func showLibraryResult(_ row: BrowserLibrary.Row) {
+        if row.saved != nil, let id = row.groupID { restoreGroup(id); return }
+        Task {
+            await refreshTabs()
+            if let tab = tabs.first(where: { $0.id == row.id }) { selectTab(tab) }
+        }
+    }
     private(set) var currentURL: String = ""
     private(set) var currentTitle: String = ""
     private(set) var canGoBack = false
@@ -380,6 +407,7 @@ final class AgentBrowserClient {
                 if browserMode == "stopped" { browserMode = "headless" }
             }
             tabs = pages
+            if Date().timeIntervalSince(lastViewReport) > 10 { noteViewedTab() }
             let live = pages.map { BrowserTabGroupStore.LiveTab(id: $0.id, title: $0.title, url: $0.url) }
             groups = groupStore.reconcile(liveTabs: live, sessionTitleLookup: sessionTitleLookup)
             if let restoreID = pendingRestoreGroupID {
@@ -791,21 +819,20 @@ final class AgentBrowserClient {
     }
 
     func closeTab(_ tab: Tab) {
+        closeUsingLibrary(.init(action: .close, id: tab.id))
+    }
+
+    private func closeUsingLibrary(_ request: BrowserLibrary.Request) {
         Task {
-            groups = groupStore.recordTabClosed(tab.id, url: tab.url)
-            let wasSelected = tab.id == selectedTabID
-            let nextFallback = tabs.first { $0.id != tab.id }
-            if let endpoint = URL(string: "\(baseHTTPURL)/json/close/\(tab.id)") {
-                var req = URLRequest(url: endpoint)
-                req.httpMethod = "GET"
-                _ = try? await urlSession.data(for: req)
-            }
-            if wasSelected {
-                tearDownSocket(clearFrame: true)
-                selectedTabID = nextFallback?.id
-            }
-            try? await Task.sleep(for: .milliseconds(150))
-            await refreshTabs(autoConnect: true)
+            do {
+                let library = try await tabLibrary(request)
+                if let id = selectedTabID, !library.rows.contains(where: { $0.id == id }) {
+                    tearDownSocket(clearFrame: true)
+                    selectedTabID = nil
+                }
+                if request.action == .closeGroup, let message = library.message { showSavedSecretBanner(message) }
+                await refreshTabs(autoConnect: connectedTabID == nil)
+            } catch { showSavedSecretBanner(error.localizedDescription) }
         }
     }
 
@@ -852,24 +879,7 @@ final class AgentBrowserClient {
     }
 
     func closeGroup(_ groupID: String) {
-        Task {
-            let removed = groupStore.removeGroupForClosing(groupID)
-            groups = removed.groups
-            let closedSet = Set(removed.tabIDs)
-            for tid in removed.tabIDs {
-                if let endpoint = URL(string: "\(baseHTTPURL)/json/close/\(tid)") {
-                    var req = URLRequest(url: endpoint)
-                    req.httpMethod = "GET"
-                    _ = try? await urlSession.data(for: req)
-                }
-            }
-            if let sel = selectedTabID, closedSet.contains(sel) {
-                tearDownSocket(clearFrame: true)
-                selectedTabID = tabs.first(where: { !closedSet.contains($0.id) })?.id
-            }
-            try? await Task.sleep(for: .milliseconds(150))
-            await refreshTabs(autoConnect: true)
-        }
+        closeUsingLibrary(.init(action: .closeGroup, id: groupID))
     }
 
     /// Reopens a saved group's tabs on demand (e.g. after a Chrome/Mac restart).

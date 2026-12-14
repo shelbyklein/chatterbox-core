@@ -40,7 +40,7 @@ struct SettingsView: View {
 
     /// Settings' pages, listed down the left of the window.
     enum Page: String, CaseIterable, Identifiable {
-        case notifications, pins, models, newChats, behavior, appearance, instructions, contextTags, skills, mcpServers, connectors, secrets, plugins, iPhone, usage, diagnostics, agents, whatsNew
+        case notifications, pins, models, newChats, behavior, appearance, instructions, contextTags, skills, mcpServers, connectors, secrets, plugins, agentBrowser, iPhone, usage, diagnostics, agents, whatsNew
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -56,6 +56,7 @@ struct SettingsView: View {
             case .mcpServers: "MCP Servers"
             case .connectors: "Connectors"
             case .secrets: "Secrets"
+            case .agentBrowser: "Agent Browser"
             case .plugins: "Plugins"
             case .iPhone: "iPhone"
             case .usage: "Usage"
@@ -78,6 +79,7 @@ struct SettingsView: View {
             case .mcpServers: "wrench.and.screwdriver"
             case .connectors: "link.circle"
             case .secrets: "key"
+            case .agentBrowser: "globe"
             case .plugins: "puzzlepiece.extension"
             case .iPhone: "iphone"
             case .usage: "chart.bar.xaxis"
@@ -89,7 +91,7 @@ struct SettingsView: View {
         /// Grouped in the list: everyday settings, then integrations, then the technical ones.
         static var groups: [(String?, [Page])] {
             let everyday: [Page] = [.notifications, .models, .newChats, .behavior, .appearance, .instructions]
-            return [(nil, everyday), ("Connections", [.contextTags, .skills, .mcpServers, .connectors, .secrets, .plugins, .iPhone]), ("Advanced", [.usage, .agents, .diagnostics]), (nil, [.whatsNew])]
+            return [(nil, everyday), ("Connections", [.contextTags, .skills, .mcpServers, .connectors, .secrets, .plugins, .agentBrowser, .iPhone]), ("Advanced", [.usage, .agents, .diagnostics]), (nil, [.whatsNew])]
         }
     }
     @AppStorage("settingsPage") private var pageName = Page.notifications.rawValue
@@ -154,6 +156,7 @@ struct SettingsView: View {
         case .contextTags: ContextTagsSettingsView()
         case .skills: SkillsDirectoryView()
         case .secrets: SecretsSettingsView()
+        case .agentBrowser: BrowserCleanupSettings(send: AgentBrowserClient.shared.tabLibrary)
         case .plugins: PluginsSettingsView()
         case .iPhone: CompanionSettingsView()
         case .usage: usagePane

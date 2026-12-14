@@ -28,6 +28,7 @@ struct MobileAgentBrowserView: View {
     @FocusState private var urlFocused: Bool
 
     @State private var tabsExpanded = false
+    @State private var tabManager: BrowserTabManager.Section?
     @AppStorage("mobileAgentBrowserScopeOnly") private var sessionOnly = false
     /// Tab groups opened or closed by hand; untouched ones follow BrowserTabListLayout.isOpen.
     @State private var groupOpenChoice: [String: Bool] = [:]
@@ -240,6 +241,20 @@ struct MobileAgentBrowserView: View {
                 creatingGroupForTab = nil
                 newGroupName = ""
             }
+        }
+        .sheet(item: $tabManager, onDismiss: { Task { await loadStatus() } }) { section in
+            BrowserTabManager(section: section, send: { request in
+                var request = request
+                request.current = activeTabID
+                return try await store.browserLibrary(request)
+            }, select: { row in
+                tabsExpanded = false
+                if row.saved != nil, let id = row.groupID {
+                    sendAction(.init(kind: "restoreGroup", groupID: id))
+                } else {
+                    selectBrowserTab(.init(id: row.id, title: row.title, url: row.url))
+                }
+            })
         }
         .sheet(item: $savingLoginPrompt) { prompt in
             MobileBrowserSaveSecretSheet(
@@ -1014,6 +1029,18 @@ struct MobileAgentBrowserView: View {
             }
             .accessibilityLabel(expanded ? "Collapse tabs" : "Expand tabs")
             .accessibilityIdentifier("browser-tabs-expand")
+
+            if expanded {
+                HStack(spacing: 8) {
+                    Button { tabManager = .tabs } label: { Label("Search", systemImage: "magnifyingglass") }
+                        .accessibilityIdentifier("browser-tab-search")
+                    Spacer()
+                    Button { tabManager = .cleanup } label: { Label("Clean Up", systemImage: "sparkles") }
+                        .accessibilityIdentifier("browser-tab-cleanup")
+                }
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 8).frame(minHeight: 40)
+            }
 
             if expanded, store.agentBrowserChatID != nil {
                 HStack(spacing: 2) {

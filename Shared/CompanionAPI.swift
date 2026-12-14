@@ -3176,3 +3176,48 @@ enum ThreadFamilyLimit {
         return (shown, ordered.count - shown.count)
     }
 }
+
+/// The browser service owns these preferences and the recovery history for both clients.
+struct BrowserLibrary: Codable {
+    struct Options: Codable, Equatable {
+        var automatic = false
+        var idleDays = 3
+        var closeArchived = true
+        var savedDays = 30
+        var recoveryDays = 7
+    }
+
+    struct Row: Codable, Identifiable, Equatable {
+        var id: String
+        var title: String
+        var url: String
+        var group: String?
+        var groupID: String?
+        var pinned = false
+        var protectedBy: String?
+        var reasons: [String] = []
+        var saved: [Companion.SavedBrowserTab]? = nil
+        var lastUsed: Double
+        var isCandidate: Bool { !pinned && protectedBy == nil && !reasons.isEmpty }
+        func matches(_ query: String) -> Bool {
+            let parts = [title, url, group ?? ""] + (saved ?? []).flatMap { [$0.title, $0.url] }
+            return query.split(whereSeparator: \.isWhitespace).allSatisfy { word in
+                parts.contains { $0.localizedStandardContains(String(word)) }
+            }
+        }
+    }
+
+    struct Request: Codable {
+        enum Action: String, Codable { case list, pin, unpin, cleanup, recover, configure, close, closeGroup }
+        var action: Action
+        var id: String? = nil
+        var targets: [Row]? = nil
+        var options: Options? = nil
+        var current: String? = nil
+    }
+    var rows: [Row] = []
+    var recentlyClosed: [Row] = []
+    var options = Options()
+    var opened: String?
+    var message: String?
+}

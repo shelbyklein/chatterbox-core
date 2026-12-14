@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct AgentBrowserTabSidebar: View {
+    @State private var manager: BrowserTabManager.Section?
     @State private var client = AgentBrowserClient.shared
     @AppStorage("agentBrowserScopeOnly") private var sessionOnly = false
     @State private var renamingGroup: Companion.BrowserTabGroup?
@@ -39,6 +40,7 @@ struct AgentBrowserTabSidebar: View {
         VStack(spacing: 0) {
             if compact {
                 compactHeader
+                managementButtons
             } else {
                 HStack(spacing: 6) {
                     if activeSessionID != nil {
@@ -50,6 +52,7 @@ struct AgentBrowserTabSidebar: View {
                         Spacer(minLength: 0)
                     }
 
+                    managementButtons
                     if client.isRunning {
                         groupMenuButton
                     }
@@ -127,6 +130,9 @@ struct AgentBrowserTabSidebar: View {
         }
         .frame(width: width)
         .background(.bar)
+        .sheet(item: $manager, onDismiss: { Task { await client.refreshTabs() } }) { section in
+            BrowserTabManager(section: section, send: client.tabLibrary, select: client.showLibraryResult)
+        }
         .alert("Rename Tab Group", isPresented: Binding(get: { renamingGroup != nil }, set: { if !$0 { renamingGroup = nil } })) {
             TextField("Group name", text: $groupNameDraft)
             Button("Save") {
@@ -147,6 +153,17 @@ struct AgentBrowserTabSidebar: View {
                 newGroupName = ""
             }
         }
+    }
+
+    @ViewBuilder private var managementButtons: some View {
+        Button { manager = .tabs } label: {
+            Image(systemName: "magnifyingglass").frame(width: 22, height: 28)
+        }
+        .buttonStyle(.plain).help("Search tabs and groups").accessibilityLabel("Search tabs")
+        Button { manager = .cleanup } label: {
+            Image(systemName: "sparkles").frame(width: 22, height: 28)
+        }
+        .buttonStyle(.plain).help("Clean Up Tabs").accessibilityLabel("Clean Up Tabs")
     }
 
     private var groupMenuButton: some View {

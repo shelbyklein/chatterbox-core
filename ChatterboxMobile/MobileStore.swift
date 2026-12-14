@@ -1454,6 +1454,10 @@ final class MobileStore {
         var tabID: String? = nil
     }
 
+    func browserLibrary(_ request: BrowserLibrary.Request) async throws -> BrowserLibrary {
+        try await call("/v1/browser/library", method: "POST", body: try Companion.encoder.encode(request))
+    }
+
     func browserStatus(chat: UUID? = nil) async throws -> Companion.BrowserStatus {
         let path = chat.map { "/v1/browser/status?chat=\($0.uuidString)" } ?? "/v1/browser/status"
         return try await call(path)
