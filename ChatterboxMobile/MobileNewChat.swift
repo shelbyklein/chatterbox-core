@@ -96,6 +96,7 @@ struct MobileNewChatSheet: View {
     @State private var pendingImages: [PendingImage] = []
     @State private var attachmentProblem: String?
     @State private var photoPicks: [PhotosPickerItem] = []
+    @State private var takingPhoto = false
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
     @State private var preparingVideos = 0
@@ -283,6 +284,12 @@ struct MobileNewChatSheet: View {
                     if !result.text.isEmpty { message = SendDelayPreference.combine(message, with: result.text) }
                 }
             }
+            .fullScreenCover(isPresented: $takingPhoto) {
+                MobileCameraPicker { data, name in
+                    addImage(data, name: name)
+                }
+                .ignoresSafeArea()
+            }
             .photosPicker(isPresented: $choosingPhotos, selection: $photoPicks, maxSelectionCount: 6, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
             .onChange(of: photoPicks) { _, picks in
                 guard !picks.isEmpty else { return }
@@ -380,6 +387,7 @@ struct MobileNewChatSheet: View {
             Divider()
             HStack(spacing: 8) {
                 Menu {
+                    Button { openCamera() } label: { Label("Take Photo", systemImage: "camera") }
                     Button { typing = false; choosingPhotos = true } label: { Label("Photos & Videos", systemImage: "photo.on.rectangle") }
                     Button { typing = false; choosingFiles = true } label: { Label("Files", systemImage: "folder") }
                     Button { pasteFromClipboard() } label: { Label("Paste", systemImage: "doc.on.clipboard") }
@@ -647,6 +655,15 @@ struct MobileNewChatSheet: View {
                 starting = false
             }
         }
+    }
+
+    private func openCamera() {
+        typing = false
+        guard MobileCameraPicker.isAvailable else {
+            attachmentProblem = "Camera isn't available on this device."
+            return
+        }
+        takingPhoto = true
     }
 
     private func pasteFromClipboard() {

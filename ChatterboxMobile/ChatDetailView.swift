@@ -40,6 +40,47 @@ struct PickedMovie: Transferable {
     }
 }
 
+/// Captures a still photo with the device camera and returns full-resolution image data.
+struct MobileCameraPicker: UIViewControllerRepresentable {
+    let onCapture: (Data, String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    static var isAvailable: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.mediaTypes = [UTType.image.identifier]
+        picker.allowsEditing = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
+        let parent: MobileCameraPicker
+        init(_ parent: MobileCameraPicker) { self.parent = parent }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
+        }
+
+        func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            if let image = info[.originalImage] as? UIImage {
+                if let data = image.jpegData(compressionQuality: 0.92) {
+                    parent.onCapture(data, "Photo.jpg")
+                } else if let data = image.pngData() {
+                    parent.onCapture(data, "Photo.png")
+                }
+            }
+            parent.dismiss()
+        }
+    }
+}
+
 /// Invalidates queued scroll work when the reader drags or a newer follow request replaces it.
 /// Reference-typed so every drag update doesn't redraw the chat.
 final class ScrollWork {
@@ -195,6 +236,7 @@ struct ChatDetailView: View {
     }
     private var preparingMedia: Bool { preparingVideos > 0 || !photoPicks.isEmpty }
     @State private var photoPicks: [PhotosPickerItem] = []
+    @State private var takingPhoto = false
     @State private var choosingPhotos = false
     @State private var choosingFiles = false
     @State private var reviewingFile: Companion.File?
@@ -393,6 +435,12 @@ struct ChatDetailView: View {
                 if !result.images.isEmpty { pendingImages.append(contentsOf: result.images) }
                 if !result.text.isEmpty { composerState.add(MobileReviewResult(text: result.text, images: []), send: false) }
             }
+        }
+        .fullScreenCover(isPresented: $takingPhoto) {
+            MobileCameraPicker { data, name in
+                addImage(data, name: name)
+            }
+            .ignoresSafeArea()
         }
         .photosPicker(isPresented: $choosingPhotos, selection: $photoPicks, maxSelectionCount: 6, matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
         .onChange(of: photoPicks) { _, picks in
@@ -1697,6 +1745,15 @@ struct ChatDetailView: View {
         store.pasteClipboard(into: chat.id, imagesOnly: true)
     }
 
+    private func openCamera() {
+        dismissKeyboard()
+        guard MobileCameraPicker.isAvailable else {
+            attachmentProblem = "Camera isn't available on this device."
+            return
+        }
+        takingPhoto = true
+    }
+
     /// While the draft is "/" and part of a name: matching commands and skills.
     private var commandMatches: [Companion.Command] {
         guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace) else { return [] }
@@ -1940,6 +1997,7 @@ struct ChatDetailView: View {
                 // The pickers open from the chat, not from inside the menu, where iOS doesn't
                 // reliably show them.
                 Menu {
+                    Button { openCamera() } label: { Label("Take Photo", systemImage: "camera") }
                     Button { choosingPhotos = true } label: { Label("Photos & Videos", systemImage: "photo.on.rectangle") }
                     Button { choosingFiles = true } label: { Label("Files", systemImage: "folder") }
                     Button { pasteImages() } label: { Label("Paste Image", systemImage: "doc.on.clipboard") }
