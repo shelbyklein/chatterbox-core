@@ -397,7 +397,7 @@ struct MobileNewReplies: View {
             Button("Cancel", role: .cancel) { pending = nil }
         } message: { action in
             Text(action.deleting
-                 ? "Deletes \"\(action.chat.title)\" and its conversation history from Chatterbox and stops any reply. Project and Studio files stay in their folders."
+                 ? "Moves \"\(action.chat.title)\" to Recently Deleted for 30 days and stops any reply. Project and Studio files stay in their folders."
                  : "Archives \"\(action.chat.title)\" and stops its current reply. You can restore the session from Archive on your Mac.")
         }
         .alert("Couldn't update session", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {

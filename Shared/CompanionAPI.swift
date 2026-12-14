@@ -23,6 +23,15 @@ enum MacToolbarView: String, CaseIterable, Identifiable {
 /// serves this over HTTP on the home network and Tailscale; every call but pairing carries
 /// the token the phone got when it paired.
 enum Companion {
+    struct DeletedThread: Codable, Identifiable, Hashable {
+        let id: UUID // One deletion, distinct from the permanent conversation identity.
+        let chatID: UUID
+        let title: String
+        let deletedAt: Date
+        let expiresAt: Date
+        let wasArchived: Bool
+    }
+
     static let port: UInt16 = Flavor.current.companionPort
     /// Bonjour service type, for finding the Mac on the same Wi-Fi.
     static let serviceType = Flavor.current.bonjourType

@@ -152,6 +152,7 @@ struct ChatListView: View {
     @State private var browsingProjects = false
     @State private var askingSidechat = false
     @State private var creatingSidechat = false
+    @State private var showingRecentlyDeleted = false
     @State private var showingArchive = false
     @State private var archivePick: Companion.ChatSummary?
     /// Wide (an iPad, an open iPhone Duo): About this thread is a column on the right, beside the
@@ -245,6 +246,7 @@ struct ChatListView: View {
         .onChange(of: store.dismissSheetsToken) {
             showingSettings = false
             showingAutomations = false
+            showingRecentlyDeleted = false
             showingArchive = false
             newChatDestination = nil
             addingAgent = false
@@ -256,6 +258,9 @@ struct ChatListView: View {
         // page, its Studio, its layout or its menu preferences change.
         .onAppear { registerRailMenu() }
         .onChange(of: "\(page)|\(isSelected)|\(showsCards)|\(studioListMode)|\(visibleStudios.first?.id ?? "")|\(menuItemsRaw)|\(showingChatterbox)") { registerRailMenu() }
+        .sheet(isPresented: $showingRecentlyDeleted) {
+            RecentlyDeletedView(load: store.loadDeletedThreads, update: store.updateDeletedThread)
+        }
         .sheet(isPresented: $showingArchive, onDismiss: {
             if let chat = archivePick { archivePick = nil; open(chat) }
         }) { MobileArchivedSheet { archivePick = $0 }.environment(store) }
@@ -1222,6 +1227,8 @@ struct ChatListView: View {
             Button { showingArchive = true } label: { Label("Archived", systemImage: "archivebox") }
                 .accessibilityIdentifier("menu-archived")
         }
+        Button { showingRecentlyDeleted = true } label: { Label("Recently Deleted", systemImage: "trash") }
+            .accessibilityIdentifier("menu-recently-deleted")
         if enabled.contains(.secrets) {
             Button { menuSheet = .secrets } label: { Label("Secrets", systemImage: "key") }
                 .accessibilityIdentifier("menu-secrets")
