@@ -204,8 +204,11 @@ struct ChatDetailView: View {
     /// cover the end without the reader choosing to stop following it.
     @State private var atBottom = true
     @State private var followingNewest = false
-    /// Shown while scrolling down toward the bottom away from the end, and briefly after settling.
-    @State private var showScrollToBottom = false
+    private enum ScrollJump { case hidden, reply, end }
+    @State private var scrollJump: ScrollJump = .hidden
+    // A short reply fills the viewport with padding. Its top can register as
+    // near the bottom even though the next tap still needs to remove that gap.
+    private var showScrollToBottom: Bool { scrollJump == .end || (scrollJump == .reply && !atBottom) }
     @State private var scrollToBottomHideTask: Task<Void, Never>?
     /// Counts the reader's drags: scroll work queued before one is dropped.
     @State private var scrollWork = ScrollWork()
@@ -652,11 +655,12 @@ struct ChatDetailView: View {
             .accessibilityIdentifier("chatTranscript")
             .modifier(NearBottom(report: { near in
                 atBottom = near
-                if near { hideScrollToBottom() }
+                if near && scrollJump != .end { hideScrollToBottom() }
             }, onScrollingDown: {
                 revealScrollToBottom()
             }, settled: { near, delta in
                 atBottom = near
+                guard scrollJump != .end else { return }
                 let wasDragging = scrollWork.dragging
                 scrollWork.dragging = false
                 if near {
@@ -677,6 +681,9 @@ struct ChatDetailView: View {
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
                 scrollWork.generation += 1
                 scrollWork.dragging = true
+                if scrollJump == .end {
+                    scrollJump = atBottom ? .hidden : .reply
+                }
                 if keyboardShown { dismissKeyboard() }
                 let towardNewest = drag.translation.height < 0
                 scrollWork.towardNewest = towardNewest
@@ -768,11 +775,11 @@ struct ChatDetailView: View {
                         .accessibilityHint("Closes the keyboard")
                         .accessibilityIdentifier("dismiss-keyboard")
                     }
-                    if showScrollToBottom && !atBottom && detail != nil {
+                    if showScrollToBottom && detail != nil {
                         Button {
-                            jumpToLatestReply(proxy)
+                            jumpInTranscript(proxy)
                         } label: {
-                            Image(systemName: "arrow.down")
+                            Image(systemName: scrollJump == .end ? "arrow.down.to.line" : "arrow.down")
                                 .font(.system(size: 16, weight: .semibold))
                                 .frame(width: 42, height: 42)
                                 .background(.regularMaterial, in: Circle())
@@ -783,8 +790,8 @@ struct ChatDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
-                        .accessibilityLabel("Jump to latest reply")
-                        .accessibilityHint("Shows the first line of the latest reply")
+                        .accessibilityLabel(scrollJump == .end ? "Scroll to bottom" : "Jump to latest reply")
+                        .accessibilityHint(scrollJump == .end ? "Follows the newest messages" : "Tap again to scroll to the bottom")
                         .accessibilityIdentifier("scroll-to-bottom")
                     }
                 }
@@ -799,6 +806,7 @@ struct ChatDetailView: View {
             .onChange(of: revealRequest) { _, id in
                 guard let id else { return }
                 revealRequest = nil
+                hideScrollToBottom()
                 followingNewest = false
                 scrollWork.generation += 1
                 withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .top) }
@@ -819,10 +827,10 @@ struct ChatDetailView: View {
     private static let measuresScroll: Bool = { if #available(iOS 18, *) { true } else { false } }()
 
     private func revealScrollToBottom() {
-        guard !atBottom, detail != nil else { return }
+        guard !atBottom, detail != nil, scrollJump != .end else { return }
         scrollToBottomHideTask?.cancel()
         scrollToBottomHideTask = nil
-        if !showScrollToBottom { showScrollToBottom = true }
+        if scrollJump == .hidden { scrollJump = .reply }
     }
 
     private func scheduleHideScrollToBottom(after seconds: Double = 3.0, ignoreDragging: Bool = false) {
@@ -831,14 +839,14 @@ struct ChatDetailView: View {
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
             if !ignoreDragging && scrollWork.dragging { return }
-            showScrollToBottom = false
+            scrollJump = .hidden
         }
     }
 
     private func hideScrollToBottom() {
         scrollToBottomHideTask?.cancel()
         scrollToBottomHideTask = nil
-        if showScrollToBottom { showScrollToBottom = false }
+        if scrollJump != .hidden { scrollJump = .hidden }
     }
 
     private func dismissKeyboard() {
@@ -870,18 +878,19 @@ struct ChatDetailView: View {
             (!item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.attachments.isEmpty)
     }
 
-    private func jumpToLatestReply(_ proxy: ScrollViewProxy) {
-        hideScrollToBottom()
+    private func jumpInTranscript(_ proxy: ScrollViewProxy) {
         // A deliberate jump is a reading position. A late send acknowledgement
         // or the next streaming update must not take the reader to the last line.
         scrollWork.generation += 1
         scrollWork.dragging = false
         positionedLive = true
-        guard let reply = visibleItems.last(where: isReply) else {
+        guard scrollJump != .end, let reply = visibleItems.last(where: isReply) else {
             pin(proxy, for: 0.8)
             return
         }
+        scrollJump = .end
         showFromStart(reply, proxy: proxy)
+        scheduleHideScrollToBottom()
     }
 
     private func positionOnOpen(_ proxy: ScrollViewProxy) {
@@ -907,6 +916,7 @@ struct ChatDetailView: View {
     }
 
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
+        if scrollJump != .hidden { hideScrollToBottom() }
         openingMessage = nil
         positionedLive = true
         followingNewest = true

@@ -22,7 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-14", changes: [
-            "On iPhone and Duo, tap the down arrow to read the latest reply from its first line.",
+            "On iPhone and Duo, tap the down arrow to read the latest reply from its first line. Tap again within three seconds to jump to the bottom.",
         ]),
         Day(id: "2026-12-13", changes: [
             "On iPhone and Duo, the + attachment menu in chats and New Chat now includes Take Photo.",
