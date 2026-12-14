@@ -321,7 +321,10 @@ extension ChatSession {
                 let threadParams = codexThreadParams(settings, skills: skills)
                 params["model"] = threadParams["model"]
                 params["config"] = threadParams["config"]
-                if record.isReadOnlySidechat { params["developerInstructions"] = threadParams["developerInstructions"] }
+                // Existing Agent chats also need the current instructions for their scoped Desk commands.
+                if record.isReadOnlySidechat || record.agentID != nil {
+                    params["developerInstructions"] = threadParams["developerInstructions"]
+                }
                 _ = try await server.request("thread/resume", .object(params))
                 server.markLoaded(existing)
                 codexLoadedSkills = skills
@@ -436,7 +439,8 @@ extension ChatSession {
         let window = settings.flatMap { codexContextWindow($0) }
         let windowKey = window.map { "|contextWindow:\($0)" } ?? ""
         let sidechatKey = record.isReadOnlySidechat && runMachine == nil ? "|sidechatPlanning:v2" : ""
-        return codexConnection.key + secrets + hubKey + computer + windowKey + sidechatKey
+        let agentKey = record.agentID.map { "|agent:" + $0.uuidString } ?? ""
+        return codexConnection.key + secrets + hubKey + computer + windowKey + sidechatKey + agentKey
     }
 
     /// Routes the thread's events to this chat. After a relaunch, lines the saved transcript
