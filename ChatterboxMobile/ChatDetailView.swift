@@ -53,7 +53,7 @@ final class ScrollWork {
 /// and tracks user scroll direction via phase transitions without redrawing on every scroll frame.
 private struct NearBottom: ViewModifier {
     var report: (Bool) -> Void
-    var onDirection: (Bool, Bool) -> Void
+    var onScrollingDown: () -> Void
     var settled: (Bool, CGFloat) -> Void
     @State private var dragStartY: CGFloat?
 
@@ -71,15 +71,13 @@ private struct NearBottom: ViewModifier {
                 let y = context.geometry.contentOffset.y
                 switch phase {
                 case .tracking, .interacting:
-                    if oldPhase == .idle || oldPhase == .animating || dragStartY == nil {
+                    // Always reset baseline on a new touch (including catching a decelerating scroll).
+                    if oldPhase != .tracking && oldPhase != .interacting {
                         dragStartY = y
                     }
                 case .decelerating:
-                    if let start = dragStartY {
-                        let delta = y - start
-                        if abs(delta) >= 12 {
-                            onDirection(delta > 0, near)
-                        }
+                    if let start = dragStartY, y - start >= 12, !near {
+                        onScrollingDown()
                     }
                 case .idle:
                     let delta = dragStartY.map { y - $0 } ?? 0
@@ -607,26 +605,22 @@ struct ChatDetailView: View {
             .modifier(NearBottom(report: { near in
                 atBottom = near
                 if near { hideScrollToBottom() }
-            }, onDirection: { towardNewest, near in
-                if towardNewest && !near {
-                    revealScrollToBottom()
-                } else {
-                    hideScrollToBottom()
-                }
+            }, onScrollingDown: {
+                revealScrollToBottom()
             }, settled: { near, delta in
                 atBottom = near
+                let wasDragging = scrollWork.dragging
+                scrollWork.dragging = false
                 if near {
                     hideScrollToBottom()
                 } else if delta >= 12 {
                     revealScrollToBottom()
                     scheduleHideScrollToBottom()
-                } else if delta <= -12 {
-                    hideScrollToBottom()
                 } else if showScrollToBottom {
+                    // Never snap-hide on finger lift: keep visible for 3s unless at the bottom.
                     scheduleHideScrollToBottom()
                 }
-                guard scrollWork.dragging else { return }
-                scrollWork.dragging = false
+                guard wasDragging else { return }
                 // A drag toward older messages means "let me read", even if it ends inside
                 // the bottom tolerance. Resume only when the reader deliberately returns.
                 followingNewest = near && scrollWork.towardNewest
@@ -640,8 +634,6 @@ struct ChatDetailView: View {
                 followingNewest = false
                 if drag.translation.height <= -12 && !atBottom {
                     revealScrollToBottom()
-                } else if drag.translation.height >= 12 {
-                    hideScrollToBottom()
                 }
             }.onEnded { _ in
                 // On modern iOS use the actual settled geometry, after deceleration. The
@@ -649,12 +641,18 @@ struct ChatDetailView: View {
                 if !Self.measuresScroll {
                     scrollWork.dragging = false
                     followingNewest = atBottom && scrollWork.towardNewest
-                    if !atBottom && scrollWork.towardNewest {
+                    if atBottom {
+                        hideScrollToBottom()
+                    } else if scrollWork.towardNewest {
                         revealScrollToBottom()
                         scheduleHideScrollToBottom()
-                    } else {
-                        hideScrollToBottom()
+                    } else if showScrollToBottom {
+                        scheduleHideScrollToBottom()
                     }
+                } else if showScrollToBottom && !atBottom {
+                    // Safety net if a small drag lifts without triggering a scroll phase change;
+                    // reset cleanly when deceleration settles in `settled`.
+                    scheduleHideScrollToBottom(after: 3.0, ignoreDragging: true)
                 }
             })
             .modifier(TranscriptAnchors(following: followingNewest))
@@ -779,11 +777,12 @@ struct ChatDetailView: View {
         if !showScrollToBottom { showScrollToBottom = true }
     }
 
-    private func scheduleHideScrollToBottom(after seconds: Double = 2.5) {
+    private func scheduleHideScrollToBottom(after seconds: Double = 3.0, ignoreDragging: Bool = false) {
         scrollToBottomHideTask?.cancel()
         scrollToBottomHideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled, !scrollWork.dragging else { return }
+            guard !Task.isCancelled else { return }
+            if !ignoreDragging && scrollWork.dragging { return }
             showScrollToBottom = false
         }
     }
