@@ -205,7 +205,13 @@ struct DeskMemory {
             throw NSError(domain: "DeskMemory", code: 400, userInfo: [NSLocalizedDescriptionKey: "Avatar image must be under 8 MB."])
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Both clients cache by a whole-second timestamp. A quick replacement
+        // (including undo) must also invalidate the image on the other device.
+        let previous = avatarUpdatedAt
         try data.write(to: avatarURL, options: .atomic)
+        if let previous, let current = avatarUpdatedAt, current <= previous {
+            try FileManager.default.setAttributes([.modificationDate: previous.addingTimeInterval(1)], ofItemAtPath: avatarURL.path)
+        }
     }
 
     func deleteAvatar() {

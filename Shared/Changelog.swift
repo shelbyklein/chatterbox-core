@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-14", changes: [
+            "Ask an Agent in its own chat to use an image as its profile picture or undo its last picture change.",
             "Search and pin Agent Browser tabs on Mac, iPhone and Duo. Review clutter, reopen recently closed links or turn on automatic cleanup in Agent Browser settings.",
             "On iPhone and Duo, tap the down arrow to read the latest reply from its first line. Tap again within three seconds to jump to the bottom.",
         ]),

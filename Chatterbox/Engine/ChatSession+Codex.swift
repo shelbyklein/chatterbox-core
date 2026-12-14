@@ -396,6 +396,7 @@ extension ChatSession {
         shellEnv["CHATTERBOX_CHAT_ID"] = id.uuidString
         if let agentID = record.agentID {
             shellEnv["CHATTERBOX_AGENT_ID"] = agentID.uuidString
+            shellEnv["CHATTERBOX_AVATAR_KEY"] = avatarKey
             shellEnv["CHATTERBOX_ASSISTANT_ID"] = agentID.uuidString
         }
         var config = params["config"]?.object ?? [:]

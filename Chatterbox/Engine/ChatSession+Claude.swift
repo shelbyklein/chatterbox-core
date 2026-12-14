@@ -768,6 +768,7 @@ extension ChatSession {
         var sessionEnv = ["CHATTERBOX_CHAT_ID": id.uuidString]
         if let agentID = record.agentID {
             sessionEnv["CHATTERBOX_AGENT_ID"] = agentID.uuidString
+            sessionEnv["CHATTERBOX_AVATAR_KEY"] = avatarKey
             sessionEnv["CHATTERBOX_ASSISTANT_ID"] = agentID.uuidString
         }
         return SecretVault.shared.environment(for: self)

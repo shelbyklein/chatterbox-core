@@ -3065,6 +3065,32 @@ final class DeskStore {
         return DeskMemory.forAgent(id).readAvatar()
     }
 
+    /// One undo per Agent. A later edit in the app invalidates this copy.
+    private var avatarUndo: [UUID: (before: Data?, applied: SHA256.Digest)] = [:]
+
+    func changeOwnAvatar(_ owner: Companion.DeskAgent, restore: Bool, encoded: String?) throws -> String {
+        let id = owner.id
+        let previous = try agentAvatar(id)
+        if restore {
+            guard let undo = avatarUndo[id], let current = previous, SHA256.hash(data: current) == undo.applied else {
+                throw RuntimeFailure("There’s no matching avatar change to undo in this service session.")
+            }
+            if let data = undo.before { try saveAvatarPNG(data, id: id) }
+            else { try deleteAgentAvatar(id) }
+            guard try agentAvatar(id) == undo.before else { throw RuntimeFailure("Couldn’t verify the restored profile picture.") }
+            return "Restored \(owner.name)’s previous picture."
+        }
+        guard let encoded, encoded.utf8.count <= 22_369_624, let data = Data(base64Encoded: encoded),
+              data.count <= 16 * 1024 * 1024, let png = Self.normalizeAvatarPNG(data) else {
+            throw RuntimeFailure("Choose a valid image up to 16 MB.")
+        }
+        if previous == png { return "\(owner.name) already uses this picture." }
+        try saveAvatarPNG(png, id: id)
+        guard try agentAvatar(id) == png else { throw RuntimeFailure("Couldn’t verify the saved profile picture.") }
+        avatarUndo[id] = (previous, SHA256.hash(data: png))
+        return "Updated \(owner.name)’s profile picture."
+    }
+
     func setAgentAvatar(_ id: UUID, data: Data) throws {
         guard agents.contains(where: { $0.id == id }) else {
             throw Failure(status: 404, message: "That Agent is gone.")
@@ -3072,9 +3098,13 @@ final class DeskStore {
         guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else {
             throw Failure(status: 400, message: "Profile picture must be under 16 MB.")
         }
-        let normalized = Self.normalizeAvatarPNG(data) ?? data
+        try saveAvatarPNG(Self.normalizeAvatarPNG(data) ?? data, id: id)
+    }
+
+    private func saveAvatarPNG(_ normalized: Data, id: UUID) throws {
         do {
             try DeskMemory.forAgent(id).writeAvatar(normalized)
+            avatarUndo[id] = nil
         } catch {
             throw Failure(status: 400, message: error.localizedDescription)
         }
@@ -3086,6 +3116,7 @@ final class DeskStore {
             throw Failure(status: 404, message: "That Agent is gone.")
         }
         DeskMemory.forAgent(id).deleteAvatar()
+        avatarUndo[id] = nil
         changed()
     }
 

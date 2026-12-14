@@ -13,6 +13,8 @@ import Observation
 @MainActor
 @Observable
 final class ChatSession: Identifiable {
+    // Scope desk avatar to this running session. Never include the key in its record or prompt.
+    let avatarKey = UUID().uuidString
     var record: ConversationRecord {
         didSet {
             // Where the chat sits changed (archived, moved, made a Sidechat…): AppModel's
