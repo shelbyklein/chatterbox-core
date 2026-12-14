@@ -651,6 +651,16 @@ struct ChatDetailView: View {
                 // A readable width on iPad, centered.
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
+                .background {
+                    TranscriptBackSwipe {
+                        if keyboardShown { dismissKeyboard() }
+                        if let aboutColumn, aboutColumn.listShelf {
+                            withAnimation(.snappy(duration: 0.25)) { aboutColumn.listShown = true }
+                        } else {
+                            closeChat()
+                        }
+                    }
+                }
             }
             .accessibilityIdentifier("chatTranscript")
             .modifier(NearBottom(report: { near in

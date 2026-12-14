@@ -756,6 +756,69 @@ struct RailHooks: ViewModifier {
     }
 }
 
+/// Observe just the transcript's scroll view. The composer, preview sheets and
+/// the Duo's other panes keep their own gestures.
+struct TranscriptBackSwipe: UIViewRepresentable {
+    let back: () -> Void
+
+    func makeUIView(context: Context) -> Observer { Observer() }
+    func updateUIView(_ view: Observer, context: Context) { view.back = back }
+
+    final class Observer: UIView, UIGestureRecognizerDelegate {
+        var back: (() -> Void)?
+        private lazy var swipe: UIPanGestureRecognizer = {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(didPan))
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = false
+            pan.delegate = self
+            return pan
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            isUserInteractionEnabled = false
+            swipe.view?.removeGestureRecognizer(swipe)
+            guard window != nil else { return }
+            var parent = superview
+            while let view = parent {
+                if let scroll = view as? UIScrollView {
+                    scroll.addGestureRecognizer(swipe)
+                    break
+                }
+                parent = view.superview
+            }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            // Leave nested scrollers (tables, code, media), controls and text selection alone.
+            var hit = touch.view
+            while let view = hit, view !== gestureRecognizer.view {
+                if let text = view as? UITextView {
+                    if text.isEditable || text.selectedRange.length > 0 { return false }
+                } else if view is UIScrollView || view is UIControl { return false }
+                hit = view.superview
+            }
+            return true
+        }
+
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            let direction = swipe.velocity(in: swipe.view)
+            return direction.x > abs(direction.y) * 1.8
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        @objc private func didPan(_ pan: UIPanGestureRecognizer) {
+            guard pan.state == .ended, let scroll = pan.view else { return }
+            let distance = pan.translation(in: scroll)
+            let threshold = min(110, max(64, scroll.bounds.width * 0.2))
+            guard distance.x >= threshold, distance.x > abs(distance.y) * 1.8 else { return }
+            back?()
+        }
+    }
+}
+
 /// A swipe that starts at the right edge and moves left runs `open` (the session's sidebar).
 /// A thin strip along the edge takes it, so taps and scrolling elsewhere are untouched.
 struct RightEdgeOpens: ViewModifier {

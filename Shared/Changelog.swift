@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-14", changes: [
+            "On iPhone and Duo, swipe right across a conversation to return to the thread list without reaching for the edge.",
             "Existing Agent chats now get instructions for applying a requested profile picture even after an earlier permission error.",
             "Ask an Agent in its own chat to use an image as its profile picture or undo its last picture change.",
             "Search and pin Agent Browser tabs on Mac, iPhone and Duo. Review clutter, reopen recently closed links or turn on automatic cleanup in Agent Browser settings.",
