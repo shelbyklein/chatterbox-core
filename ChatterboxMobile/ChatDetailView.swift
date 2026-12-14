@@ -770,8 +770,7 @@ struct ChatDetailView: View {
                     }
                     if showScrollToBottom && !atBottom && detail != nil {
                         Button {
-                            hideScrollToBottom()
-                            pin(proxy, for: 0.8)
+                            jumpToLatestReply(proxy)
                         } label: {
                             Image(systemName: "arrow.down")
                                 .font(.system(size: 16, weight: .semibold))
@@ -784,8 +783,8 @@ struct ChatDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
-                        .accessibilityLabel("Scroll to bottom")
-                        .accessibilityHint("Jumps to the end of the session")
+                        .accessibilityLabel("Jump to latest reply")
+                        .accessibilityHint("Shows the first line of the latest reply")
                         .accessibilityIdentifier("scroll-to-bottom")
                     }
                 }
@@ -866,6 +865,25 @@ struct ChatDetailView: View {
         }
     }
 
+    private func isReply(_ item: Companion.Item) -> Bool {
+        item.kind == .assistant && !item.isCommentary &&
+            (!item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.attachments.isEmpty)
+    }
+
+    private func jumpToLatestReply(_ proxy: ScrollViewProxy) {
+        hideScrollToBottom()
+        // A deliberate jump is a reading position. A late send acknowledgement
+        // or the next streaming update must not take the reader to the last line.
+        scrollWork.generation += 1
+        scrollWork.dragging = false
+        positionedLive = true
+        guard let reply = visibleItems.last(where: isReply) else {
+            pin(proxy, for: 0.8)
+            return
+        }
+        showFromStart(reply, proxy: proxy)
+    }
+
     private func positionOnOpen(_ proxy: ScrollViewProxy) {
         guard detail != nil else { return }
         positionedLive = !history.isCached
@@ -874,15 +892,18 @@ struct ChatDetailView: View {
         // past a newer unanswered prompt to find an older response.
         let reply = summary.isRunning || summary.isWaitingOnYou ? nil : rows.reversed()
             .prefix { $0.kind != .user }
-            .first { $0.kind == .assistant && !$0.isCommentary && !$0.isStreaming
-                && (!$0.text.isEmpty || !$0.attachments.isEmpty) }
+            .first { !$0.isStreaming && isReply($0) }
         let last = reply ?? rows.last {
             $0.kind == .assistant || $0.kind == .user || $0.kind == .image || $0.asyncQuestionState == .open
         } ?? rows.last
         guard let last else { followingNewest = true; return }
+        showFromStart(last, proxy: proxy)
+    }
+
+    private func showFromStart(_ item: Companion.Item, proxy: ScrollViewProxy) {
         followingNewest = false
-        openingMessage = last.id
-        scroll(proxy, to: last.id, anchor: .top, for: 1.5)
+        openingMessage = item.id
+        scroll(proxy, to: item.id, anchor: .top, for: 1.5)
     }
 
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
