@@ -204,8 +204,16 @@ extension ChatSession {
             // A PC chat's attachments are copied there first.
             let message = await uploadAttachments(Attachments.prepared(message, for: .codex), includingImages: true)
             try await preparePCWorkspace()
+            // A resumed conversation can retain earlier tool denials even when its
+            // developer instructions have changed. Refresh this guidance once on reconnect.
+            let remindAgent = record.agentID != nil && record.automationID == nil &&
+                record.sidechatOf == nil && record.workOf == nil && !isSidequest &&
+                settings.threadId != nil && codexLoadedConfiguration == nil
             let thread = try await codexEnsureThread(settings)
             var input: [JSON] = []
+            if remindAgent {
+                input.append(Self.textInput("<app_note>\n\(Prompts.agentAvatarInstructions)\n</app_note>"))
+            }
             if record.sentPersonality != record.personality {
                 input.append(Self.textInput(Prompts.personalitySpec(record.personality)))
                 record.sentPersonality = record.personality
