@@ -91,12 +91,20 @@ final class ScrollWork {
     var covered = false
     private var frames: [UUID: CGRect] = [:]
 
-    static let bottomTolerance: CGFloat = 40
+    // Leave the arrow available for the last few lines, even when incoming
+    // messages should already follow. Allow for a fractional layout offset.
+    enum BottomPosition: Equatable {
+        case above, near, end
 
-    @MainActor var nearBottom: Bool? {
+        init(gap: CGFloat) {
+            self = gap <= 1 ? .end : gap < 40 ? .near : .above
+        }
+    }
+
+    @MainActor var bottomPosition: BottomPosition? {
         guard let view = scrollView else { return nil }
         let end = view.contentSize.height + view.adjustedContentInset.bottom
-        return end - view.contentOffset.y - view.bounds.height < Self.bottomTolerance
+        return BottomPosition(gap: end - view.contentOffset.y - view.bounds.height)
     }
 
     /// Compensate only for layout changes entirely above the reader, e.g. a
@@ -114,24 +122,24 @@ final class ScrollWork {
 /// Reports whether the visible part of a scroll view is within a couple of lines of its end,
 /// and tracks user scroll direction via phase transitions without redrawing on every scroll frame.
 private struct NearBottom: ViewModifier {
-    var report: (Bool) -> Void
+    var report: (ScrollWork.BottomPosition) -> Void
     var onScrollingDown: () -> Void
-    var settled: (Bool, CGFloat) -> Void
+    var settled: (ScrollWork.BottomPosition, CGFloat) -> Void
     @State private var dragStartY: CGFloat?
 
     @available(iOS 18, *)
-    private func nearBottom(_ geometry: ScrollGeometry) -> Bool {
+    private func position(_ geometry: ScrollGeometry) -> ScrollWork.BottomPosition {
         // The scroll view extends behind the composer and any queued prompts.
         let end = geometry.contentSize.height + geometry.contentInsets.bottom
-        return end - (geometry.contentOffset.y + geometry.containerSize.height) < ScrollWork.bottomTolerance
+        return .init(gap: end - geometry.contentOffset.y - geometry.containerSize.height)
     }
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
-            content.onScrollGeometryChange(for: Bool.self) { nearBottom($0) } action: { _, near in
-                report(near)
+            content.onScrollGeometryChange(for: ScrollWork.BottomPosition.self) { position($0) } action: { _, newPosition in
+                report(newPosition)
             }
             .onScrollPhaseChange { oldPhase, phase, context in
-                let near = nearBottom(context.geometry)
+                let current = position(context.geometry)
                 let y = context.geometry.contentOffset.y
                 switch phase {
                 case .tracking, .interacting:
@@ -140,13 +148,13 @@ private struct NearBottom: ViewModifier {
                         dragStartY = y
                     }
                 case .decelerating:
-                    if let start = dragStartY, y - start >= 12, !near {
+                    if let start = dragStartY, y - start >= 12, current != .end {
                         onScrollingDown()
                     }
                 case .idle:
                     let delta = dragStartY.map { y - $0 } ?? 0
                     dragStartY = nil
-                    settled(near, delta)
+                    settled(current, delta)
                 case .animating:
                     break
                 }
@@ -226,10 +234,12 @@ struct ChatDetailView: View {
     private var sending: Bool { composerState.sending }
     /// Visibility and intent are separate: the keyboard or a taller composer can temporarily
     /// cover the end without the reader choosing to stop following it.
-    @State private var atBottom = true
+    @State private var bottomPosition: ScrollWork.BottomPosition = .end
+    private var atBottom: Bool { bottomPosition == .end }
     @State private var followingNewest = true
     private enum ScrollJump { case hidden, reply, end }
     @State private var scrollJump: ScrollJump = .hidden
+    private var jumpToEnd: Bool { scrollJump == .end || bottomPosition == .near }
     // A short reply fills the viewport with padding. Its top can register as
     // near the bottom even though the next tap still needs to remove that gap.
     private var showScrollToBottom: Bool { scrollJump == .end || (scrollJump == .reply && !atBottom) }
@@ -703,20 +713,19 @@ struct ChatDetailView: View {
                 }
             }
             .accessibilityIdentifier("chatTranscript")
-            .modifier(NearBottom(report: { near in
-                atBottom = near
-                if near && scrollJump != .end { hideScrollToBottom() }
+            .modifier(NearBottom(report: { reported in
+                bottomPosition = scrollWork.bottomPosition ?? reported
+                if atBottom && scrollJump != .end { hideScrollToBottom() }
             }, onScrollingDown: {
                 revealScrollToBottom()
-            }, settled: { reportedNear, delta in
+            }, settled: { reported, delta in
                 // SwiftUI's phase geometry can count space covered by the composer
                 // and queue twice. Use the transcript's actual inset and offset.
-                let near = scrollWork.nearBottom ?? reportedNear
-                atBottom = near
+                bottomPosition = scrollWork.bottomPosition ?? reported
                 guard scrollJump != .end else { return }
                 let wasDragging = scrollWork.dragging
                 scrollWork.dragging = false
-                if near {
+                if atBottom {
                     hideScrollToBottom()
                 } else if delta >= 12 {
                     revealScrollToBottom()
@@ -727,7 +736,7 @@ struct ChatDetailView: View {
                 }
                 guard wasDragging else { return }
                 // Use where the transcript settled, even after a bounce or a small drag.
-                followingNewest = near
+                followingNewest = bottomPosition != .above
             }))
             // Reading takes over until the reader returns to the end or explicitly jumps there.
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
@@ -738,7 +747,7 @@ struct ChatDetailView: View {
                     scrollJump = atBottom ? .hidden : .reply
                 }
                 if keyboardShown { dismissKeyboard() }
-                if let near = scrollWork.nearBottom, near != atBottom { atBottom = near }
+                if let position = scrollWork.bottomPosition, position != bottomPosition { bottomPosition = position }
                 followingNewest = false
                 if drag.translation.height <= -12 && !atBottom {
                     revealScrollToBottom()
@@ -814,7 +823,7 @@ struct ChatDetailView: View {
                         Button {
                             jumpInTranscript(proxy)
                         } label: {
-                            Image(systemName: scrollJump == .end ? "arrow.down.to.line" : "arrow.down")
+                            Image(systemName: jumpToEnd ? "arrow.down.to.line" : "arrow.down")
                                 .font(.system(size: 16, weight: .semibold))
                                 .frame(width: 42, height: 42)
                                 .background(.regularMaterial, in: Circle())
@@ -825,8 +834,8 @@ struct ChatDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
-                        .accessibilityLabel(scrollJump == .end ? "Scroll to bottom" : "Jump to latest reply")
-                        .accessibilityHint(scrollJump == .end ? "Follows the newest messages" : "Tap again to scroll to the bottom")
+                        .accessibilityLabel(jumpToEnd ? "Scroll to bottom" : "Jump to latest reply")
+                        .accessibilityHint(jumpToEnd ? "Follows the newest messages" : "Tap again to scroll to the bottom")
                         .accessibilityIdentifier("scroll-to-bottom")
                     }
                 }
@@ -867,8 +876,8 @@ struct ChatDetailView: View {
                 guard scrollWork.dragging, scrollWork.generation == generation else { return }
             } while scrollWork.scrollView?.isDecelerating == true || scrollWork.scrollView?.isDragging == true
             scrollWork.dragging = false
-            atBottom = scrollWork.nearBottom ?? atBottom
-            followingNewest = atBottom
+            bottomPosition = scrollWork.bottomPosition ?? bottomPosition
+            followingNewest = bottomPosition != .above
             if atBottom {
                 hideScrollToBottom()
             } else {
@@ -926,7 +935,10 @@ struct ChatDetailView: View {
         // or the next streaming update must not take the reader to the last line.
         scrollWork.generation += 1
         scrollWork.dragging = false
-        guard scrollJump != .end, let reply = MobileReplyTarget(rows: visibleItems).start(running: summary.isRunning) else {
+        if let view = scrollWork.scrollView, view.isDecelerating {
+            view.setContentOffset(view.contentOffset, animated: false)
+        }
+        guard !jumpToEnd, let reply = MobileReplyTarget(rows: visibleItems).start(running: summary.isRunning) else {
             pin(proxy, for: 0.8)
             return
         }
