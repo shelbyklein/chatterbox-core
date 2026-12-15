@@ -87,10 +87,17 @@ final class ScrollWork {
     var generation = 0
     var request = 0
     var dragging = false
-    var towardNewest = false
     weak var scrollView: UIScrollView?
-    var coveredRevision: Int?
+    var covered = false
     private var frames: [UUID: CGRect] = [:]
+
+    static let bottomTolerance: CGFloat = 40
+
+    @MainActor var nearBottom: Bool? {
+        guard let view = scrollView else { return nil }
+        let end = view.contentSize.height + view.adjustedContentInset.bottom
+        return end - view.contentOffset.y - view.bounds.height < Self.bottomTolerance
+    }
 
     /// Compensate only for layout changes entirely above the reader, e.g. a
     /// thumbnail resolving to a taller image. Never fight a finger or momentum.
@@ -116,7 +123,7 @@ private struct NearBottom: ViewModifier {
     private func nearBottom(_ geometry: ScrollGeometry) -> Bool {
         // The scroll view extends behind the composer and any queued prompts.
         let end = geometry.contentSize.height + geometry.contentInsets.bottom
-        return end - (geometry.contentOffset.y + geometry.containerSize.height) < 40
+        return end - (geometry.contentOffset.y + geometry.containerSize.height) < ScrollWork.bottomTolerance
     }
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
@@ -156,7 +163,7 @@ private struct TranscriptAnchors: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
             content.defaultScrollAnchor(.bottom)
-                .defaultScrollAnchor(.top, for: .sizeChanges)
+                .defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
         } else {
             content.defaultScrollAnchor(following ? .bottom : .top)
         }
@@ -678,10 +685,6 @@ struct ChatDetailView: View {
                     if let error = error ?? history.problem { MobileProblemCard(error) }
                     // Include the bottom margin in the target, so scrolling reaches the true end.
                     Color.clear.frame(height: 1).padding(.bottom, 16).id("bottom")
-                        // Before iOS 18 there's no scroll geometry: row appearance stands in for it
-                        // (lazy rows, so it can mean prefetched rather than visible).
-                        .onAppear { if !Self.measuresScroll { atBottom = true } }
-                        .onDisappear { if !Self.measuresScroll { atBottom = false } }
                 }
                 .padding(.horizontal, 16).padding(.top, 16)
                 // A readable width on iPad, centered.
@@ -705,7 +708,10 @@ struct ChatDetailView: View {
                 if near && scrollJump != .end { hideScrollToBottom() }
             }, onScrollingDown: {
                 revealScrollToBottom()
-            }, settled: { near, delta in
+            }, settled: { reportedNear, delta in
+                // SwiftUI's phase geometry can count space covered by the composer
+                // and queue twice. Use the transcript's actual inset and offset.
+                let near = scrollWork.nearBottom ?? reportedNear
                 atBottom = near
                 guard scrollJump != .end else { return }
                 let wasDragging = scrollWork.dragging
@@ -720,9 +726,8 @@ struct ChatDetailView: View {
                     scheduleHideScrollToBottom()
                 }
                 guard wasDragging else { return }
-                // A drag toward older messages means "let me read", even if it ends inside
-                // the bottom tolerance. Resume only when the reader deliberately returns.
-                followingNewest = near && scrollWork.towardNewest
+                // Use where the transcript settled, even after a bounce or a small drag.
+                followingNewest = near
             }))
             // Reading takes over until the reader returns to the end or explicitly jumps there.
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
@@ -733,37 +738,21 @@ struct ChatDetailView: View {
                     scrollJump = atBottom ? .hidden : .reply
                 }
                 if keyboardShown { dismissKeyboard() }
-                let towardNewest = drag.translation.height < 0
-                scrollWork.towardNewest = towardNewest
+                if let near = scrollWork.nearBottom, near != atBottom { atBottom = near }
                 followingNewest = false
                 if drag.translation.height <= -12 && !atBottom {
                     revealScrollToBottom()
                 }
-            }.onEnded { _ in
-                // On modern iOS use the actual settled geometry, after deceleration. The
-                // last Boolean delivered during a drag can still describe the old viewport.
-                if !Self.measuresScroll {
-                    scrollWork.dragging = false
-                    followingNewest = atBottom && scrollWork.towardNewest
-                    if atBottom {
-                        hideScrollToBottom()
-                    } else if scrollWork.towardNewest {
-                        revealScrollToBottom()
-                        scheduleHideScrollToBottom()
-                    } else if showScrollToBottom {
-                        scheduleHideScrollToBottom()
-                    }
-                } else if showScrollToBottom && !atBottom {
-                    // Safety net if a small drag lifts without triggering a scroll phase change;
-                    // reset cleanly when deceleration settles in `settled`.
-                    scheduleHideScrollToBottom(after: 3.0, ignoreDragging: true)
-                }
+            }.onEnded { drag in
+                // Short drags can end without an idle phase. iOS 17 has no phase
+                // callback at all. Use the same end test once momentum stops.
+                finishDragIfNeeded(towardNewest: drag.translation.height < 0)
             })
             .modifier(TranscriptAnchors(following: followingNewest))
             .scrollDismissesKeyboard(.immediately)
             .refreshable { await refresh(force: true) }
             .onChange(of: detail?.revision) {
-                guard scrollWork.coveredRevision == nil else { return }
+                guard !scrollWork.covered else { return }
                 prefetchNewestGridMedia()
                 if followingNewest { pin(proxy, for: 1.0) }
             }
@@ -773,18 +762,13 @@ struct ChatDetailView: View {
             }
             .onAppear {
                 prefetchNewestGridMedia()
-                let covered = scrollWork.coveredRevision
-                scrollWork.coveredRevision = nil
-                if let covered, covered != detail?.revision {
-                    // Content arrived behind an image or file preview. Leave
-                    // the transcript at the reader's position on return.
-                    followingNewest = false
-                } else if followingNewest {
-                    pin(proxy, for: 1.5)
-                }
+                scrollWork.covered = false
+                // A preview can cover the chat while it receives a new reply.
+                // Keep the follow state the reader had before opening it.
+                if followingNewest { pin(proxy, for: 1.5) }
             }
             .onDisappear {
-                scrollWork.coveredRevision = detail?.revision
+                scrollWork.covered = true
                 history.keepReadingPosition = true
                 scrollWork.generation += 1
                 scrollWork.dragging = false
@@ -874,7 +858,25 @@ struct ChatDetailView: View {
         }
     }
 
-    private static let measuresScroll: Bool = { if #available(iOS 18, *) { true } else { false } }()
+    private func finishDragIfNeeded(towardNewest: Bool) {
+        guard scrollWork.dragging else { return }
+        let generation = scrollWork.generation
+        Task { @MainActor in
+            repeat {
+                try? await Task.sleep(for: .milliseconds(80))
+                guard scrollWork.dragging, scrollWork.generation == generation else { return }
+            } while scrollWork.scrollView?.isDecelerating == true || scrollWork.scrollView?.isDragging == true
+            scrollWork.dragging = false
+            atBottom = scrollWork.nearBottom ?? atBottom
+            followingNewest = atBottom
+            if atBottom {
+                hideScrollToBottom()
+            } else {
+                if towardNewest { revealScrollToBottom() }
+                if showScrollToBottom { scheduleHideScrollToBottom() }
+            }
+        }
+    }
 
     private func revealScrollToBottom() {
         guard !atBottom, detail != nil, scrollJump != .end else { return }
@@ -883,12 +885,12 @@ struct ChatDetailView: View {
         if scrollJump == .hidden { scrollJump = .reply }
     }
 
-    private func scheduleHideScrollToBottom(after seconds: Double = 3.0, ignoreDragging: Bool = false) {
+    private func scheduleHideScrollToBottom(after seconds: Double = 3.0) {
         scrollToBottomHideTask?.cancel()
         scrollToBottomHideTask = Task { @MainActor in
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
-            if !ignoreDragging && scrollWork.dragging { return }
+            if scrollWork.dragging { return }
             scrollJump = .hidden
         }
     }
@@ -937,7 +939,7 @@ struct ChatDetailView: View {
     }
 
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
-        guard scrollWork.coveredRevision == nil else { return }
+        guard !scrollWork.covered else { return }
         if scrollJump != .hidden { hideScrollToBottom() }
         replyJumpID = nil
         history.keepReadingPosition = false
