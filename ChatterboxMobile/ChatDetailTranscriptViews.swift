@@ -89,11 +89,11 @@ struct MobileNoticeReportCard: View {
     }
 }
 
-/// The first down-arrow tap jumps to the beginning of the latest answer.
+/// A finished turn can be read from its first line before jumping to the end.
 struct MobileReplyTarget {
     let rows: [Companion.Item]
 
-    func start(running: Bool) -> Companion.Item? {
+    func start() -> Companion.Item? {
         // As in keepingRecentTurns, a promptless history can be separate
         // automated replies. Don't fold them all into one answer.
         let hasPrompt = rows.contains { $0.kind == .user }
@@ -105,10 +105,7 @@ struct MobileReplyTarget {
                !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.attachments.isEmpty {
                 // An automated turn can follow another without a visible user prompt.
                 if foundText && item.workedSeconds != nil { break }
-                if item.isStreaming {
-                    if running { return item }
-                    continue
-                }
+                if item.isStreaming { continue }
                 first = item
                 foundText = true
             } else if item.kind == .image, !item.attachments.isEmpty || !item.text.isEmpty {

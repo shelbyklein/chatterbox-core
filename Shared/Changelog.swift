@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-15", changes: [
+            "While a thread is working on iPhone or Duo, tap the down arrow once to reach the latest update and follow along as more arrives.",
             "On iPhone and Duo, the down arrow stays available as you approach the bottom of a chat. Near the end, one tap takes you straight to the last line.",
             "On iPhone and Duo, new messages and streaming replies stay in view at the bottom of a thread. Scroll up to read earlier messages and scroll back down to follow again.",
             "On Mac, the Chatterbox card stays at the bottom of every sidebar, with its Sidechats and work threads together.",

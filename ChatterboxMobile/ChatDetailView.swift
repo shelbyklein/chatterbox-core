@@ -239,7 +239,9 @@ struct ChatDetailView: View {
     @State private var followingNewest = true
     private enum ScrollJump { case hidden, reply, end }
     @State private var scrollJump: ScrollJump = .hidden
-    private var jumpToEnd: Bool { scrollJump == .end || bottomPosition == .near }
+    // A live turn can grow beyond the viewport. Its first line may already
+    // be above the reader, so the down arrow always follows the working end.
+    private var jumpToEnd: Bool { summary.isRunning || scrollJump == .end || bottomPosition == .near }
     // A short reply fills the viewport with padding. Its top can register as
     // near the bottom even though the next tap still needs to remove that gap.
     private var showScrollToBottom: Bool { scrollJump == .end || (scrollJump == .reply && !atBottom) }
@@ -938,7 +940,7 @@ struct ChatDetailView: View {
         if let view = scrollWork.scrollView, view.isDecelerating {
             view.setContentOffset(view.contentOffset, animated: false)
         }
-        guard !jumpToEnd, let reply = MobileReplyTarget(rows: visibleItems).start(running: summary.isRunning) else {
+        guard !jumpToEnd, let reply = MobileReplyTarget(rows: visibleItems).start() else {
             pin(proxy, for: 0.8)
             return
         }
