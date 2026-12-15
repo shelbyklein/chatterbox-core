@@ -8,6 +8,7 @@ import SwiftUI
 /// Clicking any thread or Agent opens it in the wide right pane (`mainDetail`).
 struct HubsSidebarView: View {
     var search: String = ""
+    var clearSearch: () -> Void = {}
     var menu: (ChatSession) -> AnyView = { _ in AnyView(EmptyView()) }
     var onDeleteSession: ((ChatSession) -> Void)? = nil
     @Environment(AppModel.self) private var model
@@ -49,8 +50,10 @@ struct HubsSidebarView: View {
             Divider()
             VStack(spacing: 0) {
                 if let hub = selectedHub {
-                    hubColumn(hub)
-                        .id(hub.id)
+                    ScrollViewReader { proxy in
+                        hubColumn(hub, proxy: proxy)
+                    }
+                    .id(hub.id)
                 } else {
                     emptyColumn
                 }
@@ -238,7 +241,7 @@ struct HubsSidebarView: View {
         return rows
     }
 
-    private func hubColumn(_ hub: Hub) -> some View {
+    private func hubColumn(_ hub: Hub, proxy: ScrollViewProxy) -> some View {
         let spokes = resolvedSpokes(for: hub)
         let agents = matchingAgents(for: hub, spokes: spokes)
         let threads = allHubThreads(for: hub, spokes: spokes)
@@ -399,6 +402,25 @@ struct HubsSidebarView: View {
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 10)
+            }
+        }
+        .onChange(of: model.pendingSpaceMove, initial: true) { _, move in
+            guard let move, move.hubID == hub.id, model.selectedHubID == hub.id else { return }
+            model.pendingSpaceMove = nil
+            guard model.selectedID == move.threadID else { return }
+            clearSearch()
+            selectedSpaceFilter = move.spaceID
+            spacesExpanded = true
+            // Scroll to the outer row in the lazy stack, including the second
+            // card of a pair. Pinned threads always use the card layout.
+            let pinned = threads.contains { $0.id == move.threadID && model.isPinnedThread($0.session) }
+            let group = threads.filter { $0.sourceKey == move.spaceID && model.isPinnedThread($0.session) == pinned }
+            guard let index = group.firstIndex(where: { $0.id == move.threadID }) else { return }
+            showAllThreads = !pinned && index >= limit
+            let row = pinned || threadsAsCards ? group[index - index % 2].id : move.threadID
+            DispatchQueue.main.async {
+                guard model.selectedID == move.threadID, selectedSpaceFilter == move.spaceID else { return }
+                proxy.scrollTo(row)
             }
         }
         .task(id: hub.folder) {
@@ -1208,7 +1230,8 @@ struct HubsSidebarView: View {
         for session in model.indexedHubSessions(in: hub) {
             if let work = session.record.threadFolder {
                 let normWork = RuntimePaths.normalize(work)
-                if let match = projectSpokes.first(where: { $0.norm == normWork || normWork.hasPrefix($0.norm + "/") }) {
+                if let match = projectSpokes.first(where: { $0.norm == normWork })
+                    ?? projectSpokes.first(where: { normWork.hasPrefix($0.norm + "/") }) {
                     appendSession(session, key: match.spoke.id, name: match.spoke.displayLabel, icon: "folder")
                     continue
                 }
@@ -2463,7 +2486,8 @@ struct MoveToSpaceSheet: View {
                 selectedHubID = currentHubID
                 if let tf = session.record.threadFolder {
                     let normTF = RuntimePaths.normalize(tf)
-                    if let matched = spacesForSelectedHub.first(where: { normTF == $0.folder || normTF.hasPrefix($0.folder + "/") }) {
+                    if let matched = spacesForSelectedHub.first(where: { normTF == $0.folder })
+                        ?? spacesForSelectedHub.first(where: { normTF.hasPrefix($0.folder + "/") }) {
                         selectedSpaceFolder = matched.folder
                     }
                 }

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-14", changes: [
+            "On Mac, moving a chat to a Space opens that Space and selects the moved chat.",
             "On iPhone and Duo, finished threads open at “Latest response,” live threads follow progress, and unanswered questions or approvals take priority. The down arrow jumps to the start of the whole answer.",
             "Small tables fit the conversation on iPhone and Duo. Long labels wrap beside their values, and wider tables still scroll sideways.",
             "On iPhone and Duo, swipe right across a conversation to return to the thread list without reaching for the edge.",

@@ -815,7 +815,7 @@ extension ContentView {
     /// one column.
     @ViewBuilder var sidebarColumn: some View {
         if model.showingHubs {
-            HubsSidebarView(search: searchText, menu: { AnyView(threadMenu($0)) }, onDeleteSession: { pendingDelete = $0 })
+            HubsSidebarView(search: searchText, clearSearch: { searchText = "" }, menu: { AnyView(threadMenu($0)) }, onDeleteSession: { pendingDelete = $0 })
         } else if model.showingStudiosSidebar {
             HStack(spacing: 0) {
                 StudioRail(newStudio: { beginNewStudio() }, rename: { studio in studioName = studio.name; renamingStudio = studio }).frame(width: ChatColumns.studioRailWidth)

@@ -154,6 +154,13 @@ final class AppModel {
     var showingHome = false { didSet { if showingHome { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
     var showingHubs = false { didSet { if showingHubs { showingHome = false; showingArchive = false; showingAgentBrowser = false; showingActivity = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
     var selectedHubID: UUID?
+    /// The destination sidebar can mount after the move sheet closes.
+    struct SpaceMove: Equatable {
+        let hubID: UUID
+        let spaceID: String
+        let threadID: UUID
+    }
+    var pendingSpaceMove: SpaceMove?
     var showingActivity = false { didSet { if showingActivity { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil; studioSidebarID = nil; showingChatsSidebar = false; showingAgentsSidebar = false } } }
     var showingCommandCenter = false { didSet { if showingCommandCenter { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
     var showingAutomations = false { didSet { if showingAutomations { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
@@ -715,6 +722,13 @@ final class AppModel {
         }
         session.onChange?(session)
         sessionIndexRevision += 1
+
+        if let folder = session.record.studioWorkingFolder {
+            let space = HubSpoke(kind: .project, target: folder)
+            showHubs(selecting: hub.id)
+            selectedID = session.id
+            pendingSpaceMove = SpaceMove(hubID: hub.id, spaceID: space.id, threadID: session.id)
+        }
     }
     /// Dedicated Agent sessions, kept separate from Projects, Studios, and Chats.
     var sidebarAgents: [ChatSession] {
