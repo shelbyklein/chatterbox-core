@@ -2207,6 +2207,7 @@ final class MobileChatHistory {
     private(set) var loadingEarlier = false
     private(set) var canLoadEarlier = false
     @ObservationIgnored private var visibleTurns = MobileTranscriptCache.turnLimit
+    @ObservationIgnored var keepReadingPosition = false
     /// Showing the copy saved on the last visit until the Mac's arrives.
     private(set) var isCached = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -2227,7 +2228,15 @@ final class MobileChatHistory {
 
     /// Only an explicit request expands the open view. Cache writes always
     /// trim independently, including prefetches and mutation responses.
-    private func display(_ fresh: Companion.ChatDetail) {
+    private func display(_ fresh: Companion.ChatDetail, preserveReading: Bool = false) {
+        // A new turn must not evict the one currently being read. Only retain
+        // these additional turns for this visit. Disk cache stays at two.
+        if (keepReadingPosition || preserveReading),
+           let oldest = detail?.items.first(where: { $0.kind == .user && !$0.isQueued }),
+           let index = fresh.items.firstIndex(where: { $0.id == oldest.id }) {
+            let count = fresh.items[index...].lazy.filter { $0.kind == .user && !$0.isQueued }.count
+            visibleTurns = max(visibleTurns, count)
+        }
         let shown = fresh.keepingRecentTurns(visibleTurns)
         detail = shown
         canLoadEarlier = shown.items.count < fresh.items.count
@@ -2242,14 +2251,7 @@ final class MobileChatHistory {
     /// A mutation's returned transcript supersedes any older GET still in flight.
     func apply(_ fresh: Companion.ChatDetail, preserveReading: Bool = false) {
         cancel()
-        // A drag while waiting for a send means the oldest visible turn can
-        // still be in use. Keep it for this visit only, just like Load earlier.
-        if preserveReading, let oldest = detail?.items.first(where: { $0.kind == .user && !$0.isQueued }),
-           let index = fresh.items.firstIndex(where: { $0.id == oldest.id }) {
-            let count = fresh.items[index...].lazy.filter { $0.kind == .user && !$0.isQueued }.count
-            visibleTurns = max(visibleTurns, count)
-        }
-        display(fresh)
+        display(fresh, preserveReading: preserveReading)
         isCached = false
         problem = nil
     }

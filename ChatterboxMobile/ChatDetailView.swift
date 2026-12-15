@@ -88,6 +88,20 @@ final class ScrollWork {
     var request = 0
     var dragging = false
     var towardNewest = false
+    weak var scrollView: UIScrollView?
+    var coveredRevision: Int?
+    private var frames: [UUID: CGRect] = [:]
+
+    /// Compensate only for layout changes entirely above the reader, e.g. a
+    /// thumbnail resolving to a taller image. Never fight a finger or momentum.
+    @MainActor func measured(_ id: UUID, frame new: CGRect) {
+        guard let old = frames.updateValue(new, forKey: id),
+              let view = scrollView, !dragging, !view.isTracking, !view.isDragging,
+              !view.isDecelerating, old.width == new.width, old.height > 0,
+              old.maxY <= view.contentOffset.y + view.adjustedContentInset.top,
+              abs(new.height - old.height) > 0.5 else { return }
+        view.contentOffset.y += new.height - old.height
+    }
 }
 
 /// Reports whether the visible part of a scroll view is within a couple of lines of its end,
@@ -100,7 +114,9 @@ private struct NearBottom: ViewModifier {
 
     @available(iOS 18, *)
     private func nearBottom(_ geometry: ScrollGeometry) -> Bool {
-        geometry.contentSize.height - geometry.visibleRect.maxY < 40
+        // The scroll view extends behind the composer and any queued prompts.
+        let end = geometry.contentSize.height + geometry.contentInsets.bottom
+        return end - (geometry.contentOffset.y + geometry.containerSize.height) < 40
     }
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
@@ -216,6 +232,7 @@ struct ChatDetailView: View {
     @State private var layoutRequests = 0
     /// A cached opening can be superseded by the first live response, until the reader moves.
     @State private var openingMessage: UUID?
+    @State private var markResponse = false
     @State private var positionedLive = false
     @State private var opened = false
     @Environment(\.scenePhase) private var scenePhase
@@ -603,7 +620,7 @@ struct ChatDetailView: View {
                             chat: chat.id,
                             backend: colorBackend,
                             actions: actions,
-                            openingMessage: openingMessage,
+                            openingMessage: openingMessage, markResponse: markResponse, scrollWork: scrollWork,
                             // The trailing gap and bottom marker take 31pt. A live
                             // turn also has the spinner row and a second gap.
                             openingHeight: max(0, chatHeight - 31 - (summary.isRunning ? 36 : 0))
@@ -651,8 +668,9 @@ struct ChatDetailView: View {
                 // A readable width on iPad, centered.
                 .frame(maxWidth: 760)
                 .frame(maxWidth: .infinity)
+                .coordinateSpace(name: "transcriptContent")
                 .background {
-                    TranscriptBackSwipe {
+                    TranscriptBackSwipe(scrollWork: scrollWork) {
                         if keyboardShown { dismissKeyboard() }
                         if let aboutColumn, aboutColumn.listShelf {
                             withAnimation(.snappy(duration: 0.25)) { aboutColumn.listShown = true }
@@ -691,6 +709,7 @@ struct ChatDetailView: View {
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
                 scrollWork.generation += 1
                 scrollWork.dragging = true
+                history.keepReadingPosition = true
                 if scrollJump == .end {
                     scrollJump = atBottom ? .hidden : .reply
                 }
@@ -725,26 +744,40 @@ struct ChatDetailView: View {
             .scrollDismissesKeyboard(.immediately)
             .refreshable { await refresh(force: true) }
             .onChange(of: detail?.revision) {
+                guard scrollWork.coveredRevision == nil else { return }
                 prefetchNewestGridMedia()
                 if !positionedLive && scrollWork.generation == 0 {
                     positionOnOpen(proxy)
-                } else if followingNewest || (openingMessage != nil && scrollWork.generation == 0 && atBottom && summary.isRunning) {
-                    pin(proxy, for: 1.0)
+                } else if followingNewest || shouldFollowStartingReply {
+                    if let pending = MobileReplyTarget(rows: visibleItems).pending {
+                        showFromStart(pending, proxy: proxy)
+                    } else {
+                        pin(proxy, for: 1.0)
+                    }
                 }
             }
+            .onChange(of: followingNewest) { history.keepReadingPosition = !followingNewest }
             .onChange(of: history.isCached) { _, cached in
                 if !cached && !positionedLive && scrollWork.generation == 0 { positionOnOpen(proxy) }
             }
             .onAppear {
                 prefetchNewestGridMedia()
+                let covered = scrollWork.coveredRevision
+                scrollWork.coveredRevision = nil
                 if !opened {
                     opened = true
                     positionOnOpen(proxy)
+                } else if let covered, covered != detail?.revision {
+                    // Content arrived behind an image or file preview. Leave
+                    // the transcript at the reader's position on return.
+                    followingNewest = false
                 } else if followingNewest {
                     pin(proxy, for: 1.5)
                 }
             }
             .onDisappear {
+                scrollWork.coveredRevision = detail?.revision
+                history.keepReadingPosition = true
                 scrollWork.generation += 1
                 scrollWork.dragging = false
                 hideScrollToBottom()
@@ -883,9 +916,12 @@ struct ChatDetailView: View {
         }
     }
 
-    private func isReply(_ item: Companion.Item) -> Bool {
-        item.kind == .assistant && !item.isCommentary &&
-            (!item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.attachments.isEmpty)
+    private var shouldFollowStartingReply: Bool {
+        guard scrollWork.generation == 0, atBottom, summary.isRunning, let openingMessage else { return false }
+        // New work on another device should not steal the previous turn.
+        let rows = visibleItems
+        guard let start = rows.firstIndex(where: { $0.id == openingMessage }) else { return false }
+        return !rows[(start + 1)...].contains { $0.kind == .user }
     }
 
     private func jumpInTranscript(_ proxy: ScrollViewProxy) {
@@ -894,40 +930,48 @@ struct ChatDetailView: View {
         scrollWork.generation += 1
         scrollWork.dragging = false
         positionedLive = true
-        guard scrollJump != .end, let reply = visibleItems.last(where: isReply) else {
+        guard scrollJump != .end, let reply = MobileReplyTarget(rows: visibleItems).start(running: summary.isRunning) else {
             pin(proxy, for: 0.8)
             return
         }
         scrollJump = .end
-        showFromStart(reply, proxy: proxy)
+        showFromStart(reply, proxy: proxy, response: !summary.isRunning && !summary.isWaitingOnYou)
         scheduleHideScrollToBottom()
     }
 
     private func positionOnOpen(_ proxy: ScrollViewProxy) {
         guard detail != nil else { return }
-        positionedLive = !history.isCached
-        let rows = visibleItems
-        // A finished turn can end with generated files or notices. Never reach
-        // past a newer unanswered prompt to find an older response.
-        let reply = summary.isRunning || summary.isWaitingOnYou ? nil : rows.reversed()
-            .prefix { $0.kind != .user }
-            .first { !$0.isStreaming && isReply($0) }
-        let last = reply ?? rows.last {
-            $0.kind == .assistant || $0.kind == .user || $0.kind == .image || $0.asyncQuestionState == .open
-        } ?? rows.last
-        guard let last else { followingNewest = true; return }
-        showFromStart(last, proxy: proxy)
+        defer { positionedLive = !history.isCached }
+        let target = MobileReplyTarget(rows: visibleItems)
+        if let pending = target.pending {
+            showFromStart(pending, proxy: proxy)
+        } else if pendingQuestion != nil || summary.isRunning || summary.isWaitingOnYou {
+            // Blocking questions already occupy the composer. Keep the live
+            // progress directly above it, without duplicating the question.
+            pin(proxy, for: 1.5)
+        } else if let reply = target.start(running: false) {
+            showFromStart(reply, proxy: proxy, response: true)
+        } else if let last = target.rows.last(where: { $0.kind == .user || $0.kind == .assistant }) ?? target.rows.last {
+            showFromStart(last, proxy: proxy)
+        } else {
+            followingNewest = true
+        }
     }
 
-    private func showFromStart(_ item: Companion.Item, proxy: ScrollViewProxy) {
+    private func showFromStart(_ item: Companion.Item, proxy: ScrollViewProxy, response: Bool = false) {
         followingNewest = false
+        history.keepReadingPosition = !history.isCached || scrollWork.generation != 0
         openingMessage = item.id
+        markResponse = response
         scroll(proxy, to: item.id, anchor: .top, for: 1.5)
     }
 
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
+        guard scrollWork.coveredRevision == nil else { return }
         if scrollJump != .hidden { hideScrollToBottom() }
         openingMessage = nil
+        markResponse = false
+        history.keepReadingPosition = false
         positionedLive = true
         followingNewest = true
         scroll(proxy, to: "bottom", anchor: .bottom, for: seconds)

@@ -89,6 +89,45 @@ struct MobileNoticeReportCard: View {
     }
 }
 
+/// Opening a thread and the first down-arrow tap share the same answer boundary.
+/// Queued drafts and the fixed question composer are outside this list.
+struct MobileReplyTarget {
+    let rows: [Companion.Item]
+
+    var pending: Companion.Item? {
+        rows.first {
+            ($0.kind == .approval && $0.isPending && $0.approval != nil) ||
+            ($0.kind == .questions && ($0.isPending || $0.asyncQuestionState == .open) && !($0.questions ?? []).isEmpty)
+        }
+    }
+
+    func start(running: Bool) -> Companion.Item? {
+        // As in keepingRecentTurns, a promptless history can be separate
+        // automated replies. Don't fold them all into one answer.
+        let hasPrompt = rows.contains { $0.kind == .user }
+        var first: Companion.Item?
+        var foundText = false
+        for item in rows.reversed() {
+            if item.kind == .user { break }
+            if item.kind == .assistant, !item.isCommentary,
+               !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.attachments.isEmpty {
+                // An automated turn can follow another without a visible user prompt.
+                if foundText && item.workedSeconds != nil { break }
+                if item.isStreaming {
+                    if running { return item }
+                    continue
+                }
+                first = item
+                foundText = true
+            } else if item.kind == .image, !item.attachments.isEmpty || !item.text.isEmpty {
+                first = item
+            }
+            if !hasPrompt, first != nil { break }
+        }
+        return first
+    }
+}
+
 /// Isolates transcript layout from the screen's navigation and attachment presentation.
 struct MobileTranscriptRows: View {
     let items: [Companion.Item]
@@ -96,6 +135,8 @@ struct MobileTranscriptRows: View {
     let backend: String
     let actions: ItemActions
     let openingMessage: UUID?
+    let markResponse: Bool
+    let scrollWork: ScrollWork
     let openingHeight: CGFloat
 
     var body: some View {
@@ -112,13 +153,37 @@ struct MobileTranscriptRows: View {
     }
 
     private func rows(in slice: ArraySlice<Companion.Item>) -> some View {
-        let recentCutoff = items.count - 4
-        return ForEach(Array(zip(slice.indices, slice)), id: \.1.id) { index, item in
+        ForEach(Array(zip(slice.indices, slice)), id: \.1.id) { index, item in
+            row(item, index: index)
+        }
+    }
+
+    private func row(_ item: Companion.Item, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if markResponse && item.id == openingMessage {
+                // Leave the divider's space in place if a newer turn arrives
+                // while this answer is on screen, without a stale label.
+                let newerTurn = items[(index + 1)...].contains { $0.kind == .user }
+                HStack(spacing: 10) {
+                    Rectangle().frame(height: 0.5)
+                    Text("Latest response").font(.caption.weight(.medium)).fixedSize()
+                        .accessibilityIdentifier("latest-response")
+                    Rectangle().frame(height: 0.5)
+                }
+                .foregroundStyle(.secondary)
+                .opacity(newerTurn ? 0 : 1)
+                .accessibilityHidden(newerTurn)
+            }
             ItemRow(item: item, chat: chat, backend: backend, actions: actions,
                     replyActions: (item.kind == .assistant || item.kind == .notice) && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
-                    isRecent: index >= recentCutoff)
-                .padding(.top, item.id == openingMessage ? 10 : 0)
-                .id(item.id)
+                    isRecent: index >= items.count - 4)
+        }
+        .padding(.top, item.id == openingMessage ? 8 : 0)
+        .id(item.id)
+        .onGeometryChange(for: CGRect.self) { geo in
+            geo.frame(in: .named("transcriptContent"))
+        } action: { frame in
+            scrollWork.measured(item.id, frame: frame)
         }
     }
 
@@ -759,12 +824,18 @@ struct RailHooks: ViewModifier {
 /// Observe just the transcript's scroll view. The composer, preview sheets and
 /// the Duo's other panes keep their own gestures.
 struct TranscriptBackSwipe: UIViewRepresentable {
+    let scrollWork: ScrollWork
     let back: () -> Void
 
-    func makeUIView(context: Context) -> Observer { Observer() }
+    func makeUIView(context: Context) -> Observer {
+        let view = Observer()
+        view.scrollWork = scrollWork
+        return view
+    }
     func updateUIView(_ view: Observer, context: Context) { view.back = back }
 
     final class Observer: UIView, UIGestureRecognizerDelegate {
+        weak var scrollWork: ScrollWork?
         var back: (() -> Void)?
         private lazy var swipe: UIPanGestureRecognizer = {
             let pan = UIPanGestureRecognizer(target: self, action: #selector(didPan))
@@ -782,6 +853,7 @@ struct TranscriptBackSwipe: UIViewRepresentable {
             var parent = superview
             while let view = parent {
                 if let scroll = view as? UIScrollView {
+                    scrollWork?.scrollView = scroll
                     scroll.addGestureRecognizer(swipe)
                     break
                 }
