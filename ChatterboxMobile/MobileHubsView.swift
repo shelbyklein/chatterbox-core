@@ -8,6 +8,7 @@ struct MobileHubsView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     @Binding var selectedHubID: UUID?
+    @Binding var selectedSpaceID: String?
     let search: String
     let listSearchField: AnyView?
     let listMode: Bool
@@ -19,7 +20,6 @@ struct MobileHubsView: View {
     let startNewThread: (_ hubID: UUID, _ spaceFolder: String?) -> Void
     let chatActions: (Companion.ChatSummary) -> AnyView
 
-    @State private var selectedSpaceID: String? = nil
     @State private var spacesExpanded = true
     @AppStorage("mobileHubSpacesAsPills") private var spacesAsPills = true
     @State private var showAllThreads = false
@@ -229,7 +229,7 @@ struct MobileHubsView: View {
                     Button {
                         startNewThread(hub.id, nil)
                     } label: {
-                        Image(systemName: "square.and.pencil")
+                        Image(systemName: "plus")
                             .font(.title3)
                             .frame(width: 40, height: 40)
                     }
@@ -309,7 +309,7 @@ struct MobileHubsView: View {
                             Button {
                                 startNewThread(hub.id, folder)
                             } label: {
-                                Image(systemName: "square.and.pencil")
+                                Image(systemName: "plus")
                                     .font(.title3)
                                     .frame(width: 44, height: 44)
                                     .contentShape(Rectangle())

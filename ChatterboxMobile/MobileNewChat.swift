@@ -56,7 +56,76 @@ struct MobileWidgetNewChat: View {
     }
 }
 
-/// Draft locally until Start or Send. The regular chat composer handles delivery.
+/// Capture the place at the moment the user requests a thread.
+struct MobileChatDestination: Identifiable {
+    let id = UUID()
+    var studio: UUID?
+    var hub: UUID?
+    var spaceFolder: String?
+}
+
+struct MobileNewChatPrompt: ViewModifier {
+    @Binding var destination: MobileChatDestination?
+    @Binding var creating: Bool
+    let open: (Companion.ChatDetail) -> Void
+    @Environment(MobileStore.self) private var store
+    @State private var name = ""
+    @State private var problem: String?
+
+    private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    func body(content: Content) -> some View {
+        content
+            .alert("New Chat", isPresented: Binding(
+                get: { destination != nil },
+                set: { if !$0 { destination = nil } }
+            ), presenting: destination) { place in
+                TextField("Thread name", text: $name)
+                    .accessibilityIdentifier("new-chat-name")
+                Button("Cancel", role: .cancel) { clear() }
+                Button("Create") { create(in: place) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(title.isEmpty || creating)
+            } message: { _ in
+                if let problem { Text(problem) }
+            }
+            .onChange(of: store.dismissSheetsToken) { clear() }
+    }
+
+    private func clear() {
+        name = ""
+        problem = nil
+    }
+
+    private func create(in place: MobileChatDestination) {
+        let requested = title
+        guard !creating, !requested.isEmpty else { return }
+        creating = true
+        let token = store.dismissSheetsToken
+        Task { @MainActor in
+            defer { creating = false }
+            do {
+                // The Mac applies its usual model and effort for this kind of chat.
+                let detail = try await store.newChat(in: place.studio, hub: place.hub,
+                    spaceFolder: place.spaceFolder, backend: nil, title: requested)
+                if store.dismissSheetsToken == token {
+                    clear()
+                    store.pendingComposerFocus = detail.summary.id
+                    open(detail)
+                }
+                await store.loadChats(force: true)
+                if place.hub != nil { await store.loadHubs(force: true) }
+            } catch {
+                guard store.dismissSheetsToken == token else { return }
+                name = requested
+                problem = error.localizedDescription
+                destination = place
+            }
+        }
+    }
+}
+
+/// Optional setup from the + context menu, including New Project and Desk tasks.
 struct MobileNewChatSheet: View {
     struct Studio: Identifiable, Hashable { var id: UUID; var name: String }
     struct HubOption: Identifiable, Hashable { var id: UUID; var name: String }

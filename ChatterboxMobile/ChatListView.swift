@@ -121,16 +121,12 @@ struct ChatListView: View {
     @State private var showingAutomations = false
     /// A run's session picked in Automations: opened once the sheet has closed.
     @State private var automationPick: UUID?
-    // Present the destination and the sheet together so a first tap can't use a previous selection.
-    private struct NewChatDestination: Identifiable {
-        let id = UUID()
-        var studio: UUID?
-        var hub: UUID?
-        var spaceFolder: String?
-    }
-    @State private var newChatDestination: NewChatDestination?
+    @State private var newChatDestination: MobileChatDestination?
+    @State private var chatOptionsDestination: MobileChatDestination?
+    @State private var creatingChat = false
     @State private var addingAgent = false
     @State private var selectedHubID: UUID?
+    @State private var selectedSpaceID: String?
     @State private var selection: UUID?
     /// The chat that's open, kept if it drops out of the list (archived on the Mac).
     @State private var opened: Companion.ChatSummary?
@@ -211,7 +207,10 @@ struct ChatListView: View {
         .sheet(isPresented: $showingAutomations, onDismiss: {
             if let id = automationPick { automationPick = nil; MobilePushNotifications.shared.pendingChat = id }
         }) { MobileAutomationsView { automationPick = $0 }.environment(store) }
-        .sheet(item: $newChatDestination) { destination in
+        .modifier(MobileNewChatPrompt(destination: $newChatDestination, creating: $creatingChat) { detail in
+            showChat(detail.summary, initial: detail)
+        })
+        .sheet(item: $chatOptionsDestination) { destination in
             MobileNewChatSheet(studios: newChatStudios, hubs: newChatHubs, start: { open($0.summary) },
                                studio: destination.studio, hub: destination.hub,
                                spaceFolder: destination.spaceFolder).environment(store)
@@ -247,6 +246,7 @@ struct ChatListView: View {
             showingAutomations = false
             showingArchive = false
             newChatDestination = nil
+            chatOptionsDestination = nil
             addingAgent = false
             editingStudio = nil
             promoting = nil
@@ -537,6 +537,7 @@ struct ChatListView: View {
         } else if page == .hubs {
             MobileHubsView(
                 selectedHubID: $selectedHubID,
+                selectedSpaceID: $selectedSpaceID,
                 search: search,
                 listSearchField: listSearchField,
                 listMode: studioListMode,
@@ -556,7 +557,7 @@ struct ChatListView: View {
                     }
                 },
                 startNewThread: { hubID, spaceFolder in
-                    newChatDestination = NewChatDestination(hub: hubID, spaceFolder: spaceFolder)
+                    if !creatingChat { newChatDestination = MobileChatDestination(hub: hubID, spaceFolder: spaceFolder) }
                 },
                 chatActions: { chat in AnyView(chatActions(chat)) }
             )
@@ -1019,10 +1020,11 @@ struct ChatListView: View {
                                 // A new session in this Studio (its instructions are under ⋯).
                                 if let studio = group.studioID {
                                     Button {
-                                        newChatDestination = NewChatDestination(studio: studio)
+                                        newChatDestination = MobileChatDestination(studio: studio)
                                     } label: {
-                                        Image(systemName: "square.and.pencil").font(.title3).frame(width: 44, height: 44)
+                                        Image(systemName: "plus").font(.title3).frame(width: 44, height: 44)
                                     }
+                                    .disabled(creatingChat)
                                     .accessibilityLabel("New session in \(group.title)")
                                     .accessibilityIdentifier("studio-new-session")
                                 }
@@ -1308,9 +1310,15 @@ struct ChatListView: View {
         }
     }
 
-    /// New chats: on their own, or in a Studio.
-    /// Opens New Chat, where the agent, model, effort and permissions are picked first.
-    /// On the Studios page it starts in the first Studio.
+    private var currentChatDestination: MobileChatDestination {
+        // With no place picker, only use a destination the user actually opened.
+        guard page == .hubs, search.isEmpty, let selectedHubID,
+              let hub = store.hubList?.hubs.first(where: { $0.id == selectedHubID && !$0.isPlaybookView })
+        else { return MobileChatDestination() }
+        let space = hub.spaces.first { $0.id == selectedSpaceID }
+        return MobileChatDestination(hub: hub.id, spaceFolder: space?.folder)
+    }
+
     @ViewBuilder
     private var newChatMenu: some View {
         if page == .agents {
@@ -1322,15 +1330,21 @@ struct ChatListView: View {
             .accessibilityLabel("New Agent")
             .accessibilityIdentifier("agents-add")
         } else {
-            Button {
-                let hubs = newChatHubs
-                let current = hubs.first { $0.id == selectedHubID } ?? hubs.first
-                newChatDestination = NewChatDestination(hub: page == .hubs ? current?.id : nil)
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            Button { newChatDestination = currentChatDestination } label: {
+                Group {
+                    if creatingChat { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "plus") }
+                }
+                .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("New Chat")
+            .accessibilityHint("Touch and hold for chat options or a new project.")
+            .contextMenu {
+                Button { chatOptionsDestination = currentChatDestination } label: {
+                    Label("Chat Options…", systemImage: "slider.horizontal.3")
+                }
+            }
+            .disabled(creatingChat)
         }
     }
 
@@ -1450,6 +1464,10 @@ struct ChatListView: View {
     }
 
     private func open(_ chat: Companion.ChatSummary) {
+        showChat(chat, initial: nil)
+    }
+
+    private func showChat(_ chat: Companion.ChatSummary, initial: Companion.ChatDetail?) {
         if aboutColumn.listShown { withAnimation(.snappy(duration: 0.25)) { aboutColumn.listShown = false } }
         opened = chat
         selection = chat.id
@@ -1457,7 +1475,8 @@ struct ChatListView: View {
             history?.cancel()
             history = MobileChatHistory(id: chat.id)
         }
-        history?.refresh(in: store, force: true)
+        if let initial { history?.apply(initial) }
+        else { history?.refresh(in: store, force: true) }
         compactColumn = .detail
     }
 
