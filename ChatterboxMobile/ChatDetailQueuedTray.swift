@@ -352,61 +352,6 @@ struct MobileQueuedMessagesTray: View {
         }
     }
 
-    @ViewBuilder
-    private func inlineActionPill(
-        title: String,
-        systemImage: String,
-        style: MobileQueuedActionIconButton.Style,
-        label: String,
-        hint: String,
-        identifier: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        let fg: Color = {
-            switch style {
-            case .filled: return .white
-            case .tinted(let c): return c
-            case .neutral(let emphasized): return emphasized ? .primary : .secondary
-            case .destructive: return .red
-            }
-        }()
-        let fill: Color = {
-            switch style {
-            case .filled(let c): return c
-            case .tinted(let c): return c.opacity(0.18)
-            case .neutral(let emphasized): return Color.primary.opacity(emphasized ? 0.13 : 0.08)
-            case .destructive: return Color.red.opacity(0.16)
-            }
-        }()
-        let border: Color = {
-            switch style {
-            case .filled(let c): return c.opacity(0.28)
-            case .tinted(let c): return c.opacity(0.4)
-            case .neutral: return Color.primary.opacity(0.14)
-            case .destructive: return Color.red.opacity(0.32)
-            }
-        }()
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: systemImage)
-                    .font(.system(size: 11.5, weight: .semibold))
-                Text(title)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(fg)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(Capsule().fill(fill))
-            .overlay(Capsule().strokeBorder(border, lineWidth: 1))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityHint(hint)
-        .accessibilityIdentifier(identifier)
-    }
-
     /// Inline action strip that slides open directly below the prompt row (never covering its text).
     @ViewBuilder
     private func inlineActionStrip(for item: Companion.Item, index: Int?) -> some View {
@@ -461,14 +406,16 @@ struct MobileQueuedMessagesTray: View {
             Spacer(minLength: 4)
 
             if isRunning && !autoResume {
-                inlineActionPill(
-                    title: isNext ? "Next ✓" : "Next",
+                MobileQueuedActionIconButton(
                     systemImage: "arrow.turn.down.right",
-                    style: isNext ? .filled(accent) : .neutral(emphasized: true),
+                    glyphSize: 13,
+                    buttonSize: 30,
+                    hitSize: 32,
                     label: isNext ? "Sending Next" : "Send Next",
                     hint: isNext
                         ? "Auto-sends after this turn finishes; tap to cancel"
                         : "Auto-sends right after the current turn finishes",
+                    style: isNext ? .filled(accent) : .neutral(emphasized: true),
                     identifier: "queued-send-next"
                 ) {
                     withAnimation(.snappy(duration: 0.18)) { expandedActionsItemID = nil }

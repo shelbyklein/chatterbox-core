@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-15", changes: [
+            "On iPhone and Duo, Send Next is now a round arrow button beside Send Now in the queue.",
             "On iPhone and Duo, Recall & Edit and Send Now line up with the bottom of a message bubble during the send delay.",
             "On iPhone and Duo, tap +, name the chat and tap Create to start typing with your usual model. Hold + for more options or a new project.",
             "While a thread is working on iPhone or Duo, tap the down arrow once to reach the latest update and follow along as more arrives.",
