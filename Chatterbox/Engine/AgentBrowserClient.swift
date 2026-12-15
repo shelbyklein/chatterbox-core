@@ -402,10 +402,9 @@ final class AgentBrowserClient {
             let decoded = try JSONDecoder().decode([Tab].self, from: data)
             let pages = decoded.filter { ($0.type ?? "page") == "page" && $0.webSocketDebuggerUrl != nil }
             isRunning = true
-            if browserMode == "stopped" {
-                refreshLocalStatus()
-                if browserMode == "stopped" { browserMode = "headless" }
-            }
+            // A window can return to headless entirely between two successful polls.
+            refreshLocalStatus()
+            if browserMode == "stopped" { browserMode = "headless" }
             tabs = pages
             if Date().timeIntervalSince(lastViewReport) > 10 { noteViewedTab() }
             let live = pages.map { BrowserTabGroupStore.LiveTab(id: $0.id, title: $0.title, url: $0.url) }

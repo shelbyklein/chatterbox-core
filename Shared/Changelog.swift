@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-15", changes: [
+            "On Mac, closing the last Agent Browser window automatically returns it to headless mode.",
+        ]),
         Day(id: "2026-12-14", changes: [
             "Gemini chats now show a 24 MB inline media meter on Mac, iPhone, and Duo, with a one-tap Fork button when the session is full.",
             "On Mac, moving a chat to a Space opens that Space and selects the moved chat.",
