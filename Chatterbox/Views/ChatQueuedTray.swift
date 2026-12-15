@@ -166,6 +166,15 @@ struct QueuedMessagesTray: View {
     private func rowActionButtons(for item: DisplayItem) -> some View {
         let isNext = isRunning && item.sendNext == true
         HStack(spacing: 6) {
+            QueuedActionIconButton(
+                systemImage: "pencil",
+                label: "Edit",
+                help: "Move back to message box",
+                style: .neutral(emphasized: false),
+                identifier: "queued-edit"
+            ) {
+                onEdit(item)
+            }
             if isRunning && !autoResume {
                 QueuedActionIconButton(
                     systemImage: "arrow.turn.down.right",
@@ -179,15 +188,6 @@ struct QueuedMessagesTray: View {
                 ) {
                     onSendNext(item.id)
                 }
-            }
-            QueuedActionIconButton(
-                systemImage: "pencil",
-                label: "Edit",
-                help: "Move back to message box",
-                style: .neutral(emphasized: false),
-                identifier: "queued-edit"
-            ) {
-                onEdit(item)
             }
             QueuedActionIconButton(
                 systemImage: "arrow.up",
