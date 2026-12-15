@@ -244,7 +244,7 @@ struct HubsSidebarView: View {
     private func hubColumn(_ hub: Hub, proxy: ScrollViewProxy) -> some View {
         let spokes = resolvedSpokes(for: hub)
         let agents = matchingAgents(for: hub, spokes: spokes)
-        let threads = allHubThreads(for: hub, spokes: spokes)
+        let threads = allHubThreads(for: hub, spokes: spokes).filter { !model.chatterboxFamilyIDs.contains($0.session.id) }
         let spaceCounts = Dictionary(grouping: threads, by: \.sourceKey).mapValues(\.count)
         let spaceRows = spacesExpanded ? chunkPairs(spokes, columns: 2) : []
 

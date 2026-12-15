@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-15", changes: [
+            "On Mac, the Chatterbox card stays at the bottom of every sidebar, with its Sidechats and work threads together.",
             "On Mac, closing the last Agent Browser window automatically returns it to headless mode.",
         ]),
         Day(id: "2026-12-14", changes: [

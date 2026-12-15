@@ -930,7 +930,7 @@ struct AgentsSidebar: View {
                     // What's active and new, then pinned threads (Shelby, 2026-12-09), with the
                     // same cards and menus as Activity.
                     Divider().opacity(0.45).padding(.vertical, 6)
-                    ActivitySidebar(search: search, cards: activityCards, underAgents: true, menu: menu)
+                    ActivitySidebar(search: search, cards: activityCards, underAgents: true, hideDockedChatterbox: true, menu: menu)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)

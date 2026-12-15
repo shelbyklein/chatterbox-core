@@ -664,6 +664,7 @@ struct ThemedWindow: ViewModifier {
 @MainActor enum SidebarDebug {
     static var dividers: [String: CGRect] = [:]
     static var archive: CGRect = .zero
+    static var chatterboxDock: CGRect = .zero
     static var search: CGRect = .zero
     static var viewToggle: CGRect = .zero
     static var activity: CGRect = .zero
@@ -1111,14 +1112,14 @@ struct NewSessionSheet: View {
 // MARK: - Chatterbox Sidebar Bottom Dock
 
 /// The single docked project (Chatterbox) pinned at the bottom of the left sidebar above Archived.
-/// Collapsed by default to one compact line with a `^` chevron that expands upward into the full
+/// Collapses to one compact line with a chevron that expands upward into the full
 /// Chatterbox family card (main thread + sidechats, work threads, and worktrees).
 struct ChatterboxProjectDock: View {
     @Environment(AppModel.self) private var model
     let menu: (ChatSession) -> AnyView
     var onDelete: ((ChatSession) -> Void)? = nil
 
-    @AppStorage("chatterboxDockExpanded") private var expanded = false
+    @AppStorage("chatterboxDockExpanded") private var expanded = true
     @State private var hoveredHeader = false
     @State private var hoveredHeaderBar = false
 
@@ -1169,6 +1170,9 @@ struct ChatterboxProjectDock: View {
             .padding(.vertical, 6)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("chatterbox-project-dock")
+            #if DEBUG
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.chatterboxDock = $0 }
+            #endif
         }
     }
 

@@ -347,11 +347,7 @@ final class AppModel {
         }
         // Precompute the docked Chatterbox project and its full family ID set in O(1) lookup time
         // so ActivitySidebar / SidebarActivityStrip never scan all sessions per frame.
-        let projectList = Array(index.sidebarProjectByFolder.values)
-        if let root = projectList.first(where: {
-            $0.projectName.caseInsensitiveCompare("Chatterbox") == .orderedSame
-                || $0.record.projectFolder?.hasSuffix("/Chatterbox") == true
-        }) ?? projectList.first {
+        if let root = index.sidebarProjectByFolder.values.first(where: { $0.record.isMainChatterboxThread }) {
             index.chatterboxProject = root
             var ids = Set<UUID>([root.id])
             func collectChildren(of parentID: UUID) {
@@ -502,6 +498,7 @@ final class AppModel {
         let keepAgents = showingAgentsSidebar
         let keepActivity = showingActivity
         let keepHubs = showingHubs
+        let keepStudio = studioSidebarID
         selectedID = session.id
         if keepChats {
             showingChatsSidebar = true
@@ -513,6 +510,9 @@ final class AppModel {
             showingActivity = true
         } else if keepHubs {
             showingHubs = true
+        } else if let keepStudio {
+            studioSidebarID = keepStudio
+            showingChatsSidebar = false
         }
     }
     /// Threads in a sort's order; ties go by name.

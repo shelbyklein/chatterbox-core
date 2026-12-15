@@ -419,7 +419,7 @@ struct ContentView: View {
             model.showingSettings = false
             if let session = model.selected, Attention.shared.isWatching(session) { Attention.shared.markSeen(id) }
             // A chat you open (like a new one) never hides behind the search or tag filter.
-            if let session = model.sessions.first(where: { $0.id == id }), !isShown(session) {
+            if let session = model.selected, !model.chatterboxFamilyIDs.contains(session.id), !isShown(session) {
                 searchText = ""
                 setSidebarTagFilter("")
             }
@@ -492,6 +492,8 @@ extension ContentView {
 
     /// Search matches every word against the chat title, project name, and tags.
     private func isShown(_ session: ChatSession) -> Bool {
+        // The dock stays visible independently of search, tags and list layout.
+        if model.chatterboxFamilyIDs.contains(session.id) { return false }
         if let studioID = model.studioSidebarID,
            session.record.studioID != studioID,
            model.linkedStudio(for: session.record.projectFolder)?.id != studioID { return false }
@@ -687,7 +689,8 @@ extension ContentView {
     }
 
     @ViewBuilder func threadMenu(_ session: ChatSession) -> some View {
-        if model.canPinThread(session), session.record.archivedAt == nil {
+        if model.canPinThread(session), session.record.archivedAt == nil,
+           !model.chatterboxFamilyIDs.contains(session.id) || model.isPinnedThread(session) {
             Button(model.isPinnedThread(session) ? "Unpin" : "Pin to Top",
                    systemImage: model.isPinnedThread(session) ? "pin.slash" : "pin") {
                 model.togglePinnedThread(session)
@@ -837,7 +840,7 @@ extension ContentView {
                 // Activity first: what's working and what's new, above the sessions.
                 SidebarActivityStrip(
                     showsEmptyState: model.showingChatsSidebar,
-                    hideDockedChatterbox: model.showingChatsSidebar || model.showingAgentsSidebar
+                    hideDockedChatterbox: true
                 ).padding(.horizontal, 12).padding(.bottom, 6)
                     #if DEBUG
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { SidebarDebug.activity = $0 }
@@ -854,9 +857,7 @@ extension ContentView {
                     }
                 }
             }
-            if model.showingActivity || model.showingChatsSidebar || model.showingAgentsSidebar {
-                ChatterboxProjectDock(menu: { AnyView(threadMenu($0)) }, onDelete: { pendingDelete = $0 })
-            }
+            ChatterboxProjectDock(menu: { AnyView(threadMenu($0)) }, onDelete: { pendingDelete = $0 })
             sidebarDock
         }
     }
@@ -1045,6 +1046,11 @@ extension ContentView {
         CardRows(items: threads) { row($0, number: nil, card: true) }
     }
 
+    /// With only Chatterbox open the dock is the project list's sole entry.
+    private var showEmptyProjects: Bool {
+        model.chatterboxProject == nil || isFiltering || projectActivity != .all
+    }
+
     private func cardSection(_ section: SidebarSection) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
@@ -1053,7 +1059,7 @@ extension ContentView {
                     let threads = pinnedFirst(model.sidebarProjects.filter(projectActivity.includes)).flatMap(cardFamily)
                     if showsTagPills, !model.allTags.isEmpty { tagPills }
                     cardGrid(threads)
-                    if threads.isEmpty { Text("No matching projects").font(.caption).foregroundStyle(.secondary) }
+                    if threads.isEmpty && showEmptyProjects { Text("No matching projects").font(.caption).foregroundStyle(.secondary) }
                 case .chats:
                     let threads = pinnedFirst(model.sidebarChats.filter(chatActivity.includes)).flatMap(cardFamily)
                     if showsTagPills, !model.allTags.isEmpty { tagPills }
@@ -1081,7 +1087,7 @@ extension ContentView {
                     tagPills.listRowSeparator(.hidden)
                 }
                 ForEach(projects) { session in familyCard(session) }
-                if projects.isEmpty {
+                if projects.isEmpty && showEmptyProjects {
                     Text(isFiltering || activeTag != nil || projectActivity != .all ? "No matching projects" : "Open or create a project from the + menu.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -1213,7 +1219,9 @@ extension ContentView {
     }
 
     private var visiblePinnedThreads: [ChatSession] {
-        model.pinnedThreads.filter { threadFamily($0).contains(where: matchesPinnedSearch) }
+        model.pinnedThreads.filter {
+            !model.chatterboxFamilyIDs.contains($0.id) && threadFamily($0).contains(where: matchesPinnedSearch)
+        }
     }
 
     private func pinnedSection(maxHeight: CGFloat) -> some View {
