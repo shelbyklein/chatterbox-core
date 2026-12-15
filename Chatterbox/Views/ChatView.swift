@@ -1288,6 +1288,9 @@ struct ChatView: View {
                 if let attachError {
                     Label(attachError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
                 }
+                if let media = session.geminiMediaBudget, media.isFull {
+                    geminiMediaFullBanner(media)
+                }
                 composerRow
             } else {
                 modelStatus
@@ -1298,6 +1301,45 @@ struct ChatView: View {
         .frame(maxWidth: appearance.style.contentWidth + 40)
         .frame(maxWidth: .infinity)
         .background(Theme.currentBackground.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.bar))
+    }
+
+    private func geminiMediaFullBanner(_ media: GeminiMediaBudget) -> some View {
+        let canFork = model.canFork(session)
+        return HStack(spacing: 10) {
+            Image(systemName: "photo.badge.exclamationmark")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Gemini media limit full (\(media.label))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(canFork
+                     ? "Fork to continue in a fresh Gemini session with your conversation history."
+                     : session.isRunning
+                        ? "Wait for the current reply to finish, then fork."
+                        : session.record.projectFolder != nil
+                            ? "Switch models or start a Sidechat to keep sending images."
+                            : "Start a new chat or switch models to send more images.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if canFork {
+                Button { model.fork(session) } label: {
+                    Label("Fork Session", systemImage: "arrow.triangle.branch")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .controlSize(.small)
+                .accessibilityIdentifier("gemini-media-fork")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.red.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.red.opacity(0.28)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("gemini-media-full-banner")
     }
 
     // MARK: - Slash commands
@@ -1480,6 +1522,10 @@ struct ChatView: View {
                     modeMenu.fixedSize()
                     UsageMeter(compact: compact, session: session,
                                color: appearance.style.agentColor(for: session)).fixedSize()
+                    GeminiMediaMeter(compact: compact, session: session,
+                                     color: appearance.style.agentColor(for: session),
+                                     canFork: model.canFork(session),
+                                     onFork: { model.fork(session) }).fixedSize()
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -2058,6 +2104,10 @@ struct ChatView: View {
                 modeMenu.fixedSize()
                 UsageMeter(compact: compact, session: session,
                            color: appearance.style.agentColor(for: session)).fixedSize()
+                GeminiMediaMeter(compact: compact, session: session,
+                                 color: appearance.style.agentColor(for: session),
+                                 canFork: model.canFork(session),
+                                 onFork: { model.fork(session) }).fixedSize()
             }
             currentModelPicker
         }

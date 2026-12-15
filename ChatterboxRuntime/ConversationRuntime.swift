@@ -383,6 +383,8 @@ struct CommandReceipt: Codable {
             for session in group where !session.isRunning {
                 session.releaseGeminiProcess()
                 session.record.gemini?.sessionId = nil
+                session.record.gemini?.inlineMediaBytes = nil
+                session.record.gemini?.mediaBudgetExceeded = nil
                 session.record.geminiSeenThrough = nil
                 changed(session, streamed: false)
                 split.append(session.title)

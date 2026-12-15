@@ -133,3 +133,118 @@ struct UsageMeter: View {
         }
     }
 }
+
+/// Gemini-only meter in the Mac composer showing how much of the 24 MB inline media budget
+/// this Gemini session has used, with a one-click Fork action in the popover once it fills up.
+struct GeminiMediaMeter: View {
+    var compact = false
+    let session: ChatSession
+    let color: Color
+    let canFork: Bool
+    let onFork: () -> Void
+    @State private var isOpen = false
+
+    private var media: GeminiMediaBudget? { session.geminiMediaBudget }
+
+    var body: some View {
+        if let media {
+            let tint = ringColor(media)
+            Button { isOpen.toggle() } label: {
+                HStack(spacing: 5) {
+                    ZStack {
+                        Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 2)
+                        Circle()
+                            .trim(from: 0, to: max(0.02, media.fraction))
+                            .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 12, height: 12)
+                    Image(systemName: media.isFull ? "photo.badge.exclamationmark" : "photo")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(media.isFull || media.isWarning ? tint : .secondary)
+                    Text(compact ? "\(min(100, media.percent))%" : "Media \(media.label)")
+                        .lineLimit(1)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(media.isFull || media.isWarning ? tint : .secondary)
+                }
+                .padding(2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(tooltip(media))
+            .popover(isPresented: $isOpen, arrowEdge: .top) {
+                popoverBody(media).padding(14).frame(width: 280)
+            }
+            .accessibilityLabel("Gemini media \(media.label)")
+            .accessibilityIdentifier("gemini-media-meter")
+        }
+    }
+
+    private func ringColor(_ media: GeminiMediaBudget) -> Color {
+        media.isFull ? .red : media.isWarning ? .orange : color
+    }
+
+    private func tooltip(_ media: GeminiMediaBudget) -> String {
+        media.isFull
+            ? "Gemini inline media limit reached (\(media.label)). Click to fork into a fresh Gemini session."
+            : "Gemini inline media used: \(media.label) (24 MB per session)"
+    }
+
+    private func popoverBody(_ media: GeminiMediaBudget) -> some View {
+        let tint = ringColor(media)
+        return VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Label("Gemini media", systemImage: media.isFull ? "photo.badge.exclamationmark" : "photo")
+                        .font(.callout.weight(.medium))
+                    Spacer()
+                    Text(media.label)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(media.isFull ? Color.red : .secondary)
+                }
+                ProgressView(value: media.fraction).tint(tint)
+            }
+            Text(media.isFull
+                 ? "This Gemini session has hit its 24 MB inline media limit. Fork to continue in a fresh Gemini session with your conversation history."
+                 : "Gemini allows up to 24 MB of cumulative inline images per session. When it fills up, fork to start fresh while keeping your history.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if canFork {
+                if media.isFull {
+                    Button {
+                        isOpen = false
+                        onFork()
+                    } label: {
+                        Label("Fork Session", systemImage: "arrow.triangle.branch")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("gemini-media-popover-fork")
+                } else {
+                    Button {
+                        isOpen = false
+                        onFork()
+                    } label: {
+                        Label("Fork Session", systemImage: "arrow.triangle.branch")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("gemini-media-popover-fork")
+                }
+            } else {
+                Text(session.isRunning
+                     ? "Wait for the current reply to finish to fork."
+                     : session.record.projectFolder != nil
+                        ? "Start a Sidechat or switch models to keep sending images."
+                        : "Send a message first to enable forking.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}

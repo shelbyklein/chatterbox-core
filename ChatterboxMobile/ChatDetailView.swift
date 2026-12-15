@@ -265,6 +265,7 @@ struct ChatDetailView: View {
     /// Shown when submitting a new prompt while a queue already exists, letting the user choose Do Now vs Add to Queue.
     @State private var confirmingQueueChoice = false
     @State private var showingSettings = false
+    @State private var showingGeminiMediaInfo = false
     @State private var renaming = false
     @State private var newTitle = ""
     /// The Brief editor, and its text while editing.
@@ -307,6 +308,10 @@ struct ChatDetailView: View {
     private var isBedrock: Bool { (detail?.options?.bedrockModel ?? summary.bedrockModel) != nil }
     private var colorBackend: String { isBedrock ? "bedrock" : summary.backend }
     private var agentAccent: Color { MobileConversationStyle.accent(for: colorBackend) }
+    private var geminiMedia: GeminiMediaBudget? {
+        guard summary.backend == "gemini", let detail else { return nil }
+        return GeminiMediaBudget(bytes: detail.geminiMediaBytes ?? 0, exceeded: detail.geminiMediaExceeded == true)
+    }
 
     private var chatNavigationTitle: String { summary.project ?? summary.title }
 
@@ -519,6 +524,22 @@ struct ChatDetailView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This interrupts any active reply and reconnects this session. History and your draft are kept; send a message to continue.")
+        }
+        .alert("Gemini media \u{00B7} \(geminiMedia?.label ?? "0 / 24 MB")", isPresented: $showingGeminiMediaInfo) {
+            if detail?.canFork == true {
+                Button("Fork Session") { forkChat() }
+            }
+            Button("Done", role: .cancel) {}
+        } message: {
+            if let media = geminiMedia, media.isFull {
+                Text(detail?.canFork == true
+                     ? "This Gemini session reached its 24 MB inline media limit. Fork to continue in a fresh Gemini session with your conversation history."
+                     : summary.isRunning
+                        ? "This Gemini session reached its 24 MB inline media limit. Wait for the current reply to finish, then fork."
+                        : "This Gemini session reached its 24 MB inline media limit. Switch models or start a Sidechat to keep sending images.")
+            } else {
+                Text("Gemini allows up to 24 MB of cumulative inline images per session. Fork to start fresh with your conversation history when it fills up.")
+            }
         }
         .tint(agentAccent)
         .sheet(isPresented: $showingSettings) {
@@ -1810,6 +1831,9 @@ struct ChatDetailView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if !commandMatches.isEmpty { commandMenu }
+                if let media = geminiMedia, media.isFull {
+                    geminiMediaFullBanner(media, canFork: detail?.canFork == true, isRunning: summary.isRunning)
+                }
                 composerRow
             }
         }
@@ -1996,6 +2020,79 @@ struct ChatDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func geminiMediaStatusButton(_ detail: Companion.ChatDetail) -> some View {
+        if let media = geminiMedia {
+            let tint: Color = media.isFull ? .red : media.isWarning ? .orange : agentAccent
+            let textColor: Color = media.isFull ? .red : media.isWarning ? .orange : .secondary
+            Button { showingGeminiMediaInfo = true } label: {
+                HStack(spacing: 4) {
+                    ZStack {
+                        Circle().stroke(Color.secondary.opacity(0.25), lineWidth: 2)
+                        Circle().trim(from: 0, to: max(0.02, media.fraction))
+                            .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                    }
+                    .frame(width: 12, height: 12)
+                    .accessibilityHidden(true)
+                    Image(systemName: media.isFull ? "photo.badge.exclamationmark" : "photo")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(textColor)
+                    Text(detail.turnStartedAt != nil ? "\(min(100, media.percent))%" : media.label)
+                        .monospacedDigit()
+                        .foregroundStyle(textColor)
+                }
+                .font(.caption)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Gemini media \(media.label)")
+            .accessibilityIdentifier("gemini-media-status")
+        }
+    }
+
+    private func geminiMediaFullBanner(_ media: GeminiMediaBudget, canFork: Bool, isRunning: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "photo.badge.exclamationmark")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Gemini media full (\(media.label))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(canFork
+                     ? "Fork to continue in a fresh session."
+                     : isRunning
+                        ? "Wait for this reply to finish, then fork."
+                        : "Switch models or start a Sidechat.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            if canFork {
+                Button { forkChat() } label: {
+                    Label("Fork", systemImage: "arrow.triangle.branch")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.red))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("gemini-media-fork")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.red.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.red.opacity(0.32)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("gemini-media-full-banner")
+    }
+
     /// Full-width stacked composer card (Shelby, 2026-12-08): queued/offline prompts dock as a
     /// flush top shelf inside the same container above the prompt box, with +, inline status
     /// (working timer + context %), and send/queue buttons tucked below.
@@ -2100,6 +2197,7 @@ struct ChatDetailView: View {
 
                 if let detail {
                     inlineComposerStatus(detail)
+                    geminiMediaStatusButton(detail)
                 }
 
                 Spacer(minLength: 4)

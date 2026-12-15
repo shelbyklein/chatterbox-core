@@ -2059,6 +2059,8 @@ enum CompanionMapper {
                      },
                      contextFraction: session.contextUsage[session.record.backend]?.fraction,
                      contextTokens: session.contextUsage[session.record.backend]?.used,
+                     geminiMediaBytes: session.geminiMediaBudget?.bytes,
+                     geminiMediaExceeded: session.geminiMediaBudget?.exceeded == true ? true : nil,
                      folder: session.workingFolder,
                      commands: commands(session).map { .init(name: $0.name, detail: $0.description, argumentHint: $0.argumentHint) },
                      nextSteps: NextSteps.shared.suggestions(for: session).nilIfEmpty,

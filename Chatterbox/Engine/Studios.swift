@@ -310,6 +310,8 @@ extension AppModel {
         }
         // agy has no session/fork: a forked chat starts a new session caught up on its transcript.
         record.gemini?.sessionId = nil
+        record.gemini?.inlineMediaBytes = nil
+        record.gemini?.mediaBudgetExceeded = nil
         record.geminiSeenThrough = nil
         for index in record.items.indices {
             record.items[index].queued = nil

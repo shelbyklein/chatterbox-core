@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-14", changes: [
+            "Gemini chats now show a 24 MB inline media meter on Mac, iPhone, and Duo, with a one-tap Fork button when the session is full.",
             "On Mac, moving a chat to a Space opens that Space and selects the moved chat.",
             "On iPhone and Duo, finished threads open at “Latest response,” live threads follow progress, and unanswered questions or approvals take priority. The down arrow jumps to the start of the whole answer.",
             "Small tables fit the conversation on iPhone and Duo. Long labels wrap beside their values, and wider tables still scroll sideways.",

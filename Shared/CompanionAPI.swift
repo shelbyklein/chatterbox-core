@@ -341,6 +341,9 @@ enum Companion {
         /// How full the agent's context is, 0–1, once known.
         var contextFraction: Double? = nil
         var contextTokens: Int? = nil
+        /// Gemini-only: cumulative inline media bytes in the current `agy` session (limit 24 MiB).
+        var geminiMediaBytes: Int? = nil
+        var geminiMediaExceeded: Bool? = nil
         /// Where `!` commands run.
         var folder: String? = nil
         var commands: [Command]? = nil

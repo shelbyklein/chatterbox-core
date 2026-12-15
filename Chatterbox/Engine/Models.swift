@@ -46,6 +46,10 @@ struct GeminiSettings: Codable, Equatable {
     var effort: String?
     /// One of `PermissionModes.gemini`.
     var mode: String?
+    /// Cumulative inline media bytes sent into `sessionId` (resets on a new or forked session).
+    var inlineMediaBytes: Int? = nil
+    /// Set when agy rejects a turn for exceeding its 24 MiB inline media cap on `sessionId`.
+    var mediaBudgetExceeded: Bool? = nil
 
     /// A chat's first Gemini settings, from Settings' defaults.
     static func newChat() -> GeminiSettings {

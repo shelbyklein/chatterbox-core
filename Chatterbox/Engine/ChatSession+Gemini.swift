@@ -7,6 +7,24 @@ import Foundation
 extension ChatSession {
     // MARK: - Sending
 
+    /// Cumulative inline media budget for the current Gemini (`agy`) session; nil on Claude/Codex.
+    var geminiMediaBudget: GeminiMediaBudget? {
+        guard record.backend == .gemini else { return nil }
+        let exceeded = record.gemini?.mediaBudgetExceeded == true
+        if let tracked = record.gemini?.inlineMediaBytes {
+            return GeminiMediaBudget(bytes: exceeded ? max(tracked, GeminiMediaBudget.limit) : tracked, exceeded: exceeded)
+        }
+        if record.gemini?.sessionId != nil {
+            // Backfill pre-existing Gemini sessions created before media tracking existed.
+            let images = record.items.filter { $0.kind == .user }
+                .flatMap { $0.attachments ?? [] }
+                .filter { $0.kind == .image }
+            let estimated = Attachments.usage(images).bytes
+            return GeminiMediaBudget(bytes: exceeded ? max(estimated, GeminiMediaBudget.limit) : estimated, exceeded: exceeded)
+        }
+        return GeminiMediaBudget(bytes: 0, exceeded: false)
+    }
+
     func geminiSend(_ message: UserMessage) {
         if !isRunning { setTitleIfNeeded(message) }
         let earlierItems = record.items.count
@@ -35,11 +53,16 @@ extension ChatSession {
             }.value
             geminiTurn += 1
             geminiLastActivity = Date()
+            if !images.isEmpty {
+                let sentBytes = images.reduce(0) { $0 + $1.data.count }
+                let prior = record.gemini?.inlineMediaBytes ?? geminiMediaBudget?.bytes ?? 0
+                record.gemini?.inlineMediaBytes = prior + sentBytes
+            }
             geminiPromptRequestID = process.requestNow("session/prompt", ["sessionId": .string(sessionID), "prompt": .array(geminiContent(for: message, images: images))])
             geminiWatchQuiet()
         } catch {
             isRunning = false
-            notice(error.localizedDescription)
+            noteGeminiError(error.localizedDescription)
         }
         onChange?(self)
     }
@@ -180,6 +203,8 @@ extension ChatSession {
                 } catch {
                     // The saved session is gone: a new one, caught up on the chat.
                     record.gemini?.sessionId = nil
+                    record.gemini?.inlineMediaBytes = nil
+                    record.gemini?.mediaBudgetExceeded = nil
                     record.geminiSeenThrough = nil
                     notice("Couldn't reopen the earlier Gemini session; continuing in a new one, caught up on this chat.")
                 }
@@ -195,6 +220,8 @@ extension ChatSession {
             let result = try await process.request("session/new", ["cwd": .string(cwd), "mcpServers": .array(mcpServers)])
             guard let sessionID = result["sessionId"]?.string else { throw GeminiError(message: "Gemini didn't open a session.") }
             record.gemini?.sessionId = sessionID
+            record.gemini?.inlineMediaBytes = 0
+            record.gemini?.mediaBudgetExceeded = nil
             opened = result
             // A new session knows nothing of this chat yet: its instructions, and what came before.
             let resolvedTags = ContextTags.resolvedTags(for: self)
@@ -359,6 +386,8 @@ extension ChatSession {
         geminiProcess = nil
         geminiSessionReady = false
         record.gemini?.sessionId = nil
+        record.gemini?.inlineMediaBytes = nil
+        record.gemini?.mediaBudgetExceeded = nil
         record.geminiSeenThrough = nil
         if isRunning { isRunning = false }
     }
@@ -413,17 +442,31 @@ extension ChatSession {
             finishGeminiTurn(stopReason: stop, usage: message["result"]?["usage"])
         } else if let promptID = geminiPromptRequestID, message["id"]?.string == promptID, isRunning {
             if let error = message["error"] {
-                notice("Gemini reported a problem: \(error["message"]?.string ?? "unknown error")")
+                noteGeminiError(error["message"]?.string ?? "unknown error")
                 finishGeminiTurn(stopReason: "error", usage: nil)
             } else if message["result"] != nil {
                 finishGeminiTurn(stopReason: "end_turn", usage: message["result"]?["usage"])
             }
         } else if let error = message["error"], isRunning, message["id"] != nil, geminiTextItems.isEmpty, geminiToolItems.isEmpty {
             // A prompt agy refused outright (quota, sign-in).
-            notice("Gemini reported a problem: \(error["message"]?.string ?? "unknown error")")
+            noteGeminiError(error["message"]?.string ?? "unknown error")
             finishGeminiTurn(stopReason: "error", usage: nil)
         }
         return false
+    }
+
+    /// Surfaces Gemini errors and marks the session's inline media cap as full when agy hits 24 MiB.
+    func noteGeminiError(_ message: String) {
+        let lower = message.lowercased()
+        if lower.contains("inline media budget exceeded") || lower.contains("media exceeds limit") {
+            let current = record.gemini?.inlineMediaBytes ?? 0
+            if record.gemini == nil { record.gemini = GeminiSettings.newChat() }
+            record.gemini?.mediaBudgetExceeded = true
+            record.gemini?.inlineMediaBytes = max(current, GeminiMediaBudget.limit)
+            notice("Gemini\u{2019}s 24 MB inline media limit is full for this session. Fork this thread to continue in a fresh Gemini session.")
+            return
+        }
+        notice("Gemini reported a problem: \(message)")
     }
 
     private func geminiUpdate(_ update: JSON) -> Bool {

@@ -20,6 +20,32 @@ struct PromptUpload: Equatable {
     }
 }
 
+/// Cumulative inline media budget for a single Gemini (`agy`) session.
+/// agy rejects requests once cumulative inline media in the session passes 24 MiB (25,165,824 B).
+struct GeminiMediaBudget: Equatable {
+    static let limit = 25_165_824 // 24 MiB
+    let bytes: Int
+    var exceeded: Bool = false
+
+    var rawFraction: Double { Double(max(0, bytes)) / Double(Self.limit) }
+    var fraction: Double { exceeded ? 1 : min(1, max(0, rawFraction)) }
+    var percent: Int { exceeded ? 100 : Int((rawFraction * 100).rounded()) }
+    var isFull: Bool { exceeded || bytes >= Self.limit }
+    var isWarning: Bool { !isFull && rawFraction >= 0.75 }
+    var label: String { "\(Self.mbValue(bytes)) / 24 MB" }
+
+    static func mbValue(_ bytes: Int) -> String {
+        let mib = Double(max(0, bytes)) / 1_048_576.0
+        if mib < 0.05 { return "0" }
+        if mib >= 10 { return mib.formatted(.number.precision(.fractionLength(0...1))) }
+        return mib.formatted(.number.precision(.fractionLength(1)))
+    }
+
+    static func mb(_ bytes: Int) -> String {
+        "\(mbValue(bytes)) MB"
+    }
+}
+
 #if !CHATTERBOX_HEADLESS
 import SwiftUI
 
