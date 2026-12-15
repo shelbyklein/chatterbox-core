@@ -1100,7 +1100,7 @@ struct MobileDelayedPromptRow: View {
             let progress = SendDelayPreference.progress(from: prompt.startedAt, to: prompt.fireAt, now: context.date)
             let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
             VStack(alignment: .trailing, spacing: 4) {
-                HStack(alignment: .center, spacing: 4) {
+                HStack(alignment: .bottom, spacing: 4) {
                     VStack(alignment: .trailing, spacing: 6) {
                         if !prompt.text.isEmpty {
                             DelayedPromptBubble(
@@ -1141,7 +1141,7 @@ struct MobileDelayedPromptRow: View {
                                 .frame(width: 30, height: 30)
                                 .background(Circle().fill(Color.primary.opacity(0.10)))
                                 .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 1))
-                                .frame(width: 36, height: 36)
+                                .frame(width: 36, height: 36, alignment: .bottom)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -1155,7 +1155,7 @@ struct MobileDelayedPromptRow: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 30, height: 30)
                                 .background(Circle().fill(bubbleColor))
-                                .frame(width: 36, height: 36)
+                                .frame(width: 36, height: 36, alignment: .bottom)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -1168,6 +1168,10 @@ struct MobileDelayedPromptRow: View {
                 Label("Sending in \(remaining)s", systemImage: "clock")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
+                    // End the countdown under the bubble and leave the lower-right
+                    // corner clear for the floating keyboard button.
+                    .padding(.trailing, 36 + 2 + 36 + 4)
+                    .frame(minHeight: 28, alignment: .topTrailing)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
