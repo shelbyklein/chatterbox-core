@@ -24,7 +24,7 @@ enum Changelog {
         Day(id: "2026-12-14", changes: [
             "Gemini chats now show a 24 MB inline media meter on Mac, iPhone, and Duo, with a one-tap Fork button when the session is full.",
             "On Mac, moving a chat to a Space opens that Space and selects the moved chat.",
-            "On iPhone and Duo, finished threads open at “Latest response,” live threads follow progress, and unanswered questions or approvals take priority. The down arrow jumps to the start of the whole answer.",
+            "On Mac, iPhone and Duo, threads open at the bottom with the latest content just above the message box. On mobile, tap the down arrow to jump to the start of the reply and tap again to return to the bottom.",
             "Small tables fit the conversation on iPhone and Duo. Long labels wrap beside their values, and wider tables still scroll sideways.",
             "On iPhone and Duo, swipe right across a conversation to return to the thread list without reaching for the edge.",
             "Existing Agent chats now get instructions for applying a requested profile picture even after an earlier permission error.",

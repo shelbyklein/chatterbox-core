@@ -89,17 +89,9 @@ struct MobileNoticeReportCard: View {
     }
 }
 
-/// Opening a thread and the first down-arrow tap share the same answer boundary.
-/// Queued drafts and the fixed question composer are outside this list.
+/// The first down-arrow tap jumps to the beginning of the latest answer.
 struct MobileReplyTarget {
     let rows: [Companion.Item]
-
-    var pending: Companion.Item? {
-        rows.first {
-            ($0.kind == .approval && $0.isPending && $0.approval != nil) ||
-            ($0.kind == .questions && ($0.isPending || $0.asyncQuestionState == .open) && !($0.questions ?? []).isEmpty)
-        }
-    }
 
     func start(running: Bool) -> Companion.Item? {
         // As in keepingRecentTurns, a promptless history can be separate
@@ -134,13 +126,12 @@ struct MobileTranscriptRows: View {
     let chat: UUID
     let backend: String
     let actions: ItemActions
-    let openingMessage: UUID?
-    let markResponse: Bool
+    let replyJumpID: UUID?
     let scrollWork: ScrollWork
-    let openingHeight: CGFloat
+    let jumpHeight: CGFloat
 
     var body: some View {
-        let start = openingMessage.flatMap { id in items.lastIndex { $0.id == id } } ?? items.endIndex
+        let start = replyJumpID.flatMap { id in items.lastIndex { $0.id == id } } ?? items.endIndex
         rows(in: items[..<start])
         if start < items.endIndex {
             // Give the entire response one viewport, keeping trailing files
@@ -148,7 +139,7 @@ struct MobileTranscriptRows: View {
             VStack(alignment: .leading, spacing: 14) {
                 rows(in: items[start...])
             }
-            .frame(minHeight: openingHeight, alignment: .topLeading)
+            .frame(minHeight: jumpHeight, alignment: .topLeading)
         }
     }
 
@@ -159,26 +150,10 @@ struct MobileTranscriptRows: View {
     }
 
     private func row(_ item: Companion.Item, index: Int) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if markResponse && item.id == openingMessage {
-                // Leave the divider's space in place if a newer turn arrives
-                // while this answer is on screen, without a stale label.
-                let newerTurn = items[(index + 1)...].contains { $0.kind == .user }
-                HStack(spacing: 10) {
-                    Rectangle().frame(height: 0.5)
-                    Text("Latest response").font(.caption.weight(.medium)).fixedSize()
-                        .accessibilityIdentifier("latest-response")
-                    Rectangle().frame(height: 0.5)
-                }
-                .foregroundStyle(.secondary)
-                .opacity(newerTurn ? 0 : 1)
-                .accessibilityHidden(newerTurn)
-            }
-            ItemRow(item: item, chat: chat, backend: backend, actions: actions,
-                    replyActions: (item.kind == .assistant || item.kind == .notice) && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
-                    isRecent: index >= items.count - 4)
-        }
-        .padding(.top, item.id == openingMessage ? 8 : 0)
+        ItemRow(item: item, chat: chat, backend: backend, actions: actions,
+                replyActions: (item.kind == .assistant || item.kind == .notice) && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
+                isRecent: index >= items.count - 4)
+        .padding(.top, item.id == replyJumpID ? 8 : 0)
         .id(item.id)
         .onGeometryChange(for: CGRect.self) { geo in
             geo.frame(in: .named("transcriptContent"))

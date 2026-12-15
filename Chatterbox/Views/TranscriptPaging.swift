@@ -74,19 +74,6 @@ struct TranscriptPaging {
         item.kind == .user && item.queued != true && item.automatic != true
     }
 
-    /// Trailing files and notices belong below the answer. An unanswered
-    /// prompt ends the search so we never jump back into an older turn.
-    static func finalReplyID(in items: [DisplayItem]) -> UUID? {
-        for item in items.reversed() {
-            if item.kind == .user && item.queued != true { break }
-            if item.kind == .assistant && item.phase == .final &&
-                (!item.text.isEmpty || item.attachments?.isEmpty == false) {
-                return item.id
-            }
-        }
-        return nil
-    }
-
     /// Finds the start index of the turn prompt immediately before `beforeIndex` in `items`.
     static func previousTurnStart(in items: [DisplayItem], before beforeIndex: Int) -> Int? {
         guard beforeIndex > 0 else { return nil }

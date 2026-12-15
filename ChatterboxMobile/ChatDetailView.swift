@@ -150,12 +150,13 @@ private struct NearBottom: ViewModifier {
     }
 }
 
-/// The first position targets a message. Following later changes is explicit.
+/// Start at the end. Keep later size changes from moving someone reading earlier rows.
 private struct TranscriptAnchors: ViewModifier {
     var following: Bool
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
-            content.defaultScrollAnchor(.top)
+            content.defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(.top, for: .sizeChanges)
         } else {
             content.defaultScrollAnchor(following ? .bottom : .top)
         }
@@ -219,7 +220,7 @@ struct ChatDetailView: View {
     /// Visibility and intent are separate: the keyboard or a taller composer can temporarily
     /// cover the end without the reader choosing to stop following it.
     @State private var atBottom = true
-    @State private var followingNewest = false
+    @State private var followingNewest = true
     private enum ScrollJump { case hidden, reply, end }
     @State private var scrollJump: ScrollJump = .hidden
     // A short reply fills the viewport with padding. Its top can register as
@@ -230,11 +231,8 @@ struct ChatDetailView: View {
     @State private var scrollWork = ScrollWork()
     @State private var pinRequests = 0
     @State private var layoutRequests = 0
-    /// A cached opening can be superseded by the first live response, until the reader moves.
-    @State private var openingMessage: UUID?
-    @State private var markResponse = false
-    @State private var positionedLive = false
-    @State private var opened = false
+    /// Only an explicit first arrow tap needs space below a short answer.
+    @State private var replyJumpID: UUID?
     @Environment(\.scenePhase) private var scenePhase
     @State private var error: String?
     @State private var retryingRateLimit = false
@@ -641,10 +639,10 @@ struct ChatDetailView: View {
                             chat: chat.id,
                             backend: colorBackend,
                             actions: actions,
-                            openingMessage: openingMessage, markResponse: markResponse, scrollWork: scrollWork,
+                            replyJumpID: replyJumpID, scrollWork: scrollWork,
                             // The trailing gap and bottom marker take 31pt. A live
                             // turn also has the spinner row and a second gap.
-                            openingHeight: max(0, chatHeight - 31 - (summary.isRunning ? 36 : 0))
+                            jumpHeight: max(0, chatHeight - 31 - (summary.isRunning ? 36 : 0))
                         )
                         if let offer = detail.rateLimitRetry, !summary.isRunning {
                             rateLimitRetry(offer)
@@ -767,28 +765,17 @@ struct ChatDetailView: View {
             .onChange(of: detail?.revision) {
                 guard scrollWork.coveredRevision == nil else { return }
                 prefetchNewestGridMedia()
-                if !positionedLive && scrollWork.generation == 0 {
-                    positionOnOpen(proxy)
-                } else if followingNewest || shouldFollowStartingReply {
-                    if let pending = MobileReplyTarget(rows: visibleItems).pending {
-                        showFromStart(pending, proxy: proxy)
-                    } else {
-                        pin(proxy, for: 1.0)
-                    }
-                }
+                if followingNewest { pin(proxy, for: 1.0) }
             }
             .onChange(of: followingNewest) { history.keepReadingPosition = !followingNewest }
             .onChange(of: history.isCached) { _, cached in
-                if !cached && !positionedLive && scrollWork.generation == 0 { positionOnOpen(proxy) }
+                if !cached && followingNewest { pin(proxy, for: 1.5) }
             }
             .onAppear {
                 prefetchNewestGridMedia()
                 let covered = scrollWork.coveredRevision
                 scrollWork.coveredRevision = nil
-                if !opened {
-                    opened = true
-                    positionOnOpen(proxy)
-                } else if let covered, covered != detail?.revision {
+                if let covered, covered != detail?.revision {
                     // Content arrived behind an image or file preview. Leave
                     // the transcript at the reader's position on return.
                     followingNewest = false
@@ -882,7 +869,6 @@ struct ChatDetailView: View {
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
                 // App/overlay return must not take a reader away from older messages.
-                // First-load handling remains with the revision observer above.
                 if followingNewest { pin(proxy, for: 1.5) }
             }
         }
@@ -930,19 +916,7 @@ struct ChatDetailView: View {
     }
 
     private func maintainPosition(_ proxy: ScrollViewProxy) {
-        if followingNewest {
-            pin(proxy, for: 1.5)
-        } else if let openingMessage, scrollWork.generation == 0 {
-            scroll(proxy, to: openingMessage, anchor: .top, for: 0.35)
-        }
-    }
-
-    private var shouldFollowStartingReply: Bool {
-        guard scrollWork.generation == 0, atBottom, summary.isRunning, let openingMessage else { return false }
-        // New work on another device should not steal the previous turn.
-        let rows = visibleItems
-        guard let start = rows.firstIndex(where: { $0.id == openingMessage }) else { return false }
-        return !rows[(start + 1)...].contains { $0.kind == .user }
+        if followingNewest { pin(proxy, for: 1.5) }
     }
 
     private func jumpInTranscript(_ proxy: ScrollViewProxy) {
@@ -950,50 +924,23 @@ struct ChatDetailView: View {
         // or the next streaming update must not take the reader to the last line.
         scrollWork.generation += 1
         scrollWork.dragging = false
-        positionedLive = true
         guard scrollJump != .end, let reply = MobileReplyTarget(rows: visibleItems).start(running: summary.isRunning) else {
             pin(proxy, for: 0.8)
             return
         }
         scrollJump = .end
-        showFromStart(reply, proxy: proxy, response: !summary.isRunning && !summary.isWaitingOnYou)
-        scheduleHideScrollToBottom()
-    }
-
-    private func positionOnOpen(_ proxy: ScrollViewProxy) {
-        guard detail != nil else { return }
-        defer { positionedLive = !history.isCached }
-        let target = MobileReplyTarget(rows: visibleItems)
-        if let pending = target.pending {
-            showFromStart(pending, proxy: proxy)
-        } else if pendingQuestion != nil || summary.isRunning || summary.isWaitingOnYou {
-            // Blocking questions already occupy the composer. Keep the live
-            // progress directly above it, without duplicating the question.
-            pin(proxy, for: 1.5)
-        } else if let reply = target.start(running: false) {
-            showFromStart(reply, proxy: proxy, response: true)
-        } else if let last = target.rows.last(where: { $0.kind == .user || $0.kind == .assistant }) ?? target.rows.last {
-            showFromStart(last, proxy: proxy)
-        } else {
-            followingNewest = true
-        }
-    }
-
-    private func showFromStart(_ item: Companion.Item, proxy: ScrollViewProxy, response: Bool = false) {
         followingNewest = false
-        history.keepReadingPosition = !history.isCached || scrollWork.generation != 0
-        openingMessage = item.id
-        markResponse = response
-        scroll(proxy, to: item.id, anchor: .top, for: 1.5)
+        history.keepReadingPosition = true
+        replyJumpID = reply.id
+        scroll(proxy, to: reply.id, anchor: .top, for: 1.5)
+        scheduleHideScrollToBottom()
     }
 
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
         guard scrollWork.coveredRevision == nil else { return }
         if scrollJump != .hidden { hideScrollToBottom() }
-        openingMessage = nil
-        markResponse = false
+        replyJumpID = nil
         history.keepReadingPosition = false
-        positionedLive = true
         followingNewest = true
         scroll(proxy, to: "bottom", anchor: .bottom, for: seconds)
     }

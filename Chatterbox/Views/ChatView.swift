@@ -263,9 +263,6 @@ struct ChatView: View {
     @State private var pendingTurnJumpID: UUID? = nil
     /// Token invalidating older delayed scroll-to-turn retries when the user clicks again or scrolls manually.
     @State private var scrollJumpToken = UUID()
-    @State private var openingReply: UUID?
-    @State private var openingScrollToken: UUID?
-    @State private var transcriptHeight: CGFloat = 0
     /// True while the transcript viewport is near the newest messages; false when scrolled up reading earlier history.
     @State private var isNearBottom = true
     /// ⌘F: searching this chat (ChatFind.swift).
@@ -632,7 +629,7 @@ struct ChatView: View {
 
     // MARK: - Transcript
 
-    private func transcriptRows(_ rows: ArraySlice<TranscriptRow>, agents: [UUID: Backend]) -> some View {
+    private func transcriptRows(_ rows: [TranscriptRow], agents: [UUID: Backend]) -> some View {
         ForEach(rows) { row in
             switch row {
             case .item(let item):
@@ -665,21 +662,7 @@ struct ChatView: View {
         }
     }
 
-    @ViewBuilder
-    private func transcriptPageRows(_ rows: [TranscriptRow], agents: [UUID: Backend]) -> some View {
-        let start = openingReply.flatMap { id in rows.lastIndex { $0.id == id } } ?? rows.endIndex
-        transcriptRows(rows[..<start], agents: agents)
-        if start < rows.endIndex {
-            // Leave any spare space below the reply and its files.
-            VStack(alignment: .leading, spacing: 0) {
-                transcriptRows(rows[start...], agents: agents)
-            }
-            .frame(minHeight: max(0, transcriptHeight - (compact ? 12 : 20)), alignment: .topLeading)
-        }
-    }
-
     private func positionOnOpen(_ proxy: ScrollViewProxy) async {
-        openingReply = nil
         guard session.transcriptLoaded else { return }
         // Wait for the initial page, including chats loaded from the service.
         await Task.yield()
@@ -687,18 +670,7 @@ struct ChatView: View {
               !pendingTurnReveal, pendingTurnJumpID == nil else { return }
         pinVisibleStartIfNeeded()
         Diagnostics.signposts.emitEvent("Chat shown")
-        if !session.isRunning, !session.isWaitingOnYou, model.delayedPrompts[session.id] == nil,
-           let id = TranscriptPaging.finalReplyID(in: session.items) {
-            openingReply = id
-            alignOpeningReply(id, proxy: proxy)
-        } else {
-            keepBottom(proxy)
-        }
-    }
-
-    private func alignOpeningReply(_ id: UUID, proxy: ScrollViewProxy) {
-        reinforceScroll(to: id, proxy: proxy, animated: false)
-        openingScrollToken = scrollJumpToken
+        keepBottom(proxy)
     }
 
     private func observeTranscript(_ proxy: ScrollViewProxy) -> some View {
@@ -712,7 +684,6 @@ struct ChatView: View {
                 // The typing dots appear when the agent starts, after the message showed: keep them in view
                 // only when the reader is already following the bottom (never yank them away from earlier history).
                 else {
-                    openingReply = nil
                     scrollJumpToken = UUID()
                     if !find.isOpen && isNearBottom && !pendingTurnReveal && pendingTurnJumpID == nil { keepBottom(proxy) }
                 }
@@ -723,10 +694,6 @@ struct ChatView: View {
             }
             .onChange(of: session.items.last?.id) { oldID, newID in
                 guard !find.isOpen, oldID != nil, newID != nil, oldID != newID else { return }
-                if openingReply != nil, TranscriptPaging.finalReplyID(in: session.items) != openingReply {
-                    openingReply = nil
-                    scrollJumpToken = UUID()
-                }
                 if isNearBottom && olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil {
                     scrollToBottom(proxy)
                 }
@@ -812,7 +779,7 @@ struct ChatView: View {
                             Text(problem).font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    transcriptPageRows(page.rows, agents: agents)
+                    transcriptRows(page.rows, agents: agents)
                     if let delayed = model.delayedPrompts[session.id] {
                         DelayedPromptRow(
                             prompt: delayed,
@@ -861,15 +828,7 @@ struct ChatView: View {
                 }
             }
         }
-        .defaultScrollAnchor(openingReply == nil ? .bottom : .top)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-            transcriptHeight = height
-            // The composer can finish sizing after the opening scroll. Respect
-            // any intervening reader scroll, search or jump to another turn.
-            if let id = openingReply, openingScrollToken == scrollJumpToken, !find.isOpen {
-                alignOpeningReply(id, proxy: proxy)
-            }
-        }
+        .defaultScrollAnchor(.bottom)
         .modifier(TranscriptScrollTracker(isNearBottom: $isNearBottom) {
             scrollJumpToken = UUID()
         })
@@ -1172,8 +1131,12 @@ struct ChatView: View {
 
     /// Scrolls to the end while the layout settles (the terminal slides in over a moment).
     private func keepBottom(_ proxy: ScrollViewProxy) {
+        let token = scrollJumpToken
         for delay in [0, 0.12, 0.28] {
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { proxy.scrollTo("bottom", anchor: .bottom) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard scrollJumpToken == token, !find.isOpen, pinJump == nil else { return }
+                proxy.scrollTo("bottom", anchor: .bottom)
+            }
         }
     }
 
