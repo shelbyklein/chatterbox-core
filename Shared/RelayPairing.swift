@@ -5,7 +5,12 @@ import Foundation
 /// Only a reply from the paired Mac may advertise an internet route.
 /// Invitations always carry strictly local addresses.
 enum InternetRelay {
-    static let prefix = "internet@"
+    private static let prefix = "internet@"
+    private static let studioPrefix = "internet-studio@"
+
+    static func route(host: String, studio: Bool) -> String {
+        (studio ? studioPrefix : prefix) + host
+    }
 
     static func validHost(_ ip: String) -> Bool {
         let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
@@ -21,9 +26,16 @@ enum InternetRelay {
     }
 
     static func host(_ route: String) -> String? {
-        guard route.hasPrefix(prefix) else { return nil }
-        let value = String(route.dropFirst(prefix.count))
-        return validHost(value) ? value : nil
+        endpoint(route)?.host
+    }
+
+    /// Never accept a free-form port, URL or hostname from a remote service.
+    static func endpoint(_ route: String) -> (host: String, port: UInt16)? {
+        let studio = route.hasPrefix(studioPrefix)
+        guard studio || route.hasPrefix(prefix) else { return nil }
+        let value = String(route.dropFirst(studio ? studioPrefix.count : prefix.count))
+        guard validHost(value) else { return nil }
+        return (value, studio ? Flavor.current.studioInternetPhonePort : Flavor.current.internetPhonePort)
     }
 }
 

@@ -102,6 +102,10 @@ enum Flavor: String, Sendable {
     var relayIngressPort: UInt16 { isDev ? 47_424 : 47_324 }
     var internetPhonePort: UInt16 { isDev ? 47_425 : 443 }
     var internetGatewayPort: UInt16 { isDev ? 47_426 : 47_326 }
+    // A second independent listener pair on the same public IP keeps the
+    // Studio's pinned reverse connections out of the laptop's pool.
+    var studioInternetPhonePort: UInt16 { isDev ? 47_427 : 47_327 }
+    var studioInternetGatewayPort: UInt16 { isDev ? 47_428 : 47_328 }
     var internetRelayConfig: URL { dataDirectory.appendingPathComponent("InternetRelay.json") }
     var internetGatewayPublicKey: URL { dataDirectory.appendingPathComponent("InternetGateway.pub") }
     var invitationPrefix: String { isDev ? "CBDEV1" : "CBPAIR1" }

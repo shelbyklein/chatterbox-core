@@ -182,15 +182,20 @@ enum DevRoute {
         return route.hasPrefix(prefix) ? "Local relay" : "Direct"
     }
     static func url(_ route: String, _ path: String) -> URL {
-        let internet = InternetRelay.host(route)
+        let internet = InternetRelay.endpoint(route)
         let relay = route.hasPrefix(prefix)
         let host = relay ? String(route.dropFirst(prefix.count)) : route
         #if RELAY_TEST && targetEnvironment(simulator)
-        let key = host == "10.0.0.2" ? "TEST_STUDIO" : internet != nil ? "TEST_INTERNET" : relay ? "TEST_RELAY" : "TEST_DIRECT"
+        let key: String
+        if let internet {
+            key = internet.port == Flavor.current.studioInternetPhonePort ? "TEST_STUDIO_INTERNET" : "TEST_INTERNET"
+        } else {
+            key = host == "10.0.0.2" ? "TEST_STUDIO" : relay ? "TEST_RELAY" : "TEST_DIRECT"
+        }
         guard let port = ProcessInfo.processInfo.environment[key].flatMap(UInt16.init), port > 0 else { return URL(string: "about:blank")! }
         return URL(string: "https://127.0.0.1:\(port)\(path)")!
         #else
-        if let internet, let url = URL(string: "https://\(internet):\(Flavor.current.internetPhonePort)\(path)") { return url }
+        if let internet, let url = URL(string: "https://\(internet.host):\(internet.port)\(path)") { return url }
         let port = relay ? Flavor.current.localRelayPort : Flavor.current.securePhonePort
         guard Flavor.localRelayAddress(host), let url = URL(string: "https://\(host):\(port)\(path)") else {
             return URL(string: "about:blank")!

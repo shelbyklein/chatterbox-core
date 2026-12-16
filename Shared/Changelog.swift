@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "Reach your Mac Studio from iPhone or Duo away from home, even when your MacBook is asleep. Connect once on home Wi-Fi to save the encrypted route.",
             "On iPhone and Duo, use Add Mac in Settings to pair another Mac. Switch from the connection menu and keep each Mac’s threads, drafts and queued messages separate.",
             "The Mac Studio menu now connects to the Studio’s production workspace. Chatterbox Dev continues to open the separate test workspace.",
             "Use This Mac in the MacBook toolbar to switch to Mac Studio, browse Hubs and Spaces, check tools and skills, and reply to Studio threads.",
