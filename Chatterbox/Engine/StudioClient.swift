@@ -1,4 +1,4 @@
-#if CHATTERBOX_DEV && !CHATTERBOX_HEADLESS
+#if os(macOS) && !CHATTERBOX_HEADLESS
 import Foundation
 import Observation
 
@@ -36,7 +36,7 @@ final class StudioClient {
         self.defaults = defaults
         self.makeLink = makeLink
     }
-    private var namespace: String { "\(Flavor.current.appBundleID).studio.\(Flavor.current.studioDestination)." }
+    private var namespace: String { "\(Flavor.current.appBundleID).studio.\(Flavor.studioDestination)." }
     var current: StudioThread? { threads.first { $0.id == selected } }
     var status: String { connected ? "Connected" : problem == nil ? "Connecting…" : "Offline" }
     var canSend: Bool {
@@ -46,7 +46,7 @@ final class StudioClient {
     }
 
     func enter() {
-        guard !active, Flavor.current.isDev else { return }
+        guard !active else { return }
         link = makeLink()
         generation = UUID()
         problem = nil

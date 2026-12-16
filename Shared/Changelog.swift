@@ -22,7 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
-            "Mac Studio in Chatterbox Dev now shows your Hubs, Spaces, playbooks, context and skills, including which tools still need setup.",
+            "Use This Mac in the MacBook toolbar to switch to Mac Studio, browse Hubs and Spaces, check tools and skills, and reply to Studio threads.",
         ]),
         Day(id: "2026-12-15", changes: [
             "In Chatterbox Dev on your MacBook, use the toolbar host menu to read and reply to Mac Studio threads. Each Mac keeps its own drafts.",

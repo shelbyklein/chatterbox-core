@@ -1,4 +1,4 @@
-#if CHATTERBOX_DEV && !CHATTERBOX_HEADLESS
+#if os(macOS) && !CHATTERBOX_HEADLESS
 import SwiftUI
 
 struct StudioHostPicker: View {
@@ -326,7 +326,7 @@ struct StudioWorkspace: View {
                         Text(reading.level.lowercased() == "ok" ? "Normal pressure" : "Pressure · " + reading.level.capitalized).foregroundStyle(.secondary).font(.callout)
                     }
                     Divider()
-                    Label("Chatterbox Dev", systemImage: "macstudio")
+                    Label(Flavor.studioHost.appName, systemImage: "macstudio")
                     Text("Threads and agents run on the Studio. Unsent drafts stay on this Mac.").foregroundStyle(.secondary)
                 }.padding(.vertical, 14)
             }
@@ -432,7 +432,7 @@ private struct StudioFolderDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let folder {
-                        let path = folder.folder.components(separatedBy: "/Chatterbox Dev/").last ?? folder.folder
+                        let path = folder.folder.components(separatedBy: "/\(Flavor.studioHost.appName)/").last ?? folder.folder
                         Label(path, systemImage: "folder").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                         Picker("View", selection: $scope) {
                             ForEach(["Overview", "Context", "Tools and Skills"], id: \.self) { Text($0).tag($0) }

@@ -1,4 +1,4 @@
-#if CHATTERBOX_DEV && !CHATTERBOX_HEADLESS
+#if os(macOS) && !CHATTERBOX_HEADLESS
 import Foundation
 import Darwin
 
@@ -206,26 +206,28 @@ actor StudioLink: StudioTransport {
     func close() { closed = true; disconnect() }
 
     private func connect() throws {
-        guard !closed, Flavor.current.isDev else { throw StudioLinkError.wrongHost }
+        guard !closed, Flavor.studioConfigured else { throw StudioLinkError.wrongHost }
         if process?.isRunning == true, channel != nil { return }
         disconnect()
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        let destination = Flavor.current.studioDestination
+        let destination = Flavor.studioDestination
+        let host = Flavor.studioHost
         let command = """
         test "$(id -un)" = sk-mac-studio &&
         test "$(/usr/sbin/scutil --get LocalHostName)" = Shelbys-Mac-Studio &&
-        /bin/launchctl print "gui/$(id -u)/\(Flavor.current.serviceLabel)" | /usr/bin/grep -q 'CHATTERBOX_DEV_PILOT => 1' &&
-        test -S "$HOME/Library/Application Support/\(Flavor.current.appName)/daemon.sock" ||
+        /bin/launchctl print "gui/$(id -u)/\(host.serviceLabel)" | /usr/bin/grep -q 'CHATTERBOX_DEV_PILOT => 1' &&
+        test -S "$HOME/Library/Application Support/\(host.appName)/daemon.sock" ||
         { printf 'wrong-dev-host\\n'; exit 1; }
-        catalog="$HOME/\(Flavor.current.appName)/Shared Reference/Workspace.json"
+        catalog="$HOME/\(host.appName)/Shared Reference/Workspace.json"
         if test -f "$catalog" && test ! -L "$catalog"; then
             /usr/bin/base64 < "$catalog" | /usr/bin/tr -d '\\n'
         fi
         printf '\\n'
-        exec /usr/bin/nc -U "$HOME/Library/Application Support/\(Flavor.current.appName)/daemon.sock"
+        exec /usr/bin/nc -U "$HOME/Library/Application Support/\(host.appName)/daemon.sock"
         """
         p.arguments = ["-T", "-S", "none", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+                       "-oUserKnownHostsFile=\(Flavor.studioKnownHosts)", "-oGlobalKnownHostsFile=/dev/null",
                        "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oConnectTimeout=5",
                        "-oServerAliveInterval=10", "-oServerAliveCountMax=2", destination, command]
         p.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]

@@ -27,9 +27,13 @@ enum Flavor: String, Sendable {
 
     var isDev: Bool { self == .dev }
 
-    #if CHATTERBOX_DEV
-    /// A separately trusted SSH alias, configured on the pilot MacBook.
-    var studioDestination: String { "mac-studio" }
+    #if os(macOS)
+    /// The remote workspace stays on its existing, separately paired service.
+    /// Never derive its socket or its launchd label from the local app edition.
+    static let studioHost = Flavor.dev
+    static let studioDestination = "mac-studio"
+    static let studioKnownHosts = NSHomeDirectory() + "/.ssh/chatterbox_mac_studio.known_hosts"
+    static let studioConfigured = FileManager.default.isReadableFile(atPath: studioKnownHosts)
     #endif
 
     // MARK: Names and signing identities

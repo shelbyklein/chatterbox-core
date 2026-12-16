@@ -89,7 +89,6 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-        #if CHATTERBOX_DEV
         if StudioClient.shared.active {
             StudioWorkspace(client: .shared) {
                 StudioClient.shared.leave()
@@ -98,9 +97,6 @@ struct ContentView: View {
             .modifier(ThemedWindow(scheme: themeScheme, background: themeBackground, highlight: themeHighlight))
             .background(toolbarReader)
         } else { localContent }
-        #else
-        localContent
-        #endif
         }
         .alert("Background service",isPresented:Binding(get:{RuntimeClient.usesDaemon && RuntimeClient.shared.connected && RuntimeClient.shared.problem != nil},set:{if !$0{RuntimeClient.shared.clearProblem()}})){
             Button("OK"){RuntimeClient.shared.clearProblem()}
