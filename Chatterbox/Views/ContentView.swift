@@ -90,7 +90,7 @@ struct ContentView: View {
     var body: some View {
         Group {
         if StudioClient.shared.active {
-            StudioWorkspace(client: .shared, newChat: { model.askNewChat() }) {
+            StudioWorkspace(client: .shared, newChat: { model.askNewChat() }, combinedSidebar: AnyView(allThreads)) {
                 StudioClient.shared.leave()
                 if let chat = model.chatterboxProject { model.openInCurrentSidebar(chat) }
             }
@@ -121,8 +121,20 @@ struct ContentView: View {
         #endif
     }
 
+    private var allThreads: some View {
+        AllMacThreads(model: model, client: .shared, search: $searchText)
+    }
+
     private var sidebarPane: AnyView {
-        AnyView(VStack(spacing: 0) {
+        if model.showingChatsSidebar && Flavor.studioConfigured && StudioClient.shared.combined {
+            return AnyView(allThreads.modifier(ThemedSidebar(background: themeBackground)))
+        }
+        return AnyView(VStack(spacing: 0) {
+            if model.showingChatsSidebar && Flavor.studioConfigured {
+                Button { StudioClient.shared.combined = true } label: {
+                    Label("All Threads", systemImage: "rectangle.stack")
+                }.buttonStyle(.borderless).padding(.top, 10)
+            }
             HStack(spacing: 8) {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)

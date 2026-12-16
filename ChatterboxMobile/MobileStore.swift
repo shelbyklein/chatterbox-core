@@ -849,6 +849,30 @@ final class MobileStore {
 
     // MARK: - Calls
 
+    /// Fetching the other Mac's directory must not launch downloads, flush
+    /// that workspace's drafts, change the widget, or register it for push.
+    func refreshDirectory() async {
+        guard isPaired, hosts?.active !== self else { return }
+        let pairing = pairingID
+        do {
+            let since = hasRefreshedChats && problem == nil ? chatList?.revision : nil
+            let data = try await raw("/v1/chats" + (since.map { "?since=\($0)" } ?? ""))
+            guard !Task.isCancelled, pairingID == pairing, isPaired, hosts?.active !== self else { return }
+            if let receipt = try? Companion.decoder.decode(Companion.Unchanged.self, from: data), receipt.unchanged { return }
+            let fresh = try Companion.decoder.decode(Companion.ChatList.self, from: data)
+            hostColors = fresh.modelColors
+            chatList = fresh
+            transcripts.saveList(fresh)
+            hasRefreshedChats = true
+            chatsUpdatedAt = Date()
+            AppPreferences.defaults.set(chatsUpdatedAt, forKey: scoped("chatsUpdatedAt"))
+        } catch {
+            guard !Task.isCancelled, pairingID == pairing, hosts?.active !== self else { return }
+            note(error)
+            if chatList == nil && isPaired { chatList = transcripts.loadList() }
+        }
+    }
+
     func loadChats(force: Bool = false) async {
         // The iPad can show several tabs/navigation columns sharing this store.
         // Await one in-flight refresh instead of sending overlapping list requests.
@@ -2117,7 +2141,7 @@ final class MobileStore {
             lastAnswered = (result.host, Date())
             if result.host != connection.hosts.first { moveToFront(result.host) }
             if problem != nil { problem = nil }
-            if !offlineQueue.isEmpty, !flushingOfflineQueue, !path.hasSuffix("/messages") {
+            if (hosts == nil || hosts?.active === self), !offlineQueue.isEmpty, !flushingOfflineQueue, !path.hasSuffix("/messages") {
                 Task { @MainActor [weak self] in await self?.flushOfflineQueue() }
             }
             return result.data

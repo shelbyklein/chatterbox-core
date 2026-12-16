@@ -133,6 +133,11 @@ struct ThreadCard: View {
             || childWaiting || childRunning || childUnread
     }
 
+    private var localComputerIcon: some View {
+        Image(systemName: Flavor.onStudio ? "macstudio" : "laptopcomputer")
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityLabel(Flavor.localComputer).help(Flavor.localComputer)
+    }
     private var title: String { session.record.projectFolder != nil ? session.projectName : session.title }
     private var status: String {
         if session.record.archivedAt != nil { return "Archived" }
@@ -412,6 +417,7 @@ struct ThreadCard: View {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
                             // Up to two lines (Shelby, 2026-12-08).
+                            if Flavor.studioConfigured { localComputerIcon }
                             Text(title).font(.system(size: 12 * scale, weight: .semibold))
                                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -431,6 +437,7 @@ struct ThreadCard: View {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
                             // Up to two lines in every size (Shelby, 2026-12-08).
+                            if Flavor.studioConfigured { localComputerIcon }
                             Text(title).font(.system(size: (expanded ? 15 : 12) * scale, weight: .semibold))
                                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)

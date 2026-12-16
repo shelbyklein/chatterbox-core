@@ -3,25 +3,30 @@ import SwiftUI
 
 struct StudioHostPicker: View {
     @Bindable var client: StudioClient
+    var showDirectory: (() -> Void)? = nil
     var body: some View {
         HStack(spacing: 7) {
             Menu {
-                Button { client.leave() } label: { Label("This Mac", systemImage: client.active ? "laptopcomputer" : "checkmark") }
-                Button { client.enter() } label: { Label("Mac Studio", systemImage: client.active ? "checkmark" : "macstudio") }
+                if let showDirectory {
+                    Button(action: showDirectory) { Label("All Threads", systemImage: "rectangle.stack") }
+                    Divider()
+                }
+                Button { client.leave() } label: { Label(Flavor.localComputer, systemImage: client.active ? (Flavor.onStudio ? "macstudio" : "laptopcomputer") : "checkmark") }
+                Button { client.combined = true; client.enter() } label: { Label(Flavor.otherComputer, systemImage: client.active ? "checkmark" : (Flavor.onStudio ? "laptopcomputer" : "macstudio")) }
             } label: {
                 HStack(spacing: 7) {
                     if client.active {
                         Circle().fill(client.connected ? Color.green : .orange).frame(width: 8, height: 8)
                     } else {
-                        Image(systemName: "laptopcomputer")
+                        Image(systemName: Flavor.onStudio ? "macstudio" : "laptopcomputer")
                     }
-                    Text(client.active ? "Mac Studio" : "This Mac").fontWeight(.medium)
+                    Text(client.active ? Flavor.otherComputer : Flavor.localComputer).fontWeight(.medium)
                 }
             }
             .fixedSize()
-            .accessibilityLabel(client.active ? "Mac Studio, \(client.status)" : "This Mac")
+            .accessibilityLabel(client.active ? Flavor.otherComputer + ", " + client.status : Flavor.localComputer)
             .accessibilityIdentifier("studio-host-picker")
-            .help("Switch between this Mac and Mac Studio")
+            .help("Browse all threads or switch Macs")
             if client.active {
                 Button { client.showDetails.toggle() } label: {
                     Image(systemName: "sidebar.right")
@@ -42,6 +47,7 @@ struct StudioWorkspace: View {
     @State private var following = true
     @FocusState private var typing: Bool
     var newChat: (() -> Void)? = nil
+    var combinedSidebar: AnyView? = nil
     let openLocal: () -> Void
 
     private var visible: [StudioThread] {
@@ -62,10 +68,13 @@ struct StudioWorkspace: View {
             let wide = geo.size.width >= (showList ? 1040 : 790)
             HStack(spacing: 0) {
                 if showList {
-                    sidebar.frame(width: geo.size.width < 820 ? 216 : 270)
+                    Group {
+                        if client.combined, let combinedSidebar { combinedSidebar }
+                        else { sidebar }
+                    }.frame(width: geo.size.width < 820 ? 240 : 290)
                     Divider()
                 }
-                if browsing, let catalog = client.catalog {
+                if !client.combined && browsing, let catalog = client.catalog {
                     StudioFolderDetail(catalog: catalog, threads: client.threads, selection: $selectedFolder) { thread in
                         client.select(thread.id)
                         search = ""
@@ -116,7 +125,7 @@ struct StudioWorkspace: View {
                         .buttonStyle(.plain).help("New Chat").accessibilityLabel("New Chat")
                 }
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search Studio", text: $search).textFieldStyle(.plain)
+                TextField("Search " + Flavor.otherComputer, text: $search).textFieldStyle(.plain)
                 if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
             }.padding(9).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
             if let catalog = client.catalog {
@@ -139,7 +148,7 @@ struct StudioWorkspace: View {
                     Image(systemName: "bubble.left.fill")
                     Text("Chatterbox").fontWeight(.semibold)
                     Spacer()
-                    Text("This Mac").font(.caption).foregroundStyle(.secondary)
+                    Text(Flavor.localComputer).font(.caption).foregroundStyle(.secondary)
                     Image(systemName: "arrow.turn.up.left").font(.caption)
                 }.padding(12).background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
             }.buttonStyle(.plain).help("Return to Chatterbox on this Mac")
@@ -148,7 +157,7 @@ struct StudioWorkspace: View {
                 Text(client.connected ? "Encrypted connection" : client.status)
                 Spacer()
                 Button { Task { await client.refresh(force: true) } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).keyboardShortcut("r").help("Refresh Studio")
+                    .buttonStyle(.plain).keyboardShortcut("r").help("Refresh " + Flavor.otherComputer)
             }.font(.caption).foregroundStyle(.secondary)
         }.padding(12).background(.bar)
     }
@@ -170,7 +179,7 @@ struct StudioWorkspace: View {
                     }.labelsHidden().pickerStyle(.segmented).frame(width: 78)
                 }
                 if visible.isEmpty && client.connected {
-                    Text(search.isEmpty ? "No Studio threads yet" : "No matching threads").foregroundStyle(.secondary)
+                    Text(search.isEmpty ? "No threads yet" : "No matching threads").foregroundStyle(.secondary)
                 }
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: cards ? 2 : 1), spacing: 8) {
                     ForEach(visible) { thread in row(thread, compact: !cards) }
@@ -210,9 +219,9 @@ struct StudioWorkspace: View {
             HStack(spacing: 10) {
                 Button { showList.toggle() } label: { Image(systemName: "sidebar.left") }.buttonStyle(.plain).help("Toggle threads")
                 if let thread = client.current { icon(thread) }
-                Text(client.current?.title ?? "Mac Studio").font(.headline).lineLimit(1)
+                Text(client.selectedTitle ?? Flavor.otherComputer).font(.headline).lineLimit(1)
                 Spacer()
-                Text("Mac Studio").foregroundStyle(.secondary).font(.callout)
+                Text(Flavor.otherComputer).foregroundStyle(.secondary).font(.callout)
                 Circle().fill(color).frame(width: 8, height: 8).accessibilityLabel(client.status)
             }.padding(.horizontal, 18).frame(height: 48)
             Divider()
@@ -228,10 +237,22 @@ struct StudioWorkspace: View {
                     transcript(detail).id(thread.id)
                 } else { Spacer(); if client.connected { ProgressView() }; Spacer() }
                 composer(thread)
+            } else if let selected = client.selected, let cached = client.directory.first(where: { $0.chat == selected }) {
+                Spacer()
+                if client.problem == nil { ProgressView() }
+                else {
+                    Label(cached.title, systemImage:"wifi.slash").font(.headline)
+                    Text("Draft saved on " + Flavor.localComputer + ". Sending is disabled until the host reconnects.")
+                        .foregroundStyle(.secondary).font(.callout)
+                }
+                Spacer()
+                composer(StudioThread(record: .init(id:cached.chat, title:cached.title, activeBackend:cached.backend,
+                         updatedAt:cached.date,archivedAt:nil,assistantID:nil,items:[]),
+                         running:false,revision:0,summary:nil,totalCount:nil,pendingItems:nil))
             } else if client.problem != nil {
-                ContentUnavailableView("Studio offline", systemImage: "macstudio", description: Text("Your Studio drafts are saved on this Mac."))
-            } else if !client.connected { Spacer(); ProgressView("Connecting to Mac Studio…"); Spacer() }
-            else { ContentUnavailableView("No active threads", systemImage: "bubble.left.and.bubble.right", description: Text("Open a chat in \(Flavor.studioHost.appName) on Mac Studio to see it here.")) }
+                ContentUnavailableView(Flavor.otherComputer + " offline", systemImage: "wifi.slash", description: Text("Your drafts are saved on this Mac."))
+            } else if !client.connected { Spacer(); ProgressView("Connecting to " + Flavor.otherComputer + "…"); Spacer() }
+            else { ContentUnavailableView("No active threads", systemImage: "bubble.left.and.bubble.right", description: Text("Open a chat in \(Flavor.studioHost.appName) on \(Flavor.otherComputer) to see it here.")) }
         }
     }
 
@@ -244,7 +265,7 @@ struct StudioWorkspace: View {
                             Button("Load earlier messages") { following = false; client.more() }.frame(maxWidth: .infinity)
                         } else { Text("Showing the last 500 items").font(.caption).foregroundStyle(.secondary) }
                     }
-                    if thread.record.items.isEmpty { Text("Start a conversation on Mac Studio.").foregroundStyle(.secondary) }
+                    if thread.record.items.isEmpty { Text("Start a conversation on \(Flavor.otherComputer).").foregroundStyle(.secondary) }
                     ForEach(thread.record.items) { item in
                         if item.kind == "user" {
                             Text(verbatim: item.text).textSelection(.enabled).padding(13)
@@ -252,7 +273,7 @@ struct StudioWorkspace: View {
                                 .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 45)
                         } else if item.kind == "assistant" {
                             VStack(alignment: .leading, spacing: 7) {
-                                HStack { icon(thread); Text(thread.backend.capitalized).fontWeight(.semibold); Text("on Mac Studio").foregroundStyle(.secondary) }
+                                HStack { icon(thread); Text(thread.backend.capitalized).fontWeight(.semibold); Text("on " + Flavor.otherComputer).foregroundStyle(.secondary) }
                                 Text(verbatim: item.text).textSelection(.enabled).lineSpacing(3).font(.body)
                             }
                         } else if item.kind == "notice", item.detail?.hasPrefix(ContextEdit.marker + ":") == true {
@@ -279,7 +300,7 @@ struct StudioWorkspace: View {
     private func composer(_ thread: StudioThread) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             if client.sending == thread.id {
-                Text("Sending to Mac Studio…").foregroundStyle(.secondary)
+                Text("Sending to " + Flavor.otherComputer + "…").foregroundStyle(.secondary)
             } else if client.draft.pending != nil {
                 Text(StudioLinkError.uncertain.localizedDescription).foregroundStyle(.orange)
                 HStack {
@@ -287,8 +308,8 @@ struct StudioWorkspace: View {
                     Button("Already Sent") { client.resolve(keep: false) }
                 }
             } else if let message = client.message { Text(message).foregroundStyle(.orange) }
-            if thread.waiting { Text("Answer the pending request on Duo or Mac Studio.").foregroundStyle(.secondary) }
-            TextField(thread.running ? "Draft a follow-up…" : "Message Mac Studio…", text: Binding(get: { client.draft.text }, set: client.edit), axis: .vertical)
+            if thread.waiting { Text("Answer the pending request on Duo or " + Flavor.otherComputer + ".").foregroundStyle(.secondary) }
+            TextField(thread.running ? "Draft a follow-up…" : "Message " + Flavor.otherComputer + "…", text: Binding(get: { client.draft.text }, set: client.edit), axis: .vertical)
                 .lineLimit(2...7).textFieldStyle(.plain).font(.body)
                 .disabled(client.draft.pending != nil).focused($typing).accessibilityIdentifier("studio-composer")
             HStack {
@@ -304,7 +325,7 @@ struct StudioWorkspace: View {
                 Button { Task { following = true; await client.submit() } } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.system(size: 29)).foregroundStyle(client.canSend ? tint(thread) : .secondary)
                 }.keyboardShortcut(.return, modifiers: .command).disabled(!client.canSend).buttonStyle(.plain)
-                    .accessibilityLabel("Send to Mac Studio").accessibilityIdentifier("studio-send")
+                    .accessibilityLabel("Send to " + Flavor.otherComputer).accessibilityIdentifier("studio-send")
             }.font(.callout)
         }.padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
             .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(tint(thread).opacity(0.65)))
@@ -322,8 +343,8 @@ struct StudioWorkspace: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(spacing: 9) {
-                        Image(systemName: "macstudio").font(.system(size: 58)).symbolRenderingMode(.hierarchical)
-                        Text("Mac Studio").font(.title2.bold())
+                        Image(systemName: Flavor.onStudio ? "laptopcomputer" : "macstudio").font(.system(size: 58)).symbolRenderingMode(.hierarchical)
+                        Text(Flavor.otherComputer).font(.title2.bold())
                         HStack { Circle().fill(color).frame(width: 8,height: 8); Text(client.status + (client.connected ? " · SSH" : "")) }
                             .foregroundStyle(.secondary)
                         if let date = client.lastRefresh { Text("Last update \(date, style: .time)").foregroundStyle(.secondary).font(.caption) }
@@ -341,11 +362,11 @@ struct StudioWorkspace: View {
                     }
                     Divider()
                     Label(Flavor.studioHost.appName, systemImage: "macstudio")
-                    Text("Threads and agents run on the Studio. Unsent drafts stay on this Mac.").foregroundStyle(.secondary)
+                    Text("Threads and agents run on " + Flavor.otherComputer + ". Unsent drafts stay on this Mac.").foregroundStyle(.secondary)
                 }.padding(.vertical, 14)
             }
             Button { client.leave() } label: {
-                Label("Return to This Mac", systemImage: "laptopcomputer").frame(maxWidth: .infinity)
+                Label("Return to " + Flavor.localComputer, systemImage: Flavor.onStudio ? "macstudio" : "laptopcomputer").frame(maxWidth: .infinity)
             }.controlSize(.large).padding(.vertical, 14)
         }.padding(.horizontal, 16).background(Color(nsColor: .controlBackgroundColor))
     }
@@ -440,7 +461,7 @@ private struct StudioFolderDetail: View {
                 }
                 Text(folder?.name ?? category?.name ?? "Tools and Skills").font(.headline).lineLimit(1)
                 Spacer()
-                Text("Mac Studio").foregroundStyle(.secondary)
+                Text(Flavor.otherComputer).foregroundStyle(.secondary)
             }.padding(.horizontal, 18).frame(height: 48)
             Divider()
             ScrollView {
@@ -484,7 +505,7 @@ private struct StudioFolderDetail: View {
                                     }
                                 }
                             } else if listing.isEmpty {
-                                Label("No threads on Mac Studio yet", systemImage: "bubble.left").foregroundStyle(.secondary)
+                                Label("No threads on " + Flavor.otherComputer + " yet", systemImage: "bubble.left").foregroundStyle(.secondary)
                             }
                         }
                     } else if category != nil {
@@ -519,7 +540,7 @@ private struct StudioFolderDetail: View {
     @ViewBuilder private func capabilities(_ tools: [String], _ unavailable: [String], _ skills: [String]) -> some View {
         capabilityList("Enabled tools", tools, "checkmark.circle", .green)
         if !unavailable.isEmpty {
-            capabilityList("Needs setup on Mac Studio", unavailable, "wrench", .orange)
+            capabilityList("Needs setup on " + Flavor.otherComputer, unavailable, "wrench", .orange)
         }
         capabilityList("Skills", skills, "wand.and.stars", .accentColor)
     }

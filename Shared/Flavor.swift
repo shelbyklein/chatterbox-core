@@ -38,7 +38,33 @@ enum Flavor: String, Sendable {
     }
     static let studioDestination = "mac-studio"
     static let studioKnownHosts = NSHomeDirectory() + "/.ssh/chatterbox_mac_studio.known_hosts"
-    static let studioConfigured = FileManager.default.isReadableFile(atPath: studioKnownHosts)
+    static let onStudio: Bool = {
+        let flavor = Flavor.current
+        let plist = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents/\(flavor.serviceLabel).plist")
+        guard let data = try? Data(contentsOf: plist),
+              let job = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let env = job["EnvironmentVariables"] as? [String: String] else { return false }
+        return env[flavor.studioServiceMarker] == "1"
+    }()
+    static let studioConfigured = onStudio || FileManager.default.isReadableFile(atPath: studioKnownHosts)
+    static var localComputer: String { onStudio ? "Mac Studio" : "MacBook" }
+    static var otherComputer: String { onStudio ? "MacBook" : "Mac Studio" }
+    var returnSocket: URL { dataDirectory.appendingPathComponent("macbook-threads.sock") }
+    func threadLinkStatus(_ status: String, component: String) {
+        #if CHATTERBOX_DEV
+        let url = dataDirectory.appendingPathComponent("Diagnostics/ThreadLink-" + component + ".txt")
+        try? Data(status.utf8).write(to:url,options:.atomic)
+        #endif
+    }
+    var directoryCache: URL { dataDirectory.appendingPathComponent("OtherMacThreads.json") }
+
+    static func studioSSHArguments(_ command: String) -> [String] {
+        ["-T", "-S", "none", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+         "-oUserKnownHostsFile=\(studioKnownHosts)", "-oGlobalKnownHostsFile=/dev/null",
+         "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oConnectTimeout=5",
+         "-oServerAliveInterval=10", "-oServerAliveCountMax=2", studioDestination, command]
+    }
     #endif
 
     // MARK: Names and signing identities

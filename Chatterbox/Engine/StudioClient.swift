@@ -6,7 +6,65 @@ import Observation
 /// entered here is routed by the current selection on the MacBook.
 @Observable @MainActor
 final class StudioClient {
-    static let shared = StudioClient()
+    static let shared = StudioClient(cache: Flavor.current.directoryCache)
+    private let cache: URL?
+    private(set) var directory: [ThreadListing] = []
+    private(set) var directoryError: String?
+    var combined = true
+    private var loadingDirectory = false
+
+    private func updateDirectory(_ rows: [StudioThread]) {
+        if directoryError != nil { Flavor.current.threadLinkStatus("Connected", component:"client") }
+        directoryError = nil
+        let entries = rows.map { row in
+            ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer,
+                          chat: row.id, title: row.title, backend: row.backend, date: row.record.updatedAt,
+                          running: row.running, waiting: row.waiting)
+        }
+        saveDirectory(entries)
+    }
+
+    private func saveDirectory(_ entries: [ThreadListing]) {
+        guard entries != directory else { return }
+        directory = entries
+        // Only cache navigation metadata. Never put peer records into the
+        // local conversation store, outbox, or workspace sync.
+        if let cache, let data = try? JSONEncoder().encode(entries) {
+            do {
+                try data.write(to: cache, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cache.path)
+            } catch {
+                Flavor.current.threadLinkStatus("Could not cache the directory", component:"client")
+            }
+        }
+    }
+
+    func refreshDirectory() async {
+        guard !active, !loadingDirectory else { return }
+        loadingDirectory = true
+        defer { loadingDirectory = false }
+        let visit = generation
+        let connection = link ?? makeLink()
+        link = connection
+        do {
+            let snapshot = try await connection.snapshot(selected:nil, knownRevision:nil, limit:40)
+            guard visit == generation && !active && !Task.isCancelled else { return }
+            updateDirectory(snapshot.threads)
+        } catch {
+            guard visit == generation && !active && !Task.isCancelled else { return }
+            directoryError = error.localizedDescription
+            Flavor.current.threadLinkStatus("Directory unavailable: " + error.localizedDescription, component:"client")
+        }
+    }
+
+    func openFromDirectory(_ id: UUID) {
+        guard directory.contains(where: { $0.chat == id }) else { return }
+        if active, selected == id { return }
+        if !active { enter() }
+        // A cached title may be offline or no longer exist. Never open a
+        // different thread in its place, including one with the same local ID.
+        assignSelection(id)
+    }
     struct Draft: Codable, Equatable {
         var text = ""
         var pending: UUID?
@@ -32,11 +90,19 @@ final class StudioClient {
     @ObservationIgnored private var refreshing: UUID?
     @ObservationIgnored private var drafts: [String: Draft] = [:]
 
-    init(defaults: UserDefaults = .standard, makeLink: @escaping () -> any StudioTransport = { StudioLink() }) {
+    init(defaults: UserDefaults = .standard, cache: URL? = nil, makeLink: @escaping () -> any StudioTransport = { StudioLink() }) {
         self.defaults = defaults
+        self.cache = cache
+        if let cache, let data = try? Data(contentsOf:cache),
+           let rows = try? JSONDecoder().decode([ThreadListing].self, from:data) {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cache.path)
+            directory = rows.filter { $0.computer == Flavor.otherComputer }
+            directoryError = "Checking connection…"
+        }
         self.makeLink = makeLink
     }
     private var namespace: String { "\(Flavor.current.appBundleID).studio.\(Flavor.studioDestination)." }
+    var selectedTitle: String? { current?.title ?? directory.first { $0.chat == selected }?.title }
     var current: StudioThread? { threads.first { $0.id == selected } }
     var status: String { connected ? "Connected" : problem == nil ? "Connecting…" : "Offline" }
     var canSend: Bool {
@@ -47,7 +113,7 @@ final class StudioClient {
 
     func enter() {
         guard !active else { return }
-        link = makeLink()
+        if link == nil { link = makeLink() }
         generation = UUID()
         problem = nil
         selected = defaults.string(forKey: namespace + "selection").flatMap(UUID.init(uuidString:))
@@ -56,11 +122,11 @@ final class StudioClient {
     }
 
     func leave() {
-        let previous = link
+        let previous = combined ? nil : link
         active = false
         generation = UUID()
         refreshing = nil
-        link = nil
+        if !combined { link = nil }
         connected = false
         detail = nil
         selected = nil
@@ -104,6 +170,10 @@ final class StudioClient {
 
     func select(_ id: UUID?) {
         guard active, selected != id, id == nil || threads.contains(where: { $0.id == id }) else { return }
+        assignSelection(id)
+    }
+
+    private func assignSelection(_ id: UUID?) {
         generation = UUID()
         refreshing = nil
         selected = id
@@ -128,13 +198,17 @@ final class StudioClient {
             let result = try await link.snapshot(selected: selected, knownRevision: force ? nil : detail?.revision, limit: limit)
             guard active, visit == generation, refreshing == ticket, !Task.isCancelled else { return }
             if threads != result.threads { threads = result.threads }
+            updateDirectory(result.threads)
             catalog = result.catalog
             pressure = result.pressure
             connected = true
             lastRefresh = Date()
             problem = nil
-            if selected == nil || current == nil {
+            if selected == nil {
                 select(threads.first?.id)
+            } else if current == nil {
+                detail = nil
+                problem = "This thread is no longer available on " + Flavor.otherComputer + "."
             } else if let value = result.detail, value.id == selected {
                 detail = value
             }
@@ -142,6 +216,7 @@ final class StudioClient {
             guard active, visit == generation, refreshing == ticket, !Task.isCancelled else { return }
             connected = false
             problem = (error as? StudioLinkError ?? .disconnected).localizedDescription
+            directoryError = problem
         }
     }
 
@@ -153,11 +228,12 @@ final class StudioClient {
         creating = true
         defer { creating = false }
         let connection = link ?? makeLink()
+        link = connection
         let row: StudioThread
         do {
             row = try await connection.create(request, operation: operation)
         } catch {
-            if !active { await connection.close() }
+            if !active { link = nil; await connection.close() }
             throw error
         }
         // Change workspaces only after the Studio acknowledges creation.
@@ -168,6 +244,11 @@ final class StudioClient {
         }
         threads.removeAll { $0.id == row.id }
         threads.insert(row, at: 0)
+        let entry = ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer, chat: row.id,
+                                  title: row.title, backend: row.backend, date: row.record.updatedAt,
+                                  running: row.running, waiting: row.waiting)
+        saveDirectory([entry] + directory.filter { $0.chat != row.id })
+        directoryError = nil
         select(row.id)
         connected = true
         problem = nil

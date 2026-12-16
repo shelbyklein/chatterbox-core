@@ -1609,8 +1609,10 @@ enum CompanionMapper {
             return a.endedAt > b.endedAt
         }
         let seen = model.seenByChat
+        let listed = Set(groups.flatMap { $0.chats.map(\.id) })
+        let extras = model.activeSessions.filter { !listed.contains($0.id) }.map(summary)
         return Companion.ChatList(revision: model.companionListRevision, groups: groups,
-                                  pins: nil, activity: Array(activity.prefix(500)), pressure: PressureHooks.snapshot(),
+                                  directoryExtras: extras.isEmpty ? nil : extras, pins: nil, activity: Array(activity.prefix(500)), pressure: PressureHooks.snapshot(),
                                   seenAt: seen.isEmpty ? nil : seen, viewIcons: viewIcons ?? Self.viewIcons)
     }
 

@@ -121,6 +121,9 @@ enum Companion {
     struct ChatList: Codable {
         var revision: Int
         var groups: [ChatGroup]
+        /// Active threads not represented in a sidebar group (for example,
+        /// an empty named chat). Only the combined directory displays these.
+        var directoryExtras: [ChatSummary]? = nil
         /// Pins that show everywhere.
         var pins: [Pin]? = nil
         /// Actual turn-end events, newest first. Missing on older Macs.

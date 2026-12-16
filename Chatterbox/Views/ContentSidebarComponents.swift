@@ -1086,8 +1086,8 @@ struct NewSessionSheet: View {
                 .font(.caption).foregroundStyle(.secondary)
             if canChooseHost {
                 Picker("Run on", selection: $useStudio) {
-                    Label("MacBook", systemImage: "laptopcomputer").tag(false)
-                    Label("Mac Studio", systemImage: "macstudio").tag(true)
+                    Label("MacBook", systemImage: "laptopcomputer").tag(Flavor.onStudio)
+                    Label("Mac Studio", systemImage: "macstudio").tag(!Flavor.onStudio)
                 }
                 .pickerStyle(.segmented)
                 .accessibilityIdentifier("new-session-host")
@@ -1145,9 +1145,9 @@ struct NewSessionSheet: View {
                     try await client.create(choice, operation: operation)
                     dismiss()
                 } catch StudioLinkError.rejected {
-                    problem = "Mac Studio couldn’t create the thread. Check that this location exists there and Chatterbox is up to date."
+                    problem = "\(Flavor.otherComputer) couldn’t create the thread. Check that this location exists there and Chatterbox is up to date."
                 } catch StudioLinkError.uncertain {
-                    problem = "Mac Studio didn’t confirm creation. Retry with the same name and settings to check for the original thread."
+                    problem = "\(Flavor.otherComputer) didn’t confirm creation. Retry with the same name and settings to check for the original thread."
                 } catch { problem = error.localizedDescription }
             }
             return

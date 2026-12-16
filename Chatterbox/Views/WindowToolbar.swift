@@ -256,10 +256,10 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             for (index, item) in next.enumerated() { toolbar.insertItem(withItemIdentifier: item, at: index) }
         }
         if showingStudio {
-            let name = client.current?.title ?? "Mac Studio"
+            let name = client.selectedTitle ?? Flavor.otherComputer
             titleLabel.stringValue = name
             titleLabel.toolTip = name
-            window?.title = name + " — Mac Studio"
+            window?.title = name + " — " + Flavor.otherComputer
             return
         }
         let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
@@ -383,7 +383,10 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         let item: NSToolbarItem
         switch id {
         case ID.studioHost:
-            item = hosted(id, "Host", StudioHostPicker(client: .shared))
+            item = hosted(id, "Host", StudioHostPicker(client: .shared, showDirectory: { [weak self] in
+                StudioClient.shared.combined = true
+                if !StudioClient.shared.active { self?.model.showView(.chats) }
+            }))
             item.visibilityPriority = .user
         case ID.sidebar:
             item = button(id, "sidebar.left", "Chats", "The session view with its sidebar; from there, shows or hides the sidebar (\u{2303}\u{2318}S)", #selector(showChats))

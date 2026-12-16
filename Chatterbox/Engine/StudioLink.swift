@@ -159,11 +159,11 @@ enum StudioLinkError: LocalizedError {
     case disconnected, incompatible, wrongHost, unavailable, rejected, uncertain
     var errorDescription: String? {
         switch self {
-        case .disconnected: "Can’t reach Mac Studio. Check its network connection and Remote Login."
-        case .incompatible: "Update \(Flavor.studioHost.appName) on Mac Studio to reconnect."
-        case .wrongHost: "Couldn’t verify the Studio’s identity or its \(Flavor.studioHost.appName) service."
+        case .disconnected: "Can’t reach \(Flavor.otherComputer). Check that it’s awake and online."
+        case .incompatible: "Update \(Flavor.studioHost.appName) on \(Flavor.otherComputer) to reconnect."
+        case .wrongHost: "Couldn’t verify \(Flavor.otherComputer)’s identity or its \(Flavor.studioHost.appName) service."
         case .unavailable: "This thread is busy, waiting for input, or no longer available."
-        case .rejected: "The Studio declined this request. Check the thread before trying again."
+        case .rejected: "\(Flavor.otherComputer) declined this request. Check the thread before trying again."
         case .uncertain: "Delivery is uncertain. Check this conversation before sending again."
         }
     }
@@ -216,7 +216,7 @@ actor StudioLink: StudioTransport {
         return d
     }()
 
-    private struct Hello: Decodable { let version: Int; let role: String; let navigationSummaries: Bool? }
+    private struct Hello: Decodable { let version: Int; let role: String; let navigationSummaries: Bool?; let computer: String? }
     private struct Health: Decodable { let state: String }
     private struct Receipt: Decodable { let ok: Bool }
     private struct Response<T: Decodable>: Decodable {
@@ -235,11 +235,27 @@ actor StudioLink: StudioTransport {
 
     private func connect() throws {
         guard !closed, Flavor.studioConfigured else { throw StudioLinkError.wrongHost }
-        if process?.isRunning == true, channel != nil { return }
+        if channel != nil && (Flavor.onStudio || process?.isRunning == true) { return }
         disconnect()
+        if Flavor.onStudio {
+            let flavor = Flavor.current
+            guard let fd = UnixSocket.connect(to: flavor.returnSocket) else { throw StudioLinkError.disconnected }
+            let client = FileHandle(fileDescriptor:fd, closeOnDealloc:true)
+            guard RuntimePeerIdentity.trustedUI(fd, root:flavor.dataDirectory, allowDaemon:true) else {
+                try? client.close()
+                throw StudioLinkError.wrongHost
+            }
+            channel = client
+            connectedAt = Date()
+            let hello: Hello = try call("hello", ["role":"agent"])
+            guard hello.version == 1, hello.role == "agent", hello.computer == "MacBook",
+                  hello.navigationSummaries == true else { throw StudioLinkError.wrongHost }
+            let health: Health = try call("health")
+            guard health.state == "ready" else { throw StudioLinkError.disconnected }
+            return
+        }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
-        let destination = Flavor.studioDestination
         let host = Flavor.studioHost
         let command = """
         test "$(id -un)" = sk-mac-studio &&
@@ -254,10 +270,7 @@ actor StudioLink: StudioTransport {
         printf '\\n'
         exec /usr/bin/nc -U "$HOME/Library/Application Support/\(host.appName)/daemon.sock"
         """
-        p.arguments = ["-T", "-S", "none", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
-                       "-oUserKnownHostsFile=\(Flavor.studioKnownHosts)", "-oGlobalKnownHostsFile=/dev/null",
-                       "-oForwardAgent=no", "-oClearAllForwardings=yes", "-oConnectTimeout=5",
-                       "-oServerAliveInterval=10", "-oServerAliveCountMax=2", destination, command]
+        p.arguments = Flavor.studioSSHArguments(command)
         p.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         var fds: [Int32] = [-1, -1]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 else { throw StudioLinkError.disconnected }
@@ -331,11 +344,11 @@ actor StudioLink: StudioTransport {
         do {
             try Task.checkCancellation()
             // Re-read the verified catalog on the sync cadence, between RPCs.
-            if Date().timeIntervalSince(connectedAt) >= 300 { disconnect() }
+            if !Flavor.onStudio && Date().timeIntervalSince(connectedAt) >= 300 { disconnect() }
             try connect()
             let all: [StudioThread] = try call("list", ["summaryOnly":true])
             let threads = all.filter { $0.record.archivedAt == nil }.sorted { $0.record.updatedAt > $1.record.updatedAt }
-            let pressure: StudioReading? = try optionalCall("pressure", [:], id: UUID())
+            let pressure: StudioReading? = Flavor.onStudio ? nil : try optionalCall("pressure", [:], id: UUID())
             var detail: StudioThread?
             if let selected, let row = threads.first(where: { $0.id == selected }), row.revision != knownRevision {
                 try Task.checkCancellation()

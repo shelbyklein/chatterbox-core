@@ -271,9 +271,9 @@ struct ChatListView: View {
                     || group?.chats.first(where: { $0.id == id })?.agentID != nil
                     || store.latestDesk?.agents?.contains(where: { $0.sessionID == id }) == true
                 let home: Page = isAgent ? .agents : Page.home(for: group?.kind)
-                guard fixedPage == .activity || (fixedPage == .all && !isAgent) || fixedPage == home else { return }
+                guard fixedPage == .activity || (fixedPage == .all && (!isAgent || (store.hosts?.paired.count ?? 0) > 1)) || fixedPage == home else { return }
             }
-            if let chat = allChats.first(where: { $0.id == id }) {
+            if let chat = allChats.first(where: { $0.id == id }) ?? store.chatList?.directoryExtras?.first(where: { $0.id == id }) {
                 open(chat); store.pendingChat = nil
             } else if let result = try? await store.detail(id, since: nil), case .detail(let detail) = result {
                 guard !Task.isCancelled, store.pendingChat == id else { return }
@@ -468,15 +468,17 @@ struct ChatListView: View {
 
     /// On a closed Duo the system moves bar items into its side rail. Keep the menu
     /// there and give the title and actions the full width above the list.
+    private var allComputers: Bool { page == .all && (store.hosts?.paired.count ?? 0) > 1 }
+
     private func configuredSidebar(railWidth: CGFloat? = nil) -> some View {
         sidebar
             .safeAreaInset(edge: .top, spacing: 0) {
                 if fixedPage == nil { pagePicker } else if scopes.count > 1, scope != nil { scopePicker }
             }
-            .navigationTitle(fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
+            .navigationTitle(allComputers ? "All Threads" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await store.loadChats(force: true) }
-            .modifier(ListSearch(wide: sizeClass == .regular, text: $search, prompt: fixedPage.map { "Search \($0.title)" } ?? "Search sessions"))
+            .modifier(ListSearch(wide: sizeClass == .regular, text: $search, prompt: allComputers ? "Search all Macs" : fixedPage.map { "Search \($0.title)" } ?? "Search sessions"))
             .modifier(WideListHeader(on: railWidth == nil) {
                 pageHeader(showMenu: !MobileRail.shared.isDrawn)
             })
@@ -497,7 +499,7 @@ struct ChatListView: View {
 
     private func pageHeader(showMenu: Bool) -> some View {
         HStack(spacing: 0) {
-            Text(browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
+            Text(allComputers ? "All Threads" : browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
                 .font(.headline).lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("thread-list-title")
@@ -530,7 +532,10 @@ struct ChatListView: View {
     /// iPad's sidebar style beside the chat; the iPhone's grouped list on its own.
     @ViewBuilder
     private var sidebar: some View {
-        if page == .activity {
+        if page == .all, let hosts = store.hosts, hosts.paired.count > 1 {
+            MobileThreadDirectory(hosts: hosts, search: search, selection: selection,
+                                  visible: isSelected && isAppActive, open: open)
+        } else if page == .activity {
             activityPage
         } else if page == .agents {
             agentsPage
@@ -779,7 +784,9 @@ struct ChatListView: View {
     /// Chats · All, on the Chats tab (the Desk took All's place in the tab bar).
     private var scopePicker: some View {
         Picker("Show", selection: Binding(get: { page }, set: { new in withAnimation(.easeOut(duration: 0.2)) { scope?.wrappedValue = new.rawValue } })) {
-            ForEach(scopes) { Text($0.title).tag($0) }
+            ForEach(scopes) { tab in
+                Text(tab == .all && (store.hosts?.paired.count ?? 0) > 1 ? "All Macs" : tab.title).tag(tab)
+            }
         }
         .pickerStyle(.segmented)
         .padding(.horizontal, 16)

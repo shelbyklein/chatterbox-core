@@ -79,6 +79,9 @@ struct ChatRow: View {
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         Text(chat.worktreeBranch ?? chat.project ?? chat.title).lineLimit(1)
+                        if (store.hosts?.paired.count ?? 0) > 1 {
+                            Text(store.computerLabel).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                        }
                         if let subtitle = chat.subtitle ?? (chat.project != nil ? chat.title : nil) {
                             Text(subtitle)
                                 .font(.caption)
@@ -293,6 +296,9 @@ struct ChatCard: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if (store.hosts?.paired.count ?? 0) > 1 {
+                    Text(store.computerLabel).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                }
                 if !embedded, let subagents = chat.activeSubagents, !subagents.isEmpty {
                     MobileSubagentPills(tasks: subagents, backend: chat.displayBackend, stale: store.isStale)
                 }
@@ -401,6 +407,9 @@ struct ChatCard: View {
                 .frame(height: 16)
                 Text(chat.project ?? chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if (store.hosts?.paired.count ?? 0) > 1 {
+                    Text(store.computerLabel).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                }
                 if !embedded, let subagents = chat.activeSubagents, !subagents.isEmpty {
                     MobileSubagentPills(tasks: subagents, backend: chat.displayBackend, stale: store.isStale)
                 }

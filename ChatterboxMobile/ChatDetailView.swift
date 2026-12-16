@@ -1095,7 +1095,13 @@ struct ChatDetailView: View {
                 if let headerAgent {
                     MobileAgentAvatar(agent: headerAgent, size: 24)
                 }
-                Text(summary.project ?? summary.title).font(.headline).lineLimit(1).foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(summary.project ?? summary.title).font(.headline).lineLimit(1).foregroundStyle(.primary)
+                    if (store.hosts?.paired.count ?? 0) > 1 {
+                        Text(store.computerLabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            .accessibilityIdentifier("thread-computer")
+                    }
+                }
                 MobileWorkingPill(count: workingCount)
                 Image(systemName: aboutShown ? "chevron.up" : "chevron.down")
                     .font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
@@ -1104,6 +1110,7 @@ struct ChatDetailView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(summary.project ?? summary.title), About this session")
+        .accessibilityValue((store.hosts?.paired.count ?? 0) > 1 ? store.computerLabel : "")
         .accessibilityHint(workingCount > 0 ? "\(workingCount) work threads working" : "")
         .accessibilityIdentifier("chat-title")
     }
