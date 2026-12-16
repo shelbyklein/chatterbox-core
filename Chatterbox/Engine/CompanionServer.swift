@@ -1590,15 +1590,36 @@ enum CompanionMapper {
                                 studioID: studio.id, instructions: studio.instructions,
                                 pins: nil))
         }
-        for hub in model.activeHubs where hub.kind == .vertical {
-            let chats = model.chats(in: hub).flatMap { model.studioFamily(of: $0) }
+        // A delegated thread retains workOf and sidechatOf for replies and
+        // handoffs. Its assigned Space owns its position in the phone list.
+        let hubs = model.activeHubs.filter { $0.kind == .vertical }
+        let hubIDs = Set(hubs.map(\.id))
+        var placed: [UUID: [ChatSession]] = [:]
+        var agents: [ChatSession] = []
+        for agent in model.sidebarAgents {
+            agents.append(agent)
+            for child in model.sidechats(of: agent) {
+                let record = child.record
+                if record.workOf == agent.id, record.threadFolder != nil,
+                   let id = record.hubID, hubIDs.contains(id) {
+                    placed[id, default: []].append(child)
+                } else {
+                    agents.append(child)
+                }
+            }
+        }
+        for hub in hubs {
+            var chats = model.chats(in: hub).flatMap { model.studioFamily(of: $0) }
+            if let work = placed[hub.id] {
+                var seen = Set(chats.map(\.id))
+                chats += work.filter { seen.insert($0.id).inserted }
+            }
             groups.append(.init(id: "hub-" + hub.id.uuidString, kind: .studio, title: hub.name, chats: chats.map(summary),
                                 hubID: hub.id, pins: nil))
         }
         let chats = model.sidebarChats.filter { $0.hasMessages || $0.record.sidechatOf != nil || !model.sidechats(of: $0).isEmpty }
             .flatMap { [$0] + model.sidechats(of: $0) }
         if !chats.isEmpty { groups.append(.init(id: "chats", kind: .chats, title: "Chats", chats: chats.map(summary))) }
-        let agents = model.sidebarAgents.flatMap { [$0] + model.sidechats(of: $0) }
         if !agents.isEmpty { groups.append(.init(id: "agents", kind: .agents, title: "Agents", chats: agents.map(summary))) }
         var activity: [Companion.TurnCompletion] = []
         for session in model.sessions {
@@ -1739,8 +1760,8 @@ enum CompanionMapper {
             summary.hubName = hub.name
             if let tf = threadFolder {
                 let normTF = RuntimePaths.normalize(tf)
-                if let spoke = hub.spokes.first(where: {
-                    $0.kind == .project && (normTF == $0.normalizedTarget || normTF.hasPrefix($0.normalizedTarget + "/"))
+                if let spoke = projectSpaces(in: hub, containing: normTF).max(by: {
+                    $0.normalizedTarget.count < $1.normalizedTarget.count
                 }) {
                     let customNames = Self.loadSpaceStrings("SpaceNames.json")
                     let key = "project:\(spoke.normalizedTarget)"
@@ -1777,6 +1798,30 @@ enum CompanionMapper {
         }
         cachedSpaceStrings[filename] = (mtime, decoded)
         return decoded
+    }
+
+    /// The work command can also target named folders inside a Hub. Include
+    /// those in the mobile directory, without linking arbitrary subfolders.
+    static func projectSpaces(in hub: Hub, containing thread: String? = nil) -> [HubSpoke] {
+        func containsThread(_ folder: String) -> Bool {
+            guard let thread else { return true }
+            return thread == folder || thread.hasPrefix(folder + "/")
+        }
+        var result = hub.spokes.filter { $0.kind == .project && containsThread($0.normalizedTarget) }
+        guard hub.kind == .vertical else { return result }
+        let prefix = "project:" + RuntimePaths.normalize(hub.folder) + "/"
+        let names = loadSpaceStrings("SpaceNames.json")
+        var seen = Set(result.map(\.normalizedTarget))
+        for key in names.keys.sorted() where key.hasPrefix(prefix) {
+            let folder = String(key.dropFirst("project:".count))
+            guard containsThread(folder), seen.insert(folder).inserted, let label = nonEmpty(names[key]) else { continue }
+            let url = URL(fileURLWithPath: folder)
+            var directory: ObjCBool = false
+            guard url.standardizedFileURL.path == folder, url.resolvingSymlinksInPath().path == folder,
+                  FileManager.default.fileExists(atPath: folder, isDirectory: &directory), directory.boolValue else { continue }
+            result.append(HubSpoke(kind: .project, target: folder, label: label))
+        }
+        return result
     }
 
     static func hubList(_ model: AppModel) -> Companion.HubList {
@@ -1834,7 +1879,7 @@ enum CompanionMapper {
             var seenFolders: Set<String> = []
 
             if hub.kind == .vertical {
-                for spoke in hub.spokes where spoke.kind == .project {
+                for spoke in projectSpaces(in: hub) {
                     let norm = spoke.normalizedTarget
                     guard seenFolders.insert(norm).inserted else { continue }
                     let fallback = Self.nonEmpty(spoke.label)
@@ -1902,7 +1947,7 @@ enum CompanionMapper {
         let fm = FileManager.default
         if let rawSpace = spaceFolder, !rawSpace.isEmpty {
             let norm = RuntimePaths.normalize(rawSpace)
-            if hub.kind == .vertical, let spoke = hub.spokes.first(where: { $0.kind == .project && $0.normalizedTarget == norm }) {
+            if hub.kind == .vertical, let spoke = projectSpaces(in: hub, containing: norm).first(where: { $0.normalizedTarget == norm }) {
                 let customNames = loadSpaceStrings("SpaceNames.json")
                 let displayName = customNames["project:\(norm)"]
                     ?? Self.nonEmpty(spoke.label)

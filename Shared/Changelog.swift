@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "On iPhone and Duo, work assigned to a Space appears there and gets its own Activity card with the Space name.",
             "Clear Gemini’s 24 MB inline media budget right inside any thread on Mac, iPhone, and Duo—including project threads—without having to fork.",
             "Choose which Mac runs a new chat when you name it on Mac, iPhone or Duo. The thread opens on the Mac you chose.",
             "Outlook checks keep reading both Focused and Other when the browser tabs are in the background.",

@@ -939,12 +939,16 @@ struct ChatListView: View {
     /// work threads, sidequests, and Sidechats (walking up so a worktree's child also folds
     /// into its project card).
     static func nestingParent(_ chat: Companion.ChatSummary, in byID: [UUID: Companion.ChatSummary]) -> UUID? {
-        guard var parent = chat.nestedParentID, parent != chat.id, byID[parent] != nil else { return nil }
-        var seen: Set<UUID> = [chat.id, parent]
-        while let next = byID[parent]?.nestedParentID, byID[next] != nil, seen.insert(next).inserted {
-            parent = next
+        var current = chat
+        var seen: Set<UUID> = [chat.id]
+        while let id = current.nestedParentID, let parent = byID[id], seen.insert(id).inserted {
+            if current.workSpaceLabel != nil,
+               parent.agentID != nil || current.hubID != parent.hubID || current.threadFolder != parent.threadFolder {
+                break
+            }
+            current = parent
         }
-        return parent
+        return current.id == chat.id ? nil : current.id
     }
 
     static func cardSegments(_ chats: [Companion.ChatSummary]) -> [CardSegment] {

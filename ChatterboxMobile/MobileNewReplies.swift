@@ -65,7 +65,7 @@ final class MobileSeenReplies {
         let cutoff = Date().addingTimeInterval(-hours * 3600)
         let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return chats.filter { chat in
-            chat.workOf == nil
+            (chat.workOf == nil || chat.workSpaceLabel != nil)
                 && ChatListView.nestingParent(chat, in: byID) == nil
                 && !activityIDs.contains(chat.id)
                 && (chat.updatedAt >= cutoff || seen[chat.id.uuidString] != nil)
@@ -290,7 +290,7 @@ struct MobileNewReplies: View {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return true }
         let studio = studioNameByChatID[chat.id] ?? ""
-        let haystack = [chat.title, chat.project ?? "", studio, chat.worktreeBranch ?? "", chat.subtitle ?? ""] + (chat.tags ?? [])
+        let haystack = [chat.title, chat.project ?? "", studio, chat.workSpaceLabel ?? "", chat.worktreeBranch ?? "", chat.subtitle ?? ""] + (chat.tags ?? [])
         return haystack.contains { $0.localizedCaseInsensitiveContains(needle) }
     }
 
@@ -938,10 +938,12 @@ struct MobileNewReplies: View {
             : isWorking ? (store.isStale ? "Last seen working" : "Working")
             : hasQueued ? "Queued"
             : "Ready"
+        let space = entry.chat.workSpaceLabel
         let label = state + ": " + (entry.reply != nil ? entry.chat.title : entry.title)
+            + (space.map { " · " + $0 } ?? "")
         return TimelineView(.periodic(from: .now, by: 60)) { context in
             let relative = entry.reply.map { Self.shortRelativeFormatter.localizedString(for: $0.endedAt, relativeTo: context.date) }
-            let rowStatus = relative ?? state
+            let rowStatus = [space, relative ?? state].compactMap { $0 }.joined(separator: " · ")
             let accessibilityStatus = relative.map { state + " · " + $0 } ?? state
             let cardStatus: String? = if let needs = entry.needsYouIn {
                 "Needs you in \(needs)"
@@ -954,7 +956,7 @@ struct MobileNewReplies: View {
             }
             Group {
                 if card {
-                    ChatCard(chat: display, isNew: entry.reply != nil, status: cardStatus, embedded: embedded) { open(entry.chat) }
+                    ChatCard(chat: display, isNew: entry.reply != nil, status: space ?? cardStatus, embedded: embedded) { open(entry.chat) }
                 } else {
                     ChatRow(chat: display, status: rowStatus, isNew: entry.reply != nil) { open(entry.chat) }
                 }
@@ -1054,12 +1056,7 @@ private enum MobileActivityGroup: Identifiable {
     static func parent(of entry: MobileActivityEntry, in chats: [Companion.ChatSummary]) -> Companion.ChatSummary? {
         guard entry.needsYouIn == nil else { return nil }
         let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        guard var id = entry.chat.nestedParentID, id != entry.chat.id, byID[id] != nil else { return nil }
-        var seen: Set<UUID> = [entry.chat.id, id]
-        while let next = byID[id]?.nestedParentID, byID[next] != nil, seen.insert(next).inserted {
-            id = next
-        }
-        return byID[id]
+        return ChatListView.nestingParent(entry.chat, in: byID).flatMap { byID[$0] }
     }
 
     /// All nested children (worktrees, work threads, sidequests, Sidechats) belonging to `parentID`

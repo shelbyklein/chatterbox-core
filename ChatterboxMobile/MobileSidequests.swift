@@ -7,6 +7,14 @@ extension Companion.ChatSummary {
     var isSidequest: Bool { sidequestOf != nil }
     var isWorktree: Bool { worktreeBranch != nil || worktreeOf != nil }
     var isWorkThread: Bool { workOf != nil }
+    /// A delegated thread keeps its handoff link even when filed in another Space.
+    var workSpaceLabel: String? {
+        guard workOf != nil, hubID != nil, let folder = threadFolder, !folder.isEmpty else { return nil }
+        if let spaceName, !spaceName.isEmpty { return spaceName }
+        // Older services do not label named Hub subfolders.
+        return URL(fileURLWithPath: folder).lastPathComponent
+    }
+
     /// The parent chat ID this session nests under (worktree, work thread, sidequest, or Sidechat).
     var nestedParentID: UUID? { workOf ?? worktreeOf ?? sidequestOf ?? sidechatOf }
     /// Kind-specific SF Symbol for nested child pills and rows.
