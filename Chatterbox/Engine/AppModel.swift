@@ -868,9 +868,9 @@ final class AppModel {
 
     /// A work thread of `front` (plans/work-threads.md), as the service builds them: what
     /// DeskStore uses when this app runs its own conversations.
-    func newWorkThread(of front: ChatSession, title: String) throws -> ChatSession {
+    func newWorkThread(of front: ChatSession, title: String, destination: WorkDestination? = nil) throws -> ChatSession {
         let anchor = front.record.sidechatOf.flatMap { id in sessions.first { $0.id == id } } ?? front
-        return insertSession(ChatSession.workThreadRecord(of: front, anchor: anchor, title: title))
+        return insertSession(ChatSession.workThreadRecord(of: front, anchor: anchor, title: title, destination: destination))
     }
 
     /// "Start a Work Thread" from a session's menu: the service starts it (its brief is its

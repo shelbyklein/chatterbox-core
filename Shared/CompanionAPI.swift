@@ -453,6 +453,7 @@ enum Companion {
     /// A work thread as its front thread shows it: a fresh thread in the same project, doing
     /// one task, that reports its result back.
     struct WorkThread: Codable, Identifiable, Hashable {
+        var place: String? = nil
         /// The work thread's session.
         var id: UUID
         var title: String
@@ -472,6 +473,7 @@ enum Companion {
     /// this front thread, started with `brief` as its first message, on the front thread's agent
     /// and model unless `agent` or `model` say otherwise. Answers the work thread's ChatDetail.
     struct WorkStartRequest: Codable {
+        var place: String? = nil
         var title: String
         var brief: String
         var agent: String? = nil

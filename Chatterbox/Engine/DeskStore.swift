@@ -1355,6 +1355,53 @@ final class DeskStore {
     /// or `model` say otherwise, carrying its own task (linked, in the front thread's place),
     /// reporting back when it finishes. Only from a thread that isn't one itself, a sidequest or
     /// an automation run.
+    /// Resolve only catalog entries belonging to this caller. Never treat an
+    /// arbitrary path or a partial title match as permission to change folders.
+    func resolveWorkPlace(_ requested: String, from front: ChatSession) throws -> WorkDestination {
+        guard let model, let name = Self.clean(requested) else {
+            throw Failure(status: 400, message: "Name the destination Space.")
+        }
+        var hubs = [Hub]()
+        if let id = front.record.agentID {
+            guard let agent = agent(id: id) else { throw Failure(status: 403, message: "Unknown agent.") }
+            hubs = agent.effectiveScopes.compactMap(hubForScope)
+        } else if let id = front.record.hubID, let hub = model.activeHubs.first(where: { $0.id == id }) {
+            hubs = [hub]
+        }
+        let names = Self.workSpaceNames()
+        var hits = [String:WorkDestination]()
+        for hub in hubs {
+            let root = RuntimePaths.normalize(hub.folder)
+            var candidates = [String:String]()
+            for space in hub.spokes where space.kind == .project {
+                let path = space.normalizedTarget
+                candidates[path] = space.label ?? (path as NSString).lastPathComponent
+            }
+            for (key, label) in names where key.hasPrefix("project:" + root + "/") {
+                candidates[String(key.dropFirst(8))] = label
+            }
+            for (path, label) in candidates {
+                let display = names["project:" + path] ?? label
+                guard [display,label,(path as NSString).lastPathComponent].contains(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else { continue }
+                let url = URL(fileURLWithPath: path)
+                var isDir: ObjCBool = false
+                guard path == url.standardizedFileURL.path,
+                      url.resolvingSymlinksInPath().path == path,
+                      FileManager.default.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else { continue }
+                hits[path] = WorkDestination(hub: hub, folder: path, name: display)
+            }
+        }
+        guard hits.count == 1, let result = hits.values.first else {
+            throw Failure(status: 400, message: hits.isEmpty ? "No available Space named “\(name)” in this Hub." : "Several Spaces match “\(name)”. Use a unique folder name.")
+        }
+        return result
+    }
+
+    private static func workSpaceNames() -> [String:String] {
+        guard let data = try? Data(contentsOf: RuntimePaths.data.appendingPathComponent("SpaceNames.json")) else { return [:] }
+        return (try? JSONDecoder().decode([String:String].self, from: data)) ?? [:]
+    }
+
     func startWork(from front: ChatSession, _ body: Companion.WorkStartRequest, source: String) throws -> ChatSession {
         guard front.record.archivedAt == nil else { throw Failure(status: 404, message: "That session is archived.") }
         guard front.record.workOf == nil else {
@@ -1373,11 +1420,12 @@ final class DeskStore {
             guard let chosen = Backend(rawValue: agent.lowercased()) else { throw Failure(status: 400, message: "The agent is claude, codex or gemini.") }
             backend = chosen
         }
-        let session = try newWorkThread(of: front, title: Self.title(title))
+        let destination = try body.place.map { try resolveWorkPlace($0, from: front) }
+        let session = try newWorkThread(of: front, title: Self.title(title), destination: destination)
         if let backend, backend != session.record.backend { session.setBackend(backend) }
         if let model = Self.clean(body.model) { CompanionMapper.apply(.init(model: model), to: session) }
         var task = TaskRecord(.init(id: UUID(), text: String(title.prefix(4_000)), source: Self.clean(source) ?? "you",
-                                    createdAt: Self.wholeSeconds(), proposed: place(of: front)))
+                                    createdAt: Self.wholeSeconds(), proposed: place(of: destination == nil ? front : session)))
         task.chatID = session.id
         task.linkedAt = task.createdAt
         tasks.insert(task, at: 0)
@@ -1390,11 +1438,11 @@ final class DeskStore {
         return session
     }
 
-    private func newWorkThread(of front: ChatSession, title: String) throws -> ChatSession {
+    private func newWorkThread(of front: ChatSession, title: String, destination: WorkDestination? = nil) throws -> ChatSession {
         guard let model else { throw Failure(status: 503, message: "Chatterbox is starting.") }
         let shown = model.selectedID
         defer { if let shown, model.sessions.contains(where: { $0.id == shown }) { model.selectedID = shown } }
-        do { return try model.newWorkThread(of: front, title: title) } catch { throw Failure(status: 503, message: "Could not save the new work thread.") }
+        do { return try model.newWorkThread(of: front, title: title, destination: destination) } catch { throw Failure(status: 503, message: "Could not save the new work thread.") }
     }
 
     /// A front thread's work threads for its Work strip, newest first: open ones, and those
@@ -1402,6 +1450,7 @@ final class DeskStore {
     func workThreads(of front: ChatSession) -> [Companion.WorkThread] {
         guard let model else { return [] }
         let now = Date()
+        let names = Self.workSpaceNames()
         return model.sessions.filter { session in
             guard session.record.workOf == front.id else { return false }
             guard let archived = session.record.archivedAt else { return true }
@@ -1411,7 +1460,9 @@ final class DeskStore {
         .map { session in
             let state = session.record.archivedAt != nil ? "done" : session.isWaitingOnYou ? "needsYou"
                 : session.isWorkingOn ? "working" : "ready"
-            return .init(id: session.id, title: session.title, state: state, task: tasks.first { $0.chatID == session.id }?.id,
+            let folder = session.workingFolder
+            let place = names["project:" + folder] ?? session.record.hubID.flatMap { model.hub($0) }?.spokes.first(where: { $0.normalizedTarget == folder })?.label ?? (folder as NSString).lastPathComponent
+            return .init(place: place, id: session.id, title: session.title, state: state, task: tasks.first { $0.chatID == session.id }?.id,
                          backend: session.record.backend.rawValue, updatedAt: session.record.updatedAt,
                          status: state == "working" ? session.lastActionSummary.map { Self.short($0, limit: 160) } : nil)
         }
@@ -2618,6 +2669,32 @@ final class DeskStore {
 
     /// Whether `session` belongs to any of `agent`'s assigned scopes (excluding the Agent's own
     /// chat and ephemeral automation sidequests).
+    /// A child can inherit a Hub link even when its own record predates Hub IDs.
+    private func linkedToHub(_ session: ChatSession, hub: Hub, agent: Companion.DeskAgent) -> Bool {
+        var pending = [session], visited = Set<UUID>()
+        let root = URL(fileURLWithPath: hub.folder).resolvingSymlinksInPath().standardizedFileURL.path
+        while let item = pending.popLast() {
+            guard visited.insert(item.id).inserted else { continue }
+            if item.id == agent.sessionID { return true }
+            let r = item.record
+            if r.agentID != nil || r.automationID != nil { continue }
+            if let id = r.hubID {
+                if id == hub.id { return true }
+                continue
+            }
+            if hub.kind == .vertical && root != "/" {
+                for path in [r.sidechatFolder, r.studioWorkingFolder, r.projectFolder, r.sidechatProjectFolder, r.hubFolder].compactMap({ $0 }) where path.hasPrefix("/") {
+                    let location = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+                    if location == root || location.hasPrefix(root + "/") { return true }
+                }
+            }
+            for id in [r.workOf, r.sidechatOf, r.sidequestOf].compactMap({ $0 }) {
+                if let parent = model?.sessions.first(where: { $0.id == id }) { pending.append(parent) }
+            }
+        }
+        return false
+    }
+
     func sessionMatchesAgent(_ session: ChatSession, agent deskAgent: Companion.DeskAgent) -> Bool {
         guard session.id != deskAgent.sessionID,
               session.record.automationID == nil,
@@ -2632,7 +2709,7 @@ final class DeskStore {
             switch scope.kind {
             case "hub":
                 if let hub = hubForScope(scope) {
-                    if session.record.hubID == hub.id { return true }
+                    if linkedToHub(session, hub: hub, agent: deskAgent) { return true }
                     let sessionStudio = session.record.studioID.flatMap { model?.studio($0) }
                     let sessionProject: String? = {
                         if let pf = session.record.projectFolder { return pf }
@@ -3618,4 +3695,10 @@ enum DeskOriginRules {
         if notStarted, column != .todo { return .init(warning: "ClickUp still says \(shown)", writeBack: "Set ClickUp to In progress") }
         return nil
     }
+}
+
+struct WorkDestination {
+    let hub: Hub
+    let folder: String
+    let name: String
 }

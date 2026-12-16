@@ -12,13 +12,24 @@ extension ChatSession {
 
     /// A work thread of `front`, under `anchor` like any Sidechat of it, on the front thread's
     /// agent and model. Its brief is its first message; the framing goes with it.
-    static func workThreadRecord(of front: ChatSession, anchor: ChatSession, title: String) -> ConversationRecord {
+    static func workThreadRecord(of front: ChatSession, anchor: ChatSession, title: String,
+                                 destination: WorkDestination? = nil) -> ConversationRecord {
         var record = sidechatRecord(of: front, anchor: anchor, number: 1)
         record.title = title
         record.workOf = front.id
+        if let destination {
+            record.hubID = destination.hub.id
+            record.hubFolder = destination.hub.folder
+            record.studioID = nil
+            record.studioFolder = nil
+            record.studioWorkingFolder = destination.folder
+            record.sidechatFolder = destination.folder
+            record.sidechatProjectFolder = nil
+            record.codex?.folder = destination.folder
+        }
         // What it's for, not the front thread's transcript.
         record.parentContext = nil
-        let project = front.record.projectFolder != nil ? front.projectName : nil
+        let project = destination?.name ?? (front.record.projectFolder != nil ? front.projectName : nil)
         record.pendingHandoff = Prompts.workStart(front: front.title, project: project, agent: front.record.backend.label)
         return record
     }

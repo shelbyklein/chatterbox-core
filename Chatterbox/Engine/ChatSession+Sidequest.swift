@@ -260,10 +260,10 @@ extension ChatSession {
 
     /// Hands `text` to `target`. Throws a readable reason when it can't: the same session,
     /// archived, empty, too long, a reply to a reply, out of scope for a Desk Agent, or too many this turn.
-    func tell(_ target: ChatSession, _ text: String) throws {
+    func tell(_ target: ChatSession, _ text: String, reopen: Bool = false) throws {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard target.id != id else { throw RuntimeFailure("That's this session.") }
-        guard target.record.archivedAt == nil else { throw RuntimeFailure("\u{201C}\(target.title)\u{201D} is archived.") }
+        guard target.record.archivedAt == nil || reopen else { throw RuntimeFailure("\u{201C}\(target.title)\u{201D} is archived. Use tell --reopen to resume it.") }
         guard !text.isEmpty else { throw RuntimeFailure("The message is empty.") }
         guard text.count <= 20_000 else { throw RuntimeFailure("The message is too long (20,000 characters at most); put the rest in a file and name its path.") }
         let hops = turnMessageHops + 1
@@ -277,6 +277,8 @@ extension ChatSession {
             throw RuntimeFailure("That's \(limit) messages to other sessions this turn, the most one turn may send.")
         }
         let agentSender = try record.agentID.flatMap { try RuntimeHooks.agentTell($0, target) }
+        if record.agentID != nil && agentSender == nil { throw RuntimeFailure("Unknown agent.") }
+        if target.record.archivedAt != nil { target.setArchived(false) }
         let senderTitle = agentSender?.name ?? title
         let senderID = agentSender?.sessionID ?? id
         tellsThisTurn.count += 1

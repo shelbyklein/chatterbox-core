@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "Hub agents can start work in a named Space and see where each work thread lives.",
+            "Agents can follow Hub links through parent threads and explicitly reopen an archived thread for a follow-up.",
             "Pick a Claude, Codex, Gemini or Bedrock color in Appearance and it follows you across Macs, iPhone and Duo.",
             "Reach your Mac Studio from iPhone or Duo away from home, even when your MacBook is asleep. Connect once on home Wi-Fi to save the encrypted route.",
             "On iPhone and Duo, use Add Mac in Settings to pair another Mac. Switch from the connection menu and keep each Mac’s threads, drafts and queued messages separate.",
