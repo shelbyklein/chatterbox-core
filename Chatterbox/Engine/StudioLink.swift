@@ -12,6 +12,12 @@ struct StudioThread: Decodable, Identifiable, Equatable {
         let updatedAt: Date
         let archivedAt: Date?
         let assistantID: UUID?
+        var hubID: UUID? = nil
+        var projectFolder: String? = nil
+        var studioWorkingFolder: String? = nil
+        var chatCategoryID: UUID? = nil
+        var sidechatOf: UUID? = nil
+        var workOf: UUID? = nil
         let items: [Message]
     }
     struct Message: Decodable, Identifiable, Equatable {
@@ -41,6 +47,98 @@ struct StudioThread: Decodable, Identifiable, Equatable {
     var available: Bool { record.archivedAt == nil && !running && !waiting }
 }
 
+/// Read-only projection of the same Hub, Space and tool settings used by Studio Dev.
+/// It contains no account tokens, commands, or thread history.
+struct StudioCatalog: Decodable, Sendable {
+    struct Folder: Decodable, Identifiable, Sendable {
+        let name: String
+        let folder: String
+        var id: String { folder }
+        let icon: String?
+        let role: String?
+        let context: String?
+        let skills: [String]?
+        let tools: [String]?
+        let unavailable: [String]?
+        let playbooks: [String]?
+    }
+    struct Hub: Decodable, Identifiable, Sendable {
+        let id: UUID
+        let root: Folder
+        let spaces: [Folder]
+        let playbook: String?
+        private enum Keys: CodingKey { case id, spaces, playbook }
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Keys.self)
+            id = try container.decode(UUID.self, forKey: .id)
+            root = try Folder(from: decoder)
+            spaces = try container.decode([Folder].self, forKey: .spaces)
+            playbook = try container.decodeIfPresent(String.self, forKey: .playbook)
+        }
+    }
+    struct Category: Decodable, Identifiable, Sendable {
+        let id: UUID
+        let name: String
+        let sortOrder: Int
+    }
+    let version: Int
+    let hubs: [Hub]
+    let nested: [Folder]
+    let playbooks: [Folder]
+    let categories: [Category]
+    let tools: [String]
+    let unavailable: [String]
+    let skills: [String]
+
+    var folders: [Folder] {
+        var seen = Set<String>()
+        let all = hubs.map(\.root) + hubs.flatMap(\.spaces) + nested + playbooks
+        return all.filter { seen.insert($0.folder).inserted }
+    }
+    func parent(of path: String) -> Folder? {
+        folders.filter { path.hasPrefix($0.folder + "/") }.max { $0.folder.count < $1.folder.count }
+    }
+
+    func children(of folder: Folder) -> [Folder] {
+        if let hub = hubs.first(where: { $0.root.folder == folder.folder && $0.playbook != nil }) {
+            return hub.spaces
+        }
+        let declared = hubs.first { $0.root.folder == folder.folder }?.spaces ?? []
+        let descendants = nested.filter { $0.folder.hasPrefix(folder.folder + "/") }
+        let parents = Set((declared + descendants).map(\.folder))
+        let direct = descendants.filter { child in
+            var p = (child.folder as NSString).deletingLastPathComponent
+            while p.count > folder.folder.count {
+                if parents.contains(p) { return false }
+                p = (p as NSString).deletingLastPathComponent
+            }
+            return true
+        }
+        return declared + direct.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    func threads(in folder: Folder, all: [StudioThread]) -> [StudioThread] {
+        let hub = hubs.first { $0.root.folder == folder.folder }
+        let spaces = hub.flatMap { $0.playbook == nil ? nil : $0.spaces.map(\.folder) } ?? [folder.folder]
+        var ids = Set(all.compactMap { thread -> UUID? in
+            let r = thread.record
+            if let hub, r.hubID == hub.id { return thread.id }
+            guard let path = r.studioWorkingFolder ?? r.projectFolder,
+                  spaces.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else { return nil }
+            return thread.id
+        })
+        // Include a sidechat or work thread whose own folder is separate from its parent.
+        var previous = 0
+        while previous < ids.count {
+            previous = ids.count
+            for row in all {
+                if let parent = row.record.sidechatOf ?? row.record.workOf, ids.contains(parent) { ids.insert(row.id) }
+            }
+        }
+        return all.filter { ids.contains($0.id) }
+    }
+}
+
 struct StudioReading: Decodable, Equatable {
     let level: String
     let cpuPercent: Int?
@@ -51,6 +149,7 @@ struct StudioSnapshot {
     let threads: [StudioThread]
     let detail: StudioThread?
     let pressure: StudioReading?
+    var catalog: StudioCatalog? = nil
 }
 
 enum StudioLinkError: LocalizedError {
@@ -81,6 +180,8 @@ actor StudioLink: StudioTransport {
     private var channel: FileHandle?
     private var buffer = Data()
     private var closed = false
+    private var catalog: StudioCatalog?
+    private var connectedAt: Date = .distantPast
     private let decoder: JSONDecoder = {
         let d = JSONDecoder()
         d.dateDecodingStrategy = .iso8601
@@ -117,6 +218,11 @@ actor StudioLink: StudioTransport {
         /bin/launchctl print "gui/$(id -u)/\(Flavor.current.serviceLabel)" | /usr/bin/grep -q 'CHATTERBOX_DEV_PILOT => 1' &&
         test -S "$HOME/Library/Application Support/\(Flavor.current.appName)/daemon.sock" ||
         { printf 'wrong-dev-host\\n'; exit 1; }
+        catalog="$HOME/\(Flavor.current.appName)/Shared Reference/Workspace.json"
+        if test -f "$catalog" && test ! -L "$catalog"; then
+            /usr/bin/base64 < "$catalog" | /usr/bin/tr -d '\\n'
+        fi
+        printf '\\n'
         exec /usr/bin/nc -U "$HOME/Library/Application Support/\(Flavor.current.appName)/daemon.sock"
         """
         p.arguments = ["-T", "-S", "none", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
@@ -137,6 +243,11 @@ actor StudioLink: StudioTransport {
         try child.close()
         process = p
         channel = client
+        // A single bounded line before the RPC stream. Older pilots send an empty line.
+        let line = try readReply(client.fileDescriptor)
+        catalog = Data(base64Encoded: line).flatMap { try? decoder.decode(StudioCatalog.self, from: $0) }
+        if catalog?.version != 1 { catalog = nil }
+        connectedAt = Date()
         let hello: Hello = try call("hello", ["role":"agent"])
         guard hello.role == "agent", hello.version == 1, hello.navigationSummaries == true else {
             throw StudioLinkError.incompatible
@@ -189,6 +300,8 @@ actor StudioLink: StudioTransport {
     func snapshot(selected: UUID?, knownRevision: Int?, limit: Int) throws -> StudioSnapshot {
         do {
             try Task.checkCancellation()
+            // Re-read the verified catalog on the sync cadence, between RPCs.
+            if Date().timeIntervalSince(connectedAt) >= 300 { disconnect() }
             try connect()
             let all: [StudioThread] = try call("list", ["summaryOnly":true])
             let threads = all.filter { $0.record.archivedAt == nil }.sorted { $0.record.updatedAt > $1.record.updatedAt }
@@ -199,7 +312,7 @@ actor StudioLink: StudioTransport {
                 detail = try call("get", ["chatID":selected.uuidString, "limit":min(500,max(40,limit))])
                 guard detail?.id == selected else { throw StudioLinkError.incompatible }
             }
-            return StudioSnapshot(threads: threads, detail: detail, pressure: pressure)
+            return StudioSnapshot(threads: threads, detail: detail, pressure: pressure, catalog: catalog)
         } catch { disconnect(); throw error }
     }
 

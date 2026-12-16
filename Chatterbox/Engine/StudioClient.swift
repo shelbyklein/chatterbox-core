@@ -17,6 +17,7 @@ final class StudioClient {
     private(set) var problem: String?
     private(set) var threads: [StudioThread] = []
     private(set) var detail: StudioThread?
+    private(set) var catalog: StudioCatalog?
     private(set) var pressure: StudioReading?
     private(set) var selected: UUID?
     private(set) var sending: UUID?
@@ -65,6 +66,7 @@ final class StudioClient {
         selected = nil
         lastRefresh = nil
         pressure = nil
+        catalog = nil
         problem = nil
         message = nil
         threads = []
@@ -126,6 +128,7 @@ final class StudioClient {
             let result = try await link.snapshot(selected: selected, knownRevision: force ? nil : detail?.revision, limit: limit)
             guard active, visit == generation, refreshing == ticket, !Task.isCancelled else { return }
             if threads != result.threads { threads = result.threads }
+            catalog = result.catalog
             pressure = result.pressure
             connected = true
             lastRefresh = Date()

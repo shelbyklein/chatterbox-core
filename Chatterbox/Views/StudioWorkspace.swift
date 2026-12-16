@@ -37,6 +37,8 @@ struct StudioWorkspace: View {
     @State private var search = ""
     @State private var showList = true
     @State private var cards = true
+    @AppStorage("studioWorkspaceShowsHubs") private var browsing = false
+    @State private var selectedFolder = ""
     @State private var following = true
     @FocusState private var typing: Bool
     let openLocal: () -> Void
@@ -62,7 +64,15 @@ struct StudioWorkspace: View {
                     sidebar.frame(width: geo.size.width < 820 ? 216 : 270)
                     Divider()
                 }
-                conversation.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if browsing, let catalog = client.catalog {
+                    StudioFolderDetail(catalog: catalog, threads: client.threads, selection: $selectedFolder) { thread in
+                        client.select(thread.id)
+                        search = ""
+                        browsing = false
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    conversation.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
                 if wide && client.showDetails {
                     Divider()
                     hostDetails.frame(width: 302)
@@ -97,28 +107,20 @@ struct StudioWorkspace: View {
                 TextField("Search Studio", text: $search).textFieldStyle(.plain)
                 if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
             }.padding(9).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if search.isEmpty && !working.isEmpty {
-                        Text("Activity").font(.headline).foregroundStyle(.secondary)
-                        ForEach(working) { thread in row(thread, compact: true) }
-                        Divider()
+            if let catalog = client.catalog {
+                Picker("Browse", selection: $browsing) {
+                    Text("Threads").tag(false)
+                    Text("Hubs").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+                    .onChange(of: browsing, initial: true) { _, _ in
+                        search = ""
+                        if selectedFolder.isEmpty { selectedFolder = catalog.hubs.first?.root.folder ?? "library" }
                     }
-                    HStack {
-                        Text("Threads").font(.headline).foregroundStyle(.secondary)
-                        Spacer()
-                        Picker("Layout", selection: $cards) {
-                            Image(systemName: "list.bullet").tag(false)
-                            Image(systemName: "square.grid.2x2").tag(true)
-                        }.labelsHidden().pickerStyle(.segmented).frame(width: 78)
-                    }
-                    if visible.isEmpty && client.connected {
-                        Text(search.isEmpty ? "No Studio threads yet" : "No matching threads").foregroundStyle(.secondary)
-                    }
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: cards ? 2 : 1), spacing: 8) {
-                        ForEach(visible) { thread in row(thread, compact: !cards) }
-                    }
-                }.padding(.vertical, 3)
+            }
+            if browsing, let catalog = client.catalog {
+                StudioDirectory(catalog: catalog, search: $search, selection: $selectedFolder)
+            } else {
+                threadList
             }
             Button(action: openLocal) {
                 HStack {
@@ -139,6 +141,32 @@ struct StudioWorkspace: View {
         }.padding(12).background(.bar)
     }
 
+    private var threadList: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if search.isEmpty && !working.isEmpty {
+                    Text("Activity").font(.headline).foregroundStyle(.secondary)
+                    ForEach(working) { thread in row(thread, compact: true) }
+                    Divider()
+                }
+                HStack {
+                    Text("Threads").font(.headline).foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Layout", selection: $cards) {
+                        Image(systemName: "list.bullet").tag(false)
+                        Image(systemName: "square.grid.2x2").tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).frame(width: 78)
+                }
+                if visible.isEmpty && client.connected {
+                    Text(search.isEmpty ? "No Studio threads yet" : "No matching threads").foregroundStyle(.secondary)
+                }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: cards ? 2 : 1), spacing: 8) {
+                    ForEach(visible) { thread in row(thread, compact: !cards) }
+                }
+            }.padding(.vertical, 3)
+        }
+    }
+
     private func icon(_ thread: StudioThread) -> some View {
         Image((Backend(rawValue: thread.backend) ?? .claude).iconName)
             .resizable().scaledToFit().frame(width: 16, height: 16).foregroundStyle(tint(thread))
@@ -146,7 +174,7 @@ struct StudioWorkspace: View {
 
     private func row(_ thread: StudioThread, compact: Bool) -> some View {
         let chosen = thread.id == client.selected
-        return Button { client.select(thread.id) } label: {
+        return Button { browsing = false; client.select(thread.id) } label: {
             VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     icon(thread)
@@ -320,4 +348,178 @@ struct StudioWorkspace: View {
         }
     }
 }
+/// The browser selects workspace definitions, never a local session. Chat IDs
+/// only come from the connected Studio, even if both Macs use the same Hub ID.
+private struct StudioDirectory: View {
+    let catalog: StudioCatalog
+    @Binding var search: String
+    @Binding var selection: String
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                entry("Tools and Skills", "wrench.and.screwdriver", "library")
+                if search.isEmpty {
+                    heading("Hubs")
+                    ForEach(catalog.hubs) { hub in
+                        entry(hub.root.name, hub.playbook == nil ? "square.stack.3d.up" : "book", hub.root.folder,
+                              count: hub.spaces.count)
+                    }
+                    heading("Playbooks")
+                    ForEach(catalog.playbooks) { book in
+                        entry(book.name, "books.vertical", book.folder)
+                    }
+                    heading("Chat folders")
+                    ForEach(catalog.categories.sorted { $0.sortOrder < $1.sortOrder }) { category in
+                        entry(category.name, "folder", category.id.uuidString)
+                    }
+                } else {
+                    heading("Folders")
+                    ForEach(catalog.folders.filter { $0.name.localizedCaseInsensitiveContains(search) }) { f in
+                        entry(f.name, f.icon ?? "folder", f.folder)
+                    }
+                }
+            }
+        }
+    }
+
+    private func heading(_ name: String) -> some View {
+        Text(name).font(.headline).foregroundStyle(.secondary).padding(.top, 11).padding(.leading, 6)
+    }
+
+    private func entry(_ name: String, _ icon: String, _ key: String, count: Int? = nil) -> some View {
+        Button {
+            selection = key
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: icon).frame(width: 17)
+                Text(name).lineLimit(1)
+                Spacer(minLength: 0)
+                if let count { Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            }.padding(.horizontal, 9).frame(height: 31)
+                .background(selection == key ? Color.accentColor.opacity(0.19) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("studio-folder-" + key)
+    }
+}
+
+private struct StudioFolderDetail: View {
+    let catalog: StudioCatalog
+    let threads: [StudioThread]
+    @Binding var selection: String
+    let show: (StudioThread) -> Void
+    @State private var scope: String = "Overview"
+    private var folder: StudioCatalog.Folder? { catalog.folders.first { $0.folder == selection } }
+    private var category: StudioCatalog.Category? { catalog.categories.first { $0.id.uuidString == selection } }
+    private var listing: [StudioThread] {
+        if let folder { return catalog.threads(in: folder, all: threads) }
+        if let category { return threads.filter { $0.record.chatCategoryID == category.id } }
+        return []
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                if let parent = catalog.parent(of: selection) {
+                    Button { selection = parent.folder } label: { Image(systemName:"chevron.left") }
+                        .help("Back to " + parent.name).accessibilityLabel("Back to " + parent.name)
+                }
+                Text(folder?.name ?? category?.name ?? "Tools and Skills").font(.headline).lineLimit(1)
+                Spacer()
+                Text("Mac Studio").foregroundStyle(.secondary)
+            }.padding(.horizontal, 18).frame(height: 48)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if let folder {
+                        let path = folder.folder.components(separatedBy: "/Chatterbox Dev/").last ?? folder.folder
+                        Label(path, systemImage: "folder").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        Picker("View", selection: $scope) {
+                            ForEach(["Overview", "Context", "Tools and Skills"], id: \.self) { Text($0).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden()
+                        switch scope {
+                        case "Context":
+                            if let context = folder.context, !context.isEmpty {
+                                Text(verbatim: context).lineSpacing(3).textSelection(.enabled)
+                            } else {
+                                Text("No separate context guide in this folder.").foregroundStyle(.secondary)
+                            }
+                        case "Tools and Skills":
+                            capabilities(folder.tools ?? [], folder.unavailable ?? [], folder.skills ?? [])
+                        default:
+                            if let role = folder.role, !role.isEmpty { Text(verbatim: role).foregroundStyle(.secondary) }
+                            if let books = folder.playbooks, !books.isEmpty {
+                                Text("Playbooks · " + books.joined(separator: " · ")).font(.callout)
+                            }
+                            if !listing.isEmpty { threadRows }
+                            let children = catalog.children(of: folder)
+                            if !children.isEmpty {
+                                Text("Spaces and folders").font(.headline)
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], spacing: 10) {
+                                    ForEach(children) { child in
+                                        Button { selection = child.folder } label: {
+                                            HStack {
+                                                Image(systemName: child.icon ?? "folder").foregroundStyle(Color.accentColor)
+                                                Text(child.name).lineLimit(2).multilineTextAlignment(.leading)
+                                                Spacer(minLength: 1)
+                                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                            }.padding(.horizontal, 12).frame(height: 55)
+                                                .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
+                                                .contentShape(Rectangle())
+                                        }.buttonStyle(.plain).accessibilityIdentifier("studio-space-" + child.folder)
+                                    }
+                                }
+                            } else if listing.isEmpty {
+                                Label("No threads on Mac Studio yet", systemImage: "bubble.left").foregroundStyle(.secondary)
+                            }
+                        }
+                    } else if category != nil {
+                        if listing.isEmpty {
+                            Text("No Studio threads in this folder yet.").foregroundStyle(.secondary)
+                        } else { threadRows }
+                    } else {
+                        capabilities(catalog.tools, catalog.unavailable, catalog.skills)
+                    }
+                }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
+            }.id(selection + scope)
+        }.onChange(of: selection) { _,_ in scope = "Overview" }
+    }
+
+    private var threadRows: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Threads").font(.headline)
+            ForEach(listing) { thread in
+                Button { show(thread) } label: {
+                    HStack {
+                        Image(systemName: thread.record.assistantID != nil ? "person.crop.circle" : "bubble.left")
+                        Text(thread.title).lineLimit(1)
+                        Spacer()
+                        Text(Backend.label(thread.backend)).foregroundStyle(.secondary)
+                        Image(systemName: "chevron.right").font(.caption)
+                    }.padding(10).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 9))
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder private func capabilities(_ tools: [String], _ unavailable: [String], _ skills: [String]) -> some View {
+        capabilityList("Enabled tools", tools, "checkmark.circle", .green)
+        if !unavailable.isEmpty {
+            capabilityList("Needs setup on Mac Studio", unavailable, "wrench", .orange)
+        }
+        capabilityList("Skills", skills, "wand.and.stars", .accentColor)
+    }
+
+    private func capabilityList(_ title: String, _ names: [String], _ icon: String, _ tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack { Text(title).font(.headline); Text("\(names.count)").foregroundStyle(.secondary) }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190), alignment: .leading)], alignment: .leading, spacing: 9) {
+                ForEach(names, id: \.self) { name in
+                    HStack { Image(systemName: icon).foregroundStyle(tint).frame(width: 16); Text(name).lineLimit(2) }
+                }
+            }
+        }.padding(14).background(.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
 #endif
