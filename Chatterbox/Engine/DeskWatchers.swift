@@ -285,7 +285,7 @@ final class MailWatcher {
                 Scheduled Outlook check (\(slot.hour > 12 ? slot.hour - 12 : slot.hour) \(slot.hour < 12 ? "a.m." : "p.m.")): read mail received \(since) in sklein@\(domain()), Focused and Other, and check Sent Items for replies Shelby sent \(since).
                 Use computer use with native Outlook, read-only, as your standing rules say (don't send, move, flag or mark anything). Go back to Outlook's Inbox when done.
                 Put each actionable request on the Desk as its own card (they're Suggested and wait for Shelby); update the source of cards you already have.
-                Check every card currently in On hold (`onHold` in `desk list --json`, both Waiting for response and general On hold): if a received reply or a message Shelby sent in Sent Items resolves one, include it in `updates` with `"resume": true` and a short status (e.g. "Sent reply Dec 1" or "Mary replied") so it moves back to Review / To do. Skip newsletters, notifications, and don't add new cards from Shelby's own replies.
+                For a Ready draft, verify the exact thread, recipients and message in Sent Items after the draft was prepared. Include its `task` ID with `"status": "sent"` in `updates` without resume. Check every card currently in On hold, including Waiting for response. Use `"resume": true` only if a later incoming reply or independent resolution unblocks the card. Shelby's own send starts the wait. Never resume from that same send. Skip newsletters and notifications, and don't add new cards from Shelby's own replies.
                 """)
         points.mailSweepSlot = slot.key
         points.lastChecked["mail"] = now

@@ -100,9 +100,19 @@ final class DeskStore {
         var goal: String? = nil
         /// The thread doing it; nil while it's to do.
         var chatID: UUID? = nil {
-            didSet { if oldValue != chatID { draftReview = nil } }
+            didSet { if oldValue != chatID { draftReview = nil; sentDraftTurn = nil } }
         }
         var draftReview: DraftReview? = nil
+        /// Resume must not rediscover the sent draft from its old transcript.
+        var sentDraftTurn: UUID? = nil
+
+        mutating func markDraftSent(turn: UUID? = nil) {
+            guard let review = draftReview, isOpen, let chatID, heldAt == nil else { return }
+            sentDraftTurn = turn ?? review.userID ?? chatID
+            draftReview = nil
+            heldAt = DeskStore.wholeSeconds()
+            heldReason = "response"
+        }
         var linkedAt: Date? = nil
         /// When it was marked complete (its thread archived).
         var completedAt: Date? = nil
@@ -134,7 +144,7 @@ final class DeskStore {
 
         enum CodingKeys: String, CodingKey {
             case id, text, source, createdAt, proposed, note, goal, chatID, linkedAt, completedAt, dismissedAt
-            case followsThread, origin, confidence, autoStarted, heldAt, heldReason, suggested, suggestedDoneReason, draftReview
+            case followsThread, origin, confidence, autoStarted, heldAt, heldReason, suggested, suggestedDoneReason, draftReview, sentDraftTurn
             case agentID, lastUpdatedByAgentAt, lastAgentNote
             case assistantID, lastUpdatedByAssistantAt, lastAssistantNote
         }
@@ -151,6 +161,7 @@ final class DeskStore {
             chatID = try c.decodeIfPresent(UUID.self, forKey: .chatID)
             linkedAt = try c.decodeIfPresent(Date.self, forKey: .linkedAt)
             draftReview = try c.decodeIfPresent(DraftReview.self, forKey: .draftReview)
+            sentDraftTurn = try c.decodeIfPresent(UUID.self, forKey: .sentDraftTurn)
             completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
             dismissedAt = try c.decodeIfPresent(Date.self, forKey: .dismissedAt)
             followsThread = try c.decodeIfPresent(Bool.self, forKey: .followsThread)
@@ -178,6 +189,7 @@ final class DeskStore {
             try c.encodeIfPresent(chatID, forKey: .chatID)
             try c.encodeIfPresent(linkedAt, forKey: .linkedAt)
             try c.encodeIfPresent(draftReview, forKey: .draftReview)
+            try c.encodeIfPresent(sentDraftTurn, forKey: .sentDraftTurn)
             try c.encodeIfPresent(completedAt, forKey: .completedAt)
             try c.encodeIfPresent(dismissedAt, forKey: .dismissedAt)
             try c.encodeIfPresent(followsThread, forKey: .followsThread)
@@ -838,7 +850,16 @@ final class DeskStore {
             let matches = body.task.map { $0 == tasks[index].id }
                 ?? (wanted.map { w in tasks[index].origin.map { $0.kind == w.kind && $0.id.lowercased() == w.id.lowercased() } ?? false } ?? false)
             guard matches else { continue }
+            let outbound = ["sent", "posted", "email sent", "reply sent", "comment posted"].contains(status.lowercased())
+                || (status.lowercased() == "answered" && (tasks[index].origin ?? wanted)?.kind == "email")
+            let sentDraft = outbound && (tasks[index].draftReview != nil || tasks[index].sentDraftTurn != nil)
+            if sentDraft, let wanted, let origin = tasks[index].origin, !DeskOriginRules.sameSource(origin, wanted) { continue }
             var didUpdate = false
+            if sentDraft, tasks[index].isOpen, tasks[index].chatID != nil {
+                // A verified Sent Items/ClickUp match is useful even without a saved source ID.
+                tasks[index].markDraftSent()
+                didUpdate = true
+            }
             if var origin = tasks[index].origin ?? wanted, !origin.id.isEmpty {
                 let newReply = origin.kind == "email" && status.lowercased() == "new reply"
                 origin.status = String(status.prefix(60))
@@ -853,7 +874,7 @@ final class DeskStore {
                 }
                 tasks[index].origin = origin
                 didUpdate = true
-            } else if body.resume == true, tasks[index].heldAt != nil, tasks[index].isOpen {
+            } else if !sentDraft, body.resume == true, tasks[index].heldAt != nil, tasks[index].isOpen {
                 // Held cards without a verified ClickUp/email ID (e.g. resolved by a sent email in Outlook)
                 // still carry the short resolution reason on their note when taken off hold.
                 let line = String(status.prefix(140))
@@ -865,7 +886,7 @@ final class DeskStore {
                 didUpdate = true
             }
             guard didUpdate else { continue }
-            if body.resume == true, tasks[index].heldAt != nil, tasks[index].isOpen {
+            if !sentDraft, body.resume == true, tasks[index].heldAt != nil, tasks[index].isOpen {
                 tasks[index].heldAt = nil
                 tasks[index].heldReason = nil
                 // Unlinked cards returning to To do wait for Shelby rather than auto-starting.
@@ -937,7 +958,8 @@ final class DeskStore {
             }
             let title = task?.text ?? CompanionMapper.heading(session).title
             let text = Self.syncMessage(title: title, note: task?.note, origin: task?.origin,
-                                        taskID: task?.id, heldReason: task?.heldReason, isHeld: task?.heldAt != nil)
+                                        taskID: task?.id, heldReason: task?.heldReason, isHeld: task?.heldAt != nil,
+                                        review: task?.draftReview)
             sendFirstMessage(session, text)
             return session
         }
@@ -953,11 +975,14 @@ final class DeskStore {
         return session
     }
 
+    private static let syncPrefix = "Sync updates from my email and ClickUp just for this task"
+
     /// Focused, read-only prompt to check email and ClickUp only for one Desk task.
     static func syncMessage(title: String, note: String? = nil, origin: Companion.DeskOrigin? = nil,
-                            taskID: UUID? = nil, heldReason: String? = nil, isHeld: Bool = false) -> String {
+                            taskID: UUID? = nil, heldReason: String? = nil, isHeld: Bool = false,
+                            review: DraftReview? = nil) -> String {
         var lines: [String] = [
-            "Sync updates from my email and ClickUp just for this task: \u{201C}\(title)\u{201D}."
+            "\(syncPrefix): \u{201C}\(title)\u{201D}."
         ]
         if let note = clean(note) {
             lines.append("Desk note: \(note)")
@@ -982,9 +1007,16 @@ final class DeskStore {
         if let taskID {
             let refHint = origin.map { "\($0.kind):\($0.id) " } ?? ""
             if isHeld {
-                lines.append("4. Desk status: if you find a status change or new reply, update it with `desk source \(refHint)--task \(taskID.uuidString) --status \"<short status>\"` (add `--from \"<name>\"` for `--status \"new reply\"`, and add `--resume` if this held task is now resolved or unblocked by a reply, ClickUp completion, or Sent Item).")
+                lines.append("4. Desk status: if you find a status change or new reply, update it with `desk source \(refHint)--task \(taskID.uuidString) --status \"<short status>\"` (add `--from \"<name>\"` for `--status \"new reply\"`, and add `--resume` if this held task is now resolved or unblocked by a subsequent reply or ClickUp completion).")
             } else {
                 lines.append("4. Desk status: if you find a status change, verified ClickUp/email link, or new reply, update it with `desk source \(refHint)--task \(taskID.uuidString) --status \"<short status>\"` (add `--url \"<verified link>\"` if newly verified, or `--from \"<name>\"` for `--status \"new reply\"`).")
+            }
+            if let review {
+                let subject = review.subject ?? origin?.title ?? title
+                let since = ISO8601DateFormatter().string(from: review.changedAt)
+                lines.append("Check whether Shelby sent the draft for \(subject) since \(since). Only after verifying the exact outgoing message in Sent Items or her posted ClickUp comment, run `desk source --task \(taskID.uuidString) --status sent` without --resume. A missing draft, an older message or another person's reply is insufficient.")
+            } else if isHeld && heldReason == "response" {
+                lines.append("Shelby's own outbound message starts the wait. Never resume from that message alone. Resume only for a subsequent response or independent resolution.")
             }
             lines.append("5. Summarize concisely what changed (who wrote what and when, any new feedback, approvals, or deadlines) \u{2014} or say clearly if there are no new updates in email or ClickUp.")
         } else {
@@ -1197,8 +1229,12 @@ final class DeskStore {
                 throw Failure(status: 409, message: "That reply is still active. Put the task on hold once it finishes.")
             }
         }
-        tasks[index].heldAt = Self.wholeSeconds()
-        tasks[index].heldReason = reason
+        if reason == "response", tasks[index].draftReview?.ready == true {
+            tasks[index].markDraftSent()
+        } else {
+            tasks[index].heldAt = Self.wholeSeconds()
+            tasks[index].heldReason = reason
+        }
         changed()
     }
 
@@ -1832,10 +1868,16 @@ final class DeskStore {
                 changed = true
             }
             if tasks[index].isOpen, tasks[index].heldAt == nil {
-                let review = Self.review(for: tasks[index], in: session)
-                if review != tasks[index].draftReview {
-                    tasks[index].draftReview = review
+                switch Self.review(for: tasks[index], in: session) {
+                case .waiting(let turn):
+                    tasks[index].markDraftSent(turn: turn)
                     changed = true
+                case .review(let review):
+                    if review != tasks[index].draftReview {
+                        tasks[index].draftReview = review
+                        if review != nil { tasks[index].sentDraftTurn = nil }
+                        changed = true
+                    }
                 }
             }
             if tasks[index].followsThread == true, let name = Self.threadName(session), name != tasks[index].text {
@@ -1871,6 +1913,15 @@ final class DeskStore {
     private enum DraftSignal {
         case saved(String?)
         case delivered
+        case discarded
+    }
+
+    /// Only a completed action, never a request like “send it” or “did you send it?”.
+    private static func confirmsDelivery(_ text: String) -> Bool {
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "**", with: "").lowercased()
+        let pattern = #"^(?:i(?:'ve|’ve| have)? (?:just )?)?(?:(?:sent|posted)(?: (?:it|that|this|(?:the |my )?(?:(?:clickup|outlook) )?(?:reply|email|message|comment|draft)))?|(?:the )?(?:reply|email|message|comment|draft) (?:was |has been )?(?:sent|posted))(?: myself| (?:in|via|on) (?:outlook|gmail|clickup))?[.!]?$"#
+        return line.range(of: pattern, options: .regularExpression) != nil
     }
 
     private static func draftSignal(_ items: ArraySlice<DisplayItem>, revising: Bool) -> DraftSignal? {
@@ -1882,20 +1933,21 @@ final class DeskStore {
                   ["outlook", "gmail", "mail", "clickup", "microsoft365", "microsoft_365"].contains(where: key.contains)
             else { return nil }
             let name = key.components(separatedBy: "/").last?.components(separatedBy: "__").last ?? key
-            return name.replacingOccurrences(of: #"^(outlook|gmail|mail|clickup|microsoft365|microsoft_365)_"#, with: "", options: .regularExpression)
+            return name.replacingOccurrences(of: #"^(?:(?:outlook|gmail|mail|clickup|microsoft365|microsoft_365)_)+"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: "_", with: "")
         }
         guard revising || !tools.isEmpty || text.contains("```") || text.prefix(500).localizedCaseInsensitiveContains("draft") else { return nil }
         let first = String(text.prefix(500)).replacingOccurrences(of: "**", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if first.range(of: #"(?i)^(?:I(?:'ve|’ve)?\s+)?(?:sent|posted|published|discarded|deleted)\b|^(?:the )?(?:message|reply|email|comment|draft) (?:was |has been )?(?:sent|posted|deleted|discarded)\b"#, options: .regularExpression) != nil {
-            return .delivered
+        if first.range(of: #"(?i)^(?:I )?(?:discarded|deleted) (?:the )?draft\b|^(?:the )?draft (?:was |has been )?(?:deleted|discarded)\b"#, options: .regularExpression) != nil {
+            return .discarded
         }
         let block = text.contains("```") ? draftBlock(in: text) : nil
         let subject = block?.subject
         for action in tools {
             switch action {
-            case "senddraft", "sendmessage", "sendemail", "sendmail", "deletedraft", "postcomment", "createtaskcomment":
+            case "deletedraft", "discarddraft": return .discarded
+            case "senddraft", "sendmessage", "sendemail", "sendmail", "sendreply", "postcomment", "createcomment", "createtaskcomment", "replytocomment":
                 return .delivered
             case "savedraft", "createdraft", "updatedraft", "createemaildraft", "createreplydraft", "createcommentdraft", "draftemail", "createforward", "createreply", "createreplyall":
                 return .saved(subject)
@@ -1903,6 +1955,7 @@ final class DeskStore {
             }
         }
         if block != nil { return .saved(subject) }
+        if revising && confirmsDelivery(first) { return .delivered }
         // Confirmations from agent-browser have no dedicated save event. Accept
         // an affirmative save report, never a proposal, quoted text or tool input.
         let confirmation = #"(?i)^(?:(?:I(?:'ve|’ve)? )?(?:saved|updated|created) (?:as )?(?:a |an |the |your )?(?:unsent )?(?:outlook |gmail |clickup |email |comment |reply )*draft\b(?! (?:plan|file|document|report|design|proposal)\b)|(?:the )?(?:outlook |gmail |clickup |email |comment |reply )*draft (?:is |was |has been )?(?:saved|updated)\b|(?:I )?saved [^\n.]{1,90} (?:to|in) (?:your )?(?:outlook |gmail )drafts\b)"#
@@ -1916,31 +1969,54 @@ final class DeskStore {
         return .saved(title)
     }
 
-    private static func review(for task: TaskRecord, in session: ChatSession) -> DraftReview? {
+    private enum DraftTransition {
+        case review(DraftReview?)
+        case waiting(UUID)
+    }
+
+    private static func review(for task: TaskRecord, in session: ChatSession) -> DraftTransition {
         let old = task.draftReview
-        if old == nil && session.isRunning { return nil }
-        guard session.ensureHistory() else { return old }
+        if old == nil && session.isRunning { return .review(nil) }
+        guard session.ensureHistory() else { return .review(old) }
         let items = session.items
         let user = items.lastIndex { $0.kind == .user && $0.automatic != true }
         let userID = user.map { items[$0].id }
+        let turnID = userID ?? session.id
+        if task.sentDraftTurn == turnID && old == nil { return .review(nil) }
+        // Sync Updates runs inside the linked thread. A read-only check is
+        // not a request for revisions. Its verified result goes through reportOrigin.
+        if let user, items[user].text.hasPrefix(syncPrefix), items[user].text.contains(task.id.uuidString) {
+            return .review(old)
+        }
         let sameTurn = old?.userID == userID
-        // An explicit state wins over any earlier evidence in the same turn.
-        if sameTurn, let old, old.manual { return old }
-        if !session.isRunning {
+        let explicit = sameTurn && old?.manual == true
+        if !session.isRunning && session.pendingRequests.isEmpty {
             let turn = items.suffix(from: user.map { $0 + 1 } ?? items.startIndex)
-            switch draftSignal(turn, revising: old != nil) {
+            let signal = draftSignal(turn, revising: old != nil)
+            switch signal {
+            case .delivered:
+                // A delivery unrelated to a draft must not park an ordinary task.
+                guard let old else { return .review(nil) }
+                if explicit, let date = turn.last?.timestamp, date < old.changedAt { return .review(old) }
+                return .waiting(turnID)
+            case .discarded: return .review(nil)
             case .saved(let subject):
+                if explicit { return .review(old) }
                 let title = subject.map { short($0, limit: 120) }
-                if sameTurn, old?.ready == true, old?.subject == title { return old }
-                return DraftReview(ready: true, userID: userID, subject: title,
-                                   changedAt: turn.last?.timestamp ?? session.record.updatedAt)
-            case .delivered: return nil
-            case nil: break
+                if sameTurn, old?.ready == true, old?.subject == title { return .review(old) }
+                return .review(DraftReview(ready: true, userID: userID, subject: title,
+                                           changedAt: turn.last?.timestamp ?? session.record.updatedAt))
+            case nil:
+                // The user may have sent the draft outside Chatterbox. A new
+                // draft above wins if they also prepared a follow-up.
+                if old != nil, !explicit, let user, confirmsDelivery(items[user].text) {
+                    return .waiting(turnID)
+                }
             }
         }
-        guard let old else { return nil }
-        if sameTurn { return old }
-        return DraftReview(ready: false, userID: userID, subject: nil, changedAt: session.record.updatedAt)
+        guard let old else { return .review(nil) }
+        if sameTurn { return .review(old) }
+        return .review(DraftReview(ready: false, userID: userID, subject: nil, changedAt: session.record.updatedAt))
     }
 
     private func finished(_ session: ChatSession, task: TaskRecord?) -> Finished {
@@ -2175,7 +2251,7 @@ final class DeskStore {
     }
 
     /// Now, in whole seconds, as desk.json keeps it.
-    private static func wholeSeconds() -> Date { Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)) }
+    nonisolated private static func wholeSeconds() -> Date { Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)) }
 
     // MARK: - Text
 
@@ -3398,6 +3474,7 @@ final class DeskStore {
                   let session = model?.sessions.first(where: { $0.id == chat && $0.record.archivedAt == nil })
             else { throw Failure(status: 409, message: "Review requires an open, linked task. Resume a held task first.") }
             session.ensureHistory()
+            tasks[index].sentDraftTurn = nil
             tasks[index].draftReview = DraftReview(ready: ready, userID: session.items.last { $0.kind == .user && $0.automatic != true }?.id,
                                                    subject: ready ? Self.clean(request.agentNote).map { Self.short($0, limit: 120) } : nil,
                                                    changedAt: Self.wholeSeconds(), manual: true)
@@ -3430,7 +3507,9 @@ final class DeskStore {
             if let deskAgent { try assertInScope(place: resolved, agent: deskAgent) }
             tasks[index].proposed = resolved
         }
-        if request.hold == true {
+        if request.hold == true, request.holdReason == "response", tasks[index].draftReview?.ready == true {
+            tasks[index].markDraftSent()
+        } else if request.hold == true {
             tasks[index].heldAt = Self.wholeSeconds()
             tasks[index].heldReason = Self.clean(request.holdReason)
         } else if request.resume == true {
