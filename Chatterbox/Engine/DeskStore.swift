@@ -59,7 +59,7 @@ final class DeskStore {
     static let replyWindow: TimeInterval = 48 * 3600
     /// How long a completed task stays in Done (and in desk.json).
     static let doneWindow: TimeInterval = 7 * 86_400
-    /// The most tasks Review shows, newest first.
+    /// Keep the newest results plus any older drafts still awaiting review.
     static let readyLimit = 50
     static let loose = Companion.DeskPlace(kind: "loose", id: nil, name: "Loose session",
                                            detail: "A session of its own, in no Studio or project.")
@@ -79,6 +79,16 @@ final class DeskStore {
     }
 
     /// A task: a request, and the thread doing it once it's linked.
+    /// Bound to the linked thread's latest user message. Never carry an old
+    /// handoff forward to a request for revisions, even across a restart.
+    struct DraftReview: Codable, Hashable {
+        var ready: Bool
+        var userID: UUID?
+        var subject: String?
+        var changedAt: Date
+        var manual: Bool = false
+    }
+
     struct TaskRecord: Codable, Hashable {
         var id: UUID
         var text: String
@@ -89,7 +99,10 @@ final class DeskStore {
         /// Combined goal for this task (what done looks like together).
         var goal: String? = nil
         /// The thread doing it; nil while it's to do.
-        var chatID: UUID? = nil
+        var chatID: UUID? = nil {
+            didSet { if oldValue != chatID { draftReview = nil } }
+        }
+        var draftReview: DraftReview? = nil
         var linkedAt: Date? = nil
         /// When it was marked complete (its thread archived).
         var completedAt: Date? = nil
@@ -121,7 +134,7 @@ final class DeskStore {
 
         enum CodingKeys: String, CodingKey {
             case id, text, source, createdAt, proposed, note, goal, chatID, linkedAt, completedAt, dismissedAt
-            case followsThread, origin, confidence, autoStarted, heldAt, heldReason, suggested, suggestedDoneReason
+            case followsThread, origin, confidence, autoStarted, heldAt, heldReason, suggested, suggestedDoneReason, draftReview
             case agentID, lastUpdatedByAgentAt, lastAgentNote
             case assistantID, lastUpdatedByAssistantAt, lastAssistantNote
         }
@@ -137,6 +150,7 @@ final class DeskStore {
             goal = try c.decodeIfPresent(String.self, forKey: .goal)
             chatID = try c.decodeIfPresent(UUID.self, forKey: .chatID)
             linkedAt = try c.decodeIfPresent(Date.self, forKey: .linkedAt)
+            draftReview = try c.decodeIfPresent(DraftReview.self, forKey: .draftReview)
             completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
             dismissedAt = try c.decodeIfPresent(Date.self, forKey: .dismissedAt)
             followsThread = try c.decodeIfPresent(Bool.self, forKey: .followsThread)
@@ -163,6 +177,7 @@ final class DeskStore {
             try c.encodeIfPresent(goal, forKey: .goal)
             try c.encodeIfPresent(chatID, forKey: .chatID)
             try c.encodeIfPresent(linkedAt, forKey: .linkedAt)
+            try c.encodeIfPresent(draftReview, forKey: .draftReview)
             try c.encodeIfPresent(completedAt, forKey: .completedAt)
             try c.encodeIfPresent(dismissedAt, forKey: .dismissedAt)
             try c.encodeIfPresent(followsThread, forKey: .followsThread)
@@ -1599,8 +1614,11 @@ final class DeskStore {
         case "updateTask":
             let id = try Self.requestID(body)
             guard let request = try? body.decode(Companion.DeskTaskUpdateRequest.self) else { throw Failure(status: 400, message: "Invalid task update.") }
-            try updateTask(id, request)
-            return try .value(snapshot())
+            let ready = body["ready"]?.bool
+            try updateTask(id, request, ready: ready)
+            var result = try JSON.value(snapshot()).object ?? [:]
+            if let ready { result["draftReady"] = .bool(ready) }
+            return .object(result)
         case "suggestDone":
             let id = try Self.requestID(body)
             guard let request = try? body.decode(Companion.DeskSuggestDoneRequest.self) else { throw Failure(status: 400, message: "Give a reason for suggesting Done.") }
@@ -1679,12 +1697,14 @@ final class DeskStore {
                 // Waiting on something silenced is waiting, not working; a thread with no task
                 // shows only when it needs Shelby.
                 continue
-            } else if session.isWorkingOn {
+            } else if session.isRunning || task?.draftReview?.ready == false
+                        || (session.isWorkingOn && task?.draftReview == nil) {
                 // A work thread between turns, waiting on its background work, is working too.
                 let name = CompanionMapper.heading(session)
                 working.append((session.record.turnStartedAt ?? session.record.updatedAt,
                                 .init(id: session.id, title: name.title, place: placeName(session), subtitle: name.subtitle,
-                                      activity: session.lastActionSummary.map { Self.short($0, limit: 160) }, since: session.record.turnStartedAt,
+                                      activity: !session.isRunning && task?.draftReview?.ready == false ? "Draft in progress" : session.lastActionSummary.map { Self.short($0, limit: 160) },
+                                      since: session.record.turnStartedAt ?? task?.draftReview?.changedAt,
                                       task: task?.id, taskText: task?.text, goal: task?.goal, origin: task?.origin,
                                       check: task.flatMap { DeskOriginRules.check($0.origin, column: .working, since: $0.linkedAt ?? $0.createdAt) },
                                       autoStarted: task?.autoStarted,
@@ -1729,7 +1749,9 @@ final class DeskStore {
         }
         return Content(needsYou: needs.sorted(by: newestFirst).map(\.item), incoming: incoming,
                        working: working.sorted(by: newestFirst).map(\.item), silenced: silenced.sorted(by: newestFirst).map(\.item),
-                       ready: Array(ready.sorted(by: newestFirst).prefix(Self.readyLimit).map(\.item)),
+                       ready: ready.sorted(by: newestFirst).enumerated().compactMap { index, entry in
+                           index < Self.readyLimit || entry.item.draftTitle != nil ? entry.item : nil
+                       },
                        done: done.map { (date: $0.completedAt, item: $0) }.sorted(by: newestFirst).map(\.item),
                        linked: linked, sourcePull: sourcePullState(), onHold: heldItems,
                        followed: followed.filter { byID[$0] != nil }.sorted { $0.uuidString < $1.uuidString },
@@ -1809,6 +1831,13 @@ final class DeskStore {
                 tasks[index].dismissedAt = nil
                 changed = true
             }
+            if tasks[index].isOpen, tasks[index].heldAt == nil {
+                let review = Self.review(for: tasks[index], in: session)
+                if review != tasks[index].draftReview {
+                    tasks[index].draftReview = review
+                    changed = true
+                }
+            }
             if tasks[index].followsThread == true, let name = Self.threadName(session), name != tasks[index].text {
                 tasks[index].text = name
                 changed = true
@@ -1819,22 +1848,99 @@ final class DeskStore {
         return changed || tasks.count < before
     }
 
-    /// A thread carrying a task, idle and asking nothing: Review, however long
-    /// ago it finished, with its last reply's first sentence. The caller has checked it waits
-    /// on nothing.
-    /// Returns a short label when a reply includes a copy-ready ```draft / ```email communication.
+    private struct DraftBlock {
+        let email: Bool
+        let subject: String?
+    }
+
+    private static func draftBlock(in text: String) -> DraftBlock? {
+        guard let block = Prompts.extractDraftBlocks(in: text).last, let body = clean(block) else { return nil }
+        let first = body.prefix { !$0.isNewline }
+        let email = first.lowercased().hasPrefix("subject:")
+        return DraftBlock(email: email, subject: email ? clean(String(first.dropFirst("subject:".count))) : nil)
+    }
+
     static func draftSummary(in text: String) -> String? {
-        guard let block = Prompts.extractDraftBlocks(in: text).last else { return nil }
-        let trimmed = block.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if let first = trimmed.components(separatedBy: "\n").first, first.lowercased().hasPrefix("subject:") {
-            let subject = String(first.dropFirst("subject:".count)).trimmingCharacters(in: .whitespaces)
-            if !subject.isEmpty {
-                return Self.short("Email draft: \(subject)", limit: 64)
-            }
-            return "Email draft ready"
+        guard let block = draftBlock(in: text) else { return nil }
+        if let subject = block.subject { return short("Email draft: \(subject)", limit: 64) }
+        return block.email ? "Email draft ready" : "Draft ready"
+    }
+
+    // Look only at provider-confirmed communication actions and the final answer
+    // in this user turn. Browser clicks and composer autosaves are not evidence.
+    private enum DraftSignal {
+        case saved(String?)
+        case delivered
+    }
+
+    private static func draftSignal(_ items: ArraySlice<DisplayItem>, revising: Bool) -> DraftSignal? {
+        let reply = items.last { $0.kind == .assistant && $0.phase == .final }
+        let text = reply?.text ?? ""
+        // Most turns have neither a communication tool nor draft language.
+        let tools = items.reversed().compactMap { item -> String? in
+            guard item.kind == .tool, item.toolState == .done, let key = item.tool?.lowercased(),
+                  ["outlook", "gmail", "mail", "clickup", "microsoft365", "microsoft_365"].contains(where: key.contains)
+            else { return nil }
+            let name = key.components(separatedBy: "/").last?.components(separatedBy: "__").last ?? key
+            return name.replacingOccurrences(of: #"^(outlook|gmail|mail|clickup|microsoft365|microsoft_365)_"#, with: "", options: .regularExpression)
+                .replacingOccurrences(of: "_", with: "")
         }
-        return "Draft ready"
+        guard revising || !tools.isEmpty || text.contains("```") || text.prefix(500).localizedCaseInsensitiveContains("draft") else { return nil }
+        let first = String(text.prefix(500)).replacingOccurrences(of: "**", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if first.range(of: #"(?i)^(?:I(?:'ve|’ve)?\s+)?(?:sent|posted|published|discarded|deleted)\b|^(?:the )?(?:message|reply|email|comment|draft) (?:was |has been )?(?:sent|posted|deleted|discarded)\b"#, options: .regularExpression) != nil {
+            return .delivered
+        }
+        let block = text.contains("```") ? draftBlock(in: text) : nil
+        let subject = block?.subject
+        for action in tools {
+            switch action {
+            case "senddraft", "sendmessage", "sendemail", "sendmail", "deletedraft", "postcomment", "createtaskcomment":
+                return .delivered
+            case "savedraft", "createdraft", "updatedraft", "createemaildraft", "createreplydraft", "createcommentdraft", "draftemail", "createforward", "createreply", "createreplyall":
+                return .saved(subject)
+            default: continue
+            }
+        }
+        if block != nil { return .saved(subject) }
+        // Confirmations from agent-browser have no dedicated save event. Accept
+        // an affirmative save report, never a proposal, quoted text or tool input.
+        let confirmation = #"(?i)^(?:(?:I(?:'ve|’ve)? )?(?:saved|updated|created) (?:as )?(?:a |an |the |your )?(?:unsent )?(?:outlook |gmail |clickup |email |comment |reply )*draft\b(?! (?:plan|file|document|report|design|proposal)\b)|(?:the )?(?:outlook |gmail |clickup |email |comment |reply )*draft (?:is |was |has been )?(?:saved|updated)\b|(?:I )?saved [^\n.]{1,90} (?:to|in) (?:your )?(?:outlook |gmail )drafts\b)"#
+        guard first.localizedCaseInsensitiveContains("draft"),
+              first.range(of: confirmation, options: .regularExpression) != nil,
+              first.range(of: #"(?i)\b(?:failed|couldn['’]t|unable|not saved|already sent|and (?:sent|posted)|I (?:sent|posted))\b"#, options: .regularExpression) == nil
+        else { return nil }
+        let line = first.components(separatedBy: .newlines).first ?? ""
+        let title = line.range(of: #"(?:[Dd]raft|[Ss]aved|[Ss]ubject|[Dd]rafts|Outlook|Gmail|ClickUp)\s*[:–—]\s*"#, options: .regularExpression)
+            .flatMap { clean(String(line[$0.upperBound...])) }
+        return .saved(title)
+    }
+
+    private static func review(for task: TaskRecord, in session: ChatSession) -> DraftReview? {
+        let old = task.draftReview
+        if old == nil && session.isRunning { return nil }
+        guard session.ensureHistory() else { return old }
+        let items = session.items
+        let user = items.lastIndex { $0.kind == .user && $0.automatic != true }
+        let userID = user.map { items[$0].id }
+        let sameTurn = old?.userID == userID
+        // An explicit state wins over any earlier evidence in the same turn.
+        if sameTurn, let old, old.manual { return old }
+        if !session.isRunning {
+            let turn = items.suffix(from: user.map { $0 + 1 } ?? items.startIndex)
+            switch draftSignal(turn, revising: old != nil) {
+            case .saved(let subject):
+                let title = subject.map { short($0, limit: 120) }
+                if sameTurn, old?.ready == true, old?.subject == title { return old }
+                return DraftReview(ready: true, userID: userID, subject: title,
+                                   changedAt: turn.last?.timestamp ?? session.record.updatedAt)
+            case .delivered: return nil
+            case nil: break
+            }
+        }
+        guard let old else { return nil }
+        if sameTurn { return old }
+        return DraftReview(ready: false, userID: userID, subject: nil, changedAt: session.record.updatedAt)
     }
 
     private func finished(_ session: ChatSession, task: TaskRecord?) -> Finished {
@@ -1842,9 +1948,17 @@ final class DeskStore {
         let name = CompanionMapper.heading(session)
         let last = session.items.last(where: { $0.kind == .user || ($0.kind == .assistant && $0.phase == .final) })
         let reply = last?.kind == .assistant ? last : nil
-        let date = reply?.timestamp ?? session.record.updatedAt
-        let text = reply.flatMap { ChatSession.firstSentence(of: $0.text, limit: 160) } ?? (reply == nil ? "No reply yet." : "Finished its reply.")
-        let draftTitle = reply.flatMap { Self.draftSummary(in: $0.text) }
+        let review = task?.draftReview
+        let date = review?.changedAt ?? reply?.timestamp ?? session.record.updatedAt
+        let text: String
+        if let review {
+            let subject = review.subject ?? reply.flatMap { Self.draftBlock(in: $0.text)?.subject }
+            text = Self.short(subject ?? task?.origin?.title ?? task?.text ?? "Draft ready to review", limit: 120)
+        } else {
+            text = reply.flatMap { ChatSession.firstSentence(of: $0.text, limit: 160) }
+                ?? (reply == nil ? "No reply yet." : "Finished its reply.")
+        }
+        let draftTitle = review?.ready == true ? "Draft ready to review" : nil
         return Finished(date: date, item: .init(id: session.id, title: name.title, place: placeName(session), subtitle: name.subtitle,
                                                 text: text, finishedAt: date, task: task?.id, taskText: task?.text, goal: task?.goal,
                                                 assets: reply.map { Self.assets(of: $0, folder: session.workingFolder) }.flatMap { $0.isEmpty ? nil : $0 },
@@ -1916,6 +2030,9 @@ final class DeskStore {
                 return Waiting(date: date, item: waiting, itemID: request.id)
             }
         }
+        // A draft has its own review card. Keep genuine pending requests above
+        // actionable, without duplicating “Should I send it?” as a second card.
+        if openTask(for: session.id)?.draftReview != nil { return [] }
         // A question in a reply: the last thing said is the agent's, asking. Sidequests and
         // automation runs report to their session, not to Shelby.
         // A work thread's reply between turns (background work still going) is progress.
@@ -3269,12 +3386,23 @@ final class DeskStore {
     }
 
     /// Surgical update to an existing Desk card (used by Agents and `desk update`).
-    func updateTask(_ id: UUID, _ request: Companion.DeskTaskUpdateRequest) throws {
+    func updateTask(_ id: UUID, _ request: Companion.DeskTaskUpdateRequest, ready: Bool? = nil) throws {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else {
             throw Failure(status: 404, message: "That task is gone.")
         }
         let deskAgent = request.agentID.flatMap { aid in agents.first { $0.id == aid } }
         if let deskAgent { try assertInScope(task: tasks[index], agent: deskAgent) }
+        if let ready {
+            guard request.hold != true, request.resume != true, tasks[index].isOpen,
+                  tasks[index].heldAt == nil, let chat = tasks[index].chatID,
+                  let session = model?.sessions.first(where: { $0.id == chat && $0.record.archivedAt == nil })
+            else { throw Failure(status: 409, message: "Review requires an open, linked task. Resume a held task first.") }
+            session.ensureHistory()
+            tasks[index].draftReview = DraftReview(ready: ready, userID: session.items.last { $0.kind == .user && $0.automatic != true }?.id,
+                                                   subject: ready ? Self.clean(request.agentNote).map { Self.short($0, limit: 120) } : nil,
+                                                   changedAt: Self.wholeSeconds(), manual: true)
+            silences.removeAll { $0.chatID == chat && ($0.kind == "reply" || $0.kind == "ready") }
+        }
         if let title = Self.clean(request.title) {
             tasks[index].text = String(title.prefix(400))
         }

@@ -1106,7 +1106,7 @@ struct DeskReadyRow: View {
             .buttonStyle(.plain)
             .deskFrame("readyOpen:\(item.id)")
 
-            if let draftTitle = item.draftTitle ?? session?.items.last(where: { $0.kind == .assistant && $0.phase == .final }).flatMap({ DeskStore.draftSummary(in: $0.text) }),
+            if let draftTitle = item.draftTitle,
                !draftTitle.isEmpty {
                 DeskDraftReadyPill(title: draftTitle)
             }

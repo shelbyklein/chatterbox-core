@@ -644,7 +644,11 @@ final class DeskModel {
         }
         needs.sort { $0.date == $1.date ? $0.need.id.uuidString < $1.need.id.uuidString : $0.date > $1.date }
         // Only threads carrying a task (all of them from a service older than tasks).
-        let working = Attention.shared.workingChats(in: model).filter { !heldChats.contains($0.id) && !waiting.contains($0.id) && (carried == nil || carried?[$0.id] != nil) }.map { session in
+        let reviewing = Set((snapshot?.ready ?? []).filter { $0.draftTitle != nil }.map(\.id))
+        var working = Attention.shared.workingChats(in: model).filter {
+            !heldChats.contains($0.id) && !waiting.contains($0.id) && (carried == nil || carried?[$0.id] != nil)
+                && ($0.isRunning || !reviewing.contains($0.id))
+        }.map { session in
             let name = CompanionMapper.heading(session)
             return Companion.DeskWorking(id: session.id, title: name.title, place: Self.placeName(of: session, in: model), subtitle: name.subtitle,
                                          activity: session.lastActionSummary, since: session.record.turnStartedAt,
@@ -652,6 +656,12 @@ final class DeskModel {
                                          goal: carried?[session.id]?.goal)
         }
         let all = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Draft revisions can be Working even while the linked thread is idle.
+        let local = Set(working.map(\.id))
+        working += (snapshot?.working ?? []).filter { item in
+            !local.contains(item.id) && !waiting.contains(item.id) && !heldChats.contains(item.id)
+                && all[item.id]?.record.archivedAt == nil && (carried == nil || carried?[item.id] != nil)
+        }
         let ready = (snapshot?.ready ?? []).filter { item in
             guard !completing.contains(item.id), !silencing.contains(Self.readyKey(item)) else { return false }
             guard let session = all[item.id] else { return true }
