@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "Archie can watch Outlook on the Mac Studio while your MacBook sleeps. Other schedules stay on their current Mac.",
             "Outlook watchers have their own read-only tabs. Drafting sessions can reopen a saved draft and verify it before the Desk marks it Ready.",
             "Agent Browser suggests the Homebrew Node repair when a required library is missing.",
             "Archie checks Outlook Inbox and Sent Items every 20 minutes during active hours. New replies wait safely while the chat is busy.",

@@ -2550,6 +2550,75 @@ final class DeskStore {
         }
         return cleaned.isEmpty ? nil : cleaned
     }
+    /// A host-local handoff, never part of workspace sync. Only the running
+    /// daemon writes Desk state. Stage the destination after the source receipt.
+    struct MailHandoff: Codable {
+        let agentID: UUID
+        let watcherID: UUID
+        let studio: Bool
+        let watcher: Companion.DeskAgentWatcher?
+    }
+
+    func applyMailHandoff(_ request: MailHandoff, studio: Bool) throws {
+        guard request.studio == studio, let index = agents.firstIndex(where: { $0.id == request.agentID }) else {
+            throw RuntimeFailure("Mail handoff belongs to a different host or agent.")
+        }
+        let previous = agents[index].watchers
+        var watchers = previous ?? []
+        if studio {
+            guard let watcher = request.watcher, watcher.id == request.watcherID,
+                  watcher.kind == "agentBrowserEmail", watcher.includeSent == true,
+                  AgentBrowserEmailScraper.sentURL(watcher.url) != nil,
+                  agents[index].enabled else { throw RuntimeFailure("Invalid Outlook handoff.") }
+            if watchers.contains(where: { $0.id == watcher.id && $0.kind == watcher.kind && $0.url == watcher.url && $0.includeSent == true }) { return }
+            guard !watchers.contains(where: { $0.kind == watcher.kind }),
+                  !agents.contains(where: { $0.watchers?.contains(where: { $0.id == watcher.id }) == true }) else {
+                throw RuntimeFailure("An existing watcher would be duplicated.")
+            }
+            watchers.append(watcher)
+        } else {
+            guard request.watcher == nil else { throw RuntimeFailure("Invalid source handoff.") }
+            guard let i = watchers.firstIndex(where: { $0.id == request.watcherID }) else {
+                throw RuntimeFailure("Source watcher not found.")
+            }
+            guard watchers[i].kind == "agentBrowserEmail" else { throw RuntimeFailure("Only mail monitoring can move.") }
+            watchers.remove(at: i)
+        }
+        agents[index].watchers = watchers.isEmpty ? nil : watchers
+        revision += 1
+        do { try persist() }
+        catch { agents[index].watchers = previous; revision -= 1; throw error }
+    }
+
+    /// Only one explicitly assigned mailbox may run automatically on the Studio.
+    func automaticWatcherAgents(studio: Bool, assignment: MailHandoff?) -> [Companion.DeskAgent] {
+        guard studio else { return agents }
+        guard let assignment, assignment.studio, var agent = agent(id: assignment.agentID),
+              let mailbox = agent.watchers?.first(where: {
+                  $0.id == assignment.watcherID && $0.kind == "agentBrowserEmail" &&
+                  AgentBrowserEmailScraper.sentURL($0.url) != nil
+              }) else { return [] }
+        agent.watchers = [mailbox]
+        return [agent]
+    }
+
+    func prepareMailHandoff(studio: Bool) throws -> MailHandoff? {
+        let folder = file.deletingLastPathComponent().appendingPathComponent("Desk")
+        let pending = folder.appendingPathComponent("outlook-handoff.json")
+        let receipt = folder.appendingPathComponent("outlook-host.json")
+        let fm = FileManager.default
+        if fm.fileExists(atPath: pending.path) {
+            let data = try Data(contentsOf: pending)
+            let request = try Companion.decoder.decode(MailHandoff.self, from: data)
+            try applyMailHandoff(request, studio: studio)
+            let done = MailHandoff(agentID: request.agentID, watcherID: request.watcherID, studio: studio, watcher: nil)
+            try Companion.encoder.encode(done).write(to: receipt, options: .atomic)
+            try fm.removeItem(at: pending)
+        }
+        guard fm.fileExists(atPath: receipt.path) else { return nil }
+        return try Companion.decoder.decode(MailHandoff.self, from: Data(contentsOf: receipt))
+    }
+
 
     func checkAgentWatchers(_ id: UUID, watcherID: UUID? = nil) throws {
         guard let deskAgent = agents.first(where: { $0.id == id }) else {
