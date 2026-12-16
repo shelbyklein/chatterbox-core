@@ -642,6 +642,8 @@ struct SafeAreaToOwnFrame: UIViewControllerRepresentable {
 struct MobileSettingsSheet: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(MobileAppearance.keyboardButtonKey, store: AppPreferences.defaults)
+    private var keyboardButton: MobileAppearance.KeyboardButtonPosition = .right
     @State private var confirmingUnpair = false
     @AppStorage(SendDelayPreference.enabledKey) private var sendDelayEnabled = false
     @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
@@ -702,6 +704,19 @@ struct MobileSettingsSheet: View {
                 } footer: {
                     // Shake to Screenshot is gone (Shelby, 2026-12-08: it didn't work for her); Feedback in the menu does it.
                     Text("Choose which items appear in the ⋯ menu.")
+                }
+                Section {
+                    Picker("Hide Keyboard Button", selection: $keyboardButton) {
+                        Text("Left").tag(MobileAppearance.KeyboardButtonPosition.left)
+                        Text("Right").tag(MobileAppearance.KeyboardButtonPosition.right)
+                        Text("None").tag(MobileAppearance.KeyboardButtonPosition.none)
+                    }
+                    .pickerStyle(.segmented)
+                    .accessibilityIdentifier("settings-hide-keyboard-button")
+                } header: {
+                    Text("Hide Keyboard Button")
+                } footer: {
+                    Text("You can also scroll the conversation to dismiss the keyboard.")
                 }
                 Section {
                     Toggle("Delay sending prompts", isOn: $sendDelayEnabled)

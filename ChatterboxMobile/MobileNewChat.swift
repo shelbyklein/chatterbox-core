@@ -149,6 +149,9 @@ struct MobileNewChatSheet: View {
     @State private var confirmingDiscard = false
     @State private var unpromotedChat: Companion.ChatDetail?
     @State private var showingSettings = false
+    @AppStorage(MobileAppearance.keyboardButtonKey, store: AppPreferences.defaults)
+    private var keyboardButton: MobileAppearance.KeyboardButtonPosition = .right
+    @Environment(\.layoutDirection) private var direction
     @FocusState private var typing: Bool
     /// Its name; empty: named from the first message.
     @State private var name = ""
@@ -315,8 +318,8 @@ struct MobileNewChatSheet: View {
                         Button("Keep editing", role: .cancel) {}
                     }
                 }
-                if typing {
-                    ToolbarItem(placement: .confirmationAction) {
+                if typing && keyboardButton != .none {
+                    ToolbarItem(placement: keyboardButton.isLeading(in: direction) ? .topBarLeading : .confirmationAction) {
                         Button { typing = false } label: { Image(systemName: "keyboard.chevron.compact.down") }
                             .accessibilityLabel("Hide keyboard")
                     }

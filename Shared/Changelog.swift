@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-15", changes: [
+            "On iPhone and Duo, choose Left, Right, or None for the Hide Keyboard button in Settings.",
             "Desk moves a draft to Waiting for response when you confirm you sent it or a source check verifies the send.",
             "Desk now flags saved communication drafts in Ready with their subject and moves them back to Working when you reply.",
             "Fixed a crash in Chatterbox Dev on iPhone and Duo when opening a thread or creating a new chat.",

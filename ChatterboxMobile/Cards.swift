@@ -213,6 +213,9 @@ struct ApprovalCard: View {
 
 /// Questions the agent asked: pick options (or type your own), then send them all at once.
 struct QuestionsCard: View {
+    @AppStorage(MobileAppearance.keyboardButtonKey, store: AppPreferences.defaults)
+    private var keyboardButton: MobileAppearance.KeyboardButtonPosition = .right
+    @Environment(\.layoutDirection) private var direction
     let item: Companion.Item
     let questions: [Companion.Question]
     /// When set (the pinned active question composer), the questions list scrolls inside the
@@ -251,25 +254,30 @@ struct QuestionsCard: View {
         self.answer = answer
     }
 
+    @ViewBuilder private var keyboardDismissButton: some View {
+        if keyboardButton != .none, isPending, keyboardVisible, let onDismissKeyboard {
+            Button(action: onDismissKeyboard) {
+                Image(systemName: "keyboard.chevron.compact.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Hide keyboard")
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
+                if keyboardButton.isLeading(in: direction) { keyboardDismissButton }
                 Label(delivery?.label ?? (isPending ? "Question" : "Answered"), systemImage: isPending ? "questionmark.bubble.fill" : (delivery == .dismissed ? "xmark.bubble" : "checkmark.bubble"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(isPending ? Color.attention : Color.metadata)
                 Spacer()
-                if isPending, keyboardVisible, let onDismissKeyboard {
-                    Button(action: onDismissKeyboard) {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color(uiColor: .secondarySystemBackground)))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Hide keyboard")
-                }
+                if !keyboardButton.isLeading(in: direction) { keyboardDismissButton }
             }
             if let maxScrollHeight, isPending {
                 // Leave room for card padding, header, and pinned Send Answers / Skip bar.

@@ -264,6 +264,8 @@ struct ChatDetailView: View {
     @State private var error: String?
     @State private var retryingRateLimit = false
     @FocusState private var composing: Bool
+    @AppStorage(MobileAppearance.keyboardButtonKey, store: AppPreferences.defaults)
+    private var keyboardButton: MobileAppearance.KeyboardButtonPosition = .right
     @State private var keyboardVisible = false
     @State private var keyboardHeight: CGFloat = 0
     @State private var latestQueueEvent: QueueEnqueueEvent?
@@ -806,11 +808,11 @@ struct ChatDetailView: View {
                 keyboardVisible = false
                 keyboardHeight = 0
             }
-            // Above the message box: a hide-keyboard pill while the keyboard is open, and a
-            // scroll-to-bottom button when scrolling down toward the end of the thread.
+            // The jump button stays on the right regardless of the keyboard preference.
             .overlay(alignment: .bottomTrailing) {
                 HStack(spacing: 0) {
-                    if keyboardShown {
+                    if keyboardButton != .left { Spacer(minLength: 0) }
+                    if keyboardShown && keyboardButton != .none {
                         Button {
                             dismissKeyboard()
                         } label: {
@@ -829,6 +831,7 @@ struct ChatDetailView: View {
                         .accessibilityHint("Closes the keyboard")
                         .accessibilityIdentifier("dismiss-keyboard")
                     }
+                    if keyboardButton == .left { Spacer(minLength: 0) }
                     if showScrollToBottom && detail != nil {
                         Button {
                             jumpInTranscript(proxy)
@@ -849,7 +852,8 @@ struct ChatDetailView: View {
                         .accessibilityIdentifier("scroll-to-bottom")
                     }
                 }
-                .padding(.trailing, 4)
+                .environment(\.layoutDirection, .leftToRight)
+                .padding(.horizontal, 4)
                 .padding(.bottom, 2)
                 .animation(.easeOut(duration: 0.18), value: keyboardShown)
                 .animation(.easeOut(duration: 0.18), value: showScrollToBottom)

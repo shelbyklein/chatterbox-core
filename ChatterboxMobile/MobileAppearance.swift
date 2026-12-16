@@ -3,6 +3,15 @@ import SwiftUI
 /// The phone's own look: light or dark, and each agent's color (the same choices as the Mac's
 /// Settings → Appearance). Kept on this device.
 enum MobileAppearance {
+    enum KeyboardButtonPosition: String {
+        case left, right, none
+
+        func isLeading(in direction: LayoutDirection) -> Bool {
+            self == (direction == .leftToRight ? .left : .right)
+        }
+    }
+
+    static let keyboardButtonKey = "mobileHideKeyboardButtonPosition"
     static let schemeKey = "mobileThemeScheme"          // system | light | dark
     static let claudeKey = "readerClaudeColor"
     static let codexKey = "readerCodexColor"
