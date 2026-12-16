@@ -1088,7 +1088,7 @@ enum AgentBrowserEmailScraper {
           try { tabs.find(t=>t!==active).click(); await delay(550); await scan(); }
           finally { if(safe()) active.click(); }
         }
-        if (!messages.length && !document.querySelector('[role="listbox"]') && !/folder is empty|nothing in here|no messages/i.test(document.body.innerText))
+        if (!messages.length && !/folder is empty|nothing in here|no messages|nothing to show|no items in this folder/i.test(document.body.innerText))
           throw Error('Mailbox did not load');
         return JSON.stringify({signedOut:false,url:href,messages});
       }
@@ -1246,10 +1246,10 @@ enum AgentBrowserEmailScraper {
             try? await Task.sleep(for: .seconds(5))
         }
 
-        var scrape = try await evaluateScrape(wsURL: wsURL, session: session)
+        var scrape = try await evaluateScrape(wsURL: wsURL, session: session, outlook: outlook)
         if !scrape.signedOut && scrape.messages.isEmpty && createdFreshTab {
             try? await Task.sleep(for: .seconds(4))
-            scrape = try await evaluateScrape(wsURL: wsURL, session: session)
+            scrape = try await evaluateScrape(wsURL: wsURL, session: session, outlook: outlook)
         }
         if outlook && !scrape.signedOut {
             guard matches(RawTab(id: tab.id, title: "", url: scrape.url)),
@@ -1287,12 +1287,18 @@ enum AgentBrowserEmailScraper {
         return try? JSONDecoder().decode(RawTab.self, from: data)
     }
 
-    private static func evaluateScrape(wsURL: URL, session: URLSession) async throws -> ScrapeResult {
+    private static func evaluateScrape(wsURL: URL, session: URLSession, outlook: Bool) async throws -> ScrapeResult {
         let ws = session.webSocketTask(with: wsURL)
         ws.maximumMessageSize = 8 * 1024 * 1024
         ws.resume()
         defer { ws.cancel(with: .normalClosure, reason: nil) }
 
+        // Outlook suspends virtual rows in hidden tabs. Emulate focus only on
+        // the dedicated watcher target for this CDP session. The user's active
+        // tab stays put and disconnecting clears the emulation.
+        if outlook {
+            try await ws.send(.string(#"{"id":2,"method":"Emulation.setFocusEmulationEnabled","params":{"enabled":true}}"#))
+        }
         let payload: [String: Any] = [
             "id": 1,
             "method": "Runtime.evaluate",
@@ -1321,7 +1327,11 @@ enum AgentBrowserEmailScraper {
             @unknown default: continue
             }
             guard let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
-                  (obj["id"] as? Int) == 1 else { continue }
+                  let id = obj["id"] as? Int else { continue }
+            if outlook && id == 2 && obj["error"] != nil {
+                throw RuntimeFailure("Couldn’t refresh the background Outlook tab.")
+            }
+            guard id == 1 else { continue }
             if let err = obj["error"] as? [String: Any] {
                 throw RuntimeFailure((err["message"] as? String) ?? "CDP Runtime.evaluate error")
             }
