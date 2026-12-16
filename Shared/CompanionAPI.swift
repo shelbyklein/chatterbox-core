@@ -707,6 +707,8 @@ enum Companion {
         var mode: String = "askInChat"
         /// URL or saved site ID for Agent Browser (e.g. "https://outlook.cloud.microsoft/mail/inbox").
         var url: String = "https://outlook.cloud.microsoft/mail/inbox"
+        /// Collect both Outlook folders independently, including mail already read elsewhere.
+        var includeSent: Bool? = nil
         /// Email domain for Apple Mail (e.g. "usarchery.org") or optional account label.
         var account: String = ""
         /// Poll interval in minutes (1...1440).
@@ -735,7 +737,7 @@ enum Companion {
 
         var kindLabel: String {
             switch kind {
-            case "agentBrowserEmail": return "Agent Browser Email"
+            case "agentBrowserEmail": return includeSent == true ? "Outlook Inbox + Sent" : "Agent Browser Email"
             case "appleMail": return "Apple Mail"
             case "assignedThreads": return "Assigned Threads"
             case "clickup": return "ClickUp"
@@ -763,6 +765,14 @@ enum Companion {
                 parts.append(mode == "quietTriage" ? "Quiet triage" : "Ask in chat")
             }
             return parts.joined(separator: " · ")
+        }
+
+        mutating func useOutlookSweep() {
+            includeSent = true
+            intervalMinutes = 20
+            activeStartHour = 7
+            activeEndHour = 19
+            unreadOnly = false
         }
 
         static func defaultOutlookEmail(name: String = "Email Watcher") -> DeskAgentWatcher {

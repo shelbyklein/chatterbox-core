@@ -587,7 +587,7 @@ struct DeskAgentWatcherEditorSheet: View {
     @State private var ignoreText = ""
     @State private var keywordsText = ""
 
-    private static let intervalChoices = [1, 3, 5, 10, 15, 30, 60, 120]
+    private static let intervalChoices = [1, 3, 5, 10, 15, 20, 30, 60, 120]
 
     private var isThreadsWatcher: Bool { watcher.kind == "assignedThreads" }
 
@@ -637,6 +637,14 @@ struct DeskAgentWatcherEditorSheet: View {
                                 }
                             }
                             .fixedSize()
+                        }
+                        if AgentBrowserEmailScraper.sentURL(watcher.url) != nil {
+                            Toggle("Watch Inbox and Sent Items", isOn: Binding(
+                                get: { watcher.includeSent == true },
+                                set: { if $0 { watcher.useOutlookSweep() } else { watcher.includeSent = false } }
+                            ))
+                            Text("Includes read mail and human replies in notifications. Starts with a 20-minute interval from 7 AM to 7 PM.")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     } else if watcher.kind == "appleMail" {
                         TextField("Account domain", text: $watcher.account, prompt: Text("usarchery.org"))
@@ -689,7 +697,9 @@ struct DeskAgentWatcherEditorSheet: View {
                         Text("Skips newsletters, receipts, calendar auto-replies, and automated notifications before messaging you.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Toggle("Unread emails only", isOn: $watcher.unreadOnly)
+                        if watcher.includeSent != true || watcher.kind != "agentBrowserEmail" {
+                            Toggle("Unread emails only", isOn: $watcher.unreadOnly)
+                        }
                         TextField("Always flag (VIP senders)", text: $vipText, prompt: Text("samantha@usarchery.org, ryan@usarchery.org"))
                         TextField("Always ignore (senders / domains)", text: $ignoreText, prompt: Text("noreply@, newsletter@"))
                         TextField("Only include keywords (optional)", text: $keywordsText, prompt: Text("invoice, urgent, proof"))

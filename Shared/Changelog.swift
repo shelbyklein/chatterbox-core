@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "Archie checks Outlook Inbox and Sent Items every 20 minutes during active hours. New replies wait safely while the chat is busy.",
+            "Email watchers flag replies from people, including outside senders and comments delivered through ClickUp and ReviewStudio.",
             "Hub agents can start work in a named Space and see where each work thread lives.",
             "Agents can follow Hub links through parent threads and explicitly reopen an archived thread for a follow-up.",
             "Pick a Claude, Codex, Gemini or Bedrock color in Appearance and it follows you across Macs, iPhone and Duo.",

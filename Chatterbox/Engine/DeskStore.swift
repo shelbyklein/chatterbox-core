@@ -334,6 +334,20 @@ final class DeskStore {
             followed = Set(saved.followed ?? [])
             sourceChecks = saved.sourceChecks ?? [:]
             agents = saved.agents ?? []
+            // Upgrade the original USA Archery preset in place. Keep its ID,
+            // enabled state, weekday selection and explicit sender exclusions.
+            for i in agents.indices where agents[i].name == "Archie" && agents[i].scopeLabel == "USA Archery" {
+                guard var watchers = agents[i].watchers else { continue }
+                for j in watchers.indices {
+                    let w = watchers[j]
+                    if w.kind == "agentBrowserEmail", w.includeSent == nil, w.enabled,
+                       w.intervalMinutes == 5, w.activeStartHour == 8, w.activeEndHour == 20,
+                       AgentBrowserEmailScraper.sentURL(w.url) != nil {
+                        watchers[j].useOutlookSweep()
+                    }
+                }
+                agents[i].watchers = watchers
+            }
             for agent in agents {
                 if let hubDir = hubFolder(forAgent: agent.id) {
                     DeskMemory.migrateToHubIfNeeded(agentID: agent.id, hubFolder: hubDir)
