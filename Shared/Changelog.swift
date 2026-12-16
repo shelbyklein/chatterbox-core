@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-15", changes: [
+            "Fixed a crash in Chatterbox Dev on iPhone and Duo when opening a thread or creating a new chat.",
             "On Mac, queued messages now show Edit, Send Next and Send Now in that order.",
             "On iPhone and Duo, Send Next is now a round arrow button beside Send Now in the queue.",
             "On iPhone and Duo, Recall & Edit and Send Now line up with the bottom of a message bubble during the send delay.",

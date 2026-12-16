@@ -198,6 +198,14 @@ private struct SeenSyncModifier: ViewModifier {
     }
 }
 
+/// Build each large section in its own SwiftUI body pass. Building the screen,
+/// inset and editor together can exhaust the main thread stack on device in Dev.
+/// Keep the type boundary outside the editor so its focus and draft survive updates.
+private struct ChatDetailSection: View {
+    let content: () -> AnyView
+    var body: some View { content() }
+}
+
 /// One chat: its transcript, kept current while it's open, and a message box.
 struct ChatDetailView: View {
     let chat: Companion.ChatSummary
@@ -370,7 +378,7 @@ struct ChatDetailView: View {
         .onChange(of: composerState.sendPending) { _, pending in if pending { sendIfPending() } }
         // The Desk says which task this session carries (its menu's task items).
         .task(id: chat.id) { _ = try? await store.desk() }
-        .safeAreaInset(edge: .bottom) { composer }
+        .safeAreaInset(edge: .bottom) { ChatDetailSection { AnyView(composer) } }
         .overlay {
             if showingAbout, aboutColumn == nil {
                 MobileAboutDropDown(isPresented: $showingAbout) { aboutPanel }
@@ -520,7 +528,7 @@ struct ChatDetailView: View {
     }
 
     var body: some View {
-        chatBody
+        ChatDetailSection { AnyView(chatBody) }
         .navigationTitle(chatNavigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
@@ -1797,7 +1805,7 @@ struct ChatDetailView: View {
                 if let media = geminiMedia, media.isFull {
                     geminiMediaFullBanner(media, canFork: detail?.canFork == true, isRunning: summary.isRunning)
                 }
-                composerRow
+                ChatDetailSection { AnyView(composerRow) }
             }
         }
         .onChange(of: pendingQuestion?.id) { _, id in
