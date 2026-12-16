@@ -24,6 +24,7 @@ extension ChatSession {
         shellJobs[itemID] = job
         onChange?(self)
         let folder = workingFolder
+        trackContextEdit(itemID.uuidString, command: command)
         Task { [weak self] in
             let result = await Self.execute(command, in: folder, job: job) { text in
                 Task { @MainActor in self?.updateItem(itemID) { $0.detail = text } }
@@ -31,6 +32,7 @@ extension ChatSession {
             await MainActor.run {
                 guard let self else { return }
                 self.shellJobs[itemID] = nil
+                self.finishContextEdit(itemID.uuidString, success: !result.stopped && result.status == 0)
                 var text = result.display
                 if result.stopped { text += text.isEmpty ? "(stopped)" : "\n(stopped)" }
                 self.updateItem(itemID) {

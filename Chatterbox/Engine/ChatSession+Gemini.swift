@@ -524,6 +524,7 @@ extension ChatSession {
             return true
         case "tool_call":
             guard let callID = update["toolCallId"]?.string else { return false }
+            observeGeminiEdit(update, id: callID)
             // Anything said before a tool call was narration, not the answer.
             markGeminiTextAsCommentary()
             geminiTextItem = nil
@@ -540,7 +541,9 @@ extension ChatSession {
             }
             return true
         case "tool_call_update":
-            guard let callID = update["toolCallId"]?.string, let item = geminiToolItems[callID] else { return false }
+            guard let callID = update["toolCallId"]?.string else { return false }
+            observeGeminiEdit(update, id: callID)
+            guard let item = geminiToolItems[callID] else { return false }
             updateItem(item) { Self.applyGeminiTool(update, to: &$0) }
             let status = update["status"]?.string
             if status == "completed" || status == "failed" {
@@ -593,6 +596,25 @@ extension ChatSession {
             }
         }
         return title
+    }
+
+    private func observeGeminiEdit(_ call: JSON, id: String) {
+        let key = "gemini:" + id
+        let input = call["rawInput"] ?? call["args"]
+        let isEdit = call["kind"]?.string == "edit"
+        var paths = isEdit ? (call["locations"]?.array ?? []).compactMap { $0["path"]?.string } : []
+        if isEdit, paths.isEmpty, let file = input?["Path"]?.string ?? input?["file_path"]?.string ?? input?["path"]?.string {
+            paths.append(file)
+        }
+        for entry in call["content"]?.array ?? [] where entry["type"]?.string == "diff" {
+            if let file = entry["path"]?.string { paths.append(file) }
+        }
+        switch call["status"]?.string {
+        case "completed": finishContextEdit(key, success: true, paths: paths)
+        case "failed", "cancelled": finishContextEdit(key, success: false)
+        default:
+            trackContextEdit(key, paths: paths, command: input?["command"]?.string ?? input?["CommandLine"]?.string)
+        }
     }
 
     private static func applyGeminiTool(_ call: JSON, to row: inout DisplayItem) {

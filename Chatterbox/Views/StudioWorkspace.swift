@@ -255,6 +255,8 @@ struct StudioWorkspace: View {
                                 HStack { icon(thread); Text(thread.backend.capitalized).fontWeight(.semibold); Text("on Mac Studio").foregroundStyle(.secondary) }
                                 Text(verbatim: item.text).textSelection(.enabled).lineSpacing(3).font(.body)
                             }
+                        } else if item.kind == "notice", item.detail?.hasPrefix(ContextEdit.marker + ":") == true {
+                            ContextEditCard(text: item.text)
                         } else if !item.text.isEmpty && item.kind != "thought" {
                             Text(verbatim: item.text).font(.callout).lineLimit(3).foregroundStyle(.secondary).textSelection(.enabled)
                         }

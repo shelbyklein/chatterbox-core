@@ -776,10 +776,21 @@ extension ChatSession {
         }
     }
 
+    private static func contextChangePaths(_ item: JSON) -> [String] {
+        (item["changes"]?.array ?? []).compactMap { change in
+            guard change["kind"]?["type"]?.string != "delete" else { return nil }
+            return change["kind"]?["move_path"]?.string ?? change["path"]?.string
+        }
+    }
+
     private func codexItemStarted(_ item: JSON?) {
         guard let item, let type = item["type"]?.string, let itemID = item["id"]?.string else { return }
         codexTrackHelpers(item)
+        if type == "fileChange" {
+            trackContextEdit("codex:" + itemID, paths: Self.contextChangePaths(item))
+        }
         if type == "commandExecution" {
+            trackContextEdit("codex:" + itemID, command: item["command"]?.string, cwd: item["cwd"]?.string)
             codexRunningCommands[itemID] = (Self.shortCommand(item["command"]?.string ?? ""),
                                             item["processId"]?.string.flatMap { Int32($0) })
         }
@@ -804,6 +815,12 @@ extension ChatSession {
         guard let item, let type = item["type"]?.string, let itemID = item["id"]?.string else { return }
         codexTrackHelpers(item)
         codexRunningCommands[itemID] = nil
+        if type == "commandExecution" || type == "fileChange" {
+            let status = item["status"]?.string
+            finishContextEdit("codex:" + itemID,
+                success: (status == "completed" || status == nil) && (item["exitCode"]?.int ?? 0) == 0,
+                paths: type == "fileChange" ? Self.contextChangePaths(item) : [])
+        }
         // A background command from an earlier reply has ended.
         if let task = backgroundTasks.first(where: { $0.id == itemID }) {
             let failed = item["status"]?.string != "completed"

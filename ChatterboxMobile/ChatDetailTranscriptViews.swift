@@ -280,7 +280,9 @@ struct ItemRow: View {
             }
 
         case .notice:
-            if MobileNoticeReport.isRich(item.text) {
+            if item.detail == ContextEdit.marker {
+                ContextEditCard(text: item.text)
+            } else if MobileNoticeReport.isRich(item.text) {
                 MobileNoticeReportCard(text: item.text, replyActions: replyActions)
             } else {
                 HStack(spacing: 8) {

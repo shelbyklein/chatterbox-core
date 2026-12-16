@@ -31,7 +31,8 @@ struct TranscriptPaging {
     func isStep(_ item: DisplayItem) -> Bool {
         guard groupSteps else { return false }
         switch item.kind {
-        case .tool, .thought, .notice: return true
+        case .tool, .thought: return true
+        case .notice: return !item.isContextEdit
         case .assistant: return item.phase == .commentary && !liveNotes.contains(item.id)
         default: return false
         }

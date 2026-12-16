@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "When a thread updates CONTEXT.md, a small card in the chat shows which folder changed and, when available, how many lines changed.",
             "Work started by any agent now appears as an independent thread in its own location. Agent cards and Work lists stay clear.",
             "On iPhone and Duo, work assigned to a Space appears there and gets its own Activity card with the Space name.",
             "Clear Gemini’s 24 MB inline media budget right inside any thread on Mac, iPhone, and Duo—including project threads—without having to fork.",

@@ -2425,7 +2425,7 @@ enum CompanionMapper {
                      },
                      asyncQuestionState: item.asyncQuestion?.state,
                      answers: item.answers,
-                     detail: item.kind == .approval || item.kind == .shell ? item.detail.map { String($0.suffix(20_000)) } : nil,
+                     detail: item.isContextEdit ? ContextEdit.marker : (item.kind == .approval || item.kind == .shell ? item.detail.map { String($0.suffix(20_000)) } : nil),
                      planSteps: item.kind == .plan ? item.planSteps.map { .init(step: $0.step, status: $0.status) } : nil,
                      workedSeconds: item.workedSeconds)
     }

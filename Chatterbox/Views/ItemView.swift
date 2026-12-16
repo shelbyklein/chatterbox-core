@@ -185,7 +185,9 @@ struct ItemView: View {
 
     @ViewBuilder
     private var noticeRow: some View {
-        if NoticeReport.isRich(item.text) {
+        if item.isContextEdit {
+            ContextEditCard(text: item.text)
+        } else if NoticeReport.isRich(item.text) {
             NoticeReportCard(
                 text: item.text,
                 sidequest: item.sidequest,

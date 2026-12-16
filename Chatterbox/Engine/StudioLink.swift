@@ -26,6 +26,7 @@ struct StudioThread: Decodable, Identifiable, Equatable {
         let text: String
         let phase: String?
         let timestamp: Date?
+        var detail: String? = nil
     }
     struct Summary: Decodable, Equatable {
         let action: String?

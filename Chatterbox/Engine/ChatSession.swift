@@ -33,9 +33,11 @@ final class ChatSession: Identifiable {
     /// Messages this session's current turn sent to other sessions (`tell`), by the user row
     /// that started the turn: a turn may send a few, not a stream.
     @ObservationIgnored var tellsThisTurn: (turn: UUID?, count: Int) = (nil, 0)
+    @ObservationIgnored var contextEdits = ContextEditTracker()
     var isRunning = false {
         didSet {
             guard isRunning != oldValue else { return }
+            if !isRunning { contextEdits = ContextEditTracker() }
             if isRunning {
                 skipFinishedAlert = false
                 // A new turn hands the agent any notifications it was owed (see owedWakeups).

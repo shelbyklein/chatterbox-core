@@ -369,6 +369,11 @@ extension ChatSession {
             for block in message["message"]?["content"]?.array ?? [] where block["type"]?.string == "tool_use" {
                 guard let useID = block["id"]?.string, let name = block["name"]?.string else { continue }
                 claudeToolCalls[useID] = (name, block["input"] ?? [:])
+                if ["Write", "Edit", "MultiEdit"].contains(name), let path = block["input"]?["file_path"]?.string {
+                    trackContextEdit("claude:" + useID, paths: [path])
+                } else if name == "Bash" {
+                    trackContextEdit("claude:" + useID, command: block["input"]?["command"]?.string)
+                }
                 if name == Tools.todoTool {
                     showPlan(Tools.planSteps(block["input"]))
                 } else if Self.claudeTaskTools.contains(name) {
@@ -396,8 +401,14 @@ extension ChatSession {
                     claudeTaskResult(call.name, input: call.input, result: text)
                     continue
                 }
-                guard let useID = block["tool_use_id"]?.string, let item = claudeToolItems[useID] else { continue }
+                guard let useID = block["tool_use_id"]?.string else { continue }
                 let failed = block["is_error"]?.bool == true
+                // Tool inputs also survive a host reattachment mid-edit.
+                let write = claudeToolCalls[useID].flatMap { call in
+                    ["Write", "Edit", "MultiEdit"].contains(call.name) ? call.input["file_path"]?.string : nil
+                }
+                finishContextEdit("claude:" + useID, success: !failed, paths: write.map { [$0] } ?? [])
+                guard let item = claudeToolItems[useID] else { continue }
                 updateItem(item) { $0.toolState = failed ? .failed : .done }
                 if !failed { previewWrittenFile(useID) }
             }
