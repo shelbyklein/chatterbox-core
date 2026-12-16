@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "Clear Gemini’s 24 MB inline media budget right inside any thread on Mac, iPhone, and Duo—including project threads—without having to fork.",
             "Choose which Mac runs a new chat when you name it on Mac, iPhone or Duo. The thread opens on the Mac you chose.",
             "Outlook checks keep reading both Focused and Other when the browser tabs are in the background.",
             "Archie can watch Outlook on the Mac Studio while your MacBook sleeps. Other schedules stay on their current Mac.",

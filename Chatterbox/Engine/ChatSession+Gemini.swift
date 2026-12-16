@@ -25,6 +25,37 @@ extension ChatSession {
         return GeminiMediaBudget(bytes: 0, exceeded: false)
     }
 
+    /// Resets this thread's Gemini session in-place so cumulative inline media returns to 0 / 24 MB.
+    /// The next message opens a fresh Gemini session caught up on the text transcript—working for
+    /// every Gemini chat, including project threads that can't be forked.
+    func clearGeminiMedia() {
+        guard record.backend == .gemini, !isRunning else { return }
+        if RuntimeClient.usesDaemon {
+            if record.gemini == nil { record.gemini = GeminiSettings.newChat() }
+            record.gemini?.sessionId = nil
+            record.gemini?.inlineMediaBytes = 0
+            record.gemini?.mediaBudgetExceeded = nil
+            record.geminiHost = nil
+            record.geminiSeenThrough = nil
+            RuntimeClient.shared.command("clearGeminiMedia", body: ["chatID": .string(id.uuidString)])
+            onChange?(self)
+            return
+        }
+        geminiProcess?.onMessage = nil
+        geminiProcess?.terminate()
+        geminiProcess = nil
+        geminiSessionReady = false
+        geminiPromptRequestID = nil
+        if record.gemini == nil { record.gemini = GeminiSettings.newChat() }
+        record.gemini?.sessionId = nil
+        record.gemini?.inlineMediaBytes = 0
+        record.gemini?.mediaBudgetExceeded = nil
+        record.geminiHost = nil
+        record.geminiSeenThrough = nil
+        notice("Cleared Gemini\u{2019}s inline media (0 / 24 MB). Your next message continues this thread in a fresh Gemini session.")
+        onChange?(self)
+    }
+
     func geminiSend(_ message: UserMessage) {
         if !isRunning { setTitleIfNeeded(message) }
         let earlierItems = record.items.count
@@ -463,7 +494,7 @@ extension ChatSession {
             if record.gemini == nil { record.gemini = GeminiSettings.newChat() }
             record.gemini?.mediaBudgetExceeded = true
             record.gemini?.inlineMediaBytes = max(current, GeminiMediaBudget.limit)
-            notice("Gemini\u{2019}s 24 MB inline media limit is full for this session. Fork this thread to continue in a fresh Gemini session.")
+            notice("Gemini\u{2019}s 24 MB inline media limit is full for this session. Use Clear Media (or Fork) to continue in a fresh Gemini session.")
             return
         }
         notice("Gemini reported a problem: \(message)")

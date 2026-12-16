@@ -553,19 +553,20 @@ struct ChatDetailView: View {
             Text("This interrupts any active reply and reconnects this session. History and your draft are kept; send a message to continue.")
         }
         .alert("Gemini media \u{00B7} \(geminiMedia?.label ?? "0 / 24 MB")", isPresented: $showingGeminiMediaInfo) {
+            if !summary.isRunning, let media = geminiMedia, media.bytes > 0 || media.isFull {
+                Button("Clear Media") { clearGeminiMedia() }
+            }
             if detail?.canFork == true {
                 Button("Fork Session") { forkChat() }
             }
             Button("Done", role: .cancel) {}
         } message: {
             if let media = geminiMedia, media.isFull {
-                Text(detail?.canFork == true
-                     ? "This Gemini session reached its 24 MB inline media limit. Fork to continue in a fresh Gemini session with your conversation history."
-                     : summary.isRunning
-                        ? "This Gemini session reached its 24 MB inline media limit. Wait for the current reply to finish, then fork."
-                        : "This Gemini session reached its 24 MB inline media limit. Switch models or start a Sidechat to keep sending images.")
+                Text(summary.isRunning
+                     ? "This Gemini session reached its 24 MB inline media limit. Wait for the current reply to finish, then clear media."
+                     : "This Gemini session reached its 24 MB inline media limit. Clear media to continue right here at 0 / 24 MB while keeping your conversation history.")
             } else {
-                Text("Gemini allows up to 24 MB of cumulative inline images per session. Fork to start fresh with your conversation history when it fills up.")
+                Text("Gemini allows up to 24 MB of cumulative inline images per session. Clear media anytime to reset to 0 / 24 MB while keeping your history.")
             }
         }
         .tint(agentAccent)
@@ -1350,6 +1351,10 @@ struct ChatDetailView: View {
         }
     }
 
+    private func clearGeminiMedia() {
+        perform { try await store.clearGeminiMedia(chat.id) }
+    }
+
     // MARK: - Actions
 
     /// "USA Archery › Deploy the site", as the Desk names it: the Studio or project, then the session.
@@ -2035,21 +2040,19 @@ struct ChatDetailView: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(.red)
             VStack(alignment: .leading, spacing: 1) {
-                Text("Gemini media full (\(media.label))")
+                Text("Gemini media full")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text(canFork
-                     ? "Fork to continue in a fresh session."
-                     : isRunning
-                        ? "Wait for this reply to finish, then fork."
-                        : "Switch models or start a Sidechat.")
+                Text(isRunning
+                     ? "Wait for reply, then clear media."
+                     : "Resets to 0 / 24 MB; keeps history.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 4)
-            if canFork {
-                Button { forkChat() } label: {
-                    Label("Fork", systemImage: "arrow.triangle.branch")
+            if !isRunning {
+                Button { clearGeminiMedia() } label: {
+                    Label("Clear Media", systemImage: "eraser")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
@@ -2057,7 +2060,7 @@ struct ChatDetailView: View {
                         .background(Capsule().fill(Color.red))
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("gemini-media-fork")
+                .accessibilityIdentifier("gemini-media-clear")
             }
         }
         .padding(.horizontal, 12)

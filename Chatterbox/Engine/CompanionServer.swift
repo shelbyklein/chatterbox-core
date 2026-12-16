@@ -998,6 +998,12 @@ final class CompanionServer {
             guard let fork = model.fork(session) else { return .error(409, "This session can't be forked right now.") }
             if let shown { model.selectedID = shown }
             return .json(CompanionMapper.detail(fork, model: model))
+        case ("POST", 4) where parts[1] == "chats" && parts[3] == "clear-gemini-media":
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            guard session.record.backend == .gemini else { return .error(409, "This thread isn't using Gemini.") }
+            guard !session.isRunning else { return .error(409, "Wait for the current reply to finish before clearing Gemini media.") }
+            session.clearGeminiMedia()
+            return .json(CompanionMapper.detail(session, model: model))
         case ("POST", 4) where parts[1] == "chats" && parts[3] == "sidechat":
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
             let shown = model.selectedID

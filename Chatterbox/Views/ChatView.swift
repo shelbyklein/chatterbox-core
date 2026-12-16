@@ -1276,25 +1276,31 @@ struct ChatView: View {
                 Text("Gemini media limit full (\(media.label))")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text(canFork
-                     ? "Fork to continue in a fresh Gemini session with your conversation history."
-                     : session.isRunning
-                        ? "Wait for the current reply to finish, then fork."
-                        : session.record.projectFolder != nil
-                            ? "Switch models or start a Sidechat to keep sending images."
-                            : "Start a new chat or switch models to send more images.")
+                Text(session.isRunning
+                     ? "Wait for the current reply to finish, then clear media."
+                     : "Clear media to continue in this thread at 0 / 24 MB (keeps your transcript).")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 8)
-            if canFork {
-                Button { model.fork(session) } label: {
-                    Label("Fork Session", systemImage: "arrow.triangle.branch")
+            if !session.isRunning {
+                HStack(spacing: 6) {
+                    if canFork {
+                        Button { model.fork(session) } label: {
+                            Label("Fork", systemImage: "arrow.triangle.branch")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("gemini-media-fork")
+                    }
+                    Button { session.clearGeminiMedia() } label: {
+                        Label("Clear Media", systemImage: "eraser")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("gemini-media-clear")
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.small)
-                .accessibilityIdentifier("gemini-media-fork")
             }
         }
         .padding(.horizontal, 12)

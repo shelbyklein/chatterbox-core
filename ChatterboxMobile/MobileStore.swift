@@ -1455,6 +1455,10 @@ final class MobileStore {
         try await call("/v1/chats/\(chat.uuidString)/fork", method: "POST", body: Data("{}".utf8))
     }
 
+    func clearGeminiMedia(_ chat: UUID) async throws -> Companion.ChatDetail {
+        try await call("/v1/chats/\(chat.uuidString)/clear-gemini-media", method: "POST", body: Data("{}".utf8))
+    }
+
     func startSidechat(of chat: UUID, title: String) async throws -> Companion.ChatDetail {
         // The named creation route uses the same parent and inherited settings,
         // and saves the title before returning the new thread.

@@ -186,12 +186,13 @@ struct GeminiMediaMeter: View {
 
     private func tooltip(_ media: GeminiMediaBudget) -> String {
         media.isFull
-            ? "Gemini inline media limit reached (\(media.label)). Click to fork into a fresh Gemini session."
+            ? "Gemini inline media limit reached (\(media.label)). Click to clear media and continue in a fresh Gemini session."
             : "Gemini inline media used: \(media.label) (24 MB per session)"
     }
 
     private func popoverBody(_ media: GeminiMediaBudget) -> some View {
         let tint = ringColor(media)
+        let canClear = !session.isRunning && (media.bytes > 0 || media.isFull)
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -205,45 +206,56 @@ struct GeminiMediaMeter: View {
                 ProgressView(value: media.fraction).tint(tint)
             }
             Text(media.isFull
-                 ? "This Gemini session has hit its 24 MB inline media limit. Fork to continue in a fresh Gemini session with your conversation history."
-                 : "Gemini allows up to 24 MB of cumulative inline images per session. When it fills up, fork to start fresh while keeping your history.")
+                 ? "This Gemini session has hit its 24 MB inline media limit. Clear media to continue right here at 0 / 24 MB while keeping your conversation history."
+                 : "Gemini allows up to 24 MB of cumulative inline images per session. Clear media anytime to reset to 0 / 24 MB while keeping your history.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            if canFork {
-                if media.isFull {
-                    Button {
-                        isOpen = false
-                        onFork()
-                    } label: {
-                        Label("Fork Session", systemImage: "arrow.triangle.branch")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("gemini-media-popover-fork")
-                } else {
-                    Button {
-                        isOpen = false
-                        onFork()
-                    } label: {
-                        Label("Fork Session", systemImage: "arrow.triangle.branch")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("gemini-media-popover-fork")
-                }
-            } else {
-                Text(session.isRunning
-                     ? "Wait for the current reply to finish to fork."
-                     : session.record.projectFolder != nil
-                        ? "Start a Sidechat or switch models to keep sending images."
-                        : "Send a message first to enable forking.")
+            if session.isRunning {
+                Text("Wait for the current reply to finish to clear media or fork.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(spacing: 6) {
+                    if media.isFull {
+                        Button {
+                            isOpen = false
+                            session.clearGeminiMedia()
+                        } label: {
+                            Label("Clear Media", systemImage: "eraser")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("gemini-media-popover-clear")
+                    } else {
+                        Button {
+                            isOpen = false
+                            session.clearGeminiMedia()
+                        } label: {
+                            Label("Clear Media", systemImage: "eraser")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(!canClear)
+                        .accessibilityIdentifier("gemini-media-popover-clear")
+                    }
+                    if canFork {
+                        Button {
+                            isOpen = false
+                            onFork()
+                        } label: {
+                            Label("Fork Session", systemImage: "arrow.triangle.branch")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("gemini-media-popover-fork")
+                    }
+                }
             }
         }
     }
