@@ -514,7 +514,7 @@ struct RemoteImage: View {
         .fullScreenCover(isPresented: $viewing) {
             if let shown = original ?? image {
                 let items: [MobileReviewSeriesItem]? = series.count > 1 ? series.map { entry in
-                    let cachedDisplay = MobileImageCache.shared.memoryImage(MobileImageCache.key(chat: chat, file: entry, size: String(targetDisplayPixels)))
+                    let cachedDisplay = store.imageCache.memoryImage(MobileImageCache.key(chat: chat, file: entry, size: String(targetDisplayPixels)))
                     let initial = entry.id == file.id ? shown : cachedDisplay
                     return MobileReviewSeriesItem(id: entry.id, name: entry.name, initialImage: initial) {
                         if let full = try? await store.image(entry, in: chat, maxPixels: nil) { return full }
@@ -570,7 +570,7 @@ struct RemoteImage: View {
             if now {
                 releaseTask?.cancel()
                 releaseTask = nil
-                if image == nil, loadedKey == imageKey, let cached = MobileImageCache.shared.memoryImage(imageKey) {
+                if image == nil, loadedKey == imageKey, let cached = store.imageCache.memoryImage(imageKey) {
                     image = cached
                 }
             } else {
@@ -581,7 +581,7 @@ struct RemoteImage: View {
         // regardless of visibility callbacks.
         .task(id: imageKey) {
             guard image == nil else { return }
-            if let cached = await MobileImageCache.shared.loadImage(imageKey) {
+            if let cached = await store.imageCache.loadImage(imageKey) {
                 if cached.size.height > 0 { aspect = cached.size.width / cached.size.height }
                 image = cached
                 loadedKey = imageKey
@@ -683,7 +683,7 @@ struct RemoteImage: View {
         }
         if skipAutomatic { skipAutomatic = false; return }
         guard image == nil else { return }
-        if let cached = await MobileImageCache.shared.loadImage(imageKey) {
+        if let cached = await store.imageCache.loadImage(imageKey) {
             if cached.size.height > 0 { aspect = cached.size.width / cached.size.height }
             image = cached
             MobileImageTrace.note(file.name, "loaded (cache)")

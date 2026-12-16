@@ -7,6 +7,7 @@ struct DevPairing: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     var upgrade = false
+    var adding = false
     @State private var scanning = false
     @State private var pairing = false
     @State private var code = ""
@@ -19,7 +20,7 @@ struct DevPairing: View {
                     Image(systemName: "lock.desktopcomputer")
                         .font(.system(size: 54, weight: .light)).padding(.top, 32)
                     VStack(spacing: 8) {
-                        Text("Pair with your Mac").font(.title.bold())
+                        Text(adding ? "Add Mac" : "Pair with your Mac").font(.title.bold())
                         Text("On your Mac, open \(Flavor.current.appName) → Settings → iPhone and choose Pair a device.")
                             .foregroundStyle(.secondary)
                     }.multilineTextAlignment(.center)
@@ -74,7 +75,7 @@ struct DevPairing: View {
                 }.frame(maxWidth: 420).padding(24).frame(maxWidth: .infinity)
             }
             .toolbar {
-                if upgrade { Button("Cancel") { dismiss() }.disabled(pairing) }
+                if upgrade || adding { Button("Cancel") { dismiss() }.disabled(pairing) }
             }
             .interactiveDismissDisabled(pairing)
             .sheet(isPresented: $scanning) {
@@ -105,6 +106,10 @@ struct DevPairing: View {
         Task {
             defer { pairing = false }
             do {
+                if adding, let hosts = store.hosts {
+                    try await hosts.add(text)
+                    return
+                }
                 try await store.pairEncrypted(text)
                 if upgrade { dismiss() }
             }

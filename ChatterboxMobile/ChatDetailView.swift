@@ -1506,7 +1506,7 @@ struct ChatDetailView: View {
     }
 
     private func markChatSeen() {
-        MobileSeenReplies.shared.markSeen(chat.id)
+        store.seenReplies.markSeen(chat.id)
         store.markSeen(chat.id)
     }
 

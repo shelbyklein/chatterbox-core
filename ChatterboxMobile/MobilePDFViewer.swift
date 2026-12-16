@@ -131,7 +131,8 @@ struct MobilePDFViewer: View {
     private func load(force: Bool = false) {
         guard !downloading else { return }
         task = Task {
-            let cached = await Task.detached { MobilePDFCache.cached(file, chat: chat) }.value
+            let hostID = store.hostID
+            let cached = await Task.detached { MobilePDFCache.cached(file, chat: chat, hostID: hostID) }.value
             if entry == nil { entry = cached }
             if !force, let cached, cached.file.revision == file.revision { return }
             downloading = true; received = 0; expected = file.byteCount ?? 0; problem = nil

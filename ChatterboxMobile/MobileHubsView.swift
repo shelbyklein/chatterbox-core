@@ -735,12 +735,12 @@ private struct MobileHubSpaceIcon: View {
         }
         .task(id: cacheKey) {
             guard let folder, let key = cacheKey else { image = nil; return }
-            if let hit = MobileImageCache.shared.memoryImage(key) {
+            if let hit = store.imageCache.memoryImage(key) {
                 image = hit
                 return
             }
             if let data = await store.spaceIconData(folder: folder) {
-                MobileImageCache.shared.storeRaw(data, as: key)
+                store.imageCache.storeRaw(data, as: key)
                 image = UIImage(data: data)
             }
         }

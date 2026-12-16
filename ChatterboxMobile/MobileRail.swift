@@ -29,6 +29,12 @@ final class MobileRail {
     /// Each tab's own ⋯ items.
     private(set) var pageMenus: [String: AnyView] = [:]
 
+    /// Drop menus and navigation closures belonging to the previous workspace.
+    func clearWorkspace() {
+        sessions.removeAll()
+        pageMenus.removeAll()
+    }
+
     func show(_ session: Session, in tab: String) { sessions[tab] = session }
     /// Only the session that registered takes itself away (another may have replaced it).
     func hide(_ chat: UUID, in tab: String) { if sessions[tab]?.chat == chat { sessions[tab] = nil } }

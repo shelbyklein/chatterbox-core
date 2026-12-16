@@ -234,7 +234,7 @@ struct MobileIssueEditor: View {
         Section("Thread") {
             if let thread = issue.chatID {
                 LabeledContent(issue.chatTitle ?? "Its thread", value: IssueWords.status(issue.status))
-                Button { MobilePushNotifications.shared.pendingChat = thread; dismissAll() } label: {
+                Button { store.pendingChat = thread; dismissAll() } label: {
                     Label("Open Thread", systemImage: "arrow.up.forward.square")
                 }
                 Button("Unlink") { Task { await act(["action": "unlink"]) } }
@@ -308,7 +308,7 @@ struct MobileIssueEditor: View {
             let data = try await store.issueAction(["action": "start", "chatID": chat.uuidString, "id": issue.id.uuidString])
             let detail = try Companion.decoder.decode(Companion.ChatDetail.self, from: data)
             await changed()
-            MobilePushNotifications.shared.pendingChat = detail.summary.id
+            store.pendingChat = detail.summary.id
             dismissAll()
         } catch { problem = error.localizedDescription }
     }

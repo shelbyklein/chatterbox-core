@@ -8,14 +8,18 @@ import UIKit
 @Observable
 final class MobileSeenReplies {
     static let shared = MobileSeenReplies()
-    private let key = "mobileSeenReplies"
-    private let remoteKey = "mobileRemoteSeenReplies"
-    private let baselineKey = "mobileSeenRepliesSince"
+    private let key: String
+    private let remoteKey: String
+    private let baselineKey: String
     private var seen: [String: Date]
     private var remoteSeen: [String: Date]
     private let baseline: Date
 
-    private init() {
+    init(hostID: UUID? = nil) {
+        let suffix = hostID.map { "." + $0.uuidString } ?? ""
+        key = "mobileSeenReplies" + suffix
+        remoteKey = "mobileRemoteSeenReplies" + suffix
+        baselineKey = "mobileSeenRepliesSince" + suffix
         let defaults = UserDefaults.standard
         if let saved = defaults.object(forKey: baselineKey) as? Date { baseline = saved }
         else { baseline = Date(); defaults.set(baseline, forKey: baselineKey) }
@@ -89,7 +93,7 @@ final class MobileSeenReplies {
 final class MobileActivityDismissals {
     static let shared = MobileActivityDismissals()
     private let defaults: UserDefaults
-    private let key = "mobileActivityDismissals"
+    private let key: String
     private struct Record: Codable {
         var through: Date?
         var running: String?
@@ -97,7 +101,8 @@ final class MobileActivityDismissals {
     }
     private var records: [String: Record]
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, hostID: UUID? = nil) {
+        key = "mobileActivityDismissals" + (hostID.map { "." + $0.uuidString } ?? "")
         self.defaults = defaults
         records = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode([String: Record].self, from: $0) } ?? [:]
     }
@@ -250,17 +255,17 @@ struct MobileNewReplies: View {
     // Chatterbox and its related threads follow the same Activity rules as every
     // other mobile project. Agents have their own row in dedicated Activity.
     private var replies: [Companion.TurnCompletion] {
-        return MobileSeenReplies.shared.newest(in: activity.filter { completion in
+        return store.seenReplies.newest(in: activity.filter { completion in
             guard let chat = summary(completion.chatID) else { return false }
             if dedicated, isAgentSession(chat) { return false }
-            return matches(chat) && !MobileActivityDismissals.shared.hides(completion)
+            return matches(chat) && !store.dismissals.hides(completion)
         }, limit: dedicated ? .max : 3)
     }
     private var working: [Companion.ChatSummary] {
         return chats.filter { chat in
             if dedicated, isAgentSession(chat) { return false }
             let hasWork = chat.isWaitingOnYou || chat.isRunning || !(chat.activeSubagents?.isEmpty ?? true)
-            return hasWork && matches(chat) && !MobileActivityDismissals.shared.hides(chat, activity: activity)
+            return hasWork && matches(chat) && !store.dismissals.hides(chat, activity: activity)
         }
         .sorted { a, b in
             if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
@@ -276,7 +281,7 @@ struct MobileNewReplies: View {
                 && !chat.isRunning && !chat.isWaitingOnYou
                 && (chat.queuedCount ?? 0) > 0
                 && matches(chat)
-                && !MobileActivityDismissals.shared.hides(chat, activity: activity)
+                && !store.dismissals.hides(chat, activity: activity)
         }
         .sorted { $0.updatedAt > $1.updatedAt }
     }
@@ -319,7 +324,7 @@ struct MobileNewReplies: View {
                 && matches($0)
         }.sorted { ($0.pinnedRank ?? 0) < ($1.pinnedRank ?? 0) } : []
         let excludedFromRecent = activeFamilyIDs.union(pinned.map(\.id)).union(agentSessionIDs)
-        let recentChats = dedicated ? MobileSeenReplies.shared.recent(
+        let recentChats = dedicated ? store.seenReplies.recent(
             in: chats.filter { !isAgentSession($0) && matches($0) },
             excluding: excludedFromRecent
         ) : []
@@ -384,7 +389,7 @@ struct MobileNewReplies: View {
                     .accessibilityIdentifier("activity-empty")
             }
         }
-        .onChange(of: chats, initial: true) { _, chats in MobileActivityDismissals.shared.reconcile(chats) }
+        .onChange(of: chats, initial: true) { _, chats in store.dismissals.reconcile(chats) }
         .task {
             if store.latestDesk == nil { _ = try? await store.desk() }
         }
@@ -437,7 +442,7 @@ struct MobileNewReplies: View {
         let modelColor = MobileConversationStyle.accent(for: backend)
         let running = !store.isStale && (chat?.isRunning == true || item.agent?.isRunning == true)
         let waiting = chat?.isWaitingOnYou == true
-        let unread = activity.contains { $0.chatID == item.sessionID && MobileSeenReplies.shared.isNew($0) }
+        let unread = activity.contains { $0.chatID == item.sessionID && store.seenReplies.isNew($0) }
         let hasQueued = (chat?.queuedCount ?? 0) > 0
         return Button {
             if let chat {
@@ -981,7 +986,7 @@ struct MobileNewReplies: View {
     }
 
     private func markRead(_ chatID: UUID) {
-        MobileSeenReplies.shared.markSeen(chatID)
+        store.seenReplies.markSeen(chatID)
         store.markSeen(chatID)
     }
 
@@ -1009,7 +1014,7 @@ struct MobileNewReplies: View {
     }
 
     private func dismiss(_ entry: MobileActivityEntry) {
-        MobileActivityDismissals.shared.dismiss(entry.chat, reply: entry.reply, activity: activity)
+        store.dismissals.dismiss(entry.chat, reply: entry.reply, activity: activity)
     }
 
     private func manage(_ chat: Companion.ChatSummary, deleting: Bool) {

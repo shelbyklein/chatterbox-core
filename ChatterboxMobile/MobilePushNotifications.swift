@@ -92,21 +92,31 @@ struct MobileNotificationSettings: View {
 struct MobileNotificationControls: View {
     @Environment(MobileStore.self) private var store
     private var push: MobilePushNotifications { .shared }
+    private var notificationStore: MobileStore? { store.hostID == nil ? store : store.hosts?.primary }
     var body: some View {
         Section {
+                if store.hostID != nil {
+                    if let name = notificationStore?.connection?.macName {
+                        Text("Notifications and widgets use \(name). Tapping a notification switches to that Mac.")
+                    } else {
+                        Text("Notifications are unavailable for this additional Mac.")
+                    }
+                }
                 Toggle("Notifications", isOn: Binding(get: { push.enabled }, set: { on in
                     Task {
                         if on { await push.enable() } else { push.disable() }
-                        await store.syncPushRegistration(force: true)
+                        await notificationStore?.syncPushRegistration(force: true)
                     }
                 }))
+                .disabled(notificationStore == nil)
                 Text(push.status).font(.callout).foregroundStyle(.secondary)
                 Button("Open iOS Settings") {
                     UIApplication.shared.open(URL(string: UIApplication.openSettingsURLString)!)
                 }
                 Button("Reconnect Notifications") {
-                    Task { await push.refreshPermission(); await store.syncPushRegistration(force: true) }
+                    Task { await push.refreshPermission(); await notificationStore?.syncPushRegistration(force: true) }
                 }
+                .disabled(notificationStore == nil)
             } header: {Text("Notifications")} footer: {
                 Text("Your Mac’s background services send notifications while it is awake. Configure notification delivery on your Mac. Tap an alert to open its chat.")
         }

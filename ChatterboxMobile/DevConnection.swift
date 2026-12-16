@@ -63,6 +63,55 @@ final class DevTrust: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unc
     }
 }
 
+/// The first Mac keeps its original Keychain identifiers, including after an upgrade.
+struct DevKeychain {
+    private let service: String
+
+    init(hostID: UUID?) {
+        service = Flavor.current.relayKeychain + (hostID.map { "." + $0.uuidString } ?? "")
+    }
+
+    fileprivate var item: [String:Any] {
+        [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:service,
+         kSecAttrAccount as String:"paired-device"]
+    }
+    private var keyItem: [String:Any] {
+        [kSecClass as String:kSecClassKey, kSecAttrKeyType as String:kSecAttrKeyTypeECSECPrimeRandom,
+         kSecAttrApplicationTag as String:Data(service.utf8)]
+    }
+    fileprivate var certItem: [String:Any] {
+        [kSecClass as String:kSecClassCertificate, kSecAttrLabel as String:service]
+    }
+    func clear() {
+        for match in [item, certItem, keyItem] { SecItemDelete(match as CFDictionary) }
+    }
+
+    func read() -> DevCredential? {
+        var q = item, value: AnyObject?
+        q[kSecReturnData as String] = true
+        guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess, let data = value as? Data else { return nil }
+        return try? JSONDecoder().decode(DevCredential.self, from: data)
+    }
+
+    func makeKey() throws -> Data {
+        let attributes: [String:Any] = [
+            kSecAttrKeyType as String:kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeySizeInBits as String:256,
+            kSecPrivateKeyAttrs as String:[
+                kSecAttrIsPermanent as String:true,
+                kSecAttrAccessible as String:kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+                kSecAttrApplicationTag as String:Data(service.utf8)
+            ] as [String:Any]
+        ]
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, nil),
+              let pub = SecKeyCopyPublicKey(key),
+              let raw = SecKeyCopyExternalRepresentation(pub, nil) as Data? else {
+            throw MobileError(message: "Couldn’t create a device key in Keychain.")
+        }
+        return raw
+    }
+}
+
 /// iOS generates a non-synchronizing private key. Only its public point leaves
 /// the device. The Mac signs that key for this one device registration.
 struct DevCredential: Codable {
@@ -71,28 +120,6 @@ struct DevCredential: Codable {
     let token: String
     let macName: String
     let hosts: [String]
-
-    static var item: [String:Any] {
-        [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:Flavor.current.relayKeychain,
-         kSecAttrAccount as String:"paired-device"]
-    }
-    static var keyItem: [String:Any] {
-        [kSecClass as String:kSecClassKey, kSecAttrKeyType as String:kSecAttrKeyTypeECSECPrimeRandom,
-         kSecAttrApplicationTag as String:Data(Flavor.current.relayKeychain.utf8)]
-    }
-    static var certItem: [String:Any] {
-        [kSecClass as String:kSecClassCertificate, kSecAttrLabel as String:Flavor.current.relayKeychain]
-    }
-    static func clear() {
-        for match in [item, certItem, keyItem] { SecItemDelete(match as CFDictionary) }
-    }
-
-    static func read() -> Self? {
-        var q = item, value: AnyObject?
-        q[kSecReturnData as String] = true
-        guard SecItemCopyMatching(q as CFDictionary, &value) == errSecSuccess, let data = value as? Data else { return nil }
-        return try? JSONDecoder().decode(Self.self, from: data)
-    }
 
     func identity() throws -> SecIdentity {
         let query: [String:Any] = [kSecClass as String:kSecClassIdentity, kSecMatchLimit as String:kSecMatchLimitAll,
@@ -109,31 +136,13 @@ struct DevCredential: Codable {
         throw MobileError(message: "Couldn’t load this device’s certificate. Create a new invitation.")
     }
 
-    static func makeKey() throws -> Data {
-        let attributes: [String:Any] = [
-            kSecAttrKeyType as String:kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeySizeInBits as String:256,
-            kSecPrivateKeyAttrs as String:[
-                kSecAttrIsPermanent as String:true,
-                kSecAttrAccessible as String:kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-                kSecAttrApplicationTag as String:Data(Flavor.current.relayKeychain.utf8)
-            ] as [String:Any]
-        ]
-        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, nil),
-              let pub = SecKeyCopyPublicKey(key),
-              let raw = SecKeyCopyExternalRepresentation(pub, nil) as Data? else {
-            throw MobileError(message: "Couldn’t create a device key in Keychain.")
-        }
-        return raw
-    }
-
-    func install() throws -> SecIdentity {
+    func install(in keychain: DevKeychain) throws -> SecIdentity {
         guard let cert = SecCertificateCreateWithData(nil, certificate as CFData) else {
             throw MobileError(message: "The Mac returned an invalid certificate.")
         }
-        var certData = Self.certItem
+        var certData = keychain.certItem
         certData[kSecValueRef as String] = cert
-        var record = Self.item
+        var record = keychain.item
         record[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         record[kSecValueData as String] = try JSONEncoder().encode(self)
         guard SecItemAdd(certData as CFDictionary, nil) == errSecSuccess,
@@ -177,7 +186,7 @@ enum DevRoute {
         let relay = route.hasPrefix(prefix)
         let host = relay ? String(route.dropFirst(prefix.count)) : route
         #if RELAY_TEST && targetEnvironment(simulator)
-        let key = internet != nil ? "TEST_INTERNET" : relay ? "TEST_RELAY" : "TEST_DIRECT"
+        let key = host == "10.0.0.2" ? "TEST_STUDIO" : internet != nil ? "TEST_INTERNET" : relay ? "TEST_RELAY" : "TEST_DIRECT"
         guard let port = ProcessInfo.processInfo.environment[key].flatMap(UInt16.init), port > 0 else { return URL(string: "about:blank")! }
         return URL(string: "https://127.0.0.1:\(port)\(path)")!
         #else

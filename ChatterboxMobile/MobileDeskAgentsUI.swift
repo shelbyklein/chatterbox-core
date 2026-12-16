@@ -668,7 +668,7 @@ struct MobileAgentAvatar: View {
     }
 
     var body: some View {
-        let shown = image ?? (agent.avatarUpdatedAt != nil ? MobileImageCache.shared.memoryImage(cacheKey) : nil)
+        let shown = image ?? (agent.avatarUpdatedAt != nil ? store.imageCache.memoryImage(cacheKey) : nil)
         ZStack {
             if let shown {
                 Image(uiImage: shown)

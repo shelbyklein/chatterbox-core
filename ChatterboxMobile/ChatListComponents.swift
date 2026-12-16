@@ -13,7 +13,7 @@ struct ChatRow: View {
     private var resolvedProjectIcon: UIImage? {
         if let projectIcon { return projectIcon }
         guard let rev = chat.projectIcon else { return nil }
-        return MobileImageCache.shared.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
+        return store.imageCache.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
     }
     private var resolvedAgent: Companion.DeskAgent? {
         guard chat.worktreeBranch == nil, let agents = store.latestDesk?.agents else { return nil }
@@ -196,7 +196,7 @@ struct ChatCard: View {
     private var resolvedProjectIcon: UIImage? {
         if let projectIcon { return projectIcon }
         guard let rev = chat.projectIcon, chat.worktreeBranch == nil else { return nil }
-        return MobileImageCache.shared.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
+        return store.imageCache.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
     }
     private var resolvedAgent: Companion.DeskAgent? {
         guard chat.worktreeBranch == nil, let agents = store.latestDesk?.agents else { return nil }
@@ -652,10 +652,27 @@ struct MobileSettingsSheet: View {
     @AppStorage(MobileAppearance.queuedKey, store: AppPreferences.defaults) private var queuedColorID = ReaderStyle.queuedDefault
     @AppStorage(MobileMenuPreferences.itemsKey, store: AppPreferences.defaults) private var menuItemsRaw = MobileMenuPreferences.defaultRaw
     @State private var showPairing = false
+    @State private var addingMac = false
 
     var body: some View {
         NavigationStack {
             List {
+                #if CHATTERBOX_RELAY
+                if let hosts = store.hosts {
+                    Section {
+                        if hosts.paired.count > 1 { MobileHostChoices(hosts: hosts) }
+                        Button { addingMac = true } label: {
+                            Label("Add Mac", systemImage: "plus")
+                        }
+                        .accessibilityIdentifier("settings-add-mac")
+                        .sheet(isPresented: $addingMac) { DevPairing(adding: true).environment(store) }
+                    } header: {
+                        Text("Macs")
+                    } footer: {
+                        Text("Each Mac has its own threads, drafts and queue. Switching keeps your Macs paired.")
+                    }
+                }
+                #endif
                 if let connection = store.connection {
                     Section {
                         LabeledContent("Connected to", value: connection.macName)
@@ -780,7 +797,7 @@ struct MobileSettingsSheet: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
-            .confirmationDialog("Unpair this \(UIDevice.current.model)?", isPresented: $confirmingUnpair, titleVisibility: .visible) {
+            .confirmationDialog("Unpair from \(store.connection?.macName ?? "this Mac")?", isPresented: $confirmingUnpair, titleVisibility: .visible) {
                 Button("Unpair", role: .destructive) { dismiss(); store.forget() }
                 Button("Cancel", role: .cancel) {}
             }
@@ -1021,3 +1038,21 @@ struct ListLayoutToggle: View {
         .accessibilityIdentifier(value ? "layout-cards" : "layout-list")
     }
 }
+
+#if CHATTERBOX_RELAY
+/// The same list is available in Settings and the connection menu.
+struct MobileHostChoices: View {
+    let hosts: MobileHosts
+
+    var body: some View {
+        ForEach(hosts.paired, id: \.hostID) { mac in
+            let selected = mac === hosts.active
+            Button { hosts.select(mac) } label: {
+                Label(mac.connection?.macName ?? "Mac", systemImage: selected ? "checkmark" : "desktopcomputer")
+            }
+            .accessibilityIdentifier(selected ? "current-mac" : "switch-mac")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        }
+    }
+}
+#endif

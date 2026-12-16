@@ -1069,7 +1069,7 @@ struct MobileDeskView: View {
         Task {
             // The tab is chosen from the chat list; a new session may not be in it yet.
             if store.chatList?.groups.contains(where: { $0.chats.contains { $0.id == chat } }) != true { await store.loadChats() }
-            MobilePushNotifications.shared.pendingChat = chat
+            store.pendingChat = chat
         }
     }
 

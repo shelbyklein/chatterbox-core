@@ -11,7 +11,7 @@ struct MobileAutomationsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     /// A run's session to open: the presenter opens it once this sheet has closed.
-    var open: (UUID) -> Void = { MobilePushNotifications.shared.pendingChat = $0 }
+    var open: ((UUID) -> Void)? = nil
     @State private var routines: [Companion.AutomationRoutine]?
     @State private var problem: String?
     @State private var editing: Companion.AutomationRoutine?
@@ -92,7 +92,7 @@ struct MobileAutomationsView: View {
     }
 
     private func openSession(_ id: UUID) {
-        open(id)
+        if let open { open(id) } else { store.pendingChat = id }
         dismiss()
     }
 }

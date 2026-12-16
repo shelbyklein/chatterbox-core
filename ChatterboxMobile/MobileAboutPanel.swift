@@ -174,8 +174,8 @@ struct MobileAboutPanel: View {
             let seriesItems: [MobileReviewSeriesItem]? = allImages.count > 1 ? allImages.map { entry in
                 let initial: UIImage? = entry.id == shown.fileID
                     ? shown.image
-                    : (MobileImageCache.shared.memoryImage(MobileImageCache.key(chat: summary.id, file: entry, size: "1200"))
-                       ?? MobileImageCache.shared.memoryImage(MobileImageCache.key(chat: summary.id, file: entry, size: "480")))
+                    : (store.imageCache.memoryImage(MobileImageCache.key(chat: summary.id, file: entry, size: "1200"))
+                       ?? store.imageCache.memoryImage(MobileImageCache.key(chat: summary.id, file: entry, size: "480")))
                 return MobileReviewSeriesItem(id: entry.id, name: entry.name, initialImage: initial) {
                     if let full = try? await store.image(entry, in: summary.id, maxPixels: nil) { return full }
                     return try? await store.image(entry, in: summary.id, maxPixels: 1200)

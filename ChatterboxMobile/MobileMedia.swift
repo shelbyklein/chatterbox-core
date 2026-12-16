@@ -161,7 +161,7 @@ struct RemoteMedia: View {
     }
 
     private var mediaKey: String {
-        MobileSharedMedia.mediaCacheKey(chat: chat, fileID: file.id, revision: file.revision)
+        store.scoped(MobileSharedMedia.mediaCacheKey(chat: chat, fileID: file.id, revision: file.revision))
     }
 
     private var loadRequest: LoadRequest {

@@ -27,12 +27,102 @@ struct OfflineQueuedMessage: Identifiable, Codable {
     var lastError: String? = nil
 }
 
+/// One store per paired Mac. A late reply, upload or queued draft always belongs
+/// to the store that started it, even after the visible workspace changes.
+@MainActor
+@Observable
+final class MobileHosts {
+    private static let savedKey = "pairedMacIDs"
+    private static let selectedKey = "selectedMacID"
+    private(set) var stores: [MobileStore]
+    private(set) var active: MobileStore
+    var primary: MobileStore? { stores.first { $0.hostID == nil && $0.isPaired } }
+    var paired: [MobileStore] { stores.filter(\.isPaired) }
+
+    init() {
+        let defaults = AppPreferences.defaults
+        let first = MobileStore()
+        var restored = [first]
+        #if CHATTERBOX_RELAY
+        let ids = defaults.stringArray(forKey: Self.savedKey) ?? []
+        for id in ids.compactMap(UUID.init(uuidString:)) where !restored.contains(where: { $0.hostID == id }) {
+            restored.append(MobileStore(hostID: id))
+        }
+        #endif
+        let selected = defaults.string(forKey: Self.selectedKey)
+        stores = restored
+        active = restored.first { $0.isPaired && $0.hostID?.uuidString == selected }
+            ?? restored.first(where: \.isPaired) ?? first
+        for store in restored { store.hosts = self }
+    }
+
+    func select(_ store: MobileStore) {
+        guard store !== active, store.isPaired, stores.contains(where: { $0 === store }) else { return }
+        activate(store)
+    }
+
+    private func activate(_ store: MobileStore) {
+        MobileRail.shared.clearWorkspace()
+        MobilePushNotifications.shared.readingChat = nil
+        active = store
+        AppPreferences.defaults.set(store.hostID?.uuidString, forKey: Self.selectedKey)
+    }
+
+    private func saveIDs() {
+        AppPreferences.defaults.set(stores.compactMap { $0.hostID?.uuidString }, forKey: Self.savedKey)
+    }
+
+    func removed(_ store: MobileStore) {
+        stores.removeAll { $0 === store }
+        saveIDs()
+        guard active === store else { return }
+        if let other = paired.first { activate(other); return }
+        let fresh = MobileStore()
+        fresh.hosts = self
+        stores.removeAll { $0.hostID == nil }
+        stores.insert(fresh, at: 0)
+        activate(fresh)
+    }
+
+    #if CHATTERBOX_RELAY
+    private var adding = false
+
+    func add(_ code: String) async throws {
+        guard !adding else { throw MobileError(message: "Another pairing is in progress.") }
+        adding = true
+        defer { adding = false }
+        let candidate = MobileStore(hostID: UUID())
+        candidate.hosts = self
+        try await candidate.pairEncrypted(code)
+        stores.append(candidate)
+        saveIDs()
+        select(candidate)
+    }
+    #endif
+}
+
 /// The connection to Chatterbox on the Mac: where it is, the token from pairing, and the
 /// calls the app makes. It tries the address that last worked first, then the others (the
 /// home network, Tailscale), so it keeps working when the phone leaves the house.
 @MainActor
 @Observable
 final class MobileStore {
+    @ObservationIgnored weak var hosts: MobileHosts?
+    let hostID: UUID?
+    let transcripts: MobileTranscriptCache
+    let imageCache: MobileImageCache
+    let seenReplies: MobileSeenReplies
+    let dismissals: MobileActivityDismissals
+    var pendingChat: UUID?
+    #if CHATTERBOX_RELAY
+    private let keychain: DevKeychain
+    private var authority: Data?
+    #endif
+
+    func scoped(_ key: String) -> String {
+        hostID.map { key + "." + $0.uuidString } ?? key
+    }
+
     struct Connection: Codable {
         var macName: String
         /// Addresses to try, most recently working first.
@@ -44,7 +134,8 @@ final class MobileStore {
     private(set) var chatList: Companion.ChatList? {
         didSet {
             chatListRevision &+= 1
-            MobileWidgetSync.update(chatList, macName: connection?.macName ?? "")
+            // Widget and notification links carry no host ID. Keep them on the original Mac.
+            if hostID == nil { MobileWidgetSync.update(chatList, macName: connection?.macName ?? "") }
         }
     }
     private(set) var hubList: Companion.HubList?
@@ -56,7 +147,7 @@ final class MobileStore {
     private(set) var hasRefreshedChats = false
     /// When the Mac last answered with the session list (kept across launches): what a cached
     /// list is as of, while the Mac can't be reached.
-    private(set) var chatsUpdatedAt: Date? = AppPreferences.defaults.object(forKey: "chatsUpdatedAt") as? Date
+    private(set) var chatsUpdatedAt: Date?
     /// The Mac didn't answer the last call: what's shown is as of `chatsUpdatedAt`, so nothing
     /// shows as running live (no spinners).
     var isStale: Bool { problem != nil }
@@ -282,7 +373,7 @@ final class MobileStore {
         composer(for: chat.id).add(result, send: false)
         // The image log (MobileImageTrace) no longer rides along (Shelby, 2026-11-20): the
         // picture loading it was for works now.
-        MobilePushNotifications.shared.pendingChat = chat.id
+        pendingChat = chat.id
     }
 
     func placeFeedback(_ image: UIImage, notes: String = "") {
@@ -419,40 +510,55 @@ final class MobileStore {
 
     func saveDraft(_ text: String, for chat: UUID) {
         drafts[chat] = text.isEmpty ? nil : text
-        AppPreferences.defaults.set(Dictionary(uniqueKeysWithValues: drafts.map { ($0.key.uuidString, $0.value) }), forKey: "drafts")
+        AppPreferences.defaults.set(Dictionary(uniqueKeysWithValues: drafts.map { ($0.key.uuidString, $0.value) }), forKey: scoped("drafts"))
     }
 
     var isPaired: Bool { connection != nil && token != nil }
 
-    init() {
+    init(hostID: UUID? = nil) {
+        self.hostID = hostID
+        transcripts = MobileTranscriptCache(hostID: hostID)
+        if let hostID {
+            let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            imageCache = MobileImageCache(folder: base.appendingPathComponent(hostID.uuidString).appendingPathComponent("Images"))
+            seenReplies = MobileSeenReplies(hostID: hostID)
+            dismissals = MobileActivityDismissals(hostID: hostID)
+        } else {
+            imageCache = .shared
+            seenReplies = .shared
+            dismissals = .shared
+        }
         #if CHATTERBOX_RELAY
+        keychain = DevKeychain(hostID: hostID)
         #if RELAY_TEST && targetEnvironment(simulator)
         // The simulator retains Keychain items even across app uninstalls.
-        if ProcessInfo.processInfo.environment["RESET_TEST_IDENTITY"] == "yes" { DevCredential.clear() }
+        if ProcessInfo.processInfo.environment["RESET_TEST_IDENTITY"] == "yes" { keychain.clear() }
         #endif
         _ = RelayNetwork.shared
-        if let saved = DevCredential.read(), let identity = try? saved.identity() {
+        if let saved = keychain.read(), let identity = try? saved.identity() {
+            authority = saved.pin
             secureSession = DevTrust(pin: saved.pin, identity: identity).session()
             encryptedConnection = true
-            let known = AppPreferences.defaults.stringArray(forKey: "devKnownAddresses") ?? saved.hosts
+            let known = AppPreferences.defaults.stringArray(forKey: scoped("devKnownAddresses")) ?? saved.hosts
             connection = Connection(macName: saved.macName, hosts: DevRoute.hosts(known))
             token = saved.token
         }
         #endif
         #if !CHATTERBOX_DEV
         // Existing installs keep their current connection until explicitly upgraded.
-        if connection == nil {
+        if hostID == nil, connection == nil {
             restoreLegacyConnection()
         }
         #endif
-        MobileTranscriptCache.compactExistingTranscripts()
+        chatsUpdatedAt = AppPreferences.defaults.object(forKey: scoped("chatsUpdatedAt")) as? Date
+        transcripts.compactExistingTranscripts()
         if isPaired {
-            chatList = MobileTranscriptCache.loadList()
+            chatList = transcripts.loadList()
             syncExtensionAccess()
         }
-        let saved = AppPreferences.defaults.dictionary(forKey: "drafts") as? [String: String] ?? [:]
+        let saved = AppPreferences.defaults.dictionary(forKey: scoped("drafts")) as? [String: String] ?? [:]
         drafts = Dictionary(uniqueKeysWithValues: saved.compactMap { key, value in UUID(uuidString: key).map { ($0, value) } })
-        offlineQueue = Self.loadOfflineQueue()
+        offlineQueue = loadOfflineQueue()
     }
 
     #if !CHATTERBOX_DEV
@@ -484,15 +590,18 @@ final class MobileStore {
         guard !encryptedConnection, !pairingInProgress else { return }
         let previous = isPaired ? token : nil
         let invitation = try DevInvitation(input)
+        if hosts?.paired.contains(where: { $0 !== self && $0.authority == invitation.authority }) == true {
+            throw MobileError(message: "This Mac is already paired. Choose it in Settings to switch.")
+        }
         pairingInProgress = true
         defer { pairingInProgress = false }
         let session = DevTrust(pin: invitation.authority).session()
         defer { session.invalidateAndCancel() }
         let body = try JSONEncoder().encode(Companion.PairRequest(code: invitation.secret, deviceName: UIDevice.current.name))
-        DevCredential.clear()
-        let publicKey = try DevCredential.makeKey()
+        keychain.clear()
+        let publicKey = try keychain.makeKey()
         var committed = false
-        defer { if !committed { DevCredential.clear() } }
+        defer { if !committed { keychain.clear() } }
         for address in DevRoute.hosts(invitation.addresses) {
             var req = request(host: address, path: "/v1/pair", method: "POST", body: body, token: nil, secure: true)
             if let previous {
@@ -515,7 +624,7 @@ final class MobileStore {
             let reply = try Companion.decoder.decode(Companion.PairResponse.self, from: data)
             let record = DevCredential(pin: invitation.authority, certificate: der, token: reply.token,
                                        macName: reply.macName, hosts: invitation.addresses)
-            let identity = try record.install()
+            let identity = try record.install(in: keychain)
             let verified = DevTrust(pin: record.pin, identity: identity).session()
             // Require proof that this device can use its new private key before entering the app.
             var verifiedHosts = record.hosts
@@ -530,13 +639,14 @@ final class MobileStore {
                 throw MobileError(message: "Couldn’t verify the new pairing. Remove the device on your Mac and scan a fresh invitation.")
             }
             committed = true
+            authority = record.pin
             secureSession = verified
             encryptedConnection = true
-            AppPreferences.defaults.removeObject(forKey: "connection")
+            if hostID == nil { AppPreferences.defaults.removeObject(forKey: "connection") }
             lastAnswered = nil
             activeRoute = DevRoute.label(address)
             token = record.token
-            Keychain.delete("token")
+            if hostID == nil { Keychain.delete("token") }
             resetWidgetUsage()
             connection = Connection(macName: record.macName, hosts: DevRoute.hosts(verifiedHosts))
             saveConnection()
@@ -582,7 +692,7 @@ final class MobileStore {
         for chat in sorted.prefix(2) {
             if let last = prefetched[chat.id], last.updatedAt == chat.updatedAt || Date().timeIntervalSince(last.at) < 60 { continue }
             prefetched[chat.id] = (chat.updatedAt, Date())
-            Task { if case .detail(let saved)? = try? await detail(chat.id, since: nil) { MobileTranscriptCache.save(saved) } }
+            Task { if case .detail(let saved)? = try? await detail(chat.id, since: nil) { transcripts.save(saved) } }
         }
         #if DEBUG
         if ProcessInfo.processInfo.environment["CHATTERBOX_TEST_IMAGE_VISIBILITY"] == "missing" { return }
@@ -614,9 +724,9 @@ final class MobileStore {
             guard isStill || isGIF else { continue }
             let key = isStill
                 ? MobileImageCache.key(chat: chat, file: file, size: String(maxPixels))
-                : MobileSharedMedia.mediaCacheKey(chat: chat, fileID: file.id, revision: file.revision)
+                : scoped(MobileSharedMedia.mediaCacheKey(chat: chat, fileID: file.id, revision: file.revision))
             if isStill {
-                if MobileImageCache.shared.memoryImage(key) != nil || MobileImageCache.shared.hasOnDisk(key) { continue }
+                if imageCache.memoryImage(key) != nil || imageCache.hasOnDisk(key) { continue }
             } else {
                 if MobileMediaCache.shared.hasOnDisk(key) { continue }
             }
@@ -647,7 +757,7 @@ final class MobileStore {
                 let bytes = results[spec.file.id]
                 if let bytes {
                     if spec.isStill {
-                        MobileImageCache.shared.storeRaw(bytes, as: spec.cacheKey)
+                        self?.imageCache.storeRaw(bytes, as: spec.cacheKey)
                     } else {
                         MobileMediaCache.shared.store(bytes, as: spec.cacheKey)
                     }
@@ -695,8 +805,8 @@ final class MobileStore {
         listRefresh = nil
         listRefreshID = UUID()
         hasRefreshedChats = false
-        MobileTranscriptCache.clear()
-        MobileImageCache.shared.clear()
+        transcripts.clear()
+        imageCache.clear()
         clearOfflineQueue()
         prefetched = [:]
         // Capture the authenticated request before erasing pairing. Best effort; removing
@@ -710,15 +820,18 @@ final class MobileStore {
         #if CHATTERBOX_RELAY
         secureSession?.finishTasksAndInvalidate()
         secureSession = nil
+        authority = nil
         encryptedConnection = false
-        DevCredential.clear()
-        AppPreferences.defaults.removeObject(forKey: "devKnownAddresses")
+        keychain.clear()
+        AppPreferences.defaults.removeObject(forKey: scoped("devKnownAddresses"))
         relayOnly = false
         internetOnly = false
         activeRoute = nil
         #endif
-        Keychain.delete("token")
-        MobileSharedMedia.clearAccess()
+        if hostID == nil {
+            Keychain.delete("token")
+            MobileSharedMedia.clearAccess()
+        }
         prefetchedMediaKeys.removeAll()
         for task in inFlightBatchItems.values { task.cancel() }
         inFlightBatchItems.removeAll()
@@ -726,9 +839,12 @@ final class MobileStore {
         connection = nil
         chatList = nil
         latestDesk = nil
-        AppPreferences.defaults.removeObject(forKey: "connection")
+        if hostID == nil { AppPreferences.defaults.removeObject(forKey: "connection") }
         chatsUpdatedAt = nil
-        AppPreferences.defaults.removeObject(forKey: "chatsUpdatedAt")
+        AppPreferences.defaults.removeObject(forKey: scoped("chatsUpdatedAt"))
+        AppPreferences.defaults.removeObject(forKey: scoped("drafts"))
+        drafts.removeAll()
+        hosts?.removed(self)
     }
 
     // MARK: - Calls
@@ -760,7 +876,7 @@ final class MobileStore {
                 let now = Date()
                 if chatsUpdatedAt.map({ now.timeIntervalSince($0) >= 30 }) ?? true {
                     chatsUpdatedAt = now
-                    AppPreferences.defaults.set(chatsUpdatedAt, forKey: "chatsUpdatedAt")
+                    AppPreferences.defaults.set(chatsUpdatedAt, forKey: scoped("chatsUpdatedAt"))
                 }
                 hasRefreshedChats = true
                 refreshWidgetUsage()
@@ -770,11 +886,11 @@ final class MobileStore {
             }
             let fresh = try Companion.decoder.decode(Companion.ChatList.self, from: data)
             chatList = fresh
-            MobileSeenReplies.shared.mergeServerSeen(fresh.seenAt)
+            seenReplies.mergeServerSeen(fresh.seenAt)
             chatsUpdatedAt = Date()
-            AppPreferences.defaults.set(chatsUpdatedAt, forKey: "chatsUpdatedAt")
+            AppPreferences.defaults.set(chatsUpdatedAt, forKey: scoped("chatsUpdatedAt"))
             hasRefreshedChats = true
-            MobileTranscriptCache.saveList(fresh)
+            transcripts.saveList(fresh)
             Task { await loadHubs() }
             prefetchRecent()
             refreshWidgetUsage()
@@ -784,8 +900,8 @@ final class MobileStore {
             guard !Task.isCancelled else { return }
             note(error)
             // The Mac can't be reached: last session's chats, with their saved text, still show.
-            if chatList == nil, isPaired { chatList = MobileTranscriptCache.loadList() }
-            if hubList == nil, isPaired { hubList = MobileTranscriptCache.loadHubs() }
+            if chatList == nil, isPaired { chatList = transcripts.loadList() }
+            if hubList == nil, isPaired { hubList = transcripts.loadHubs() }
         }
     }
 
@@ -800,9 +916,9 @@ final class MobileStore {
                 let fresh: Companion.HubList = try await call("/v1/hubs")
                 guard !Task.isCancelled, isPaired else { return }
                 hubList = fresh
-                MobileTranscriptCache.saveHubs(fresh)
+                transcripts.saveHubs(fresh)
             } catch {
-                if hubList == nil, isPaired { hubList = MobileTranscriptCache.loadHubs() }
+                if hubList == nil, isPaired { hubList = transcripts.loadHubs() }
             }
         }
         hubsRefresh = task
@@ -834,7 +950,7 @@ final class MobileStore {
     @ObservationIgnored private var pushSyncing = false
     @ObservationIgnored private var pushChecked = Date.distantPast
     func syncPushRegistration(force: Bool = false) async {
-        guard isPaired, !pushSyncing else { return }
+        guard hostID == nil, isPaired, !pushSyncing else { return }
         let service = MobilePushNotifications.shared
         guard let registration = service.registration else { return }
         // A changed token or setting syncs immediately; only retries of the same failed payload back off 30s.
@@ -956,7 +1072,7 @@ final class MobileStore {
         let failed = delayedPromptFailed.removeValue(forKey: chatID)
         do {
             let result = try await send(prompt.text, images: prompt.images.map(\.upload), now: now, to: chatID)
-            MobileTranscriptCache.save(result)
+            transcripts.save(result)
             delivered?(result)
         } catch let error as MobileError where error.isUnreachable && !prompt.text.hasPrefix("!") {
             enqueueOffline(text: prompt.text, images: prompt.images.map(\.upload), for: chatID)
@@ -970,9 +1086,9 @@ final class MobileStore {
 
     // MARK: - Offline Queue
 
-    private static var offlineQueueFile: URL {
+    private var offlineQueueFile: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("ChatterboxMobile", isDirectory: true)
+            .appendingPathComponent(scoped("ChatterboxMobile"), isDirectory: true)
         #if DEBUG
         if let suite = ProcessInfo.processInfo.environment["CHATTERBOX_PREFERENCES_SUITE"], !suite.isEmpty {
             let safe = suite.replacingOccurrences(of: "/", with: "_")
@@ -987,14 +1103,14 @@ final class MobileStore {
         #endif
     }
 
-    private static func loadOfflineQueue() -> [OfflineQueuedMessage] {
+    private func loadOfflineQueue() -> [OfflineQueuedMessage] {
         guard let data = try? Data(contentsOf: offlineQueueFile),
               let items = try? Companion.decoder.decode([OfflineQueuedMessage].self, from: data) else { return [] }
         return items
     }
 
     private func saveOfflineQueue() {
-        let url = Self.offlineQueueFile
+        let url = offlineQueueFile
         if offlineQueue.isEmpty {
             try? FileManager.default.removeItem(at: url)
             return
@@ -1007,7 +1123,7 @@ final class MobileStore {
     private func clearOfflineQueue() {
         offlineQueue = []
         offlineFlushed = nil
-        try? FileManager.default.removeItem(at: Self.offlineQueueFile)
+        try? FileManager.default.removeItem(at: offlineQueueFile)
     }
 
     func offlineQueued(for chatID: UUID) -> [OfflineQueuedMessage] {
@@ -1049,12 +1165,13 @@ final class MobileStore {
         defer { flushingOfflineQueue = false }
         let snapshot = offlineQueue.map(\.id)
         for id in snapshot {
+            if let hosts, hosts.active !== self { break }
             guard isPaired, let item = offlineQueue.first(where: { $0.id == id }) else { continue }
             do {
                 let detail = try await send(item.text, images: item.images, now: false, queue: true, sendNext: false, to: item.chatID)
                 offlineQueue.removeAll { $0.id == id }
                 saveOfflineQueue()
-                MobileTranscriptCache.save(detail)
+                transcripts.save(detail)
                 let nextSeq = (offlineFlushed?.seq ?? 0) + 1
                 offlineFlushed = (item.chatID, nextSeq)
             } catch let error as MobileError where error.isUnreachable {
@@ -1177,7 +1294,7 @@ final class MobileStore {
         let result: Companion.Usage = try await call("/v1/usage" + (refresh ? "?refresh=1" : ""))
         guard !Task.isCancelled, pairingID == pairing, isPaired else { throw CancellationError() }
         widgetUsageChecked = Date()
-        MobileWidgetSync.updateUsage(result, at: widgetUsageChecked)
+        if hostID == nil { MobileWidgetSync.updateUsage(result, at: widgetUsageChecked) }
         return result
     }
 
@@ -1198,7 +1315,7 @@ final class MobileStore {
     }
 
     private func refreshWidgetUsage() {
-        guard Flavor.current.appGroup != nil, widgetUsageTask == nil,
+        guard hostID == nil, Flavor.current.appGroup != nil, widgetUsageTask == nil,
               Date().timeIntervalSince(widgetUsageChecked) >= 60 else { return }
         widgetUsageChecked = Date()
         let pairing = pairingID
@@ -1216,7 +1333,7 @@ final class MobileStore {
         widgetUsageTask?.cancel()
         widgetUsageTask = nil
         widgetUsageChecked = .distantPast
-        MobileWidgetSync.clear()
+        if hostID == nil { MobileWidgetSync.clear() }
     }
 
     func setBrief(_ chat: UUID, to brief: String) async throws -> Companion.ChatDetail {
@@ -1229,7 +1346,7 @@ final class MobileStore {
             method: "POST",
             body: try JSONEncoder().encode(Companion.EditItemRequest(text: text))
         )
-        MobileTranscriptCache.save(result)
+        transcripts.save(result)
         return result
     }
 
@@ -1379,7 +1496,7 @@ final class MobileStore {
 
     func projectIcon(_ revision: String, in chat: UUID) async throws -> UIImage? {
         let key = Self.projectIconCacheKey(chat: chat, key: revision)
-        if let image = await MobileImageCache.shared.loadImage(key) { return image }
+        if let image = await imageCache.loadImage(key) { return image }
         try await MobileImageGate.shared.acquire()
         let data: Data
         do {
@@ -1389,13 +1506,13 @@ final class MobileStore {
             throw error
         }
         await MobileImageGate.shared.release()
-        return await MobileImageCache.shared.store(data, as: key)
+        return await imageCache.store(data, as: key)
     }
 
     /// A chat's newest image, small, for its card (kept on this phone: MobileImageCache).
     func thumbnail(_ file: Companion.File, in chat: UUID) async throws -> UIImage? {
         let key = MobileImageCache.key(chat: chat, file: file, size: "thumb")
-        if let image = await MobileImageCache.shared.loadImage(key) { return image }
+        if let image = await imageCache.loadImage(key) { return image }
         try await MobileImageGate.shared.acquire()
         let data: Data
         do {
@@ -1405,7 +1522,7 @@ final class MobileStore {
             throw error
         }
         await MobileImageGate.shared.release()
-        return await MobileImageCache.shared.store(data, as: key)
+        return await imageCache.store(data, as: key)
     }
 
     /// An image in a chat: at most `maxPixels` on its longer side for showing in the chat
@@ -1414,14 +1531,14 @@ final class MobileStore {
     func image(_ file: Companion.File, in chat: UUID, maxPixels: Int? = nil,
                progress: (@MainActor @Sendable (_ received: Int64, _ expected: Int64) -> Void)? = nil) async throws -> UIImage? {
         let key = MobileImageCache.key(chat: chat, file: file, size: maxPixels.map(String.init) ?? "full")
-        if let image = await MobileImageCache.shared.loadImage(key) { return image }
+        if let image = await imageCache.loadImage(key) { return image }
         // A larger cached copy (full or single-column 960px) serves any smaller size locally.
         if let maxPixels {
-            if let original = await MobileImageCache.shared.loadImage(MobileImageCache.key(chat: chat, file: file, size: "full"), maxPixels: maxPixels) {
+            if let original = await imageCache.loadImage(MobileImageCache.key(chat: chat, file: file, size: "full"), maxPixels: maxPixels) {
                 return original
             }
             if maxPixels < MobileSharedMedia.singleDisplayPixels,
-               let large = await MobileImageCache.shared.loadImage(MobileImageCache.key(chat: chat, file: file, size: String(MobileSharedMedia.singleDisplayPixels)), maxPixels: maxPixels) {
+               let large = await imageCache.loadImage(MobileImageCache.key(chat: chat, file: file, size: String(MobileSharedMedia.singleDisplayPixels)), maxPixels: maxPixels) {
                 return large
             }
         }
@@ -1429,7 +1546,7 @@ final class MobileStore {
         // instead of opening a second TCP connection.
         if let existing = inFlightBatchItems[key], let bytes = await existing.value {
             try Task.checkCancellation()
-            if let decoded = await MobileImageCache.shared.store(bytes, as: key) { return decoded }
+            if let decoded = await imageCache.store(bytes, as: key) { return decoded }
         }
         try await MobileImageGate.shared.acquire()
         let data: Data
@@ -1441,7 +1558,7 @@ final class MobileStore {
             throw error
         }
         await MobileImageGate.shared.release()
-        return await MobileImageCache.shared.store(data, as: key)
+        return await imageCache.store(data, as: key)
     }
 
     // MARK: Remote Agent Browser (proxied through Mac chatterboxd)
@@ -1549,9 +1666,9 @@ final class MobileStore {
     /// An issue's attached picture, from the Mac.
     func issueImage(_ attachment: Companion.IssueAttachment) async throws -> UIImage? {
         let key = "issue|" + attachment.path
-        if let image = await MobileImageCache.shared.loadImage(key) { return image }
+        if let image = await imageCache.loadImage(key) { return image }
         let path = attachment.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+"))) ?? attachment.path
-        return await MobileImageCache.shared.store(try await raw("/v1/issues/attachment?path=" + path), as: key)
+        return await imageCache.store(try await raw("/v1/issues/attachment?path=" + path), as: key)
     }
 
     func file(_ file: Companion.File, in chat: UUID) async throws -> Data {
@@ -1561,8 +1678,9 @@ final class MobileStore {
     /// Writes the network response to disk, then atomically installs a validated local PDF.
     func downloadPDF(_ file: Companion.File, in chat: UUID,
                      progress: @escaping @MainActor @Sendable (Int64, Int64) -> Void) async throws -> MobilePDFCache.Entry {
-        try await downloadFile(file, in: chat, progress: progress) { url in
-            try MobilePDFCache.save(url, file: file, chat: chat)
+        let hostID = self.hostID
+        return try await downloadFile(file, in: chat, progress: progress) { url in
+            try MobilePDFCache.save(url, file: file, chat: chat, hostID: hostID)
         }
     }
 
@@ -1878,11 +1996,11 @@ final class MobileStore {
     func deskAgentAvatar(_ id: UUID, updatedAt: Date?) async -> UIImage? {
         guard updatedAt != nil else { return nil }
         let key = Self.agentAvatarCacheKey(id: id, updatedAt: updatedAt)
-        if let cached = await MobileImageCache.shared.loadImage(key, maxPixels: 256) {
+        if let cached = await imageCache.loadImage(key, maxPixels: 256) {
             return cached
         }
         guard let data = try? await raw("/v1/desk/agents/\(id.uuidString)/avatar") else { return nil }
-        return await MobileImageCache.shared.store(data, as: key, maxPixels: 256)
+        return await imageCache.store(data, as: key, maxPixels: 256)
     }
 
     @discardableResult
@@ -2053,8 +2171,8 @@ final class MobileStore {
     private func saveConnection() {
         #if CHATTERBOX_RELAY
         if encryptedConnection {
-            AppPreferences.defaults.set(connection?.hosts.filter { Flavor.localRelayAddress($0) || InternetRelay.host($0) != nil }, forKey: "devKnownAddresses")
-            MobileSharedMedia.clearAccess()
+            AppPreferences.defaults.set(connection?.hosts.filter { Flavor.localRelayAddress($0) || InternetRelay.host($0) != nil }, forKey: scoped("devKnownAddresses"))
+            if hostID == nil { MobileSharedMedia.clearAccess() }
             return
         }
         #endif
@@ -2065,6 +2183,7 @@ final class MobileStore {
     /// Mirrors Mac host addresses + token into the App Group container so the Notification Service
     /// Extension can pre-cache reply media and attach rich previews while the app is closed.
     private func syncExtensionAccess() {
+        guard hostID == nil else { return }
         #if CHATTERBOX_RELAY
         // The notification extension has no device identity. Never export a
         // TLS-bound token into its HTTP-only shared access file.
@@ -2213,9 +2332,12 @@ final class MobileChatHistory {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation = UUID()
 
-    init(id: UUID) {
+    private let transcripts: MobileTranscriptCache
+
+    init(id: UUID, cache: MobileTranscriptCache = MobileTranscriptCache()) {
         self.id = id
-        if let saved = MobileTranscriptCache.load(id) { detail = saved; isCached = true }
+        transcripts = cache
+        if let saved = transcripts.load(id) { detail = saved; isCached = true }
     }
 
     func cancel() {
@@ -2240,7 +2362,7 @@ final class MobileChatHistory {
         let shown = fresh.keepingRecentTurns(visibleTurns)
         detail = shown
         canLoadEarlier = shown.items.count < fresh.items.count
-        MobileTranscriptCache.save(shown)
+        transcripts.save(shown)
     }
 
     func loadEarlier(in store: MobileStore) async {

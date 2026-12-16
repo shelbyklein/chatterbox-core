@@ -205,7 +205,7 @@ struct ChatListView: View {
         }
         .background { SessionDivisionProbe(division: $division).allowsHitTesting(false) }
         .sheet(isPresented: $showingAutomations, onDismiss: {
-            if let id = automationPick { automationPick = nil; MobilePushNotifications.shared.pendingChat = id }
+            if let id = automationPick { automationPick = nil; store.pendingChat = id }
         }) { MobileAutomationsView { automationPick = $0 }.environment(store) }
         .modifier(MobileNewChatPrompt(destination: $newChatDestination, creating: $creatingChat) { detail in
             showChat(detail.summary, initial: detail)
@@ -259,10 +259,10 @@ struct ChatListView: View {
         .sheet(isPresented: $showingArchive, onDismiss: {
             if let chat = archivePick { archivePick = nil; open(chat) }
         }) { MobileArchivedSheet { archivePick = $0 }.environment(store) }
-        .task(id: "\(MobilePushNotifications.shared.pendingChat?.uuidString ?? "")|\(isAppActive)|\(fixedPage?.rawValue ?? "")|\(isSelected)") {
-            guard let id = MobilePushNotifications.shared.pendingChat, fixedPage == nil || isSelected else { return }
+        .task(id: "\(store.pendingChat?.uuidString ?? "")|\(isAppActive)|\(fixedPage?.rawValue ?? "")|\(isSelected)") {
+            guard let id = store.pendingChat, fixedPage == nil || isSelected else { return }
             await store.loadChats()
-            guard !Task.isCancelled, MobilePushNotifications.shared.pendingChat == id else { return }
+            guard !Task.isCancelled, store.pendingChat == id else { return }
             if let fixedPage {
                 // The tab on screen opens it when it's the chat's own tab (ChatterboxTabs goes
                 // there), or Activity/All.
@@ -274,10 +274,10 @@ struct ChatListView: View {
                 guard fixedPage == .activity || (fixedPage == .all && !isAgent) || fixedPage == home else { return }
             }
             if let chat = allChats.first(where: { $0.id == id }) {
-                open(chat); MobilePushNotifications.shared.pendingChat = nil
+                open(chat); store.pendingChat = nil
             } else if let result = try? await store.detail(id, since: nil), case .detail(let detail) = result {
-                guard !Task.isCancelled, MobilePushNotifications.shared.pendingChat == id else { return }
-                open(detail.summary); MobilePushNotifications.shared.pendingChat = nil
+                guard !Task.isCancelled, store.pendingChat == id else { return }
+                open(detail.summary); store.pendingChat = nil
             }
         }
         .sheet(item: $promoting) { target in
@@ -407,7 +407,7 @@ struct ChatListView: View {
         .animation(.snappy(duration: 0.25), value: aboutColumn.peek?.id)
         .onChange(of: selection) { aboutColumn.peek = nil }
         .onChange(of: aboutColumn.peek?.id) { _, id in
-            if let id { if peekHistory?.id != id { peekHistory?.cancel(); peekHistory = MobileChatHistory(id: id) }; peekHistory?.refresh(in: store, force: true) }
+            if let id { if peekHistory?.id != id { peekHistory?.cancel(); peekHistory = MobileChatHistory(id: id, cache: store.transcripts) }; peekHistory?.refresh(in: store, force: true) }
             else { peekHistory?.cancel(); peekHistory = nil }
         }
         // A peek stays live while it's shown.
@@ -1094,7 +1094,7 @@ struct ChatListView: View {
     }
 
     private func isNewReply(_ chat: Companion.ChatSummary) -> Bool {
-        (store.chatList?.activity ?? []).contains { $0.chatID == chat.id && MobileSeenReplies.shared.isNew($0) }
+        (store.chatList?.activity ?? []).contains { $0.chatID == chat.id && store.seenReplies.isNew($0) }
     }
 
     private func header(_ group: Companion.ChatGroup) -> some View {
@@ -1212,6 +1212,13 @@ struct ChatListView: View {
     private var connectionItems: some View {
         let enabled = MobileMenuPreferences.enabledSet(from: menuItemsRaw)
         if let connection = store.connection { Text("Connected to \(connection.macName)") }
+        #if CHATTERBOX_RELAY
+        if let hosts = store.hosts, hosts.paired.count > 1 {
+            Menu { MobileHostChoices(hosts: hosts) } label: {
+                Label("Switch Mac", systemImage: "arrow.left.arrow.right")
+            }.accessibilityIdentifier("switch-mac-menu")
+        }
+        #endif
         if enabled.contains(.agentBrowser) {
             Button { store.openAgentBrowser(for: selectedChat?.id) } label: { Label("Agent Browser", systemImage: "globe") }
                 .accessibilityIdentifier("menu-browser")
@@ -1285,7 +1292,7 @@ struct ChatListView: View {
             ChatDetailView(chat: chat, open: open, history: history, closeChat: closeChat)
                 .id(chat.id)
                 .onAppear {
-                    if isSelected && isAppActive { MobilePushNotifications.shared.readingChat = chat.id }
+                    if store.hostID == nil && isSelected && isAppActive { MobilePushNotifications.shared.readingChat = chat.id }
                 }
                 .onDisappear {
                     if MobilePushNotifications.shared.readingChat == chat.id { MobilePushNotifications.shared.readingChat = nil }
@@ -1473,7 +1480,7 @@ struct ChatListView: View {
         selection = chat.id
         if history?.id != chat.id {
             history?.cancel()
-            history = MobileChatHistory(id: chat.id)
+            history = MobileChatHistory(id: chat.id, cache: store.transcripts)
         }
         if let initial { history?.apply(initial) }
         else { history?.refresh(in: store, force: true) }
