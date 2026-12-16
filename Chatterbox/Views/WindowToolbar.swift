@@ -47,6 +47,9 @@ final class MacViewIcons {
 @MainActor
 final class WindowToolbar: NSObject, NSToolbarDelegate {
     private enum ID {
+        #if CHATTERBOX_DEV
+        static let studioHost = NSToolbarItem.Identifier("chatterbox.dev.studioHost")
+        #endif
         static let sidebar = NSToolbarItem.Identifier("chatterbox.sidebar")
         static let home = NSToolbarItem.Identifier("chatterbox.home")
         static let studios = NSToolbarItem.Identifier("chatterbox.studios")
@@ -244,7 +247,27 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         }
     }
 
+    #if CHATTERBOX_DEV
+    private var showingStudio = false
+    #endif
     private func apply() {
+        #if CHATTERBOX_DEV
+        let client = StudioClient.shared
+        if showingStudio != client.active {
+            showingStudio = client.active
+            deskTooltip.dismissImmediately()
+            let next: [NSToolbarItem.Identifier] = showingStudio ? [ID.title, .flexibleSpace, ID.studioHost] : defaultItems
+            for index in toolbar.items.indices.reversed() { toolbar.removeItem(at: index) }
+            for (index, item) in next.enumerated() { toolbar.insertItem(withItemIdentifier: item, at: index) }
+        }
+        if showingStudio {
+            let name = client.current?.title ?? "Mac Studio"
+            titleLabel.stringValue = name
+            titleLabel.toolTip = name
+            window?.title = name + " — Mac Studio"
+            return
+        }
+        #endif
         let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
         let session = overview ? nil : bridge.session
         let desk = model.showingDesk
@@ -349,8 +372,17 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
 
     // MARK: - NSToolbarDelegate
 
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { ID.all }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { ID.all }
+    private var defaultItems: [NSToolbarItem.Identifier] {
+        #if CHATTERBOX_DEV
+        var ids = ID.all
+        ids.insert(ID.studioHost, at: ids.firstIndex(of: ID.pressure) ?? ids.endIndex)
+        return ids
+        #else
+        return ID.all
+        #endif
+    }
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { defaultItems }
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { defaultItems }
     /// The view buttons mark the view that's showing.
     func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [ID.settings, ID.automations, ID.browser, ID.desk] }
 
@@ -359,6 +391,11 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         if let item = items[id] { return item }
         let item: NSToolbarItem
         switch id {
+        #if CHATTERBOX_DEV
+        case ID.studioHost:
+            item = hosted(id, "Host", StudioHostPicker(client: .shared))
+            item.visibilityPriority = .user
+        #endif
         case ID.sidebar:
             item = button(id, "sidebar.left", "Chats", "The session view with its sidebar; from there, shows or hides the sidebar (\u{2303}\u{2318}S)", #selector(showChats))
         case ID.home:

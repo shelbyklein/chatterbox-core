@@ -27,6 +27,11 @@ enum Flavor: String, Sendable {
 
     var isDev: Bool { self == .dev }
 
+    #if CHATTERBOX_DEV
+    /// A separately trusted SSH alias, configured on the pilot MacBook.
+    var studioDestination: String { "mac-studio" }
+    #endif
+
     // MARK: Names and signing identities
 
     static let teamID = "9F3MKVW9C5"

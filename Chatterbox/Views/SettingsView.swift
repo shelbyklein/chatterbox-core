@@ -1094,6 +1094,12 @@ struct BackgroundServiceSection: View {
 
     var body: some View {
         Section {
+            #if CHATTERBOX_DEV
+            LabeledContent("Host") {
+                Button("Connect to Mac Studio") { StudioClient.shared.enter() }
+                    .accessibilityIdentifier("studio-connect")
+            }
+            #endif
             LabeledContent("Connection") {
                 Text(RuntimeClient.shared.connected ? "Connected" : "Reconnecting…")
                     .foregroundStyle(.secondary)

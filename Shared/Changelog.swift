@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-15", changes: [
+            "In Chatterbox Dev on your MacBook, use the toolbar host menu to read and reply to Mac Studio threads. Each Mac keeps its own drafts.",
             "Fixed a crash when Chatterbox Dev opens the chat list on Duo after a fresh launch.",
             "On iPhone and Duo, choose Left, Right, or None for the Hide Keyboard button in Settings.",
             "Desk moves a draft to Waiting for response when you confirm you sent it or a source check verifies the send.",

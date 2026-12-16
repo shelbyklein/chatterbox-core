@@ -89,6 +89,25 @@ struct ContentView: View {
 
     var body: some View {
         Group {
+        #if CHATTERBOX_DEV
+        if StudioClient.shared.active {
+            StudioWorkspace(client: .shared) {
+                StudioClient.shared.leave()
+                if let chat = model.chatterboxProject { model.openInCurrentSidebar(chat) }
+            }
+            .modifier(ThemedWindow(scheme: themeScheme, background: themeBackground, highlight: themeHighlight))
+            .background(toolbarReader)
+        } else { localContent }
+        #else
+        localContent
+        #endif
+        }
+        .alert("Background service",isPresented:Binding(get:{RuntimeClient.usesDaemon && RuntimeClient.shared.connected && RuntimeClient.shared.problem != nil},set:{if !$0{RuntimeClient.shared.clearProblem()}})){
+            Button("OK"){RuntimeClient.shared.clearProblem()}
+        } message:{Text(RuntimeClient.shared.problem ?? "")}
+    }
+
+    @ViewBuilder private var localContent: some View {
         #if DEBUG
         // Render tests: just the sidebar, since the system's glass sidebar can't be captured offscreen.
         if ProcessInfo.processInfo.environment["CHATTERBOX_TEST_SIDEBAR_ONLY"] != nil {
@@ -101,10 +120,6 @@ struct ContentView: View {
         #else
         splitView
         #endif
-        }
-        .alert("Background service",isPresented:Binding(get:{RuntimeClient.usesDaemon && RuntimeClient.shared.connected && RuntimeClient.shared.problem != nil},set:{if !$0{RuntimeClient.shared.clearProblem()}})){
-            Button("OK"){RuntimeClient.shared.clearProblem()}
-        } message:{Text(RuntimeClient.shared.problem ?? "")}
     }
 
     private var sidebarPane: AnyView {
@@ -256,18 +271,22 @@ struct ContentView: View {
         .background { WindowToolbarShortcuts(bridge: chatToolbar) }
     }
 
-    private var splitView: some View {
-        @Bindable var model = model
-        return AnyView(columnRoot)
-        .modifier(ThemedWindow(scheme: themeScheme, background: themeBackground, highlight: themeHighlight))
-        .frame(minWidth: 640, minHeight: 520)
-        .background(ChatWindowReader { window in
+    private var toolbarReader: some View {
+        ChatWindowReader { window in
             model.mainChatWindow = window
             if windowToolbarOwner == nil {
                 windowToolbarOwner = WindowToolbar(model: model, bridge: chatToolbar)
             }
             windowToolbarOwner?.install(in: window)
-        })
+        }
+    }
+
+    private var splitView: some View {
+        @Bindable var model = model
+        return AnyView(columnRoot)
+        .modifier(ThemedWindow(scheme: themeScheme, background: themeBackground, highlight: themeHighlight))
+        .frame(minWidth: 640, minHeight: 520)
+        .background(toolbarReader)
         .onChange(of: themeBackground) { windowToolbarOwner?.applyTheme() }
         .onAppear { model.revealMainChatWindow = { openWindow(id: "main") } }
         // What changed, once after an update brings new lines (Shared/Changelog.swift).
