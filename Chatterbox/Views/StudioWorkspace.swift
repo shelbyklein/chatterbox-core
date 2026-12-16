@@ -41,6 +41,7 @@ struct StudioWorkspace: View {
     @State private var selectedFolder = ""
     @State private var following = true
     @FocusState private var typing: Bool
+    var newChat: (() -> Void)? = nil
     let openLocal: () -> Void
 
     private var visible: [StudioThread] {
@@ -94,6 +95,13 @@ struct StudioWorkspace: View {
                 do { try await Task.sleep(for: .seconds(seconds)) } catch { break }
             }
         }
+        .onChange(of: client.revealCreated, initial: true) { _, id in
+            guard id != nil else { return }
+            browsing = false
+            search = ""
+            client.revealCreated = nil
+            typing = true
+        }
         .onChange(of: phase) { _, value in
             if value == .active { Task { await client.refresh(force: true) } }
         }
@@ -103,6 +111,10 @@ struct StudioWorkspace: View {
     private var sidebar: some View {
         VStack(spacing: 12) {
             HStack {
+                if let newChat {
+                    Button(action: newChat) { Image(systemName: "square.and.pencil") }
+                        .buttonStyle(.plain).help("New Chat").accessibilityLabel("New Chat")
+                }
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search Studio", text: $search).textFieldStyle(.plain)
                 if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }

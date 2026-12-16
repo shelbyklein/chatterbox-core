@@ -1043,6 +1043,13 @@ struct NewSessionSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var useStudio = StudioClient.shared.active
+    @State private var creating = false
+    @State private var problem: String?
+    @State private var previous: StudioCreation?
+    @State private var operation = UUID()
+    private var canChooseHost: Bool { request.sidechatOf == nil && Flavor.studioConfigured }
+
     /// Put on the Desk: the new thread carries a task there, named from the first message.
     @State private var putOnDesk = false
     /// Combined goal for that Desk task (what done looks like together).
@@ -1056,6 +1063,10 @@ struct NewSessionSheet: View {
         if let parent {
             let name = parent.record.projectFolder != nil ? parent.projectName : parent.title
             return "A Sidechat in \(name), with a context handoff from this session"
+        }
+        if let hub = model.hub(request.hubID) {
+            let space = request.spaceFolder.map { " › " + URL(fileURLWithPath: $0).lastPathComponent } ?? ""
+            return "In " + hub.name + space + agent
         }
         if let studio = model.studio(request.studio) { return "In \(studio.name)" + agent }
         if let cat = model.chatCategory(request.chatCategoryID) { return "In Chats \u{00B7} \(cat.name)" + agent }
@@ -1073,6 +1084,15 @@ struct NewSessionSheet: View {
                 .accessibilityLabel("Session name")
             Text(parent == nil ? "Leave it empty and it's named from your first message." : "Leave it empty and it's called Sidechat.")
                 .font(.caption).foregroundStyle(.secondary)
+            if canChooseHost {
+                Picker("Run on", selection: $useStudio) {
+                    Label("MacBook", systemImage: "laptopcomputer").tag(false)
+                    Label("Mac Studio", systemImage: "macstudio").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("new-session-host")
+                .onChange(of: useStudio) { _, _ in problem = nil }
+            }
             Toggle(isOn: $putOnDesk) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Put on the Desk")
@@ -1092,18 +1112,53 @@ struct NewSessionSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
+                if creating { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Start") { start() }.keyboardShortcut(.defaultAction)
             }
         }
+        .disabled(creating)
+        .interactiveDismissDisabled(creating)
         .padding(20)
         .frame(width: 380)
         .onAppear { focused = true }
     }
 
     private func start() {
+        guard !creating else { return }
+        let client = StudioClient.shared
+        if canChooseHost && useStudio {
+            let choice = StudioCreation(title: name.trimmingCharacters(in: .whitespacesAndNewlines),
+                backend: request.backend?.rawValue, studio: request.studio, category: request.chatCategoryID,
+                hub: request.hubID, space: request.spaceFolder.map { ($0 as NSString).abbreviatingWithTildeInPath },
+                desk: putOnDesk, goal: putOnDesk ? deskGoal : nil)
+            // A retry of the same request uses the daemon's existing receipt.
+            if previous != choice { operation = UUID(); previous = choice }
+            creating = true
+            problem = nil
+            Task { @MainActor in
+                defer { creating = false }
+                do {
+                    try await client.create(choice, operation: operation)
+                    dismiss()
+                } catch StudioLinkError.rejected {
+                    problem = "Mac Studio couldn’t create the thread. Check that this location exists there and Chatterbox is up to date."
+                } catch StudioLinkError.uncertain {
+                    problem = "Mac Studio didn’t confirm creation. Retry with the same name and settings to check for the original thread."
+                } catch { problem = error.localizedDescription }
+            }
+            return
+        }
+        guard (request.hubID == nil || model.hub(request.hubID) != nil),
+              (request.studio == nil || model.studio(request.studio) != nil),
+              (request.sidechatOf == nil || parent != nil) else {
+            problem = "That location is no longer available."
+            return
+        }
+        if client.active { client.leave() }
         model.startNewSession(request, name: name, putOnDesk: putOnDesk, deskGoal: putOnDesk ? deskGoal : nil)
         dismiss()
     }

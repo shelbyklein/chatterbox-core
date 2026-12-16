@@ -197,7 +197,7 @@ struct HubsSidebarView: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
-            Button("New Hub Thread") { _ = model.newChat(in: hub) }
+            Button("New Hub Thread") { model.askNewChat(in: hub) }
             Divider()
             Button("Edit CONTEXT.md") {
                 openHubContext(hub)
@@ -449,7 +449,7 @@ struct HubsSidebarView: View {
                     .background(Capsule().fill(Color.primary.opacity(0.07)))
                 Spacer()
                 Button {
-                    _ = model.newChat(in: hub)
+                    model.askNewChat(in: hub)
                 } label: {
                     Image(systemName: "plus")
                         .font(.callout)
@@ -1391,7 +1391,7 @@ struct HubsSidebarView: View {
             } else if let session = spoke.projectSession {
                 model.selectedID = session.id
             } else {
-                _ = model.newChat(in: targetHub, spaceFolder: folder)
+                model.askNewChat(in: targetHub, spaceFolder: folder)
             }
         } else if let session = spoke.projectSession {
             model.selectedID = session.id
@@ -1402,9 +1402,9 @@ struct HubsSidebarView: View {
 
     private func startThreadInSpoke(_ spoke: DisplaySpoke, in hub: Hub) {
         if let studio = spoke.studio {
-            _ = model.newChat(in: studio)
+            model.askNewChat(in: studio)
         } else if let folder = spoke.projectFolder, let targetHub = (hub.kind == .vertical ? hub : owningVerticalHub(forProjectFolder: folder)) {
-            _ = model.newChat(in: targetHub, spaceFolder: folder)
+            model.askNewChat(in: targetHub, spaceFolder: folder)
         } else if let session = spoke.projectSession {
             _ = model.newSidechat(of: session)
         } else if let folder = spoke.projectFolder {

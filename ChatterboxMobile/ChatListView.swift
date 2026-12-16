@@ -211,7 +211,7 @@ struct ChatListView: View {
             showChat(detail.summary, initial: detail)
         })
         .sheet(item: $chatOptionsDestination) { destination in
-            MobileNewChatSheet(studios: newChatStudios, hubs: newChatHubs, start: { open($0.summary) },
+            MobileNewChatSheet(start: { open($0.summary) },
                                studio: destination.studio, hub: destination.hub,
                                spaceFolder: destination.spaceFolder).environment(store)
         }
@@ -1352,16 +1352,6 @@ struct ChatListView: View {
                 }
             }
             .disabled(creatingChat)
-        }
-    }
-
-    private var newChatHubs: [MobileNewChatSheet.HubOption] {
-        (store.hubList?.hubs ?? []).filter { !$0.isPlaybookView }.map { .init(id: $0.id, name: $0.name) }
-    }
-
-    private var newChatStudios: [MobileNewChatSheet.Studio] {
-        (store.chatList?.groups ?? []).filter { $0.kind == .studio && $0.hubID == nil }.compactMap { group in
-            group.studioID.map { .init(id: $0, name: group.title) }
         }
     }
 

@@ -62,6 +62,23 @@ struct MobileChatDestination: Identifiable {
     var studio: UUID?
     var hub: UUID?
     var spaceFolder: String?
+
+    // Paths belong to the Mac that supplied them. Only send the destination
+    // Mac's own folder after matching the same Hub and portable Space path.
+    @MainActor func resolved(on target: MobileStore, from source: MobileStore) async throws -> MobileChatDestination {
+        guard source !== target, let hub else { return self }
+        let list = try await target.creationHubs()
+        let missing = MobileError(message: "That Hub or Space isn’t available on this Mac. Choose another Mac or sync the workspace.")
+        guard let other = list.hubs.first(where: { $0.id == hub && !$0.isPlaybookView }) else { throw missing }
+        guard let spaceFolder else { return self }
+        func portable(_ path: String) -> String {
+            let parts = path.split(separator: "/")
+            return parts.first == "Users" ? "~/" + parts.dropFirst(2).joined(separator: "/") : path
+        }
+        let matches = other.spaces.compactMap(\.folder).filter { portable($0) == portable(spaceFolder) }
+        guard matches.count == 1 else { throw missing }
+        return MobileChatDestination(hub: hub, spaceFolder: matches[0])
+    }
 }
 
 struct MobileNewChatPrompt: ViewModifier {
@@ -83,9 +100,18 @@ struct MobileNewChatPrompt: ViewModifier {
                 TextField("Thread name", text: $name)
                     .accessibilityIdentifier("new-chat-name")
                 Button("Cancel", role: .cancel) { clear() }
-                Button("Create") { create(in: place) }
-                    .keyboardShortcut(.defaultAction)
+                let choices = store.hosts?.paired ?? []
+                Button(choices.count > 1 ? "Create on " + (store.connection?.macName ?? "Current Mac") : "Create") {
+                    create(in: place, on: store)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(title.isEmpty || creating)
+                ForEach(choices.filter { $0 !== store }, id: \.hostID) { target in
+                    Button("Create on " + (target.connection?.macName ?? "Mac")) {
+                        create(in: place, on: target)
+                    }
                     .disabled(title.isEmpty || creating)
+                }
             } message: { _ in
                 if let problem { Text(problem) }
             }
@@ -97,7 +123,7 @@ struct MobileNewChatPrompt: ViewModifier {
         problem = nil
     }
 
-    private func create(in place: MobileChatDestination) {
+    private func create(in place: MobileChatDestination, on target: MobileStore) {
         let requested = title
         guard !creating, !requested.isEmpty else { return }
         creating = true
@@ -106,15 +132,22 @@ struct MobileNewChatPrompt: ViewModifier {
             defer { creating = false }
             do {
                 // The Mac applies its usual model and effort for this kind of chat.
-                let detail = try await store.newChat(in: place.studio, hub: place.hub,
-                    spaceFolder: place.spaceFolder, backend: nil, title: requested)
+                let chosen = try await place.resolved(on: target, from: store)
+                let detail = try await target.newChat(in: chosen.studio, hub: chosen.hub,
+                    spaceFolder: chosen.spaceFolder, backend: nil, title: requested)
                 if store.dismissSheetsToken == token {
                     clear()
-                    store.pendingComposerFocus = detail.summary.id
-                    open(detail)
+                    if target === store {
+                        store.pendingComposerFocus = detail.summary.id
+                        open(detail)
+                    } else if let hosts = store.hosts, hosts.active === store, target.isPaired {
+                        target.pendingComposerFocus = detail.summary.id
+                        target.pendingChat = detail.summary.id
+                        hosts.select(target)
+                    }
                 }
-                await store.loadChats(force: true)
-                if place.hub != nil { await store.loadHubs(force: true) }
+                await target.loadChats(force: true)
+                if chosen.hub != nil { await target.loadHubs(force: true) }
             } catch {
                 guard store.dismissSheetsToken == token else { return }
                 name = requested
@@ -129,15 +162,24 @@ struct MobileNewChatPrompt: ViewModifier {
 struct MobileNewChatSheet: View {
     struct Studio: Identifiable, Hashable { var id: UUID; var name: String }
     struct HubOption: Identifiable, Hashable { var id: UUID; var name: String }
-    let studios: [Studio]
-    var hubs: [HubOption] = []
+    private var studios: [Studio] {
+        (store.chatList?.groups ?? []).filter { $0.kind == .studio && $0.hubID == nil }.compactMap { group in
+            group.studioID.map { Studio(id: $0, name: group.title) }
+        }
+    }
+    private var hubs: [HubOption] {
+        (store.hubList?.hubs ?? []).filter { !$0.isPlaybookView }.map { HubOption(id: $0.id, name: $0.name) }
+    }
     let start: (Companion.ChatDetail) -> Void
     @State var studio: UUID?
     @State var hub: UUID? = nil
     @State var spaceFolder: String? = nil
     /// New Project: the chat starts, then becomes the project of the folder chosen here.
     @State private var newProject = false
-    @Environment(MobileStore.self) private var store
+    @Environment(MobileStore.self) private var source
+    @State private var chosenMac: MobileStore?
+    @State private var switchingMac = false
+    private var store: MobileStore { chosenMac ?? source }
     @Environment(\.dismiss) private var dismiss
     @State private var picks = Companion.SettingsRequest()
     @State private var options: Companion.ChatOptions?
@@ -174,6 +216,62 @@ struct MobileNewChatSheet: View {
     @State private var preparingVideos = 0
     @State private var sketch: SketchRequest?
     @State private var annotatingPending: PendingImage?
+
+    @ViewBuilder private var hostPicker: some View {
+        if let hosts = source.hosts, hosts.paired.count > 1 {
+            Menu {
+                ForEach(hosts.paired, id: \.hostID) { mac in
+                    Button { selectMac(mac) } label: {
+                        Label(mac.connection?.macName ?? "Mac", systemImage: mac === store ? "checkmark" : "desktopcomputer")
+                    }
+                }
+            } label: {
+                HStack {
+                    Label("Run on", systemImage: "desktopcomputer").foregroundStyle(.primary)
+                    Spacer()
+                    if switchingMac { ProgressView() }
+                    Text(store.connection?.macName ?? "Mac").lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }
+                .font(.subheadline.weight(.medium))
+                .padding(.horizontal, 14).frame(minHeight: 44)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+            }
+            .accessibilityIdentifier("new-chat-host")
+        }
+    }
+
+    private func selectMac(_ mac: MobileStore) {
+        guard mac !== store, !starting, !switchingMac else { return }
+        let destination = MobileChatDestination(studio: studio, hub: hub, spaceFolder: spaceFolder)
+        switchingMac = true
+        Task { @MainActor in
+            defer { switchingMac = false }
+            do {
+                let resolved = try await destination.resolved(on: mac, from: store)
+                await mac.loadChats(force: true)
+                await mac.loadHubs(force: true)
+                guard mac.isPaired, mac.problem == nil else {
+                    throw MobileError(message: mac.problem ?? "This Mac is unavailable.")
+                }
+                chosenMac = mac
+                spaceFolder = resolved.spaceFolder
+                folder = ""
+                picks = Companion.SettingsRequest()
+                options = nil
+                revision += 1
+            } catch { problem = error.localizedDescription }
+        }
+    }
+
+    private func openCreated(_ chat: Companion.ChatDetail) {
+        dismiss()
+        if store === source { start(chat) }
+        else if let hosts = source.hosts, hosts.active === source && store.isPaired {
+            store.pendingChat = chat.summary.id
+            hosts.select(store)
+        }
+    }
 
     private var destination: String {
         if newProject { return "New Project" }
@@ -236,7 +334,7 @@ struct MobileNewChatSheet: View {
     }
 
     private var ready: Bool {
-        loadedRevision == revision && options != nil && !starting && projectReady && !preparingMedia && !uploadUsage.isOver
+        loadedRevision == revision && options != nil && !starting && !switchingMac && projectReady && !preparingMedia && !uploadUsage.isOver
     }
 
     private var accent: Color {
@@ -247,6 +345,7 @@ struct MobileNewChatSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
+                    hostPicker
                     HStack(spacing: 10) {
                         destinationMenu
                         Spacer(minLength: 0)
@@ -301,7 +400,7 @@ struct MobileNewChatSheet: View {
                 .frame(maxWidth: 550)
                 .padding(.horizontal, 16).padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
-                .disabled(starting)
+                .disabled(starting || switchingMac)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(Color(uiColor: .systemGroupedBackground))
@@ -395,12 +494,13 @@ struct MobileNewChatSheet: View {
                 return pendingImages.count > before
             }
         }
+        .environment(store)
         .interactiveDismissDisabled(hasDraft || starting)
         .alert("Couldn’t set up the project", isPresented: Binding(
             get: { unpromotedChat != nil },
             set: { if !$0 { unpromotedChat = nil } }
         ), presenting: unpromotedChat) { chat in
-            Button("Open Chat") { dismiss(); start(chat) }
+            Button("Open Chat") { openCreated(chat) }
         } message: { _ in
             Text([problem, hasContent ? "Your message is saved as an unsent draft." : nil,
                   "The chat is in Chats. Use Make Project in its menu to try again."].compactMap { $0 }.joined(separator: " "))
@@ -718,8 +818,7 @@ struct MobileNewChatSheet: View {
                     draft.images = pendingImages
                     draft.sendPending = true
                 }
-                dismiss()
-                start(detail)
+                openCreated(detail)
                 await store.loadChats(force: true)
                 await store.loadHubs(force: true)
             } catch {

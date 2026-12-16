@@ -1074,12 +1074,18 @@ final class AppModel {
         var sidechatOf: UUID? = nil
         /// Optional superficial category for a new standalone Chat.
         var chatCategoryID: UUID? = nil
+        var hubID: UUID? = nil
+        var spaceFolder: String? = nil
     }
     var namingNewSession: NewSessionRequest?
     /// Threads put on the Desk as they were made: never reused as an empty New Chat.
     @ObservationIgnored private var deskThreads: Set<UUID> = []
 
     /// What New Chat and the + buttons do: ask for a name first (it can be left empty).
+    func askNewChat(in hub: Hub, spaceFolder: String? = nil) {
+        namingNewSession = NewSessionRequest(hubID: hub.id, spaceFolder: spaceFolder)
+    }
+
     func askNewChat(in studio: Studio? = nil, backend: Backend? = nil, categoryID: UUID? = nil) {
         namingNewSession = NewSessionRequest(studio: studio?.id, backend: backend, chatCategoryID: categoryID)
     }
@@ -1095,6 +1101,8 @@ final class AppModel {
         let session: ChatSession
         if let parent = request.sidechatOf.flatMap({ id in sessions.first { $0.id == id } }) {
             session = newSidechat(of: parent)
+        } else if let destination = hub(request.hubID) {
+            session = newChat(in: destination, spaceFolder: request.spaceFolder, backend: request.backend)
         } else {
             session = request.studio.flatMap(studio).map { newChat(in: $0, backend: request.backend) } ?? newChat(backend: request.backend)
         }

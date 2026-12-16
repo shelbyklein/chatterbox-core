@@ -166,7 +166,32 @@ enum StudioLinkError: LocalizedError {
     }
 }
 
+/// Send only the user's choices. The Studio applies its own defaults and
+/// resolves the folder against its own workspace before inserting a record.
+struct StudioCreation: Sendable, Equatable {
+    var title: String
+    var backend: String?
+    var studio: UUID?
+    var category: UUID?
+    var hub: UUID?
+    var space: String?
+    var desk = false
+    var goal: String?
+
+    var body: [String: Any] {
+        var values: [String: Any] = ["title": title, "desk": desk]
+        values["backend"] = backend
+        values["studio"] = studio?.uuidString
+        values["category"] = category?.uuidString
+        values["hub"] = hub?.uuidString
+        values["space"] = space
+        values["goal"] = goal
+        return values
+    }
+}
+
 protocol StudioTransport: Sendable {
+    func create(_ request: StudioCreation, operation: UUID) async throws -> StudioThread
     func snapshot(selected: UUID?, knownRevision: Int?, limit: Int) async throws -> StudioSnapshot
     func send(_ text: String, to id: UUID, operation: UUID) async throws
     func close() async
@@ -316,6 +341,19 @@ actor StudioLink: StudioTransport {
             }
             return StudioSnapshot(threads: threads, detail: detail, pressure: pressure, catalog: catalog)
         } catch { disconnect(); throw error }
+    }
+
+    func create(_ request: StudioCreation, operation: UUID) throws -> StudioThread {
+        try Task.checkCancellation()
+        try connect()
+        do {
+            let row: StudioThread = try call("studio.newChat", request.body, id: operation)
+            return row
+        } catch {
+            disconnect()
+            if case StudioLinkError.rejected = error { throw StudioLinkError.rejected }
+            throw StudioLinkError.uncertain
+        }
     }
 
     func send(_ text: String, to id: UUID, operation: UUID) throws {

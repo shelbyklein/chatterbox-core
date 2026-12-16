@@ -145,6 +145,36 @@ final class StudioClient {
         }
     }
 
+    private(set) var creating = false
+    var revealCreated: UUID?
+
+    func create(_ request: StudioCreation, operation: UUID) async throws {
+        guard !creating else { throw StudioLinkError.unavailable }
+        creating = true
+        defer { creating = false }
+        let connection = link ?? makeLink()
+        let row: StudioThread
+        do {
+            row = try await connection.create(request, operation: operation)
+        } catch {
+            if !active { await connection.close() }
+            throw error
+        }
+        // Change workspaces only after the Studio acknowledges creation.
+        if !active {
+            link = connection
+            active = true
+            selected = nil
+        }
+        threads.removeAll { $0.id == row.id }
+        threads.insert(row, at: 0)
+        select(row.id)
+        connected = true
+        problem = nil
+        detail = row
+        revealCreated = row.id
+    }
+
     func submit() async {
         guard canSend, let id = selected, let link else { return }
         let op = UUID(), original = draft.text

@@ -937,6 +937,11 @@ final class MobileStore {
         }
     }
 
+    /// Creation must resolve the Space against a live directory, never a cached path.
+    func creationHubs() async throws -> Companion.HubList {
+        try await call("/v1/hubs")
+    }
+
     func loadHubs(force: Bool = false) async {
         guard isPaired else { return }
         if let hubsRefresh {

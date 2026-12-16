@@ -90,13 +90,16 @@ struct ContentView: View {
     var body: some View {
         Group {
         if StudioClient.shared.active {
-            StudioWorkspace(client: .shared) {
+            StudioWorkspace(client: .shared, newChat: { model.askNewChat() }) {
                 StudioClient.shared.leave()
                 if let chat = model.chatterboxProject { model.openInCurrentSidebar(chat) }
             }
             .modifier(ThemedWindow(scheme: themeScheme, background: themeBackground, highlight: themeHighlight))
             .background(toolbarReader)
         } else { localContent }
+        }
+        .sheet(item: Binding(get: { model.namingNewSession }, set: { model.namingNewSession = $0 })) { request in
+            NewSessionSheet(request: request).environment(model)
         }
         .alert("Background service",isPresented:Binding(get:{RuntimeClient.usesDaemon && RuntimeClient.shared.connected && RuntimeClient.shared.problem != nil},set:{if !$0{RuntimeClient.shared.clearProblem()}})){
             Button("OK"){RuntimeClient.shared.clearProblem()}
@@ -292,7 +295,7 @@ struct ContentView: View {
         })
         .sheet(isPresented: $model.showingCloneFromGitHub) { CloneFromGitHubView() }
         .sheet(isPresented: $model.showingNewProject) { NewProjectSheet().environment(model) }
-        .sheet(item: $model.namingNewSession) { request in NewSessionSheet(request: request).environment(model) }
+
         .sheet(item: $model.pinSheet) { AddPinSheet(request: $0) }
         .sheet(item: $sidequestFrom) { parent in
             SidequestForm(agent: sidequestBackend.label, from: parent.record.backend.label, task: $sidequestTask) {
