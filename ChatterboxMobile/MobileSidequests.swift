@@ -16,7 +16,11 @@ extension Companion.ChatSummary {
     }
 
     /// The parent chat ID this session nests under (worktree, work thread, sidequest, or Sidechat).
-    var nestedParentID: UUID? { workOf ?? worktreeOf ?? sidequestOf ?? sidechatOf }
+    // An agent can receive work reports without owning the thread.
+    var nestedParentID: UUID? {
+        if workOf != nil && sidechatOf == nil { return nil }
+        return workOf ?? worktreeOf ?? sidequestOf ?? sidechatOf
+    }
     /// Kind-specific SF Symbol for nested child pills and rows.
     var nestedKindIcon: String {
         if isWorktree { return "arrow.triangle.branch" }

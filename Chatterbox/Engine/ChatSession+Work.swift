@@ -17,6 +17,14 @@ extension ChatSession {
         var record = sidechatRecord(of: front, anchor: anchor, number: 1)
         record.title = title
         record.workOf = front.id
+        // An agent is the recipient of reports, not the parent in navigation.
+        // Without an explicit Space the new thread belongs to the agent's Hub.
+        if front.record.agentID != nil {
+            record.sidechatOf = nil
+            record.hubID = front.record.hubID
+            record.hubFolder = front.record.hubFolder
+            record.studioWorkingFolder = front.record.studioWorkingFolder
+        }
         if let destination {
             record.hubID = destination.hub.id
             record.hubFolder = destination.hub.folder

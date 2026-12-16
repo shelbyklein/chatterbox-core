@@ -254,6 +254,7 @@ final class AppModel {
     struct SessionIndex {
         var active: [ChatSession] = []
         var activeByID: [UUID: ChatSession] = [:]
+        var agentSessions = Set<UUID>()
         /// Sidechats (and work threads) by the parent they're under.
         var sidechatsOf: [UUID: [ChatSession]] = [:]
         /// Sidequests by the chat that sent them.
@@ -301,6 +302,7 @@ final class AppModel {
         var archived: [(Date, ChatSession)] = [], tagsSeen: [String: String] = [:]
         for session in sessions {
             let record = session.record
+            if record.agentID != nil { index.agentSessions.insert(session.id) }
             if let date = record.archivedAt { archived.append((date, session)) }
             for tag in record.tags ?? [] where tagsSeen[tag.lowercased()] == nil { tagsSeen[tag.lowercased()] = tag }
         }
@@ -310,7 +312,9 @@ final class AppModel {
             index.active.append(session)
             index.activeByID[session.id] = session
             let record = session.record
-            if let parent = record.sidechatOf { index.sidechatsOf[parent, default: []].append(session) }
+            if let parent = record.sidechatOf, !(record.workOf == parent && index.agentSessions.contains(parent)) {
+                index.sidechatsOf[parent, default: []].append(session)
+            }
             if let parent = record.sidequestOf { index.sidequestsOf[parent, default: []].append(session) }
             if record.agentID == nil {
                 if let hubID = record.hubID { index.sessionsByHubID[hubID, default: []].append(session) }
@@ -761,8 +765,15 @@ final class AppModel {
         return ordered
     }
 
+    /// Older agent work has both a sidechat anchor and a report recipient.
+    /// Ignore that old anchor without rewriting the saved conversation.
+    func isAgentWork(_ chat: ChatSession) -> Bool {
+        guard let id = chat.record.workOf else { return false }
+        return sessionIndex.agentSessions.contains(id)
+    }
+
     func hasVisibleSidechatParent(_ chat: ChatSession) -> Bool {
-        guard let parent = chat.record.sidechatOf else { return false }
+        guard let parent = chat.record.sidechatOf, !isAgentWork(chat) else { return false }
         return sessionIndex.activeByID[parent] != nil
     }
 
@@ -781,6 +792,7 @@ final class AppModel {
 
     /// The active parent session this thread nests inside: work thread, sidequest, sidechat, or worktree.
     func nestingParent(of session: ChatSession) -> ChatSession? {
+        guard !isAgentWork(session) else { return nil }
         if let id = session.record.workOf ?? session.record.sidequestOf ?? session.record.sidechatOf,
            id != session.id, let parent = sessionIndex.activeByID[id] {
             return parent
@@ -888,6 +900,7 @@ final class AppModel {
 
     /// The work threads `front` started, newest first: open ones, and those done this week.
     func workThreads(of front: ChatSession) -> [ChatSession] {
+        guard front.record.agentID == nil else { return [] }
         let now = Date()
         return sessions.filter { session in
             session.record.workOf == front.id && session.record.archivedAt.map { now.timeIntervalSince($0) < DeskStore.doneWindow } ?? true

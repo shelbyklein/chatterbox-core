@@ -65,7 +65,7 @@ final class MobileSeenReplies {
         let cutoff = Date().addingTimeInterval(-hours * 3600)
         let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return chats.filter { chat in
-            (chat.workOf == nil || chat.workSpaceLabel != nil)
+            (chat.workOf == nil || chat.nestedParentID == nil || chat.workSpaceLabel != nil || chat.workOf.flatMap { byID[$0]?.agentID } != nil)
                 && ChatListView.nestingParent(chat, in: byID) == nil
                 && !activityIDs.contains(chat.id)
                 && (chat.updatedAt >= cutoff || seen[chat.id.uuidString] != nil)

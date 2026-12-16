@@ -28,7 +28,7 @@ struct MenuBarPanel: View {
 
     /// Waiting on you; a work thread waiting shows as its front thread (Attention.activityFinished).
     private var waitingThreads: [ChatSession] {
-        var waiting = model.activeSessions.filter { $0.isWaitingOnYou && $0.record.workOf == nil }
+        var waiting = model.activeSessions.filter { $0.isWaitingOnYou && ($0.record.workOf == nil || model.isAgentWork($0)) }
         for work in Attention.shared.workNeedingYou(in: model) {
             if let front = model.activeSessions.first(where: { $0.id == work.record.workOf }), !waiting.contains(where: { $0 === front }) { waiting.append(front) }
         }

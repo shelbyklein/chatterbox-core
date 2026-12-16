@@ -130,17 +130,17 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     /// Activity (the sidebar strip, the bell, the menu bar) leaves work threads out: their
     /// front thread's Work strip and the Desk show them, and the front thread shows here when
     /// it replies or works. One waiting on you shows as its front thread's row (workNeedingYou).
-    func activityFinished(in model: AppModel) -> [ChatSession] { finishedChats(in: model).filter { $0.record.workOf == nil } }
-    func activityWorking(in model: AppModel) -> [ChatSession] { workingChats(in: model).filter { $0.record.workOf == nil } }
+    func activityFinished(in model: AppModel) -> [ChatSession] { finishedChats(in: model).filter { $0.record.workOf == nil || model.isAgentWork($0) } }
+    func activityWorking(in model: AppModel) -> [ChatSession] { workingChats(in: model).filter { $0.record.workOf == nil || model.isAgentWork($0) } }
     /// Work threads waiting on you (an approval or a question), newest first.
     func workNeedingYou(in model: AppModel) -> [ChatSession] {
-        model.activeSessions.filter { $0.record.workOf != nil && $0.isWaitingOnYou }.sorted { $0.record.updatedAt > $1.record.updatedAt }
+        model.activeSessions.filter { $0.record.workOf != nil && !model.isAgentWork($0) && $0.isWaitingOnYou }.sorted { $0.record.updatedAt > $1.record.updatedAt }
     }
 
     /// Idle sessions that still have queued prompts waiting to be sent (never counted as working).
     func activityQueued(in model: AppModel) -> [ChatSession] {
         model.activeSessions.filter {
-            $0.record.workOf == nil && !$0.isRunning && !$0.isWaitingOnYou && !$0.queuedItems.isEmpty
+            ($0.record.workOf == nil || model.isAgentWork($0)) && !$0.isRunning && !$0.isWaitingOnYou && !$0.queuedItems.isEmpty
         }
         .sorted { $0.record.updatedAt > $1.record.updatedAt }
     }

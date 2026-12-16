@@ -318,7 +318,7 @@ struct MobileAboutPanel: View {
     private var tasksKept: Bool { store.latestDesk?.linked != nil && !summary.isSidequest && detail?.isArchived != true }
 
     @ViewBuilder private var work: some View {
-        let threads = detail?.work ?? []
+        let threads = summary.agentID == nil ? (detail?.work ?? []) : []
         // Its task and work threads, then everything you can do with the session: the Desk,
         // starting work, and the session itself (what the ⋯ menu has).
         card(.work, "Actions") {
@@ -337,7 +337,7 @@ struct MobileAboutPanel: View {
                     }
                     .accessibilityIdentifier("about-task")
                 }
-                if let front = summary.workOf {
+                if let front = summary.workOf, summary.sidechatOf != nil {
                     let listed = chats.first { $0.id == front }
                     let title = listed?.title ?? detail?.workOfTitle ?? "its front thread"
                     Button {

@@ -766,9 +766,8 @@ struct MobileAgentsList: View {
         let all = (store.chatList?.groups ?? []).flatMap(\.chats)
         var seen = Set<UUID>([agent.sessionID])
         var kids: [Companion.ChatSummary] = []
-        for chat in agentChats + all where chat.id != agent.sessionID {
+        for chat in agentChats + all where chat.id != agent.sessionID && chat.workOf == nil {
             let belongs = chat.sidechatOf == agent.sessionID
-                || chat.workOf == agent.sessionID
                 || chat.sidequestOf == agent.sessionID
                 || chat.agentID == agent.id
             guard belongs, seen.insert(chat.id).inserted else { continue }

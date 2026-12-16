@@ -128,10 +128,12 @@ struct StudioCatalog: Decodable, Sendable {
             return thread.id
         })
         // Include a sidechat or work thread whose own folder is separate from its parent.
+        let agentIDs = Set(all.filter { $0.record.assistantID != nil }.map(\.id))
         var previous = 0
         while previous < ids.count {
             previous = ids.count
             for row in all {
+                if let owner = row.record.workOf, agentIDs.contains(owner) { continue }
                 if let parent = row.record.sidechatOf ?? row.record.workOf, ids.contains(parent) { ids.insert(row.id) }
             }
         }

@@ -275,7 +275,7 @@ struct SidebarActivityStrip: View {
     private var working: [ChatSession] {
         let docked = hideDockedChatterbox ? model.chatterboxFamilyIDs : []
         var seen = Set<UUID>()
-        let list = (model.activeSessions.filter { $0.isWaitingOnYou && $0.record.workOf == nil }
+        let list = (model.activeSessions.filter { $0.isWaitingOnYou && ($0.record.workOf == nil || model.isAgentWork($0)) }
                     + Attention.shared.activityWorking(in: model))
             .filter { !docked.contains($0.id) && seen.insert($0.id).inserted }
         return list.sorted { a, b in

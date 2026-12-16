@@ -820,7 +820,7 @@ final class CompanionServer {
         case ("GET", 4) where parts[1] == "chats" && parts[3] == "work":
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
             let front = session.record.workOf.flatMap { id in model.sessions.first { $0.id == id } } ?? session
-            return .json(DeskStore.shared.workThreads(of: front))
+            return .json(front.record.agentID == nil ? DeskStore.shared.workThreads(of: front) : [])
         case ("POST", 4) where parts[1] == "chats" && parts[3] == "work":
             // Start a work thread (plans/work-threads.md): you stay in the front thread.
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
@@ -1590,36 +1590,15 @@ enum CompanionMapper {
                                 studioID: studio.id, instructions: studio.instructions,
                                 pins: nil))
         }
-        // A delegated thread retains workOf and sidechatOf for replies and
-        // handoffs. Its assigned Space owns its position in the phone list.
-        let hubs = model.activeHubs.filter { $0.kind == .vertical }
-        let hubIDs = Set(hubs.map(\.id))
-        var placed: [UUID: [ChatSession]] = [:]
-        var agents: [ChatSession] = []
-        for agent in model.sidebarAgents {
-            agents.append(agent)
-            for child in model.sidechats(of: agent) {
-                let record = child.record
-                if record.workOf == agent.id, record.threadFolder != nil,
-                   let id = record.hubID, hubIDs.contains(id) {
-                    placed[id, default: []].append(child)
-                } else {
-                    agents.append(child)
-                }
-            }
-        }
-        for hub in hubs {
-            var chats = model.chats(in: hub).flatMap { model.studioFamily(of: $0) }
-            if let work = placed[hub.id] {
-                var seen = Set(chats.map(\.id))
-                chats += work.filter { seen.insert($0.id).inserted }
-            }
+        for hub in model.activeHubs where hub.kind == .vertical {
+            let chats = model.chats(in: hub).flatMap { model.studioFamily(of: $0) }
             groups.append(.init(id: "hub-" + hub.id.uuidString, kind: .studio, title: hub.name, chats: chats.map(summary),
                                 hubID: hub.id, pins: nil))
         }
         let chats = model.sidebarChats.filter { $0.hasMessages || $0.record.sidechatOf != nil || !model.sidechats(of: $0).isEmpty }
             .flatMap { [$0] + model.sidechats(of: $0) }
         if !chats.isEmpty { groups.append(.init(id: "chats", kind: .chats, title: "Chats", chats: chats.map(summary))) }
+        let agents = model.sidebarAgents.flatMap { [$0] + model.sidechats(of: $0) }
         if !agents.isEmpty { groups.append(.init(id: "agents", kind: .agents, title: "Agents", chats: agents.map(summary))) }
         var activity: [Companion.TurnCompletion] = []
         for session in model.sessions {
@@ -1752,6 +1731,9 @@ enum CompanionMapper {
         let queued = session.queuedItems.count
         summary.queuedCount = queued > 0 ? queued : nil
         summary.agentID = session.record.agentID
+        if CompanionServer.shared.model?.isAgentWork(session) == true {
+            summary.sidechatOf = nil
+        }
         summary.worktreeOf = worktreeOf
         summary.hubID = session.record.hubID
         let threadFolder = session.record.threadFolder
@@ -2125,8 +2107,8 @@ enum CompanionMapper {
                      folder: session.workingFolder,
                      commands: commands(session).map { .init(name: $0.name, detail: $0.description, argumentHint: $0.argumentHint) },
                      nextSteps: NextSteps.shared.suggestions(for: session).nilIfEmpty,
-                     work: session.record.workOf == nil ? DeskStore.shared.workThreads(of: session).nilIfEmpty : nil,
-                     workOfTitle: session.record.workOf.flatMap { id in model.sessions.first { $0.id == id }?.title },
+                     work: session.record.agentID == nil && session.record.workOf == nil ? DeskStore.shared.workThreads(of: session).nilIfEmpty : nil,
+                     workOfTitle: model.isAgentWork(session) ? nil : session.record.workOf.flatMap { id in model.sessions.first { $0.id == id }?.title },
                      branch: branch(session), machine: session.runMachine?.name,
                      studio: session.record.studioID.flatMap { model.studio($0) }?.name,
                      tools: ThreadTools.shared.chips(for: session),

@@ -41,7 +41,7 @@ struct MobileFrontWorkStrip: View {
     let open: (Companion.ChatSummary) -> Void
 
     private var openThreads: [Companion.WorkThread] {
-        guard summary.workOf == nil, !summary.isSidequest else { return [] }
+        guard summary.agentID == nil, summary.workOf == nil, !summary.isSidequest else { return [] }
         return (detail?.work ?? []).filter { $0.state != "done" }
     }
 
@@ -101,7 +101,7 @@ struct MobileWorkHeader: View {
     @State private var starting = false
 
     var body: some View {
-        if let front = summary.workOf {
+        if let front = summary.workOf, summary.sidechatOf != nil {
             let listed = chats.first { $0.id == front }
             let title = listed?.title ?? detail?.workOfTitle ?? "its front thread"
             HStack(spacing: 8) {

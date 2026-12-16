@@ -942,8 +942,9 @@ struct ChatListView: View {
         var current = chat
         var seen: Set<UUID> = [chat.id]
         while let id = current.nestedParentID, let parent = byID[id], seen.insert(id).inserted {
+            if current.workOf != nil && parent.agentID != nil { break }
             if current.workSpaceLabel != nil,
-               parent.agentID != nil || current.hubID != parent.hubID || current.threadFolder != parent.threadFolder {
+               current.hubID != parent.hubID || current.threadFolder != parent.threadFolder {
                 break
             }
             current = parent

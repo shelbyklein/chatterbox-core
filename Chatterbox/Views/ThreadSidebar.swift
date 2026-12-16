@@ -334,7 +334,7 @@ struct ThreadSidebar: View {
 
     private var desk: DeskModel { .shared }
     private var task: Companion.DeskTask? { desk.task(of: session.id) }
-    private var front: ChatSession? { session.record.workOf.flatMap { id in model.sessions.first { $0.id == id } } }
+    private var front: ChatSession? { model.isAgentWork(session) ? nil : session.record.workOf.flatMap { id in model.sessions.first { $0.id == id } } }
     private var workThreads: [ChatSession] { session.isWorkThread ? [] : model.workThreads(of: session) }
     /// Starting things from here: work threads, sidequests, sidechats, presets.
     private var canStart: Bool { !session.isSidequest && session.record.archivedAt == nil }

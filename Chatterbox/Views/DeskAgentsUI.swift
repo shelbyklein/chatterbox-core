@@ -838,9 +838,8 @@ struct AgentsSidebar: View {
     private func childSessions(for agent: Companion.DeskAgent) -> [ChatSession] {
         var seen = Set<UUID>([agent.sessionID])
         var kids: [ChatSession] = []
-        for session in model.activeSessions where session.id != agent.sessionID {
+        for session in model.activeSessions where session.id != agent.sessionID && session.record.workOf == nil {
             let belongs = session.record.sidechatOf == agent.sessionID
-                || session.record.workOf == agent.sessionID
                 || session.record.sidequestOf == agent.sessionID
                 || session.record.agentID == agent.id
             guard belongs, seen.insert(session.id).inserted else { continue }
