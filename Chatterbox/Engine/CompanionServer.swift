@@ -44,7 +44,7 @@ final class CompanionServer {
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var failedPairings = 0
     @ObservationIgnored private let mutations = CompanionMutationLedger()
-    @ObservationIgnored private var chatListCache: (listRevision: Int, modelRevision: Int, pinned: [String], viewIcons: [String: String], pressure: Companion.Pressure?, at: Date, response: HTTPResponse)?
+    @ObservationIgnored private var chatListCache: (listRevision: Int, modelRevision: Int, pinned: [String], viewIcons: [String: String], colors: Companion.ModelColors?, pressure: Companion.Pressure?, at: Date, response: HTTPResponse)?
     @ObservationIgnored private var chatListVersion = 0
 
     private final class CachedThumbnail: NSObject {
@@ -488,9 +488,18 @@ final class CompanionServer {
         guard let model else { return .error(503, "Chatterbox is starting.") }
 
         switch (request.method, parts.count) {
+        case ("POST", 2) where parts[1] == "model-colors":
+            guard request.body.count <= 1024,
+                  let incoming = try? Companion.decoder.decode(Companion.ModelColors.self, from: request.body),
+                  incoming.isValid else { return .error(400, "Invalid model colors.") }
+            guard let saved = MacModelColors.update(merging: incoming) else {
+                return .error(503, "Couldn’t save model colors. Try again.")
+            }
+            return .json(saved)
         case ("GET", 2) where parts[1] == "chats":
             let modelRev = model.companionListRevision
             let viewIcons = CompanionMapper.viewIcons
+            let colors = MacModelColors.update()
             let pinned = AppPreferences.defaults.stringArray(forKey: "macPinnedThreads") ?? []
             let pressure = PressureHooks.snapshot()
             let now = Date()
@@ -503,7 +512,7 @@ final class CompanionServer {
             if let cached = chatListCache,
                cached.modelRevision == modelRev,
                cached.pinned == pinned,
-               cached.viewIcons == viewIcons,
+               cached.viewIcons == viewIcons, cached.colors == colors,
                samePressure(cached.pressure, pressure),
                now.timeIntervalSince(cached.at) < 60 {
                 if let since, since == cached.listRevision {
@@ -515,9 +524,10 @@ final class CompanionServer {
             let baseRev = max(modelRev, chatListVersion)
             let nextRev = chatListCache.map { max(baseRev, $0.listRevision + 1) } ?? max(1, baseRev)
             var list = CompanionMapper.chatList(model, viewIcons: viewIcons)
+            list.modelColors = colors
             list.revision = nextRev
             let response = HTTPResponse.json(list)
-            chatListCache = (nextRev, modelRev, pinned, viewIcons, pressure, now, response)
+            chatListCache = (nextRev, modelRev, pinned, viewIcons, colors, pressure, now, response)
             return response
         case ("GET", 2) where parts[1] == "archived":
             // The phone's Archived list: newest archived first, with ?q= words to search by.
@@ -1533,9 +1543,9 @@ enum CompanionMapper {
         return found
     }
 
-    // Read only the Mac app's icon key. The headless service has its own defaults
+    // Read the Mac app's appearance preferences. The headless service has its own defaults
     // domain, and Dev and isolated test harnesses must never read the real app's.
-    private static let iconDefaults: UserDefaults = {
+    fileprivate static let iconDefaults: UserDefaults = {
         #if CHATTERBOX_HEADLESS
         if ProcessInfo.processInfo.environment["CHATTERBOX_PREFERENCES_SUITE"] == nil,
            let app = UserDefaults(suiteName: Flavor.current.appBundleID) { return app }
@@ -3816,5 +3826,42 @@ final class DaemonBrowserBridge {
                 throw NSError(domain: "DaemonBrowserBridge", code: Int(proc.terminationStatus), userInfo: [NSLocalizedDescriptionKey: errText])
             }
         }.value
+    }
+}
+
+/// The Mac UI, its paired service and the Studio workspace job exchange one
+/// small file. Serialize the read/merge/replace step across processes.
+@MainActor
+enum MacModelColors {
+    private static var pending = Companion.ModelColors()
+    static func update(merging incoming: Companion.ModelColors = .init(),
+                       edits: [String:String] = [:]) -> Companion.ModelColors? {
+        let root = RuntimePaths.data
+        let file = root.appendingPathComponent("ModelColors.json")
+        pending.edit(edits)
+
+        do {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let fd = open(root.appendingPathComponent("ModelColors.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { return nil }
+            defer { close(fd) }
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return nil }
+            let existing: Companion.ModelColors?
+            if FileManager.default.fileExists(atPath: file.path) {
+                let decoded = try JSONDecoder().decode(Companion.ModelColors.self, from: Data(contentsOf: file))
+                guard decoded.isValid else { return nil }
+                existing = decoded
+            } else { existing = nil }
+            let initial = existing ?? .initial(CompanionMapper.iconDefaults, desktop: true)
+            var palette = initial.merging(incoming).merging(pending)
+            // An explicit local pick also wins if the previous pick had
+            // the same millisecond timestamp.
+            if !edits.isEmpty { palette.edit(edits) }
+            if palette != existing {
+                try JSONEncoder().encode(palette).write(to: file, options: .atomic)
+            }
+            pending = .init()
+            return palette
+        } catch { return nil }
     }
 }

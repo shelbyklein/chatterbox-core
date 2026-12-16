@@ -864,6 +864,35 @@ final class MobileStore {
         if listRefreshID == id { listRefresh = nil }
     }
 
+    // Only send to a Mac that advertised palette support in a live response.
+    // On a failed write the local version remains newer and the next poll retries.
+    @ObservationIgnored private var hostColors: Companion.ModelColors?
+    @ObservationIgnored private var sendingColors = false
+
+    func setModelColors(_ edits: [String:String]) {
+        MobileModelColors.shared.choose(edits)
+        syncModelColors()
+    }
+
+    private func syncModelColors() {
+        guard let hostColors, !sendingColors, isPaired else { return }
+        let colors = MobileModelColors.shared
+        colors.accept(hostColors)
+        guard colors.palette != hostColors else { return }
+        let pairing = pairingID
+        sendingColors = true
+        Task {
+            defer { sendingColors = false }
+            do {
+                let saved: Companion.ModelColors = try await call("/v1/model-colors", method: "POST",
+                    body: Companion.encoder.encode(colors.palette))
+                guard pairing == pairingID, isPaired, saved.isValid else { return }
+                self.hostColors = saved
+                colors.accept(saved)
+            } catch { /* Retry after the next successful list poll. */ }
+        }
+    }
+
     private func fetchChats(force: Bool) async {
         do {
             // Only send ?since= once this launch holds a live list and the connection is healthy;
@@ -879,12 +908,15 @@ final class MobileStore {
                     AppPreferences.defaults.set(chatsUpdatedAt, forKey: scoped("chatsUpdatedAt"))
                 }
                 hasRefreshedChats = true
+                syncModelColors()
                 refreshWidgetUsage()
                 await syncPushRegistration()
                 if now.timeIntervalSince(addressesChecked) > 60 { await refreshAddresses() }
                 return
             }
             let fresh = try Companion.decoder.decode(Companion.ChatList.self, from: data)
+            hostColors = fresh.modelColors
+            syncModelColors()
             chatList = fresh
             seenReplies.mergeServerSeen(fresh.seenAt)
             chatsUpdatedAt = Date()
@@ -1330,6 +1362,7 @@ final class MobileStore {
         showingUsage = false
         showingAgentBrowser = false
         pairingID = UUID()
+        hostColors = nil
         widgetUsageTask?.cancel()
         widgetUsageTask = nil
         widgetUsageChecked = .distantPast

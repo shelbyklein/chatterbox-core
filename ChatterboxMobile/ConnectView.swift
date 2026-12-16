@@ -8,6 +8,10 @@ extension ReaderStyle {
         style.lineSpacing = 3
         style.paragraphSpacing = 12
         style.contentWidth = 10_000
+        style.claudeColor = bubbleColor(MobileAppearance.claudeColor)
+        style.codexColor = bubbleColor(MobileAppearance.codexColor)
+        style.geminiColor = bubbleColor(MobileAppearance.geminiColor)
+        style.bedrockColor = bubbleColor(MobileAppearance.bedrockColor)
         return style
     }
 }

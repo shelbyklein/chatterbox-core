@@ -1,7 +1,40 @@
 import SwiftUI
 
-/// The phone's own look: light or dark, and each agent's color (the same choices as the Mac's
-/// Settings → Appearance). Kept on this device.
+/// One palette across paired hosts. Keep edits locally through offline periods
+/// and observe it in the views that draw model colors without rebuilding the tabs.
+@Observable
+final class MobileModelColors {
+    static let shared = MobileModelColors(defaults: AppPreferences.defaults)
+    private let defaults: UserDefaults
+    private let key = "syncedModelColors.v1"
+    private(set) var palette: Companion.ModelColors
+
+    init(defaults: UserDefaults) {
+        self.defaults = defaults
+        if let bytes = defaults.data(forKey: key),
+           let saved = try? Companion.decoder.decode(Companion.ModelColors.self, from: bytes), saved.isValid {
+            palette = saved
+        } else {
+            palette = .initial(defaults, desktop: false)
+        }
+    }
+
+    func choose(_ changes: [String: String]) {
+        var edited = palette
+        edited.edit(changes)
+        accept(edited)
+    }
+
+    func accept(_ colors: Companion.ModelColors) {
+        let merged = palette.merging(colors)
+        guard merged != palette, let data = try? Companion.encoder.encode(merged) else { return }
+        defaults.set(data, forKey: key)
+        merged.display(in: defaults)
+        palette = merged
+    }
+}
+
+/// The theme and queued-message color stay local to this device.
 enum MobileAppearance {
     enum KeyboardButtonPosition: String {
         case left, right, none
@@ -13,16 +46,12 @@ enum MobileAppearance {
 
     static let keyboardButtonKey = "mobileHideKeyboardButtonPosition"
     static let schemeKey = "mobileThemeScheme"          // system | light | dark
-    static let claudeKey = "readerClaudeColor"
-    static let codexKey = "readerCodexColor"
-    static let geminiKey = "readerGeminiColor"
-    static let bedrockKey = "readerBedrockColor"
     static let queuedKey = "readerQueuedColor"
 
-    static var claudeColor: String { AppPreferences.defaults.string(forKey: claudeKey) ?? ReaderStyle.claudeDefault }
-    static var codexColor: String { AppPreferences.defaults.string(forKey: codexKey) ?? ReaderStyle.codexDefault }
-    static var geminiColor: String { AppPreferences.defaults.string(forKey: geminiKey) ?? ReaderStyle.geminiDefault }
-    static var bedrockColor: String { AppPreferences.defaults.string(forKey: bedrockKey) ?? ReaderStyle.bedrockDefault }
+    static var claudeColor: String { MobileModelColors.shared.palette.value("claude") }
+    static var codexColor: String { MobileModelColors.shared.palette.value("codex") }
+    static var geminiColor: String { MobileModelColors.shared.palette.value("gemini") }
+    static var bedrockColor: String { MobileModelColors.shared.palette.value("bedrock") }
     static var queuedColor: String { AppPreferences.defaults.string(forKey: queuedKey) ?? ReaderStyle.queuedDefault }
     static var queuedTint: Color { ReaderStyle.bubbleColor(queuedColor) }
 
@@ -43,11 +72,9 @@ enum MobileAppearance {
 /// Appearance, from the chat list's menu. Changes apply when you tap Done.
 struct MobileAppearanceSettings: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(MobileStore.self) private var store
+    @State private var pending: [String:String] = [:]
     @State private var scheme = AppPreferences.defaults.string(forKey: MobileAppearance.schemeKey) ?? "system"
-    @State private var claude = MobileAppearance.claudeColor
-    @State private var codex = MobileAppearance.codexColor
-    @State private var gemini = MobileAppearance.geminiColor
-    @State private var bedrock = MobileAppearance.bedrockColor
     @State private var queued = MobileAppearance.queuedColor
     /// Pushed inside Settings: no stack or Cancel/Done of its own; each choice is kept as made.
     var embedded = false
@@ -56,10 +83,6 @@ struct MobileAppearanceSettings: View {
         if embedded {
             form
                 .onChange(of: scheme) { save() }
-                .onChange(of: claude) { save() }
-                .onChange(of: codex) { save() }
-                .onChange(of: gemini) { save() }
-                .onChange(of: bedrock) { save() }
                 .onChange(of: queued) { save() }
         } else {
             NavigationStack {
@@ -83,31 +106,33 @@ struct MobileAppearanceSettings: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                Section("Claude") { swatches($claude, icon: "AgentClaude") }
-                Section("Codex") { swatches($codex, icon: "AgentCodex") }
-                Section("Gemini") { swatches($gemini, icon: "AgentGemini") }
-                Section("Bedrock") { swatches($bedrock, systemImage: "cloud.fill") }
+                Section("Claude") { swatches(model("claude"), provider: "claude", icon: "AgentClaude") }
+                Section("Codex") { swatches(model("codex"), provider: "codex", icon: "AgentCodex") }
+                Section("Gemini") { swatches(model("gemini"), provider: "gemini", icon: "AgentGemini") }
+                Section("Bedrock") { swatches(model("bedrock"), provider: "bedrock", systemImage: "cloud.fill") }
                 Section("Queued Messages") { swatches($queued, systemImage: "clock") }
                 Section {
                     Button("Restore Defaults") {
+                        choose(Companion.ModelColors.builtIn)
                         scheme = "system"
-                        claude = ReaderStyle.claudeDefault
-                        codex = ReaderStyle.codexDefault
-                        gemini = ReaderStyle.geminiDefault
-                        bedrock = ReaderStyle.bedrockDefault
                         queued = ReaderStyle.queuedDefault
                     }
                 } footer: {
-                    Text("Agent colors mark each agent's messages, icons and presets. Queued Messages colors the queued tray and card pills. These settings are kept on this \(UIDevice.current.model).")
+                    Text("Model colors sync across paired devices. Theme and queued message color stay on this device.")
                 }
             }
             .navigationTitle("Appearance")
             .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func swatches(_ selection: Binding<String>, icon: String? = nil, systemImage: String? = nil) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 12) {
-            ForEach(ReaderStyle.bubbleColors, id: \.id) { option in
+    private func swatches(_ selection: Binding<String>, provider: String = "queued", icon: String? = nil, systemImage: String? = nil) -> some View {
+        var options = ReaderStyle.bubbleColors
+        let picked = selection.wrappedValue
+        if picked.hasPrefix("#"), Companion.ModelColors.valid(picked), !options.contains(where: { $0.id == picked }) {
+            options.append((picked, "Custom", ReaderStyle.bubbleColor(picked)))
+        }
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 5), spacing: 12) {
+            ForEach(options, id: \.id) { option in
                 let on = selection.wrappedValue == option.id
                 Button { selection.wrappedValue = option.id } label: {
                     VStack(spacing: 4) {
@@ -124,6 +149,7 @@ struct MobileAppearanceSettings: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("appearance-" + provider + "-" + option.id)
                 .accessibilityLabel(option.label)
                 .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
             }
@@ -131,13 +157,20 @@ struct MobileAppearanceSettings: View {
         .padding(.vertical, 6)
     }
 
+    private func model(_ name: String) -> Binding<String> {
+        Binding(get: { pending[name] ?? MobileModelColors.shared.palette.value(name) },
+                set: { choose([name: $0]) })
+    }
+
+    private func choose(_ values: [String:String]) {
+        if embedded { store.setModelColors(values) }
+        else { pending.merge(values) { _, new in new } }
+    }
+
     private func save() {
+        if !pending.isEmpty { store.setModelColors(pending) }
         let defaults = AppPreferences.defaults
         defaults.set(scheme, forKey: MobileAppearance.schemeKey)
-        defaults.set(claude, forKey: MobileAppearance.claudeKey)
-        defaults.set(codex, forKey: MobileAppearance.codexKey)
-        defaults.set(gemini, forKey: MobileAppearance.geminiKey)
-        defaults.set(bedrock, forKey: MobileAppearance.bedrockKey)
         defaults.set(queued, forKey: MobileAppearance.queuedKey)
     }
 }

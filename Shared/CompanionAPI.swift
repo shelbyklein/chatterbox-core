@@ -58,6 +58,65 @@ enum Companion {
         var addresses: [String]
     }
 
+    /// Only provider colors travel between devices. Each provider has a separate
+    /// revision so a delayed reply cannot undo another model's more recent edit.
+    struct ModelColors: Codable, Equatable, Sendable {
+        struct Choice: Codable, Equatable, Sendable {
+            let value: String
+            let changed: Int64
+        }
+
+        static let builtIn = ["claude":"#D97757", "codex":"#10A37F", "gemini":"#4C8DF6", "bedrock":"#FF9900"]
+        static let keys = ["claude":"readerClaudeColor", "codex":"readerCodexColor",
+                           "gemini":"readerGeminiColor", "bedrock":"readerBedrockColor"]
+        static let presets: Set<String> = ["accent","blue","purple","pink","orange","teal","gray"]
+        static func valid(_ value: String) -> Bool {
+            presets.contains(value) || (value.utf8.count == 7 && value.first == "#" &&
+                value.utf8.dropFirst().allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) })
+        }
+        static var now: Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+        private(set) var choices: [String: Choice] = [:]
+
+        var isValid: Bool {
+            choices.allSatisfy { Self.keys[$0.key] != nil && Self.valid($0.value.value) &&
+                $0.value.changed > 0 && $0.value.changed <= Self.now + 300_000 }
+        }
+        func value(_ provider: String) -> String {
+            choices[provider]?.value ?? Self.builtIn[provider] ?? "accent"
+        }
+
+        /// Untouched defaults have no vote. Preserve each pre-sync customization,
+        /// preferring the desktop when two legacy choices disagree.
+        static func initial(_ defaults: UserDefaults, desktop: Bool) -> Self {
+            var palette = Self()
+            for (provider, key) in keys {
+                guard let value = defaults.string(forKey: key), valid(value), value != builtIn[provider] else { continue }
+                palette.choices[provider] = Choice(value: value, changed: desktop ? 2 : 1)
+            }
+            return palette
+        }
+        mutating func edit(_ changes: [String:String], at time: Int64 = Self.now) {
+            for (provider, value) in changes where Self.keys[provider] != nil && Self.valid(value) {
+                let last = choices[provider]?.changed ?? 0
+                choices[provider] = Choice(value: value, changed: max(time, last + 1))
+            }
+        }
+        func merging(_ other: Self) -> Self {
+            guard other.isValid else { return self }
+            var result = self
+            result.choices.merge(other.choices) { a,b in
+                (a.changed, a.value) < (b.changed, b.value) ? b : a
+            }
+            return result
+        }
+        func display(in defaults: UserDefaults) {
+            for (provider, choice) in choices {
+                guard let key = Self.keys[provider], defaults.string(forKey: key) != choice.value else { continue }
+                defaults.set(choice.value, forKey: key)
+            }
+        }
+    }
+
     /// The chat list, grouped the way the Mac's sidebar is.
     struct ChatList: Codable {
         var revision: Int
@@ -73,6 +132,8 @@ enum Companion {
         /// Mac toolbar overrides keyed by view identity, independent of mobile tab order.
         /// Older Macs omit this field. An empty dictionary restores the built-in symbols.
         var viewIcons: [String: String]? = nil
+        /// Absent on earlier Macs. An empty palette still supports synchronization.
+        var modelColors: ModelColors? = nil
     }
 
     /// GET /v1/pressure (socket: operation "pressure"; event "pressure.changed"): how hard the
@@ -2049,6 +2110,8 @@ extension Companion.ChatList {
         activity = try c.decodeIfPresent([Companion.TurnCompletion].self, forKey: .activity)
         pressure = try? c.decodeIfPresent(Companion.Pressure.self, forKey: .pressure)
         viewIcons = try? c.decodeIfPresent([String: String].self, forKey: .viewIcons)
+        modelColors = try? c.decodeIfPresent(Companion.ModelColors.self, forKey: .modelColors)
+        if modelColors?.isValid == false { modelColors = nil }
     }
 }
 

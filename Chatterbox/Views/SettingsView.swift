@@ -792,17 +792,17 @@ private struct AppearanceSettingsView: View {
                     slider("Code size", value: settings.$codeSize, range: 10...20, step: 1, unit: "pt")
                 }
                 Section {
-                    colorRow("Claude", selection: settings.$claudeColor)
-                    colorRow("Codex", selection: settings.$codexColor)
-                    colorRow("Gemini", selection: settings.$geminiColor)
-                    colorRow("Bedrock", selection: settings.$bedrockColor)
+                    colorRow("Claude", selection: syncedColor("claude", settings.$claudeColor))
+                    colorRow("Codex", selection: syncedColor("codex", settings.$codexColor))
+                    colorRow("Gemini", selection: syncedColor("gemini", settings.$geminiColor))
+                    colorRow("Bedrock", selection: syncedColor("bedrock", settings.$bedrockColor))
                     colorRow("Queued messages", selection: settings.$queuedColor)
                     slider("Bubble strength", value: Binding(get: { settings.bubbleStrength * 100 }, set: { settings.bubbleStrength = $0 / 100 }),
                            range: 5...60, step: 1, unit: "%")
                 } header: {
                     Text("Colors")
                 } footer: {
-                    Text("Your messages take the color of the agent they went to. Queued messages and their card badges use their own color so they stand out.")
+                    Text("Model colors sync across paired devices. The queued message color and bubble strength stay on this Mac.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section("Steps and thinking") {
@@ -823,7 +823,13 @@ private struct AppearanceSettingsView: View {
                            hint: "Extra room between rows in the sidebar")
                 }
                 Section {
-                    Button("Restore Defaults") { settings.reset(); MacViewIcons.shared.reset(); sidebarLineSpacing = 2; sidebarRowSpacing = 0 }
+                    Button("Restore Defaults") {
+                        settings.reset()
+                        _ = MacModelColors.update(edits: Companion.ModelColors.builtIn)
+                        MacViewIcons.shared.reset()
+                        sidebarLineSpacing = 2
+                        sidebarRowSpacing = 0
+                    }
                 }
             }
             .formStyle(WideFormStyle())
@@ -872,6 +878,13 @@ private struct AppearanceSettingsView: View {
             .overlay(alignment: .top) { Divider() }
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private func syncedColor(_ provider: String, _ selection: Binding<String>) -> Binding<String> {
+        Binding(get: { selection.wrappedValue }, set: { value in
+            selection.wrappedValue = value
+            _ = MacModelColors.update(edits: [provider: value])
+        })
     }
 
     private func colorRow(_ title: String, selection: Binding<String>) -> some View {
