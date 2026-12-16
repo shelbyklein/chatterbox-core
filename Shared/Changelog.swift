@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "The Mac Studio menu now connects to the Studio’s production workspace. Chatterbox Dev continues to open the separate test workspace.",
             "Use This Mac in the MacBook toolbar to switch to Mac Studio, browse Hubs and Spaces, check tools and skills, and reply to Studio threads.",
         ]),
         Day(id: "2026-12-15", changes: [

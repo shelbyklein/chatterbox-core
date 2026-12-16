@@ -40,7 +40,7 @@ enum BinaryLocator {
     /// app links them into ~/.local/bin (plans/dev-environment.md).
     static var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment
-        let extraPath = (devBin.map { [$0] } ?? []) + ["\(NSHomeDirectory())/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
+        let extraPath = [devBin, Flavor.current.studioCommandDirectory].compactMap { $0 } + ["\(NSHomeDirectory())/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"]
         env["PATH"] = (extraPath + [env["PATH"] ?? ""]).joined(separator: ":")
         return env
     }

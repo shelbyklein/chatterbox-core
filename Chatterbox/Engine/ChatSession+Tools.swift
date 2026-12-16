@@ -29,7 +29,7 @@ extension ChatSession {
         guard record.isReadOnlySidechat, let parent = record.sidechatOf, runMachine == nil else { return nil }
         let script = Self.sidechatScript
         return ToolServer(id: id, name: "chatterbox_sidechat", kind: .command,
-                          command: "/usr/bin/python3",
+                          command: Flavor.current.studioCommandDirectory.map { $0 + "/python3" } ?? "/usr/bin/python3",
                           args: ["-I", script.path, RuntimePaths.sidechatsDirectory.path,
                                  RuntimePaths.data.path, id.uuidString, parent.uuidString])
     }

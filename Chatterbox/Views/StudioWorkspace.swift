@@ -219,7 +219,7 @@ struct StudioWorkspace: View {
             } else if client.problem != nil {
                 ContentUnavailableView("Studio offline", systemImage: "macstudio", description: Text("Your Studio drafts are saved on this Mac."))
             } else if !client.connected { Spacer(); ProgressView("Connecting to Mac Studio…"); Spacer() }
-            else { ContentUnavailableView("No active threads", systemImage: "bubble.left.and.bubble.right", description: Text("Open a chat on Mac Studio or Duo Dev to see it here.")) }
+            else { ContentUnavailableView("No active threads", systemImage: "bubble.left.and.bubble.right", description: Text("Open a chat in \(Flavor.studioHost.appName) on Mac Studio to see it here.")) }
         }
     }
 

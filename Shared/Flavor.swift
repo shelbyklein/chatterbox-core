@@ -28,9 +28,14 @@ enum Flavor: String, Sendable {
     var isDev: Bool { self == .dev }
 
     #if os(macOS)
-    /// The remote workspace stays on its existing, separately paired service.
-    /// Never derive its socket or its launchd label from the local app edition.
-    static let studioHost = Flavor.dev
+    /// Keep each Mac client on its own edition, even after the Studio pilot.
+    static let studioHost = Flavor.current
+    var studioServiceMarker: String { isDev ? "CHATTERBOX_DEV_PILOT" : "CHATTERBOX_STUDIO_HOST" }
+    // A host without Xcode uses a private Python runtime for the bundled helpers.
+    var studioCommandDirectory: String? {
+        guard self == .real, ProcessInfo.processInfo.environment[studioServiceMarker] == "1" else { return nil }
+        return NSHomeDirectory() + "/.local/share/chatterbox-tools/bin"
+    }
     static let studioDestination = "mac-studio"
     static let studioKnownHosts = NSHomeDirectory() + "/.ssh/chatterbox_mac_studio.known_hosts"
     static let studioConfigured = FileManager.default.isReadableFile(atPath: studioKnownHosts)

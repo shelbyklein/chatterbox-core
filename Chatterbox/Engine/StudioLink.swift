@@ -3,7 +3,7 @@ import Foundation
 import Darwin
 
 // A projection, never a local ChatSession. In particular, ignore the remote draft,
-// provider state and local paths. The Dev pilot uses the MacBook's existing SSH trust.
+// provider state and local paths. Both editions use the MacBook’s existing SSH trust.
 struct StudioThread: Decodable, Identifiable, Equatable {
     struct Record: Decodable, Equatable {
         let id: UUID
@@ -47,7 +47,7 @@ struct StudioThread: Decodable, Identifiable, Equatable {
     var available: Bool { record.archivedAt == nil && !running && !waiting }
 }
 
-/// Read-only projection of the same Hub, Space and tool settings used by Studio Dev.
+/// Read-only projection of the same Hub, Space and tool settings used by the Studio.
 /// It contains no account tokens, commands, or thread history.
 struct StudioCatalog: Decodable, Sendable {
     struct Folder: Decodable, Identifiable, Sendable {
@@ -157,8 +157,8 @@ enum StudioLinkError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .disconnected: "Can’t reach Mac Studio. Check its network connection and Remote Login."
-        case .incompatible: "Update Chatterbox Dev on Mac Studio to reconnect."
-        case .wrongHost: "Couldn’t verify the Studio’s identity or its Dev service."
+        case .incompatible: "Update \(Flavor.studioHost.appName) on Mac Studio to reconnect."
+        case .wrongHost: "Couldn’t verify the Studio’s identity or its \(Flavor.studioHost.appName) service."
         case .unavailable: "This thread is busy, waiting for input, or no longer available."
         case .rejected: "The Studio declined this request. Check the thread before trying again."
         case .uncertain: "Delivery is uncertain. Check this conversation before sending again."
@@ -216,7 +216,7 @@ actor StudioLink: StudioTransport {
         let command = """
         test "$(id -un)" = sk-mac-studio &&
         test "$(/usr/sbin/scutil --get LocalHostName)" = Shelbys-Mac-Studio &&
-        /bin/launchctl print "gui/$(id -u)/\(host.serviceLabel)" | /usr/bin/grep -q 'CHATTERBOX_DEV_PILOT => 1' &&
+        /bin/launchctl print "gui/$(id -u)/\(host.serviceLabel)" | /usr/bin/grep -q '\(host.studioServiceMarker) => 1' &&
         test -S "$HOME/Library/Application Support/\(host.appName)/daemon.sock" ||
         { printf 'wrong-dev-host\\n'; exit 1; }
         catalog="$HOME/\(host.appName)/Shared Reference/Workspace.json"
