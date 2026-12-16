@@ -1976,6 +1976,7 @@ final class DeskStore {
     // Look only at provider-confirmed communication actions and the final answer
     // in this user turn. Browser clicks and composer autosaves are not evidence.
     private enum DraftSignal {
+        case unverified
         case saved(String?)
         case delivered
         case discarded
@@ -1992,6 +1993,15 @@ final class DeskStore {
     private static func draftSignal(_ items: ArraySlice<DisplayItem>, revising: Bool) -> DraftSignal? {
         let reply = items.last { $0.kind == .assistant && $0.phase == .final }
         let text = reply?.text ?? ""
+        // Outlook autosave and a successful create call can still produce an empty draft.
+        let outlookCheck = items.last { $0.kind == .tool && $0.tool?.lowercased().contains("verify_outlook_draft") == true }
+        let outlookSave = items.contains { item in
+            guard item.kind == .tool, item.toolState == .done, let key = item.tool?.lowercased() else { return false }
+            return (key.contains("outlook") || key.contains("microsoft365") || key.contains("microsoft_365")) &&
+                (key.contains("draft") || key.contains("create_reply")) && !key.contains("verify_outlook_draft")
+        }
+        let readback = text.range(of: #"(?i)\b(?:reopened|re-opened|verified (?:it )?(?:in|from) drafts)\b"#, options:.regularExpression) != nil
+        let failed = text.range(of: #"(?i)\b(?:draft|outlook)\b[^\n]{0,100}\b(?:blank|empty|unverified|did not persist|missing attachments?|verification failed)\b"#, options:.regularExpression) != nil
         // Most turns have neither a communication tool nor draft language.
         let tools = items.reversed().compactMap { item -> String? in
             guard item.kind == .tool, item.toolState == .done, let key = item.tool?.lowercased(),
@@ -2001,7 +2011,7 @@ final class DeskStore {
             return name.replacingOccurrences(of: #"^(?:(?:outlook|gmail|mail|clickup|microsoft365|microsoft_365)_)+"#, with: "", options: .regularExpression)
                 .replacingOccurrences(of: "_", with: "")
         }
-        guard revising || !tools.isEmpty || text.contains("```") || text.prefix(500).localizedCaseInsensitiveContains("draft") else { return nil }
+        guard revising || outlookCheck != nil || !tools.isEmpty || text.contains("```") || text.prefix(500).localizedCaseInsensitiveContains("draft") else { return nil }
         let first = String(text.prefix(500)).replacingOccurrences(of: "**", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if first.range(of: #"(?i)^(?:I )?(?:discarded|deleted) (?:the )?draft\b|^(?:the )?draft (?:was |has been )?(?:deleted|discarded)\b"#, options: .regularExpression) != nil {
@@ -2015,10 +2025,13 @@ final class DeskStore {
             case "senddraft", "sendmessage", "sendemail", "sendmail", "sendreply", "postcomment", "createcomment", "createtaskcomment", "replytocomment":
                 return .delivered
             case "savedraft", "createdraft", "updatedraft", "createemaildraft", "createreplydraft", "createcommentdraft", "draftemail", "createforward", "createreply", "createreplyall":
+                if failed || (outlookSave && !readback && outlookCheck?.toolState != .done) { return .unverified }
                 return .saved(subject)
             default: continue
             }
         }
+        if failed || (outlookCheck != nil && outlookCheck?.toolState != .done) { return .unverified }
+        if outlookCheck?.toolState == .done { return .saved(subject) }
         if block != nil { return .saved(subject) }
         if revising && confirmsDelivery(first) { return .delivered }
         // Confirmations from agent-browser have no dedicated save event. Accept
@@ -2028,6 +2041,10 @@ final class DeskStore {
               first.range(of: confirmation, options: .regularExpression) != nil,
               first.range(of: #"(?i)\b(?:failed|couldn['’]t|unable|not saved|already sent|and (?:sent|posted)|I (?:sent|posted))\b"#, options: .regularExpression) == nil
         else { return nil }
+        if !readback && (first.localizedCaseInsensitiveContains("outlook") ||
+            first.range(of: #"(?i)^(?:the )?draft (?:is |was )?saved\b"#, options:.regularExpression) != nil) {
+            return .unverified
+        }
         let line = first.components(separatedBy: .newlines).first ?? ""
         let title = line.range(of: #"(?:[Dd]raft|[Ss]aved|[Ss]ubject|[Dd]rafts|Outlook|Gmail|ClickUp)\s*[:–—]\s*"#, options: .regularExpression)
             .flatMap { clean(String(line[$0.upperBound...])) }
@@ -2064,6 +2081,9 @@ final class DeskStore {
                 guard let old else { return .review(nil) }
                 if explicit, let date = turn.last?.timestamp, date < old.changedAt { return .review(old) }
                 return .waiting(turnID)
+            case .unverified:
+                if explicit { return .review(old) }
+                return .review(DraftReview(ready:false, userID:userID, subject:nil, changedAt:turn.last?.timestamp ?? session.record.updatedAt))
             case .discarded: return .review(nil)
             case .saved(let subject):
                 if explicit { return .review(old) }
@@ -2826,7 +2846,7 @@ final class DeskStore {
             case "hub":
                 if let hub = hubForScope(scope) {
                     if task.proposed?.kind == "hub", task.proposed?.id == hub.id { return true }
-                    if linkedSession?.record.hubID == hub.id { return true }
+                    if let linkedSession, linkedToHub(linkedSession,hub:hub,agent:deskAgent) { return true }
                     let registry = ContextTags.load()
                     if let studioID = linkedSession?.record.studioID ?? (task.proposed?.kind == "studio" ? task.proposed?.id : nil),
                        let studio = model?.studio(studioID),

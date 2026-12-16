@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "Outlook watchers have their own read-only tabs. Drafting sessions can reopen a saved draft and verify it before the Desk marks it Ready.",
+            "Agent Browser suggests the Homebrew Node repair when a required library is missing.",
             "Archie checks Outlook Inbox and Sent Items every 20 minutes during active hours. New replies wait safely while the chat is busy.",
             "Email watchers flag replies from people, including outside senders and comments delivered through ClickUp and ReviewStudio.",
             "Hub agents can start work in a named Space and see where each work thread lives.",
