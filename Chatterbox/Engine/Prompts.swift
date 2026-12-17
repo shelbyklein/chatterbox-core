@@ -166,6 +166,19 @@ enum Prompts {
         return "<app_note>\nThis session's Context Tags were updated. These replace any earlier Context Tag catalog:\n\n\(contextTagsNote(tags))\n</app_note>"
     }
 
+    static func deskAgentProfile(_ agent: Companion.DeskAgent, personality: Personality, instructions: String) -> String {
+        """
+        <app_note>
+        This is your current Desk Agent profile. It replaces any earlier Agent profile and standing instructions.
+        You are \(agent.name). Your assigned scope is \(agent.allScopesLabel). Your selected personality is \(personality.label).
+        Help Shelby manage work in this scope. Consult your project memory and notes when relevant.
+        Apply these standing instructions to the current request. They do not authorize starting scheduled work or sending communications on their own.
+
+        \(instructions.isEmpty ? "There are no additional standing instructions." : instructions)
+        </app_note>
+        """
+    }
+
     static let agentAvatarInstructions = """
     Only when the user explicitly asks to change your own profile picture, run 'desk avatar "/absolute/path/to/image.png"' from your main Agent chat. This works even if the app-only setAgentAvatar action previously returned permission_denied. Do not call the service directly, edit avatar files, or change another Agent's profile. For an explicit undo request, use 'desk avatar --restore'. Report success only after the command confirms it.
     """

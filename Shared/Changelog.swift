@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "Agent chats now load their name, scope, personality and standing instructions across Claude, Codex and Gemini. Edits take effect on your next message.",
             "On iPhone and Duo, sending a prompt jumps to the bottom and follows the reply as it arrives. Scroll up whenever you want to pause following.",
             "Chats now brings threads from both Macs together on Mac, iPhone and Duo. Each thread shows which computer runs it.",
             "When a thread updates CONTEXT.md, a small card in the chat shows which folder changed and, when available, how many lines changed.",

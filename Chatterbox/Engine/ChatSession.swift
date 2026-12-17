@@ -241,6 +241,27 @@ final class ChatSession: Identifiable {
     static var studioLookup: (UUID) -> Studio? = { _ in nil }
     var studio: Studio? { record.studioID.flatMap(Self.studioLookup) }
 
+    /// Keep the last profile only in this live session. A provider reconnect or service
+    /// restart should reload it even when the provider resumes an older conversation.
+    @ObservationIgnored var lastAgentProfile: (backend: Backend, text: String)?
+
+    func takeAgentProfileUpdate() -> String? {
+        // Scheduled runs already include their memory snapshot. A work thread or
+        // Sidechat gets its own brief, even if it shares the Agent's folder.
+        guard let id = record.agentID, record.automationID == nil, !isSidequest,
+              record.workOf == nil, record.sidechatOf == nil,
+              let agent = DeskStore.shared.agent(id: id), agent.sessionID == self.id else {
+            guard lastAgentProfile != nil else { return nil }
+            lastAgentProfile = nil
+            return "<app_note>Discard the previous Desk Agent profile and standing instructions for this chat.</app_note>"
+        }
+        let instructions = DeskMemory.forAgent(id).read("instructions.md").trimmingCharacters(in: .whitespacesAndNewlines)
+        let profile = Prompts.deskAgentProfile(agent, personality: record.personality, instructions: instructions)
+        guard lastAgentProfile?.backend != record.backend || lastAgentProfile?.text != profile else { return nil }
+        lastAgentProfile = (record.backend, profile)
+        return profile
+    }
+
     /// The Studio's instructions if they changed since the agent last saw them, and marks
     /// them seen. Moving into or out of a Studio counts as a change.
     /// The Brief, when the agent answering doesn't have this version: once, with the next message.

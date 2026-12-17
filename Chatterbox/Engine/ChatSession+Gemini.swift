@@ -125,6 +125,7 @@ extension ChatSession {
         if let studioUpdate = takeStudioInstructionsUpdate() { preamble.append(studioUpdate) }
         if let hubUpdate = takeHubContextUpdate() { preamble.append(hubUpdate) }
         if let tagsUpdate = takeContextTagsUpdate() { preamble.append(tagsUpdate) }
+        if let profile = takeAgentProfileUpdate() { preamble.append(profile) }
         if let brief = takeBriefUpdate() { preamble.append(brief) }
         if let secrets = takeSecretsUpdate() { preamble.append(secrets) }
         if let computer = takeComputerUpdate() { preamble.append(computer) }
@@ -279,6 +280,7 @@ extension ChatSession {
             record.instructionsVersion = Prompts.instructionsVersion
         }
         if let opened { GeminiModels.shared.update(from: opened) }
+        lastAgentProfile = nil
         geminiSessionReady = true
         geminiApplySettings(process)
     }

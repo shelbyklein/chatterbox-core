@@ -162,6 +162,7 @@ extension ChatSession {
         params["excludeTurns"] = true
         let result = try await server.request("thread/resume", .object(params), timeout: .seconds(10))
         guard result["thread"]?["id"]?.string == thread else { throw CodexError(message: "Codex didn't reconnect to the original thread.") }
+        lastAgentProfile = nil
         server.markLoaded(thread)
         codexLoadedSkills = skills
         codexLoadedConfiguration = configuration
@@ -235,6 +236,7 @@ extension ChatSession {
             if let studioUpdate = takeStudioInstructionsUpdate() { input.append(Self.textInput(studioUpdate)) }
             if let hubUpdate = takeHubContextUpdate() { input.append(Self.textInput(hubUpdate)) }
             if let tagsUpdate = takeContextTagsUpdate() { input.append(Self.textInput(tagsUpdate)) }
+            if let profile = takeAgentProfileUpdate() { input.append(Self.textInput(profile)) }
             if let brief = takeBriefUpdate() { input.append(Self.textInput(brief)) }
             if let secrets = takeSecretsUpdate() { input.append(Self.textInput(secrets)) }
             if let computer = takeComputerUpdate() { input.append(Self.textInput(computer)) }
@@ -261,6 +263,7 @@ extension ChatSession {
             if isRunning, codexTurnID == nil { codexTurnID = result["turn"]?["id"]?.string }
             codexTurnDidGetID()
         } catch {
+            lastAgentProfile = nil
             notice("Codex couldn't start: \(error.localizedDescription)")
             codexFinish(startQueued: false)
         }
@@ -290,6 +293,8 @@ extension ChatSession {
         let skills = try await prepareCodexSkills()
 
         let configuration = codexConfigurationKey(for: settings)
+
+        if settings.threadId == nil { lastAgentProfile = nil }
 
         // A forked chat branches its source thread, keeping everything Codex knew.
         if settings.threadId == nil, let source = settings.forkFrom {
@@ -333,6 +338,7 @@ extension ChatSession {
                 if record.isReadOnlySidechat || record.agentID != nil {
                     params["developerInstructions"] = threadParams["developerInstructions"]
                 }
+                lastAgentProfile = nil
                 _ = try await server.request("thread/resume", .object(params))
                 server.markLoaded(existing)
                 codexLoadedSkills = skills
@@ -469,6 +475,7 @@ extension ChatSession {
         guard let thread = record.codex?.threadId else { return }
         do {
             var steerInput: [JSON] = []
+            if let profile = takeAgentProfileUpdate() { steerInput.append(Self.textInput(profile)) }
             let draftEdits = record.pendingDraftEdits
             if let edits = draftEdits, !edits.isEmpty {
                 steerInput.append(Self.textInput(Prompts.draftEditsUpdate(edits)))
@@ -480,6 +487,7 @@ extension ChatSession {
             if draftEdits != nil { record.pendingDraftEdits = nil }
             markPickedUp(item)
         } catch {
+            lastAgentProfile = nil
             // The turn most likely finished a moment ago; send the text as a new turn.
             if isRunning {
                 pendingSteering.append(message)
