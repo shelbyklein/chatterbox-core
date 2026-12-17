@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "Chats keeps your cards or list when showing both Macs. Filter by computer or pick the icon for each Mac in Settings.",
             "Agent chats now load their name, scope, personality and standing instructions across Claude, Codex and Gemini. Edits take effect on your next message.",
             "On iPhone and Duo, sending a prompt jumps to the bottom and follows the reply as it arrives. Scroll up whenever you want to pause following.",
             "Chats now brings threads from both Macs together on Mac, iPhone and Duo. Each thread shows which computer runs it.",

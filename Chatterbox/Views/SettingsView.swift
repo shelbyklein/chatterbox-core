@@ -706,6 +706,10 @@ private struct AppearanceSettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
+                Section("Chat computer icons") {
+                    ComputerIconPicker("MacBook")
+                    ComputerIconPicker("Mac Studio")
+                }
                 Section {
                     Picker("Theme", selection: $themeScheme) {
                         Text("System").tag("system")

@@ -10,7 +10,7 @@ final class StudioClient {
     private let cache: URL?
     private(set) var directory: [ThreadListing] = []
     private(set) var directoryError: String?
-    var combined = true
+    var inChats = false
     private var loadingDirectory = false
 
     private func updateDirectory(_ rows: [StudioThread]) {
@@ -19,7 +19,7 @@ final class StudioClient {
         let entries = rows.map { row in
             ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer,
                           chat: row.id, title: row.title, backend: row.backend, date: row.record.updatedAt,
-                          running: row.running, waiting: row.waiting)
+                          running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags)
         }
         saveDirectory(entries)
     }
@@ -59,6 +59,8 @@ final class StudioClient {
 
     func openFromDirectory(_ id: UUID) {
         guard directory.contains(where: { $0.chat == id }) else { return }
+        if !inChats { showDetails = false }
+        inChats = true
         if active, selected == id { return }
         if !active { enter() }
         // A cached title may be offline or no longer exist. Never open a
@@ -122,11 +124,12 @@ final class StudioClient {
     }
 
     func leave() {
-        let previous = combined ? nil : link
+        let previous = inChats ? nil : link
         active = false
         generation = UUID()
         refreshing = nil
-        if !combined { link = nil }
+        if !inChats { link = nil }
+        inChats = false
         connected = false
         detail = nil
         selected = nil
@@ -246,7 +249,7 @@ final class StudioClient {
         threads.insert(row, at: 0)
         let entry = ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer, chat: row.id,
                                   title: row.title, backend: row.backend, date: row.record.updatedAt,
-                                  running: row.running, waiting: row.waiting)
+                                  running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags)
         saveDirectory([entry] + directory.filter { $0.chat != row.id })
         directoryError = nil
         select(row.id)

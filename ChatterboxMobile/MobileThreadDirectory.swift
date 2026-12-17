@@ -14,59 +14,62 @@ extension MobileStore {
     }
 }
 
-struct MobileThreadDirectory: View {
-    let hosts: MobileHosts
-    let search: String
-    let selection: UUID?
-    let visible: Bool
-    let open: (Companion.ChatSummary) -> Void
-    @Environment(\.listSearchField) private var listSearchField
+/// Group children only within their own Mac. The two hosts can have the same UUIDs.
+struct HostedChatFamily: Identifiable {
+    let id: ThreadListing.ID
+    let owner: MobileStore
+    let family: ChatListView.Family
+    let thumbnail: Bool
+    let date: Date
 
-    var body: some View {
-        let computers = hosts.paired
-        let current = hosts.active
-        let listings = ThreadListing.sorted(computers.map { mac in
-            mac.directoryChats.map { chat in
-                ThreadListing(computer: mac.computerKey, label: mac.computerLabel, chat: chat.id,
-                              title: chat.title, backend: chat.displayBackend, date: chat.updatedAt,
-                              running: chat.isRunning, waiting: chat.isWaitingOnYou)
-            }
-        }, matching: search)
-        ScrollView {
-            LazyVStack(spacing: 7) {
-                if let listSearchField { listSearchField }
-                ForEach(computers, id: \.computerKey) { mac in
-                    if mac.problem != nil {
-                        Label(mac.computerLabel + " offline · Last known threads", systemImage: "wifi.slash")
-                            .font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity, alignment:.leading)
-                    } else if !mac.hasRefreshedChats {
-                        Text("Connecting to " + mac.computerLabel + "…").font(.caption).foregroundStyle(.secondary)
-                    }
+    @MainActor static func groups(_ hosts: [MobileStore], search: String, sort: ChatListView.Sort) -> [Section] {
+        let words = search.split(whereSeparator: \.isWhitespace).map(String.init)
+        var result: [Self] = []
+        for owner in hosts {
+            var seen = Set<UUID>()
+            let chats = owner.directoryChats.filter { seen.insert($0.id).inserted }
+            let studio = Set((owner.chatList?.groups ?? []).filter { $0.kind == .studio }.flatMap(\.chats).map(\.id))
+            for family in ChatListView.families(chats) {
+                let members = [family.parent] + family.children
+                if !words.isEmpty {
+                    let text = members.flatMap { [$0.title, $0.project ?? "", $0.subtitle ?? "", $0.displayBackend] }
+                        .joined(separator: " ") + " " + owner.computerLabel
+                    guard words.allSatisfy({ text.localizedStandardContains($0) }) else { continue }
                 }
-                ForEach(listings) { thread in
-                    let owner = computers.first { $0.computerKey == thread.computer }
-                    DirectoryRow(row: thread, selected: owner === current && selection == thread.chat,
-                                 offline: owner?.problem != nil) {
-                        guard let owner, owner.isPaired, hosts.active === current,
-                              let item = owner.directoryChats.first(where: { $0.id == thread.chat }) else { return }
-                        if owner === current { open(item) }
-                        else {
-                            owner.pendingChat = item.id
-                            hosts.select(owner)
-                        }
-                    }
-                }
-                if listings.isEmpty && !search.isEmpty { ContentUnavailableView.search(text: search) }
-            }.padding(.horizontal, 14).padding(.vertical, 8)
-        }
-        .task(id: visible) {
-            guard visible else { return }
-            while !Task.isCancelled {
-                for mac in hosts.paired where mac !== hosts.active {
-                    await mac.refreshDirectory()
-                }
-                do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                let id = ThreadListing.ID(computer: owner.computerKey, chat: family.id)
+                result.append(Self(id: id, owner: owner, family: family, thumbnail: studio.contains(family.id),
+                                   date: members.map(\.updatedAt).max() ?? family.parent.updatedAt))
             }
         }
+        result.sort { a, b in
+            let x = a.family.parent, y = b.family.parent
+            switch sort {
+            case .active:
+                let lhs = (x.turnsToday ?? 0, x.turnsThisWeek ?? 0, x.turnsPerDay ?? 0)
+                let rhs = (y.turnsToday ?? 0, y.turnsThisWeek ?? 0, y.turnsPerDay ?? 0)
+                if lhs != rhs { return lhs > rhs }
+            case .name, .tag:
+                let order = (x.project ?? x.title).localizedStandardCompare(y.project ?? y.title)
+                if order != .orderedSame { return order == .orderedAscending }
+            case .recent: break
+            }
+            if a.date != b.date { return a.date > b.date }
+            if a.id.computer != b.id.computer { return a.id.computer < b.id.computer }
+            return a.id.chat.uuidString < b.id.chat.uuidString
+        }
+        guard !result.isEmpty else { return [] }
+        guard sort == .tag else { return [Section(id: "", families: result)] }
+        var buckets: [String: [Self]] = [:]
+        for item in result {
+            let tags = Set(item.family.parent.tags ?? [])
+            for tag in tags.isEmpty ? ["Untagged"] : tags { buckets[tag, default: []].append(item) }
+        }
+        return buckets.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .map { Section(id: $0, families: buckets[$0] ?? []) }
+    }
+
+    struct Section: Identifiable {
+        let id: String
+        let families: [HostedChatFamily]
     }
 }

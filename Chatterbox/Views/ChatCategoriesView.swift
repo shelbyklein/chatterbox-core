@@ -63,6 +63,7 @@ enum ChatSidebarDrag {
 struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
     @Environment(AppModel.self) private var model
     let chats: [ChatSession]
+    var peers: [ThreadListing] = []
     let cardMode: Bool
     let isFiltering: Bool
     let onNewCategory: () -> Void
@@ -104,7 +105,7 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
         Set(model.orderedChatCategories.map(\.id))
     }
 
-    private func chats(in categoryID: UUID?) -> [ChatSession] {
+    private func chats(in categoryID: UUID?) -> [MacChatEntry] {
         let filtered: [ChatSession]
         if let categoryID {
             filtered = chats.filter { $0.record.chatCategoryID == categoryID }
@@ -114,7 +115,14 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
                 return !validCategoryIDs.contains(cid)
             }
         }
-        return model.orderedChats(filtered, in: categoryID)
+        let known = validCategoryIDs
+        let remote = peers.filter { row in
+            let category = row.category.flatMap { known.contains($0) ? $0 : nil }
+            return category == categoryID
+        }
+        let manual = model.chatCategories.chatOrder(for: categoryID)
+        return MacChatEntry.merge(model.orderedChats(filtered, in: categoryID), remote, sort: .currentForChats,
+                                  fixed: Set(manual + model.pinnedThreadIDs))
     }
 
     var body: some View {
@@ -148,7 +156,7 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
                 } else if !uncategorized.isEmpty || draggingChatID != nil {
                     uncategorizedSection(groupChats: uncategorized)
                 }
-                if chats.isEmpty && model.orderedChatCategories.isEmpty {
+                if chats.isEmpty && peers.isEmpty && model.orderedChatCategories.isEmpty {
                     Text(isFiltering ? "No matching chats" : "Chats that aren't in a Hub or Project.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -175,7 +183,7 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
     // MARK: Category Section
 
     @ViewBuilder
-    private func categorySection(category: ChatCategory, groupChats: [ChatSession]) -> some View {
+    private func categorySection(category: ChatCategory, groupChats: [MacChatEntry]) -> some View {
         let collapsed = isCollapsed(category.id)
         let headerKey = key(for: category.id)
         let isTargeted = dropTargetHeaderKey == headerKey
@@ -281,7 +289,7 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
     // MARK: Uncategorized Section
 
     @ViewBuilder
-    private func uncategorizedSection(groupChats: [ChatSession]) -> some View {
+    private func uncategorizedSection(groupChats: [MacChatEntry]) -> some View {
         let collapsed = isCollapsed(nil)
         let headerKey = Self.uncategorizedKey
         let isTargeted = dropTargetHeaderKey == headerKey
@@ -363,18 +371,27 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
     // MARK: Chat Rows inside a Group
 
     @ViewBuilder
-    private func groupRows(_ groupChats: [ChatSession], in categoryID: UUID?) -> some View {
-        let groupIDs = groupChats.map(\.id)
+    private func groupRows(_ groupChats: [MacChatEntry], in categoryID: UUID?) -> some View {
+        let groupIDs = groupChats.compactMap { entry -> UUID? in
+            if case .local(let chat) = entry { return chat.id }
+            return nil
+        }
         if cardMode {
-            CardRows(items: groupChats, spacing: 6) { session in
-                draggableChatCell(session, categoryID: categoryID, groupIDs: groupIDs)
+            CardRows(items: groupChats, spacing: 6) { entry in
+                cell(entry, categoryID, groupIDs)
             }
         } else {
             LazyVStack(alignment: .leading, spacing: 2) {
-                ForEach(groupChats) { session in
-                    draggableChatCell(session, categoryID: categoryID, groupIDs: groupIDs)
-                }
+                ForEach(groupChats) { entry in cell(entry, categoryID, groupIDs) }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func cell(_ entry: MacChatEntry, _ categoryID: UUID?, _ ids: [UUID]) -> some View {
+        switch entry {
+        case .local(let session): draggableChatCell(session, categoryID: categoryID, groupIDs: ids)
+        case .peer(let row): PeerChatCell(row: row, card: cardMode)
         }
     }
 

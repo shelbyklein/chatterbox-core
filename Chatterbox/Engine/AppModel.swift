@@ -520,7 +520,7 @@ final class AppModel {
         }
     }
     /// Threads in a sort's order; ties go by name.
-    private func ordered(_ threads: [ChatSession], by sort: ProjectSort, name: @escaping (ChatSession) -> String) -> [ChatSession] {
+    func ordered(_ threads: [ChatSession], by sort: ProjectSort, name: @escaping (ChatSession) -> String) -> [ChatSession] {
         let byName: (ChatSession, ChatSession) -> Bool = { name($0).localizedStandardCompare(name($1)) == .orderedAscending }
         switch sort {
         case .name: return threads.sorted(by: byName)

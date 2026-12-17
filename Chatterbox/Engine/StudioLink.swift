@@ -16,6 +16,7 @@ struct StudioThread: Decodable, Identifiable, Equatable {
         var projectFolder: String? = nil
         var studioWorkingFolder: String? = nil
         var chatCategoryID: UUID? = nil
+        var tags: [String]? = nil
         var sidechatOf: UUID? = nil
         var workOf: UUID? = nil
         let items: [Message]

@@ -1,85 +1,151 @@
 #if os(macOS) && !CHATTERBOX_HEADLESS
 import SwiftUI
 
-/// Keep the same navigation on screen when opening the other Mac's transcript.
-/// Local sessions retain their native composer, tools and attachment handling.
-struct AllMacThreads: View {
-    let model: AppModel
-    @Bindable var client: StudioClient
-    @Binding var search: String
-    @Environment(\.scenePhase) private var phase
+/// Keep the provider's original ID for actions, but use both IDs in SwiftUI.
+/// A peer summary must never become a local ChatSession or a local drag payload.
+enum MacChatEntry: Identifiable {
+    case local(ChatSession)
+    case peer(ThreadListing)
 
-    private var local: [ThreadListing] {
-        model.activeSessions.map { chat in
-            ThreadListing(computer: Flavor.localComputer, label: Flavor.localComputer, chat: chat.id,
-                          title: chat.title, backend: chat.record.backend.rawValue, date: chat.record.updatedAt,
-                          running: chat.isRunning, waiting: chat.isWaitingOnYou)
+    var id: ThreadListing.ID {
+        switch self {
+        case .local(let chat): .init(computer: Flavor.localComputer, chat: chat.id)
+        case .peer(let row): row.id
         }
     }
 
-    private func open(_ row: ThreadListing) {
-        if row.computer == Flavor.localComputer {
-            guard let session = model.activeSessions.first(where: { $0.id == row.chat }) else { return }
-            if client.active { client.leave() }
-            model.selectedID = session.id
-            model.showingHome = false
-            model.showingActivity = false
-            model.showingHubs = false
-            model.showingChatsSidebar = true
-            model.showingAgentsSidebar = false
-            model.studioSidebarID = nil
-        } else {
-            client.openFromDirectory(row.chat)
+    @MainActor var isWaitingOnYou: Bool {
+        switch self {
+        case .local(let chat): chat.isWaitingOnYou
+        case .peer(let row): row.waiting
         }
+    }
+
+    /// Preserve local pin and manual ordering. Interleave summaries in the selected sort.
+    @MainActor static func merge(_ local: [ChatSession], _ peers: [ThreadListing],
+                                 sort: ProjectSort, fixed: Set<UUID>) -> [Self] {
+        guard !peers.isEmpty else { return local.map(Self.local) }
+        func before(_ a: ThreadListing, _ b: ThreadListing) -> Bool {
+            switch sort {
+            case .name: return a.title.localizedStandardCompare(b.title) == .orderedAscending
+            case .stalest: return a.date < b.date
+            case .recent, .active: return a.date > b.date
+            }
+        }
+        var rest = peers.sorted(by: before)[...]
+        var rows: [Self] = []
+        for chat in local {
+            if !fixed.contains(chat.id) {
+                while let peer = rest.first {
+                    let earlier: Bool
+                    switch sort {
+                    case .name: earlier = peer.title.localizedStandardCompare(chat.title) == .orderedAscending
+                    case .stalest: earlier = peer.date < chat.lastActivity
+                    case .recent: earlier = peer.date > chat.lastActivity
+                    case .active: earlier = peer.running && !chat.isRunning
+                    }
+                    guard earlier else { break }
+                    rows.append(.peer(peer))
+                    rest.removeFirst()
+                }
+            }
+            rows.append(.local(chat))
+        }
+        return rows + rest.map(Self.peer)
+    }
+}
+
+/// The other Mac supplies only sidebar metadata. Use the same grid, sizes, model colors,
+/// selection and working indicators as native chats, without resolving local files by UUID.
+struct PeerChatCell: View {
+    let row: ThreadListing
+    let card: Bool
+    @Environment(AppModel.self) private var model
+    @Environment(\.threadCardScale) private var scale
+    @Environment(\.threadCardFills) private var fills
+    @AppStorage("sidebarRowSpacing") private var rowSpacing = 0.0
+    @State private var hovered = false
+    private let appearance = ReaderStyleSettings()
+    private var client: StudioClient { .shared }
+    private var selected: Bool { client.active && client.selected == row.chat }
+    private var offline: Bool { client.directoryError != nil || (client.active && client.problem != nil) }
+
+    @ViewBuilder private var status: some View {
+        if offline { Image(systemName: "wifi.slash").foregroundStyle(.secondary) }
+        else if row.waiting { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange) }
+        else if row.running { ProgressView().controlSize(.mini) }
+        else { Text(ShortAge.string(since: row.date)).font(.caption2.monospacedDigit()).foregroundStyle(Color.metadata) }
+    }
+
+    private var provider: some View {
+        let backend = Backend(rawValue: row.backend) ?? .claude
+        let size: CGFloat = card ? 20 * scale : 11
+        return Image(backend.iconName).resizable().scaledToFit()
+            .frame(width: size, height: size).foregroundStyle(appearance.style.color(for: backend))
+    }
+
+    @ViewBuilder private var content: some View {
+        if card {
+            VStack(alignment: .leading, spacing: 6 * scale) {
+                HStack(spacing: 6) { provider.frame(height: 22 * scale); Spacer(minLength: 0); status }
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    ComputerIcon(row.label)
+                    Text(row.title).font(.system(size: 12 * scale, weight: .semibold))
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 10 * scale).padding(.top, 9 * scale).padding(.bottom, 11 * scale)
+            .frame(maxWidth: .infinity, minHeight: 68 * scale, maxHeight: fills ? .infinity : nil, alignment: .topLeading)
+        } else {
+            HStack(spacing: 6) {
+                ComputerIcon(row.label)
+                provider
+                Text(row.title).lineLimit(1)
+                Spacer(minLength: 0)
+                status
+            }.padding(.vertical, rowSpacing / 2 + 3).padding(.horizontal, 6)
+        }
+
+    }
+
+    private var fill: Color {
+        if selected { return SessionMarks.selectedFill }
+        return Color.primary.opacity(hovered ? 0.10 : card ? 0.055 : 0)
     }
 
     var body: some View {
-        let entries = ThreadListing.sorted([local, client.directory], matching: search)
-        let activeComputer = client.active ? Flavor.otherComputer : Flavor.localComputer
-        let selected = client.active ? client.selected : model.selectedID
-        VStack(spacing: 10) {
-            HStack {
-                Text("All Threads").font(.headline)
-                Spacer()
-                Button {
-                    client.combined = false
-                } label: {
-                    Image(systemName: "folder")
-                }.accessibilityLabel("Browse " + activeComputer).help("Browse " + activeComputer)
-                Button { model.askNewChat() } label: {
-                    Image(systemName:"square.and.pencil")
-                }.accessibilityLabel("New Chat").help("New Chat")
-            }.buttonStyle(.borderless)
-            HStack {
-                Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search both Macs", text:$search).textFieldStyle(.plain)
-                    .accessibilityIdentifier("sidebar-search")
-                if !search.isEmpty {
-                    Button { search = "" } label: { Image(systemName:"xmark.circle.fill") }
-                        .buttonStyle(.plain).accessibilityLabel("Clear search")
+        Button {
+            client.openFromDirectory(row.chat)
+            if client.active { model.selectedID = nil }
+        } label: {
+            content
+            .background(fill, in: RoundedRectangle(cornerRadius: card ? 12 : 7))
+            .overlay {
+                if card {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.primary.opacity(hovered ? 0.28 : 0.12))
                 }
-            }.padding(9).background(Color.primary.opacity(0.055), in:RoundedRectangle(cornerRadius:10))
-            if let problem = client.directoryError {
-                Label(Flavor.otherComputer + " offline · Last known threads", systemImage:"wifi.slash")
-                    .font(.caption).foregroundStyle(.secondary).help(problem)
-                    .frame(maxWidth:.infinity,alignment:.leading)
             }
-            ScrollView {
-                LazyVStack(spacing:6) {
-                    ForEach(entries) { row in
-                        DirectoryRow(row:row, selected:activeComputer == row.computer && selected == row.chat,
-                                     offline:row.computer != Flavor.localComputer && client.directoryError != nil) {
-                            open(row)
-                        }
-                    }
-                    if entries.isEmpty { Text(search.isEmpty ? "No threads" : "No matching threads").foregroundStyle(.secondary).padding() }
-                }
-            }.accessibilityIdentifier("all-mac-threads")
+            .needsYouBar(row.waiting && !offline)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 12).padding(.top, 13)
-        .task(id: phase) {
-            // The remote transcript polls the same link while selected.
-            guard !client.active, !RuntimePaths.isIsolatedDataDir else { return }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(row.title + " · " + row.label)
+        .accessibilityLabel(row.title + ", " + row.label)
+        .accessibilityValue(offline ? "Offline" : row.waiting ? "Needs you" : row.running ? "Working" : "Idle")
+        .accessibilityIdentifier("computer-thread-" + row.computer + "-" + row.chat.uuidString)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct ChatDirectoryRefresh: ViewModifier {
+    let visible: Bool
+    @Environment(\.scenePhase) private var phase
+    func body(content: Content) -> some View {
+        let client = StudioClient.shared
+        content.task(id: "\(visible)-\(phase)-\(client.active)") {
+            guard visible, !client.active, !RuntimePaths.isIsolatedDataDir else { return }
             while !Task.isCancelled && !client.active {
                 await client.refreshDirectory()
                 do { try await Task.sleep(for: .seconds(phase == .active ? 5 : 20)) } catch { return }

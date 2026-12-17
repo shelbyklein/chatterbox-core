@@ -78,9 +78,9 @@ struct ChatRow: View {
                         .accessibilityLabel(chat.bedrockModel != nil ? "Bedrock" : Backend.label(chat.backend))
                     }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(chat.worktreeBranch ?? chat.project ?? chat.title).lineLimit(1)
-                        if (store.hosts?.paired.count ?? 0) > 1 {
-                            Text(store.computerLabel).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                        HStack(spacing: 5) {
+                            if (store.hosts?.paired.count ?? 0) > 1 { ComputerIcon(store.computerLabel) }
+                            Text(chat.worktreeBranch ?? chat.project ?? chat.title).lineLimit(1)
                         }
                         if let subtitle = chat.subtitle ?? (chat.project != nil ? chat.title : nil) {
                             Text(subtitle)
@@ -109,6 +109,7 @@ struct ChatRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("chat-\(chat.id.uuidString)")
+            .modifier(ComputerChatLabel(chat: chat))
             .accessibilityHint(chat.worktreeBranch != nil ? "Worktree of the project above" : "")
             // Pins keep their own actions instead of being nested inside the chat button.
             if let pins = chat.pins, !pins.isEmpty {
@@ -131,7 +132,6 @@ struct ChatRow: View {
 
 /// Which families show all their children (ThreadFamilyLimit), for as long as the app runs.
 @MainActor @Observable final class MobileFamilyExpansion {
-    static let shared = MobileFamilyExpansion()
     var ids: Set<UUID> = []
     func toggle(_ id: UUID) { if ids.contains(id) { ids.remove(id) } else { ids.insert(id) } }
     func visible(_ children: [Companion.ChatSummary], of parent: UUID) -> (shown: [Companion.ChatSummary], hidden: Int) {
@@ -273,6 +273,7 @@ struct ChatCard: View {
                         agentGlyph(size: 20)
                             .frame(height: 22, alignment: .center)
                     }
+                    if (store.hosts?.paired.count ?? 0) > 1 { ComputerIcon(store.computerLabel) }
                     Spacer(minLength: 0)
                     if let queued = chat.queuedCount, queued > 0 {
                         MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
@@ -296,9 +297,6 @@ struct ChatCard: View {
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if (store.hosts?.paired.count ?? 0) > 1 {
-                    Text(store.computerLabel).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                }
                 if !embedded, let subagents = chat.activeSubagents, !subagents.isEmpty {
                     MobileSubagentPills(tasks: subagents, backend: chat.displayBackend, stale: store.isStale)
                 }
@@ -327,6 +325,7 @@ struct ChatCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(identifier ?? "chat-\(chat.id.uuidString)")
+        .modifier(ComputerChatLabel(chat: chat))
         // Restarts on another address too, as a chat's images do (RemoteImage); a picture
         // already showing stays.
         .task(id: "\(thumbnailKey)|\(store.connection?.hosts.first ?? "")") {
@@ -386,6 +385,7 @@ struct ChatCard: View {
                     } else {
                         agentGlyph(size: 14)
                     }
+                    if (store.hosts?.paired.count ?? 0) > 1 { ComputerIcon(store.computerLabel) }
                     Spacer(minLength: 0)
                     if let queued = chat.queuedCount, queued > 0 {
                         MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
@@ -407,9 +407,6 @@ struct ChatCard: View {
                 .frame(height: 16)
                 Text(chat.project ?? chat.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if (store.hosts?.paired.count ?? 0) > 1 {
-                    Text(store.computerLabel).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                }
                 if !embedded, let subagents = chat.activeSubagents, !subagents.isEmpty {
                     MobileSubagentPills(tasks: subagents, backend: chat.displayBackend, stale: store.isStale)
                 }
@@ -714,6 +711,13 @@ struct MobileSettingsSheet: View {
                     NavigationLink { MobileAppearanceSettings(embedded: true) } label: { Label("Appearance", systemImage: "paintbrush") }
                     NavigationLink { MobileSecretsView().environment(store) } label: { Label("Secrets", systemImage: "key") }
                         .accessibilityIdentifier("settings-secrets")
+                }
+                if let hosts = store.hosts, hosts.paired.count > 1 {
+                    Section("Chat computer icons") {
+                        ForEach(hosts.paired, id: \.computerKey) { mac in
+                            ComputerIconPicker(mac.computerLabel)
+                        }
+                    }
                 }
                 Section {
                     NavigationLink { MobileMenuCustomizationView() } label: {
@@ -1065,3 +1069,16 @@ struct MobileHostChoices: View {
     }
 }
 #endif
+
+private struct ComputerChatLabel: ViewModifier {
+    @Environment(MobileStore.self) private var store
+    let chat: Companion.ChatSummary
+
+    func body(content: Content) -> some View {
+        if (store.hosts?.paired.count ?? 0) > 1 {
+            content.accessibilityLabel((chat.worktreeBranch ?? chat.project ?? chat.title) + ", " + store.computerLabel)
+        } else {
+            content
+        }
+    }
+}

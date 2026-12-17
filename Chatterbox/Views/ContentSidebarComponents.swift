@@ -375,6 +375,7 @@ struct SidebarRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if Flavor.studioConfigured && !compact { ComputerIcon(Flavor.localComputer) }
             if let agent = DeskModel.shared.agents.first(where: { $0.id == session.record.agentID || $0.sessionID == session.id }) {
                 DeskAgentAvatar(agent: agent, size: 17)
                     .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 4 }
@@ -1143,6 +1144,11 @@ struct NewSessionSheet: View {
                 defer { creating = false }
                 do {
                     try await client.create(choice, operation: operation)
+                    if model.showingChatsSidebar {
+                        client.inChats = true
+                        client.showDetails = false
+                        model.selectedID = nil
+                    }
                     dismiss()
                 } catch StudioLinkError.rejected {
                     problem = "\(Flavor.otherComputer) couldn’t create the thread. Check that this location exists there and Chatterbox is up to date."

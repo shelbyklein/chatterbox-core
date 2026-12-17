@@ -134,9 +134,7 @@ struct ThreadCard: View {
     }
 
     private var localComputerIcon: some View {
-        Image(systemName: Flavor.onStudio ? "macstudio" : "laptopcomputer")
-            .font(.caption).foregroundStyle(.secondary)
-            .accessibilityLabel(Flavor.localComputer).help(Flavor.localComputer)
+        ComputerIcon(Flavor.localComputer)
     }
     private var title: String { session.record.projectFolder != nil ? session.projectName : session.title }
     private var status: String {

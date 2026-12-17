@@ -36,6 +36,7 @@ final class MobileHosts {
     private static let selectedKey = "selectedMacID"
     private(set) var stores: [MobileStore]
     private(set) var active: MobileStore
+    var chatComputerFilter = ""
     var primary: MobileStore? { stores.first { $0.hostID == nil && $0.isPaired } }
     var paired: [MobileStore] { stores.filter(\.isPaired) }
 
@@ -73,6 +74,7 @@ final class MobileHosts {
     }
 
     func removed(_ store: MobileStore) {
+        chatComputerFilter = ""
         stores.removeAll { $0 === store }
         saveIDs()
         guard active === store else { return }
@@ -108,6 +110,7 @@ final class MobileHosts {
 @Observable
 final class MobileStore {
     @ObservationIgnored weak var hosts: MobileHosts?
+    let chatExpansion = MobileFamilyExpansion()
     let hostID: UUID?
     let transcripts: MobileTranscriptCache
     let imageCache: MobileImageCache

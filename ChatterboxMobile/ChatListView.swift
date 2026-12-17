@@ -108,9 +108,9 @@ struct ChatListView: View {
                 .accessibilityIdentifier("chatterbox-browse")
             }
             ListSearchField(text: $search, prompt: page == .projects ? "Search projects" :
-                            fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
-            if sizeClass == .regular, page != .agents {
-                // List or cards, here on the open Duo instead of in the ⋯ menu (Shelby, 2026-11-20).
+                            allComputers ? "Search Chats" : fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
+            if (sizeClass == .regular || allComputers), page != .agents {
+                // Keep layout next to search even on compact displays with two Macs.
                 ListLayoutToggle(cards: cards)
             }
         })
@@ -473,9 +473,10 @@ struct ChatListView: View {
     private func configuredSidebar(railWidth: CGFloat? = nil) -> some View {
         sidebar
             .safeAreaInset(edge: .top, spacing: 0) {
-                if fixedPage == nil { pagePicker } else if scopes.count > 1, scope != nil { scopePicker }
+                if allComputers, let hosts = store.hosts { computerPicker(hosts) }
+                else if fixedPage == nil { pagePicker } else if scopes.count > 1, scope != nil { scopePicker }
             }
-            .navigationTitle(allComputers ? "All Threads" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
+            .navigationTitle(allComputers ? "Chats" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await store.loadChats(force: true) }
             .modifier(ListSearch(wide: sizeClass == .regular, text: $search, prompt: allComputers ? "Search all Macs" : fixedPage.map { "Search \($0.title)" } ?? "Search sessions"))
@@ -499,7 +500,7 @@ struct ChatListView: View {
 
     private func pageHeader(showMenu: Bool) -> some View {
         HStack(spacing: 0) {
-            Text(allComputers ? "All Threads" : browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
+            Text(allComputers ? "Chats" : browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
                 .font(.headline).lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("thread-list-title")
@@ -532,10 +533,7 @@ struct ChatListView: View {
     /// iPad's sidebar style beside the chat; the iPhone's grouped list on its own.
     @ViewBuilder
     private var sidebar: some View {
-        if page == .all, let hosts = store.hosts, hosts.paired.count > 1 {
-            MobileThreadDirectory(hosts: hosts, search: search, selection: selection,
-                                  visible: isSelected && isAppActive, open: open)
-        } else if page == .activity {
+        if page == .activity {
             activityPage
         } else if page == .agents {
             agentsPage
@@ -781,11 +779,75 @@ struct ChatListView: View {
         .accessibilityIdentifier("home-pages")
     }
 
+    private func computerPicker(_ hosts: MobileHosts) -> some View {
+        @Bindable var hosts = hosts
+        return Picker("Computer", selection: $hosts.chatComputerFilter) {
+            Text("All").tag("")
+            ForEach(hosts.paired, id: \.computerKey) { mac in
+                Text(mac.computerLabel).tag(mac.computerKey)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
+        .accessibilityIdentifier("chat-computers")
+        .task(id: isSelected && isAppActive) {
+            guard isSelected && isAppActive else { return }
+            while !Task.isCancelled {
+                for mac in hosts.paired where mac !== hosts.active { await mac.refreshDirectory() }
+                do { try await Task.sleep(for: .seconds(6)) } catch { break }
+            }
+        }
+    }
+
+    private func open(_ chat: Companion.ChatSummary, on owner: MobileStore) {
+        if owner === store { open(chat); return }
+        guard let hosts = store.hosts, hosts.active === store, owner.isPaired,
+              owner.directoryChats.contains(where: { $0.id == chat.id }) else { return }
+        owner.pendingChat = chat.id
+        hosts.select(owner)
+    }
+
+    @ViewBuilder private func hostedChats(_ hosts: MobileHosts, cards: Bool) -> some View {
+        let computers = hosts.paired.filter { hosts.chatComputerFilter.isEmpty || $0.computerKey == hosts.chatComputerFilter }
+        let sections = HostedChatFamily.groups(computers, search: search, sort: sort)
+        ForEach(computers, id: \.computerKey) { mac in
+            if mac.problem != nil {
+                Label(mac.computerLabel + " offline · Last known threads", systemImage: "wifi.slash")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else if !mac.hasRefreshedChats {
+                Text("Connecting to " + mac.computerLabel + "…").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if sections.isEmpty && computers.allSatisfy(\.hasRefreshedChats) {
+            if search.isEmpty { ContentUnavailableView("No Chats", systemImage: "bubble.left.and.bubble.right") }
+            else { ContentUnavailableView.search(text: search) }
+        }
+        ForEach(sections) { section in
+            if !section.id.isEmpty { Text(section.id).font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
+            if cards {
+                LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
+                    ForEach(section.families) { item in
+                        let family = item.family
+                        if family.children.isEmpty {
+                            card(family.parent, hosted: item)
+                        } else {
+                            familyCard(family.parent, family.children, hosted: item)
+                        }
+                    }
+                }
+            } else {
+                ForEach(section.families) { item in
+                    Section { familyRows(item.family, owner: item.owner) }
+                }
+            }
+        }
+    }
+
     /// Chats · All, on the Chats tab (the Desk took All's place in the tab bar).
     private var scopePicker: some View {
         Picker("Show", selection: Binding(get: { page }, set: { new in withAnimation(.easeOut(duration: 0.2)) { scope?.wrappedValue = new.rawValue } })) {
             ForEach(scopes) { tab in
-                Text(tab == .all && (store.hosts?.paired.count ?? 0) > 1 ? "All Macs" : tab.title).tag(tab)
+                Text(tab.title).tag(tab)
             }
         }
         .pickerStyle(.segmented)
@@ -836,23 +898,27 @@ struct ChatListView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 if let listSearchField { listSearchField }
-                loadingStatus
-                if let problem = store.problem { MobileProblemCard(problem, updated: store.chatsUpdatedAt) { await store.loadChats() } }
-                if let list = store.chatList {
-                    if search.isEmpty, let pins = list.pins, !pins.isEmpty { MobilePinPills(pins: pins) }
-                    emptyPage
-                    ForEach(groups) { group in
-                        VStack(alignment: .leading, spacing: 8) {
-                            if showsHeader(group) { header(group).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase) }
-                            // A session's sidequests, Sidechats and work threads are icons in its card,
-                            // so it takes one column like any other (Shelby, 2026-11-21).
-                            LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-                                ForEach(Self.cardSegments(group.chats)) { segment in
-                                    switch segment {
-                                    case .grid(let chats):
-                                        ForEach(chats) { chat in card(chat) }
-                                    case .family(let parent, let children):
-                                        familyCard(parent, children)
+                if allComputers, let hosts = store.hosts {
+                    hostedChats(hosts, cards: true)
+                } else {
+                    loadingStatus
+                    if let problem = store.problem { MobileProblemCard(problem, updated: store.chatsUpdatedAt) { await store.loadChats() } }
+                    if let list = store.chatList {
+                        if search.isEmpty, let pins = list.pins, !pins.isEmpty { MobilePinPills(pins: pins) }
+                        emptyPage
+                        ForEach(groups) { group in
+                            VStack(alignment: .leading, spacing: 8) {
+                                if showsHeader(group) { header(group).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase) }
+                                // A session's sidequests, Sidechats and work threads are icons in its card,
+                                // so it takes one column like any other (Shelby, 2026-11-21).
+                                LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
+                                    ForEach(Self.cardSegments(group.chats)) { segment in
+                                        switch segment {
+                                        case .grid(let chats):
+                                            ForEach(chats) { chat in card(chat) }
+                                        case .family(let parent, let children):
+                                            familyCard(parent, children)
+                                        }
                                     }
                                 }
                             }
@@ -865,30 +931,36 @@ struct ChatListView: View {
         .background(Color(uiColor: .systemGroupedBackground))
     }
 
-    private func card(_ chat: Companion.ChatSummary, embedded: Bool = false) -> some View {
-        ChatCard(chat: chat, showsThumbnail: page == .hubs || (page == .all && studioChatIDs.contains(chat.id)), selected: sizeClass == .regular && selection == chat.id,
-                 activity: sort == .active ? Self.activityLine(chat) : nil, embedded: embedded) { open(chat) }
-            .contextMenu { chatActions(chat) }
+    private func card(_ chat: Companion.ChatSummary, embedded: Bool = false, hosted: HostedChatFamily? = nil) -> some View {
+        let owner = hosted?.owner ?? store
+        let thumbnail = hosted?.thumbnail ?? (page == .hubs || (page == .all && studioChatIDs.contains(chat.id)))
+        return ChatCard(chat: chat, showsThumbnail: thumbnail,
+                        selected: owner === store && sizeClass == .regular && selection == chat.id,
+                        activity: sort == .active ? Self.activityLine(chat) : nil, embedded: embedded) { open(chat, on: owner) }
+            .environment(owner)
+            .contextMenu { if owner === store { chatActions(chat) } }
     }
 
     /// A session with its worktrees, work threads, sidequests, and Sidechats: one card with
     /// the session on top and each child as a compact row inside it.
-    private func familyCard(_ parent: Companion.ChatSummary, _ children: [Companion.ChatSummary]) -> some View {
+    private func familyCard(_ parent: Companion.ChatSummary, _ children: [Companion.ChatSummary], hosted: HostedChatFamily? = nil) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        let selected = sizeClass == .regular && selection == parent.id
+        let owner = hosted?.owner ?? store
+        let selected = owner === store && sizeClass == .regular && selection == parent.id
         // A child waiting or working counts for the family; waiting-on-you always wins over the spinner.
         var shown = parent
         if children.contains(where: \.isWaitingOnYou) { shown.isWaitingOnYou = true }
         if children.contains(where: \.isRunning) { shown.isRunning = true }
         return VStack(alignment: .leading, spacing: 0) {
-            card(shown, embedded: true)
+            card(shown, embedded: true, hosted: hosted)
             if let subagents = shown.activeSubagents, !subagents.isEmpty {
-                MobileSubagentPills(tasks: subagents, backend: shown.displayBackend, stale: store.isStale)
+                MobileSubagentPills(tasks: subagents, backend: shown.displayBackend, stale: owner.isStale)
                     .padding(.horizontal, 9)
                     .padding(.bottom, 5)
             }
-            MobileSidequestIcons(quests: children, fullWidth: true, open: open).padding(.horizontal, 9)
+            MobileSidequestIcons(quests: children, fullWidth: true, open: { open($0, on: owner) }).padding(.horizontal, 9)
         }
+        .environment(owner)
         .padding(.bottom, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
@@ -899,8 +971,7 @@ struct ChatListView: View {
     }
 
     /// "Show N more" under a family's first children, "Show less" once it's open.
-    private func familyToggle(_ parent: Companion.ChatSummary, hidden: Int) -> AnyView? {
-        let expansion = MobileFamilyExpansion.shared
+    private func familyToggle(_ parent: Companion.ChatSummary, hidden: Int, expansion: MobileFamilyExpansion) -> AnyView? {
         let open = expansion.ids.contains(parent.id)
         guard hidden > 0 || open else { return nil }
         return AnyView(Button {
@@ -1120,59 +1191,67 @@ struct ChatListView: View {
         }
     }
 
+    @ViewBuilder private func familyRows(_ family: Family, owner: MobileStore) -> some View {
+        let visible = owner.chatExpansion.visible(family.children, of: family.parent.id)
+        let toggle = familyToggle(family.parent, hidden: visible.hidden, expansion: owner.chatExpansion)
+        let lastChild = visible.shown.last?.id
+        listRow(ChatRow(chat: family.parent, activity: sort == .active ? Self.activityLine(family.parent) : nil) { open(family.parent, on: owner) }, family.parent, owner: owner,
+                top: true, bottom: lastChild == nil && toggle == nil)
+            .listRowInsets(sizeClass == .regular ? nil : compactInsets(leading: 0, top: true, bottom: lastChild == nil && toggle == nil))
+        ForEach(visible.shown) { child in
+            listRow(NestedChatRow(chat: child, parent: family.parent, compact: true) { open(child, on: owner) }, child, owner: owner,
+                    top: false, bottom: child.id == lastChild && toggle == nil)
+                .listRowInsets(sizeClass == .regular ? EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 8)
+                               : compactInsets(leading: 20, top: false, bottom: child.id == lastChild && toggle == nil))
+        }
+        if let toggle {
+            toggle.listRowInsets(sizeClass == .regular ? EdgeInsets(top: 0, leading: 48, bottom: 0, trailing: 8)
+                                 : compactInsets(leading: 36, top: false, bottom: true))
+                .listRowBackground(sizeClass == .regular ? nil : rowShape(top: false, bottom: true, selected: false))
+                .listRowSeparator(sizeClass == .regular ? .automatic : .hidden)
+        }
+    }
+
     private var chatList: some View {
         List {
             if let listSearchField {
                 listSearchField.listRowBackground(Color.clear).listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
             }
-            loadingStatus.listRowBackground(Color.clear)
-            if let problem = store.problem {
-                MobileProblemCard(problem, updated: store.chatsUpdatedAt) { await store.loadChats() }
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
-            }
-            if let list = store.chatList {
-                if search.isEmpty, let pins = list.pins, !pins.isEmpty {
-                    Section("Pins") { MobilePinPills(pins: pins) }
+            if allComputers, let hosts = store.hosts {
+                hostedChats(hosts, cards: false)
+            } else {
+                loadingStatus.listRowBackground(Color.clear)
+                if let problem = store.problem {
+                    MobileProblemCard(problem, updated: store.chatsUpdatedAt) { await store.loadChats() }
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16)).listRowBackground(Color.clear).listRowSeparator(.hidden)
                 }
-                emptyPage.listRowBackground(Color.clear)
-                ForEach(groups) { group in
-                    // Each family a card of its own: the session, then its Sidechats and work threads.
-                    ForEach(Self.families(group.chats)) { family in
-                    Section {
-                        if family.first, search.isEmpty, let pins = group.pins, !pins.isEmpty {
-                            MobilePinPills(pins: pins)
-                        }
-                        let visible = MobileFamilyExpansion.shared.visible(family.children, of: family.parent.id)
-                        let toggle = familyToggle(family.parent, hidden: visible.hidden)
-                        let lastChild = visible.shown.last?.id
-                        listRow(ChatRow(chat: family.parent, activity: sort == .active ? Self.activityLine(family.parent) : nil) { open(family.parent) }, family.parent,
-                                top: true, bottom: lastChild == nil && toggle == nil)
-                            .listRowInsets(sizeClass == .regular ? nil : compactInsets(leading: 0, top: true, bottom: lastChild == nil && toggle == nil))
-                        ForEach(visible.shown) { child in
-                            listRow(NestedChatRow(chat: child, parent: family.parent, compact: true) { open(child) }, child,
-                                    top: false, bottom: child.id == lastChild && toggle == nil)
-                                .listRowInsets(sizeClass == .regular ? EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 8)
-                                               : compactInsets(leading: 20, top: false, bottom: child.id == lastChild && toggle == nil))
-                        }
-                        if let toggle {
-                            toggle.listRowInsets(sizeClass == .regular ? EdgeInsets(top: 0, leading: 48, bottom: 0, trailing: 8)
-                                                 : compactInsets(leading: 36, top: false, bottom: true))
-                                .listRowBackground(sizeClass == .regular ? nil : rowShape(top: false, bottom: true, selected: false))
-                                .listRowSeparator(sizeClass == .regular ? .automatic : .hidden)
-                        }
-                    } header: {
-                        if family.first, showsHeader(group) {
-                            HStack {
-                                Label(group.title, systemImage: group.kind == .studio ? "paintpalette" : group.kind == .projects ? "star.square.fill" : "bubble.left.and.bubble.right")
-                                Spacer()
-                                if group.kind == .studio {
-                                    Button { editingStudio = group } label: { Image(systemName: "text.book.closed") }
-                                        .accessibilityLabel("\(group.title) instructions")
+                if let list = store.chatList {
+                    if search.isEmpty, let pins = list.pins, !pins.isEmpty {
+                        Section("Pins") { MobilePinPills(pins: pins) }
+                    }
+                    emptyPage.listRowBackground(Color.clear)
+                    ForEach(groups) { group in
+                        // Each family a card of its own: the session, then its Sidechats and work threads.
+                        ForEach(Self.families(group.chats)) { family in
+                        Section {
+                            if family.first, search.isEmpty, let pins = group.pins, !pins.isEmpty {
+                                MobilePinPills(pins: pins)
+                            }
+                            familyRows(family, owner: store)
+                        } header: {
+                            if family.first, showsHeader(group) {
+                                HStack {
+                                    Label(group.title, systemImage: group.kind == .studio ? "paintpalette" : group.kind == .projects ? "star.square.fill" : "bubble.left.and.bubble.right")
+                                    Spacer()
+                                    if group.kind == .studio {
+                                        Button { editingStudio = group } label: { Image(systemName: "text.book.closed") }
+                                            .accessibilityLabel("\(group.title) instructions")
+                                    }
                                 }
                             }
                         }
-                    }
+                        }
                     }
                 }
             }
@@ -1416,15 +1495,15 @@ struct ChatListView: View {
     }
 
     /// A row in list mode, with the open session's tint, its menu and Archive on a swipe.
-    private func listRow(_ content: some View, _ chat: Companion.ChatSummary, top: Bool = true, bottom: Bool = true) -> some View {
+    private func listRow(_ content: some View, _ chat: Companion.ChatSummary, owner: MobileStore, top: Bool = true, bottom: Bool = true) -> some View {
         let regular = sizeClass == .regular
-        return content
-            .listRowBackground(regular ? (selection == chat.id ? AnyView(Color.primary.opacity(0.08)) : nil)
+        return content.environment(owner)
+            .listRowBackground(regular ? (owner === store && selection == chat.id ? AnyView(Color.primary.opacity(0.08)) : nil)
                                : AnyView(rowShape(top: top, bottom: bottom, selected: false)))
             .listRowSeparator(regular ? .automatic : .hidden)
-            .contextMenu { chatActions(chat) }
+            .contextMenu { if owner === store { chatActions(chat) } }
             .swipeActions(edge: .trailing) {
-                if !chat.isMainChatterboxThread {
+                if owner === store && !chat.isMainChatterboxThread {
                     Button(role: .destructive) { archive(chat) } label: { Label("Archive", systemImage: "archivebox") }
                 }
             }

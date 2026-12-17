@@ -15,6 +15,8 @@ struct ThreadListing: Codable, Identifiable, Equatable {
     let date: Date
     let running: Bool
     let waiting: Bool
+    var category: UUID? = nil
+    var tags: [String]? = nil
     var id: ID { ID(computer: computer, chat: chat) }
 
     static func sorted(_ lists: [[Self]], matching query: String) -> [Self] {
@@ -34,58 +36,57 @@ struct ThreadListing: Codable, Identifiable, Equatable {
     }
 }
 
-struct ComputerLabel: View {
-    let name: String
-    var offline = false
+/// The symbol is presentation only. Routing always uses the computer and chat IDs.
+enum ComputerSymbols {
+    static let choices = [
+        ("laptopcomputer", "Laptop"), ("macstudio", "Mac Studio"), ("macmini", "Mac mini"),
+        ("desktopcomputer", "Desktop"), ("display", "Display"), ("server.rack", "Server"),
+        ("house.fill", "Home"), ("building.2.fill", "Office"), ("briefcase.fill", "Work"),
+        ("bolt.fill", "Bolt"), ("star.fill", "Star"), ("moon.fill", "Moon")
+    ]
 
-    var body: some View {
-        Label(name, systemImage: name.localizedCaseInsensitiveContains("Studio") ? "macstudio" : "laptopcomputer")
-            .labelStyle(.titleAndIcon)
-            .font(.caption.weight(.medium))
-            .lineLimit(1).truncationMode(.middle)
-            .foregroundStyle(offline ? Color.secondary : Color.primary.opacity(0.78))
-            .padding(.horizontal, 7).padding(.vertical, 3)
-            .background(Color.primary.opacity(0.07), in: Capsule())
+    static func standard(_ name: String) -> String {
+        name.localizedCaseInsensitiveContains("Studio") ? "macstudio" : "laptopcomputer"
     }
 }
 
-struct DirectoryRow: View {
-    let row: ThreadListing
-    let selected: Bool
-    let offline: Bool
-    let open: () -> Void
+struct ComputerIcon: View {
+    let name: String
+    @AppStorage private var symbol: String
+
+    init(_ name: String) {
+        self.name = name
+        _symbol = AppStorage(wrappedValue: ComputerSymbols.standard(name), "chatMachineIcon." + name)
+    }
+
     var body: some View {
-        Button(action: open) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Text(verbatim: row.title.isEmpty ? "New chat" : row.title)
-                        .font(.body.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
-                    Spacer(minLength: 2)
-                    if offline {
-                        Image(systemName:"wifi.slash").foregroundStyle(.secondary)
-                    } else if row.waiting {
-                        Image(systemName:"exclamationmark.circle.fill").foregroundStyle(.orange)
-                    } else if row.running {
-                        Image(systemName:"ellipsis.circle.fill").foregroundStyle(Color.accentColor)
-                    }
-                }
-                HStack(spacing: 6) {
-                    ComputerLabel(name: row.label, offline: offline)
-                    Text(row.backend.capitalized).lineLimit(1)
-                    Spacer(minLength: 0)
-                    Text(row.date, style: .relative).lineLimit(1)
-                }.font(.caption).foregroundStyle(.secondary)
+        Image(systemName: symbol)
+            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+            .accessibilityLabel(name).help(name)
+    }
+}
+
+struct ComputerIconPicker: View {
+    let name: String
+    @AppStorage private var symbol: String
+
+    init(_ name: String) {
+        self.name = name
+        _symbol = AppStorage(wrappedValue: ComputerSymbols.standard(name), "chatMachineIcon." + name)
+    }
+
+    var body: some View {
+        Picker(selection: $symbol) {
+            ForEach(ComputerSymbols.choices, id: \.0) { choice in
+                Label(choice.1, systemImage: choice.0).tag(choice.0)
             }
-            .padding(.vertical, 9).padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(selected ? Color.accentColor.opacity(0.17) : Color.primary.opacity(0.045),
-                        in: RoundedRectangle(cornerRadius: 11))
-            .contentShape(Rectangle())
+        } label: {
+            Label(name, systemImage: symbol)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(row.title + ", " + row.label)
-        .accessibilityValue(offline ? "Offline" : row.waiting ? "Needs you" : row.running ? "Working" : "Idle")
-        .accessibilityIdentifier("computer-thread-" + row.computer + "-" + row.chat.uuidString)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .pickerStyle(.menu)
+        #if os(iOS)
+        .accessibilityValue(ComputerSymbols.choices.first { $0.0 == symbol }?.1 ?? symbol)
+        #endif
+        .accessibilityIdentifier("chat-machine-icon-" + name)
     }
 }

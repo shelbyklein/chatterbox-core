@@ -3,22 +3,17 @@ import SwiftUI
 
 struct StudioHostPicker: View {
     @Bindable var client: StudioClient
-    var showDirectory: (() -> Void)? = nil
     var body: some View {
         HStack(spacing: 7) {
             Menu {
-                if let showDirectory {
-                    Button(action: showDirectory) { Label("All Threads", systemImage: "rectangle.stack") }
-                    Divider()
-                }
                 Button { client.leave() } label: { Label(Flavor.localComputer, systemImage: client.active ? (Flavor.onStudio ? "macstudio" : "laptopcomputer") : "checkmark") }
-                Button { client.combined = true; client.enter() } label: { Label(Flavor.otherComputer, systemImage: client.active ? "checkmark" : (Flavor.onStudio ? "laptopcomputer" : "macstudio")) }
+                Button { client.enter() } label: { Label(Flavor.otherComputer, systemImage: client.active ? "checkmark" : (Flavor.onStudio ? "laptopcomputer" : "macstudio")) }
             } label: {
                 HStack(spacing: 7) {
                     if client.active {
                         Circle().fill(client.connected ? Color.green : .orange).frame(width: 8, height: 8)
                     } else {
-                        Image(systemName: Flavor.onStudio ? "macstudio" : "laptopcomputer")
+                        ComputerIcon(Flavor.localComputer)
                     }
                     Text(client.active ? Flavor.otherComputer : Flavor.localComputer).fontWeight(.medium)
                 }
@@ -26,7 +21,7 @@ struct StudioHostPicker: View {
             .fixedSize()
             .accessibilityLabel(client.active ? Flavor.otherComputer + ", " + client.status : Flavor.localComputer)
             .accessibilityIdentifier("studio-host-picker")
-            .help("Browse all threads or switch Macs")
+            .help("Switch Macs")
             if client.active {
                 Button { client.showDetails.toggle() } label: {
                     Image(systemName: "sidebar.right")
@@ -47,7 +42,7 @@ struct StudioWorkspace: View {
     @State private var following = true
     @FocusState private var typing: Bool
     var newChat: (() -> Void)? = nil
-    var combinedSidebar: AnyView? = nil
+    var embedded = false
     let openLocal: () -> Void
 
     private var visible: [StudioThread] {
@@ -65,16 +60,13 @@ struct StudioWorkspace: View {
 
     var body: some View {
         GeometryReader { geo in
-            let wide = geo.size.width >= (showList ? 1040 : 790)
+            let wide = geo.size.width >= (showList && !embedded ? 1040 : 790)
             HStack(spacing: 0) {
-                if showList {
-                    Group {
-                        if client.combined, let combinedSidebar { combinedSidebar }
-                        else { sidebar }
-                    }.frame(width: geo.size.width < 820 ? 240 : 290)
+                if !embedded && showList {
+                    sidebar.frame(width: geo.size.width < 820 ? 240 : 290)
                     Divider()
                 }
-                if !client.combined && browsing, let catalog = client.catalog {
+                if !embedded && browsing, let catalog = client.catalog {
                     StudioFolderDetail(catalog: catalog, threads: client.threads, selection: $selectedFolder) { thread in
                         client.select(thread.id)
                         search = ""
@@ -94,7 +86,7 @@ struct StudioWorkspace: View {
                 }
             }
         }
-        .frame(minWidth: 675, minHeight: 510)
+        .frame(minWidth: embedded ? 0 : 675, minHeight: 510)
         .background(Color(nsColor: .textBackgroundColor))
         .task(id: client.selected) {
             following = true
@@ -217,7 +209,7 @@ struct StudioWorkspace: View {
     private var conversation: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Button { showList.toggle() } label: { Image(systemName: "sidebar.left") }.buttonStyle(.plain).help("Toggle threads")
+                if !embedded { Button { showList.toggle() } label: { Image(systemName: "sidebar.left") }.buttonStyle(.plain).help("Toggle threads") }
                 if let thread = client.current { icon(thread) }
                 Text(client.selectedTitle ?? Flavor.otherComputer).font(.headline).lineLimit(1)
                 Spacer()

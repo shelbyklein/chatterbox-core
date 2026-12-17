@@ -248,8 +248,9 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     private var showingStudio = false
     private func apply() {
         let client = StudioClient.shared
-        if showingStudio != client.active {
-            showingStudio = client.active
+        let fullWorkspace = client.active && !client.inChats
+        if showingStudio != fullWorkspace {
+            showingStudio = fullWorkspace
             deskTooltip.dismissImmediately()
             let next: [NSToolbarItem.Identifier] = showingStudio ? [ID.title, .flexibleSpace, ID.studioHost] : defaultItems
             for index in toolbar.items.indices.reversed() { toolbar.removeItem(at: index) }
@@ -263,10 +264,11 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             return
         }
         let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
-        let session = overview ? nil : bridge.session
+        let session = overview || client.active ? nil : bridge.session
         let desk = model.showingDesk
         let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
             : model.showingHome ? (desk ? "Desk" : "Studios")
+            : client.active ? client.selectedTitle ?? Flavor.otherComputer
             : model.selected?.title ?? session?.title ?? (model.showingHubs ? (model.hub(model.selectedHubID)?.name ?? "Hubs") : model.showingAgentsSidebar ? "Agents" : Flavor.current.appName)
         if window?.title != title { window?.title = title }
         if titleLabel.stringValue != title { titleLabel.stringValue = title }
@@ -383,10 +385,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         let item: NSToolbarItem
         switch id {
         case ID.studioHost:
-            item = hosted(id, "Host", StudioHostPicker(client: .shared, showDirectory: { [weak self] in
-                StudioClient.shared.combined = true
-                if !StudioClient.shared.active { self?.model.showView(.chats) }
-            }))
+            item = hosted(id, "Host", StudioHostPicker(client: .shared))
             item.visibilityPriority = .user
         case ID.sidebar:
             item = button(id, "sidebar.left", "Chats", "The session view with its sidebar; from there, shows or hides the sidebar (\u{2303}\u{2318}S)", #selector(showChats))

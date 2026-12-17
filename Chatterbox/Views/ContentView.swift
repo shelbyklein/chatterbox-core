@@ -20,6 +20,7 @@ struct ContentView: View {
     @AppStorage("macPinnedLayout") private var pinnedLayout = "cards1"
     private var sidebarCards: Bool { model.showingActivity ? activityCards : model.showingStudiosSidebar ? studioCards : model.showingChatsSidebar ? chatsCards : projectsCards }
     @State private var archiveSearch = ""
+    @State private var computerFilter = ""
     @AppStorage("sidebarSectionWeights") private var sectionWeights = "1,1,1"
     @AppStorage("sidebarStudiosCollapsed") private var studiosCollapsed = false
     @AppStorage("sidebarChatsCollapsed") private var chatsCollapsed = false
@@ -89,8 +90,8 @@ struct ContentView: View {
 
     var body: some View {
         Group {
-        if StudioClient.shared.active {
-            StudioWorkspace(client: .shared, newChat: { model.askNewChat() }, combinedSidebar: AnyView(allThreads)) {
+        if StudioClient.shared.active && !StudioClient.shared.inChats {
+            StudioWorkspace(client: .shared, newChat: { model.askNewChat() }) {
                 StudioClient.shared.leave()
                 if let chat = model.chatterboxProject { model.openInCurrentSidebar(chat) }
             }
@@ -121,20 +122,8 @@ struct ContentView: View {
         #endif
     }
 
-    private var allThreads: some View {
-        AllMacThreads(model: model, client: .shared, search: $searchText)
-    }
-
     private var sidebarPane: AnyView {
-        if model.showingChatsSidebar && Flavor.studioConfigured && StudioClient.shared.combined {
-            return AnyView(allThreads.modifier(ThemedSidebar(background: themeBackground)))
-        }
         return AnyView(VStack(spacing: 0) {
-            if model.showingChatsSidebar && Flavor.studioConfigured {
-                Button { StudioClient.shared.combined = true } label: {
-                    Label("All Threads", systemImage: "rectangle.stack")
-                }.buttonStyle(.borderless).padding(.top, 10)
-            }
             HStack(spacing: 8) {
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -157,7 +146,13 @@ struct ContentView: View {
                 .padding(.horizontal, 12).padding(.bottom, 8)
                 .accessibilityIdentifier("session-loading-status")
             }
+            if model.showingChatsSidebar && Flavor.studioConfigured && computerFilter != Flavor.localComputer,
+               let problem = StudioClient.shared.directoryError {
+                Label(Flavor.otherComputer + " offline · Last known threads", systemImage: "wifi.slash")
+                    .font(.caption).foregroundStyle(.secondary).help(problem).padding(.bottom, 6)
+            }
             sidebarColumn
+                .modifier(ChatDirectoryRefresh(visible: model.showingChatsSidebar && Flavor.studioConfigured))
         }.modifier(ThemedSidebar(background: themeBackground)))
     }
 
@@ -245,11 +240,22 @@ struct ContentView: View {
     /// before, each switch rebuilt it with the chat). Keeping recent chats built as well, hidden,
     /// measured slower: SwiftUI re-measured and rebuilt them on every switch.
     @ViewBuilder private var mainDetail: some View {
-        if let id = displayedChatID, let session = model.sessions.first(where: { $0.id == id }) {
+        if showingPeerChat {
+            StudioWorkspace(client: .shared, newChat: { model.askNewChat() }, embedded: true) {
+                StudioClient.shared.leave()
+                model.showView(.chats)
+            }
+        } else if let id = displayedChatID, let session = model.sessions.first(where: { $0.id == id }) {
             ChatView(session: session, mainWindow: true).id(session.id)
         } else {
             alternateDetail
         }
+    }
+
+    private var showingPeerChat: Bool {
+        StudioClient.shared.active && StudioClient.shared.inChats && model.showingChatsSidebar &&
+        model.selectedID == nil && !model.showingArchive && !model.showingSettings && !model.showingHome &&
+        !model.showingAgentBrowser && !model.showingAutomations && !model.showingCommandCenter && model.webPage == nil
     }
 
     private var mainChatID: UUID? {
@@ -443,6 +449,9 @@ struct ContentView: View {
             }
         }
         .task { Attention.shared.start(model: model) }
+        .onChange(of: showingPeerChat) { _, showing in
+            if !showing && StudioClient.shared.inChats { StudioClient.shared.leave() }
+        }
         .onChange(of: model.selectedID) { _, id in
             Diagnostics.signposts.emitEvent("Chat picked")
             // Picking a chat leaves Settings.
@@ -535,7 +544,8 @@ extension ContentView {
         if model.studioSidebarID == nil, !activeTags.isEmpty, !session.tags.contains(where: { tag in activeTags.contains { $0.caseInsensitiveCompare(tag) == .orderedSame } }) {
             return false
         }
-        let text = ([session.title, session.projectName, model.studio(for: session)?.name ?? ""] + session.tags).joined(separator: " ")
+        let computer = model.showingChatsSidebar && Flavor.studioConfigured ? Flavor.localComputer : ""
+        let text = ([session.title, session.projectName, model.studio(for: session)?.name ?? "", computer] + session.tags).joined(separator: " ")
         return matchesSearch(text)
     }
 
@@ -639,6 +649,15 @@ extension ContentView {
         let activity = section == .studios ? $studioActivity : section == .chats ? $chatActivity : $projectActivity
         let all = section == .studios ? "All Sessions" : section == .chats ? "All Chats" : "All Projects"
         return Menu {
+            if section == .chats && Flavor.studioConfigured {
+                Picker("Computer", selection: $computerFilter) {
+                    Text("All").tag("")
+                    ForEach(["MacBook", "Mac Studio"], id: \.self) { name in
+                        HStack { ComputerIcon(name); Text(name) }.tag(name)
+                    }
+                }.pickerStyle(.inline)
+                Divider()
+            }
             Picker("Sort By", selection: sort) {
                 ForEach(ProjectSort.allCases, id: \.self) { Text($0.label).tag($0) }
             }
@@ -664,7 +683,7 @@ extension ContentView {
                 }
             }
         } label: {
-            Image(systemName: (section == .studios || activeTag == nil) && activity.wrappedValue == .all
+            Image(systemName: (section == .studios || activeTag == nil) && activity.wrappedValue == .all && (section != .chats || computerFilter.isEmpty)
                   ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
         }
         .menuStyle(.borderlessButton)
@@ -678,7 +697,7 @@ extension ContentView {
         return Group {
             if !forceList && (card || sidebarCards) {
                 ThreadCard(session: session, expanded: expanded, iconOnly: iconOnly, selected: model.selectedID == session.id, showsThumbnail: model.studioSidebarID != nil || model.showingHome) {
-                    model.selectedID = session.id
+                    selectSidebarChat(session)
                 }
             } else {
                 SidebarRow(session: session, shortcut: nil)
@@ -687,7 +706,7 @@ extension ContentView {
             }
         }
             .contentShape(Rectangle())
-            .onTapGesture { model.selectedID = session.id }
+            .onTapGesture { selectSidebarChat(session) }
             // Drag onto a Studio to move the chat in. Project chats stay put.
             .modifier(ChatDrag(id: draggable && session.record.projectFolder == nil ? session.id : nil))
             .listRowBackground(
@@ -1019,20 +1038,48 @@ extension ContentView {
         switch section {
         case .projects: model.sidebarProjects.count
         case .studios: model.sidebarStudio.map { model.chats(in: $0).count } ?? 0
-        case .chats: model.sidebarChats.count
+        case .chats: chatRoots.count + peerChats.count
         }
     }
 
     // MARK: Lists
 
+    private var chatRoots: [ChatSession] {
+        guard Flavor.studioConfigured else { return model.sidebarChats }
+        guard computerFilter != Flavor.otherComputer else { return [] }
+        let roots = model.activeSessions.filter {
+            !model.chatterboxFamilyIDs.contains($0.id) && !model.hasVisibleSidechatParent($0) && $0.record.worktreeOf == nil
+        }
+        return model.ordered(roots, by: chatSort, name: \.title)
+    }
+
+    private var peerChats: [ThreadListing] {
+        guard Flavor.studioConfigured, computerFilter != Flavor.localComputer else { return [] }
+        return StudioClient.shared.directory.filter { row in
+            let tags = row.tags ?? []
+            if !activeTags.isEmpty && !tags.contains(where: isActive) { return false }
+            let age = Date().timeIntervalSince(row.date)
+            if chatActivity == .active && age >= 7 * 86_400 { return false }
+            if chatActivity == .stale && age < 14 * 86_400 { return false }
+            return matchesSearch(([row.title, row.backend, row.label] + tags).joined(separator: " "))
+        }
+    }
+
+    private func selectSidebarChat(_ session: ChatSession) {
+        if model.showingChatsSidebar && Flavor.studioConfigured {
+            model.openInCurrentSidebar(session)
+            model.studioSidebarID = nil
+        } else { model.selectedID = session.id }
+    }
+
     @ViewBuilder
     private func sectionList(_ section: SidebarSection) -> some View {
         if section == .chats && groupChatsByCategory {
-            let chats = pinnedFirst(model.sidebarChats.filter(isShown).filter(chatActivity.includes))
+            let chats = pinnedFirst(chatRoots.filter(isShown).filter(chatActivity.includes))
             CategorizedChatsSidebar(
-                chats: chats,
+                chats: chats, peers: peerChats,
                 cardMode: sidebarCards,
-                isFiltering: isFiltering || chatActivity != .all,
+                isFiltering: isFiltering || chatActivity != .all || !computerFilter.isEmpty,
                 onNewCategory: { showingNewChatCategory = true },
                 onEditCategory: { editingChatCategory = $0 }
             ) {
@@ -1091,10 +1138,16 @@ extension ContentView {
                     cardGrid(threads)
                     if threads.isEmpty && showEmptyProjects { Text("No matching projects").font(.caption).foregroundStyle(.secondary) }
                 case .chats:
-                    let threads = pinnedFirst(model.sidebarChats.filter(chatActivity.includes)).flatMap(cardFamily)
+                    let threads = pinnedFirst(chatRoots.filter(chatActivity.includes)).flatMap(cardFamily)
                     if showsTagPills, !model.allTags.isEmpty { tagPills }
-                    cardGrid(threads)
-                    if threads.isEmpty { Text("No matching chats").font(.caption).foregroundStyle(.secondary) }
+                    let entries = MacChatEntry.merge(threads, peerChats, sort: chatSort, fixed: Set(model.pinnedThreadIDs))
+                    CardRows(items: entries) { entry in
+                        switch entry {
+                        case .local(let chat): row(chat, number: nil, card: true)
+                        case .peer(let peer): PeerChatCell(row: peer, card: true)
+                        }
+                    }
+                    if entries.isEmpty { Text("No matching chats").font(.caption).foregroundStyle(.secondary) }
                 case .studios:
                     if let studio = model.sidebarStudio {
                         let linked = model.linkedProjects(for: studio).filter(isShown).filter(studioActivity.includes)
@@ -1129,10 +1182,21 @@ extension ContentView {
                     if chats.isEmpty { Text("No matching sessions").font(.caption).foregroundStyle(.secondary) }
                 }
             case .chats:
-                let chats = pinnedFirst(model.sidebarChats.filter(isShown).filter(chatActivity.includes))
+                let chats = pinnedFirst(chatRoots.filter(isShown).filter(chatActivity.includes))
                 if showsTagPills, !model.allTags.isEmpty { tagPills.listRowSeparator(.hidden) }
-                ForEach(chats) { session in familyCard(session) }
-                if chats.isEmpty {
+                let entries = MacChatEntry.merge(chats, peerChats, sort: chatSort, fixed: Set(model.pinnedThreadIDs))
+                ForEach(entries) { entry in
+                    switch entry {
+                    case .local(let chat): familyCard(chat)
+                    case .peer(let peer):
+                        PeerChatCell(row: peer, card: false)
+                            .padding(4)
+                            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+                            .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+                    }
+                }
+                if entries.isEmpty {
                     Text(isFiltering || chatActivity != .all ? "No matching chats" : "Chats that aren't in a Hub or project.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -1228,7 +1292,7 @@ extension ContentView {
                     .needsYouBar(session.isWaitingOnYou)
             )
             .contentShape(Rectangle())
-            .onTapGesture { model.selectedID = session.id }
+            .onTapGesture { selectSidebarChat(session) }
             // A temporary session (sidechat or sidequest): Archive and Delete on hover.
             .modifier(TemporaryRowActions(enabled: depth > 0 && session.record.sidechatOf != nil && session.record.workOf == nil
                                                    && session.record.automationID == nil && session.record.archivedAt == nil,
@@ -1303,7 +1367,7 @@ extension ContentView {
             .background(RoundedRectangle(cornerRadius: 6).fill(model.selectedID == session.id ? SessionMarks.selectedFill : Color.clear))
             .needsYouBar(session.isWaitingOnYou)
             .contentShape(Rectangle())
-            .onTapGesture { model.selectedID = session.id }
+            .onTapGesture { selectSidebarChat(session) }
             .modifier(ChatDrag(id: session.record.projectFolder == nil ? session.id : nil))
             .contextMenu { threadMenu(session) }
             #if DEBUG
