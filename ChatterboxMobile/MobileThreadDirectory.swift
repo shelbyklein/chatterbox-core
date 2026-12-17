@@ -27,7 +27,9 @@ struct HostedChatFamily: Identifiable {
         var result: [Self] = []
         for owner in hosts {
             var seen = Set<UUID>()
-            let chats = owner.directoryChats.filter { seen.insert($0.id).inserted }
+            let nonAgentGroups = (owner.chatList?.groups ?? []).filter { $0.kind != .agents }.flatMap(\.chats)
+            let extras = owner.chatList?.directoryExtras ?? []
+            let chats = (nonAgentGroups + extras).filter { $0.agentID == nil && seen.insert($0.id).inserted }
             let studio = Set((owner.chatList?.groups ?? []).filter { $0.kind == .studio }.flatMap(\.chats).map(\.id))
             for family in ChatListView.families(chats) {
                 let members = [family.parent] + family.children

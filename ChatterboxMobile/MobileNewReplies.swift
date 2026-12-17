@@ -281,7 +281,39 @@ struct MobileNewReplies: View {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var items: [ActivityAgentItem] = []
 
-        for owner in activeStores {
+        func normalizedName(_ name: String) -> String {
+            name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+
+        func isActive(_ item: ActivityAgentItem) -> Bool {
+            guard !item.owner.isStale else { return false }
+            return item.chat?.isWaitingOnYou == true || item.chat?.isRunning == true || item.agent?.isRunning == true
+        }
+
+        func upsert(_ candidate: ActivityAgentItem) {
+            let keyName = normalizedName(candidate.name)
+            if let idx = items.firstIndex(where: { existing in
+                existing.agentID == candidate.agentID
+                    || existing.sessionID == candidate.sessionID
+                    || (!keyName.isEmpty && normalizedName(existing.name) == keyName)
+            }) {
+                let existing = items[idx]
+                let candidateBetter = (isActive(candidate) && !isActive(existing))
+                    || (existing.owner.isStale && !candidate.owner.isStale)
+                if candidateBetter { items[idx] = candidate }
+                return
+            }
+            items.append(candidate)
+        }
+
+        // Prefer the primary/active Mac first so shared Desk agents stay in stable order.
+        let orderedStores = activeStores.sorted { a, b in
+            let pa = a.hostID == nil ? 0 : (a === store ? 1 : 2)
+            let pb = b.hostID == nil ? 0 : (b === store ? 1 : 2)
+            return pa < pb
+        }
+
+        for owner in orderedStores {
             let list = chatsByHost[owner.computerKey] ?? []
             let byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let studios = studioNames(for: owner)
@@ -295,7 +327,7 @@ struct MobileNewReplies: View {
                     guard haystack.contains(where: { $0.localizedCaseInsensitiveContains(needle) }) else { continue }
                 }
                 seenSessions.insert(agent.sessionID)
-                items.append(ActivityAgentItem(
+                upsert(ActivityAgentItem(
                     owner: owner,
                     agentID: agent.id,
                     sessionID: agent.sessionID,
@@ -309,7 +341,7 @@ struct MobileNewReplies: View {
             for chat in list where chat.agentID != nil && !seenSessions.contains(chat.id) {
                 if !needle.isEmpty, !matches(chat, on: owner, studioNames: studios) { continue }
                 seenSessions.insert(chat.id)
-                items.append(ActivityAgentItem(
+                upsert(ActivityAgentItem(
                     owner: owner,
                     agentID: chat.agentID ?? chat.id,
                     sessionID: chat.id,
@@ -396,7 +428,8 @@ struct MobileNewReplies: View {
             let ownerEntries = wEntries + rEntries + qEntries
             let activeFamilyIDs = Set(ownerEntries.map(\.chat.id))
                 .union(ownerEntries.compactMap { MobileActivityGroup.parent(of: $0, in: list)?.id })
-            let ownerAgentSessionIDs = Set(agents.filter { $0.owner === owner }.map(\.sessionID))
+            let ownerAgentSessionIDs = Set((owner.latestDesk?.agents ?? []).map(\.sessionID))
+                .union(list.filter { $0.agentID != nil }.map(\.id))
 
             let ownerPinned: [Companion.ChatSummary] = dedicated ? list.filter {
                 $0.pinnedRank != nil
