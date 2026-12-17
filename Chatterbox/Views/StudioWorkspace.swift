@@ -42,7 +42,7 @@ struct StudioWorkspace: View {
     @AppStorage("studioWorkspaceShowsHubs") private var browsing = false
     @State private var selectedFolder = ""
     @State private var following = true
-    @FocusState private var typing: Bool
+    @State private var focusRequest = 0
     var newChat: (() -> Void)? = nil
     var embedded = false
     let openLocal: () -> Void
@@ -79,12 +79,20 @@ struct StudioWorkspace: View {
                 }
                 if wide && client.showDetails {
                     Divider()
-                    hostDetails.frame(width: 302)
+                    StudioHostDetailsView(client: client, onSelectThread: { id in
+                        browsing = false
+                        client.select(id)
+                    })
+                    .frame(width: 302)
                 }
             }
             .overlay(alignment: .trailing) {
                 if client.showDetails && !wide {
-                    hostDetails.frame(width: 302).shadow(radius: 12)
+                    StudioHostDetailsView(client: client, onSelectThread: { id in
+                        browsing = false
+                        client.select(id)
+                    })
+                    .frame(width: 302).shadow(radius: 12)
                 }
             }
         }
@@ -103,12 +111,12 @@ struct StudioWorkspace: View {
             browsing = false
             search = ""
             client.revealCreated = nil
-            typing = true
+            focusRequest += 1
         }
         .onChange(of: phase) { _, value in
             if value == .active { Task { await client.refresh(force: true) } }
         }
-        .onExitCommand { if typing { typing = false } else { client.leave() } }
+        .onExitCommand { client.leave() }
     }
 
     private var sidebar: some View {
@@ -294,6 +302,35 @@ struct StudioWorkspace: View {
     }
 
     private func composer(_ thread: StudioThread) -> some View {
+        StudioComposerView(client: client, thread: thread, focusRequest: focusRequest) {
+            following = true
+        }
+    }
+}
+
+/// Isolated composer subview so keystrokes and draft mutations do not re-render
+/// StudioWorkspace's sidebar or 500-item transcript.
+private struct StudioComposerView: View {
+    @Bindable var client: StudioClient
+    let thread: StudioThread
+    let focusRequest: Int
+    let onSend: () -> Void
+    @FocusState private var typing: Bool
+
+    private var tint: Color {
+        switch thread.backend {
+        case "codex": Color(red: 0.1, green: 0.72, blue: 0.61)
+        case "gemini": .blue
+        default: .orange
+        }
+    }
+
+    private var icon: some View {
+        Image((Backend(rawValue: thread.backend) ?? .claude).iconName)
+            .resizable().scaledToFit().frame(width: 16, height: 16).foregroundStyle(tint)
+    }
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             if client.sending == thread.id {
                 Text("Sending to " + Flavor.otherComputer + "…").foregroundStyle(.secondary)
@@ -308,6 +345,7 @@ struct StudioWorkspace: View {
             TextField(thread.running ? "Draft a follow-up…" : "Message " + Flavor.otherComputer + "…", text: Binding(get: { client.draft.text }, set: client.edit), axis: .vertical)
                 .lineLimit(2...7).textFieldStyle(.plain).font(.body)
                 .disabled(client.draft.pending != nil).focused($typing).accessibilityIdentifier("studio-composer")
+                .onExitCommand { if typing { typing = false } }
             HStack {
                 if client.draft.text.utf8.count > 16000 { Text("Message too long").foregroundStyle(.orange) }
                 else if client.draft.text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!") { Text("Shell commands are unavailable here.").foregroundStyle(.orange) }
@@ -316,19 +354,38 @@ struct StudioWorkspace: View {
                 }
                 else { Text("⌘ Return to send").foregroundStyle(.secondary) }
                 Spacer()
-                icon(thread)
-                Text(thread.backend.capitalized).foregroundStyle(tint(thread))
-                Button { Task { following = true; await client.submit() } } label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 29)).foregroundStyle(client.canSend ? tint(thread) : .secondary)
+                icon
+                Text(thread.backend.capitalized).foregroundStyle(tint)
+                Button { Task { onSend(); await client.submit() } } label: {
+                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 29)).foregroundStyle(client.canSend ? tint : .secondary)
                 }.keyboardShortcut(.return, modifiers: .command).disabled(!client.canSend).buttonStyle(.plain)
                     .accessibilityLabel("Send to " + Flavor.otherComputer).accessibilityIdentifier("studio-send")
             }.font(.callout)
         }.padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(tint(thread).opacity(0.65)))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(tint.opacity(0.65)))
             .padding(14)
+            .onChange(of: focusRequest) { _, _ in typing = true }
+    }
+}
+
+/// Isolated details inspector so periodic `lastRefresh` and `pressure` updates only
+/// redraw the details pane when open, never the main workspace or transcript.
+private struct StudioHostDetailsView: View {
+    @Bindable var client: StudioClient
+    let onSelectThread: (UUID) -> Void
+
+    private var working: [StudioThread] { client.threads.filter(\.running) }
+    private var color: Color { client.connected ? .green : .orange }
+
+    private func tint(_ thread: StudioThread) -> Color {
+        switch thread.backend {
+        case "codex": Color(red: 0.1, green: 0.72, blue: 0.61)
+        case "gemini": .blue
+        default: .orange
+        }
     }
 
-    private var hostDetails: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Host details").font(.headline)
@@ -348,7 +405,23 @@ struct StudioWorkspace: View {
                     Divider()
                     HStack { Text(client.connected ? "Working now" : "Last activity").bold(); Spacer(); Text(working.count == 1 ? "1 task" : "\(working.count) tasks").foregroundStyle(.secondary) }
                     if working.isEmpty { Text("No active tasks").foregroundStyle(.secondary) }
-                    ForEach(working) { thread in row(thread, compact: true) }
+                    ForEach(working) { thread in
+                        let chosen = thread.id == client.selected
+                        Button { onSelectThread(thread.id) } label: {
+                            HStack {
+                                Image((Backend(rawValue: thread.backend) ?? .claude).iconName)
+                                    .resizable().scaledToFit().frame(width: 16, height: 16).foregroundStyle(tint(thread))
+                                Text(thread.title).lineLimit(1)
+                                Spacer(minLength: 2)
+                                if thread.waiting { Image(systemName: "exclamationmark.bubble").foregroundStyle(.orange) }
+                                else if thread.running { ProgressView().controlSize(.mini) }
+                            }
+                            .padding(7).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(chosen ? tint(thread).opacity(0.15) : Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 11))
+                            .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(chosen ? tint(thread) : Color.primary.opacity(0.09), lineWidth: chosen ? 1.5 : 1))
+                            .contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(thread.title)
+                    }
                     if let reading = client.pressure {
                         Divider()
                         Text("System usage").bold()

@@ -82,6 +82,7 @@ struct ContentView: View {
     @AppStorage("sidebarChatActivity") private var chatActivity = ProjectActivity.all
     @AppStorage(ProjectSort.studiosKey) private var studioSort = ProjectSort.recent
     @AppStorage("sidebarStudioActivity") private var studioActivity = ProjectActivity.all
+    private let appearance = ReaderStyleSettings()
 
     @MainActor init(chatSwitch: ChatSwitchTransition? = nil, commandCenter: CommandCenterLayout? = nil) {
         _chatSwitch = State(initialValue: chatSwitch ?? ChatSwitchTransition())
@@ -99,6 +100,7 @@ struct ContentView: View {
             .background(toolbarReader)
         } else { localContent }
         }
+        .environment(\.readerStyle, appearance.style)
         .sheet(item: Binding(get: { model.namingNewSession }, set: { model.namingNewSession = $0 })) { request in
             NewSessionSheet(request: request).environment(model)
         }

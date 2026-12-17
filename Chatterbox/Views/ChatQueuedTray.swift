@@ -798,11 +798,10 @@ struct DelayedPromptRow: View {
 
     var body: some View {
         let bubbleColor = bubbleTint ?? style.color(for: agent)
-        TimelineView(.animation) { context in
-            let progress = SendDelayPreference.progress(from: prompt.startedAt, to: prompt.fireAt, now: context.date)
-            let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
-            VStack(alignment: .trailing, spacing: 4) {
-                HStack(alignment: .center, spacing: 8) {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(alignment: .center, spacing: 8) {
+                TimelineView(.animation) { context in
+                    let progress = SendDelayPreference.progress(from: prompt.startedAt, to: prompt.fireAt, now: context.date)
                     VStack(alignment: .trailing, spacing: 4) {
                         if !prompt.attachments.isEmpty {
                             SentAttachments(attachments: prompt.attachments)
@@ -827,30 +826,33 @@ struct DelayedPromptRow: View {
                             }
                         }
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture { onRecall() }
-                    .help("Click to recall and edit, or type in the message box to combine with this prompt")
-
-                    HStack(spacing: 6) {
-                        DelayedPromptActionButton(
-                            systemImage: "arrow.uturn.backward",
-                            label: "Recall & Edit",
-                            help: "Pull back into the message box to edit (Esc or \u{2191})",
-                            accent: nil,
-                            identifier: "delayed-recall",
-                            action: onRecall
-                        )
-                        DelayedPromptActionButton(
-                            systemImage: "arrow.up",
-                            label: "Send Now",
-                            help: "Send immediately (\u{2318}\u{21A9})",
-                            accent: bubbleColor,
-                            identifier: "delayed-send-now",
-                            action: onSendNow
-                        )
-                    }
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { onRecall() }
+                .help("Click to recall and edit, or type in the message box to combine with this prompt")
 
+                HStack(spacing: 6) {
+                    DelayedPromptActionButton(
+                        systemImage: "arrow.uturn.backward",
+                        label: "Recall & Edit",
+                        help: "Pull back into the message box to edit (Esc or \u{2191})",
+                        accent: nil,
+                        identifier: "delayed-recall",
+                        action: onRecall
+                    )
+                    DelayedPromptActionButton(
+                        systemImage: "arrow.up",
+                        label: "Send Now",
+                        help: "Send immediately (\u{2318}\u{21A9})",
+                        accent: bubbleColor,
+                        identifier: "delayed-send-now",
+                        action: onSendNow
+                    )
+                }
+            }
+
+            TimelineView(.periodic(from: prompt.startedAt, by: 1)) { context in
+                let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
                 Label("Sending in \(remaining)s", systemImage: "clock")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)

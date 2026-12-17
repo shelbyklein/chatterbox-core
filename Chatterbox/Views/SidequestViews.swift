@@ -229,7 +229,7 @@ struct ChildChatCardRow: View {
     let chat: ChatSession
     var scale: CGFloat = 1
     @Environment(AppModel.self) private var model
-    private let appearance = ReaderStyleSettings()
+    @Environment(\.readerStyle) private var readerStyle
     private var isWorktree: Bool { chat.record.worktreeOf != nil }
     private var kind: String {
         isWorktree ? "Worktree" : chat.isWorkThread ? "Work thread" : chat.isSidequest ? "Sidequest" : "Sidechat"
@@ -254,7 +254,7 @@ struct ChildChatCardRow: View {
                 Image(systemName: kindIcon)
                     .font(.system(size: 9 * scale)).foregroundStyle(.secondary)
                 Image(chat.record.provider.iconName).resizable().scaledToFit()
-                    .foregroundStyle(appearance.style.color(for: chat))
+                    .foregroundStyle(readerStyle.color(for: chat))
                     .frame(width: 10 * scale, height: 10 * scale)
                 Text(title).font(.system(size: 10 * scale)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -264,7 +264,7 @@ struct ChildChatCardRow: View {
                             .font(.system(size: 10 * scale, weight: .semibold))
                             .foregroundStyle(Color.attention)
                     } else if chat.isRunning || chat.hasBackgroundWork {
-                        ActivitySpinner(color: appearance.style.color(for: chat))
+                        ActivitySpinner(color: readerStyle.color(for: chat))
                     } else if Attention.shared.unread.contains(chat.id) {
                         Circle().fill(.blue).frame(width: 6 * scale, height: 6 * scale)
                     } else if chat.record.sidequestReturned != nil {
@@ -297,7 +297,7 @@ struct ActiveSubagentCardRow: View {
     let session: ChatSession
     var scale: CGFloat = 1
     @Environment(AppModel.self) private var model
-    private let appearance = ReaderStyleSettings()
+    @Environment(\.readerStyle) private var readerStyle
 
     var body: some View {
         Button {
@@ -308,11 +308,11 @@ struct ActiveSubagentCardRow: View {
                 Image(systemName: "person.2")
                     .font(.system(size: 9 * scale)).foregroundStyle(.secondary)
                 Image(session.record.provider.iconName).resizable().scaledToFit()
-                    .foregroundStyle(appearance.style.color(for: session))
+                    .foregroundStyle(readerStyle.color(for: session))
                     .frame(width: 10 * scale, height: 10 * scale)
                 Text(task.title).font(.system(size: 10 * scale)).lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                ActivitySpinner(color: appearance.style.color(for: session))
+                ActivitySpinner(color: readerStyle.color(for: session))
                     .frame(width: 10 * scale, height: 10 * scale)
             }
             .padding(.horizontal, 6 * scale).padding(.vertical, 3 * scale)

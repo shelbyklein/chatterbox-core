@@ -118,8 +118,8 @@ struct ThreadCard: View {
     @AppStorage(ProjectSort.key) private var projectSort = ProjectSort.recent.rawValue
     @AppStorage("sidebarTagPills") private var showsTagPills = true
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.readerStyle) private var readerStyle
     @Environment(AppModel.self) private var model
-    private let appearance = ReaderStyleSettings()
     private var hasCompactFooter: Bool {
         showsOrigin || gitDrift != nil || showsTodayTurns || relation != nil
     }
@@ -150,7 +150,7 @@ struct ThreadCard: View {
         return "Ready"
     }
     private var messageCount: Int { session.listSummary?.messageCount ?? session.items.filter { $0.kind == .user || $0.kind == .assistant }.count }
-    private var tint: Color { appearance.style.color(for: session) }
+    private var tint: Color { readerStyle.color(for: session) }
     private var activityIndicator: some View {
         SessionActivityIndicator(session: session, hideIdle: !expanded && !iconOnly,
                                  childActive: childRunning, childWaiting: childWaiting, childUnread: childUnread)
@@ -203,7 +203,7 @@ struct ThreadCard: View {
                     .help("Edit CONTEXT.md")
                 }
                 if !session.queuedItems.isEmpty {
-                    QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.queuedColor, scale: scale)
+                    QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: readerStyle.queuedColor, scale: scale)
                 }
                 if expanded {
                     Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
@@ -399,7 +399,7 @@ struct ThreadCard: View {
                             }
                             Spacer(minLength: 0)
                             if !session.queuedItems.isEmpty {
-                                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.queuedColor, scale: scale)
+                                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: readerStyle.queuedColor, scale: scale)
                             }
                             if expanded {
                                 Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
@@ -910,12 +910,12 @@ final class ThreadThumbnails {
 struct SessionProviderIcon: View {
     let session: ChatSession
     var size: CGFloat = 13
-    private let appearance = ReaderStyleSettings()
+    @Environment(\.readerStyle) private var readerStyle
 
     var body: some View {
         Image(session.record.provider.iconName).resizable().scaledToFit()
             .frame(width: size, height: size)
-            .foregroundStyle(appearance.style.color(for: session))
+            .foregroundStyle(readerStyle.color(for: session))
             .accessibilityLabel(session.record.provider.label)
             .help(session.record.provider == session.record.backend ? session.record.provider.label : "Claude model via Codex")
     }
@@ -928,7 +928,7 @@ struct SessionActivityIndicator: View {
     var childActive = false
     var childWaiting = false
     var childUnread = false
-    private let appearance = ReaderStyleSettings()
+    @Environment(\.readerStyle) private var readerStyle
 
     private var isActive: Bool {
         session.isRunning || session.hasBackgroundWork || session.isWaitingOnYou || Attention.shared.unread.contains(session.id)
@@ -943,7 +943,7 @@ struct SessionActivityIndicator: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.attention)
             } else if session.isRunning || session.hasBackgroundWork || childActive {
-                ActivitySpinner(color: (session.isRunning || childActive) ? appearance.style.color(for: session) : .secondary)
+                ActivitySpinner(color: (session.isRunning || childActive) ? readerStyle.color(for: session) : .secondary)
                     .frame(width: 10, height: 10)
             } else {
                 Circle().fill((Attention.shared.unread.contains(session.id) || childUnread) ? .blue : .secondary.opacity(0.4))

@@ -572,7 +572,6 @@ private struct InspectorRow: View {
 private struct InspectorDetail: View {
     @Environment(AppModel.self) private var model
     let session: ChatSession
-    private let appearance = ReaderStyleSettings()
     /// The session's newest image, or a grid of all of them.
     /// "latest", "images" or "files".
     @AppStorage("macStudioInspectorShows") private var shows = "latest"

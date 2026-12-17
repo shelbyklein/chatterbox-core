@@ -45,6 +45,8 @@ struct PinnedNote: Codable, Identifiable, Equatable {
     private let defaults: UserDefaults
     private(set) var notes: [String: [PinnedNote]]
     private(set) var drafts: [String: String]
+    @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var draftDirty = false
     init(defaults: UserDefaults = AppPreferences.defaults) {
         self.defaults = defaults
         notes = defaults.data(forKey: "macPinnedNotes").flatMap { try? JSONDecoder().decode([String: [PinnedNote]].self, from: $0) } ?? [:]
@@ -57,18 +59,33 @@ struct PinnedNote: Codable, Identifiable, Equatable {
         return "chat:" + record.id.uuidString
     }
     func setDraft(_ text: String, for scope: String) {
-        drafts[scope] = text.isEmpty ? nil : text
+        let next: String? = text.isEmpty ? nil : text
+        guard drafts[scope] != next else { return }
+        drafts[scope] = next
+        draftDirty = true
+        draftSaveTask?.cancel()
+        draftSaveTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            self?.flushDrafts()
+        }
+    }
+    func flushDrafts() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        guard draftDirty else { return }
+        draftDirty = false
         defaults.set(drafts, forKey: "macPinnedNoteDrafts")
     }
     @discardableResult func add(for scope: String) -> Bool {
         let text = (drafts[scope] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
         notes[scope, default: []].insert(PinnedNote(text: text), at: 0)
-        save(); setDraft("", for: scope)
+        save(); setDraft("", for: scope); flushDrafts()
         return true
     }
     func remove(_ id: UUID, for scope: String) {
-        notes[scope]?.removeAll { $0.id == id }; save()
+        notes[scope]?.removeAll { $0.id == id }; save(); flushDrafts()
     }
     private func save() {
         if let data = try? JSONEncoder().encode(notes) { defaults.set(data, forKey: "macPinnedNotes") }

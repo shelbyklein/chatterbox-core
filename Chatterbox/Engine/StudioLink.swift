@@ -51,8 +51,8 @@ struct StudioThread: Decodable, Identifiable, Equatable {
 
 /// Read-only projection of the same Hub, Space and tool settings used by the Studio.
 /// It contains no account tokens, commands, or thread history.
-struct StudioCatalog: Decodable, Sendable {
-    struct Folder: Decodable, Identifiable, Sendable {
+struct StudioCatalog: Decodable, Equatable, Sendable {
+    struct Folder: Decodable, Equatable, Identifiable, Sendable {
         let name: String
         let folder: String
         var id: String { folder }
@@ -64,7 +64,7 @@ struct StudioCatalog: Decodable, Sendable {
         let unavailable: [String]?
         let playbooks: [String]?
     }
-    struct Hub: Decodable, Identifiable, Sendable {
+    struct Hub: Decodable, Equatable, Identifiable, Sendable {
         let id: UUID
         let root: Folder
         let spaces: [Folder]
@@ -78,7 +78,7 @@ struct StudioCatalog: Decodable, Sendable {
             playbook = try container.decodeIfPresent(String.self, forKey: .playbook)
         }
     }
-    struct Category: Decodable, Identifiable, Sendable {
+    struct Category: Decodable, Equatable, Identifiable, Sendable {
         let id: UUID
         let name: String
         let sortOrder: Int

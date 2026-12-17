@@ -63,9 +63,9 @@ struct PeerChatCell: View {
     @Environment(AppModel.self) private var model
     @Environment(\.threadCardScale) private var scale
     @Environment(\.threadCardFills) private var fills
+    @Environment(\.readerStyle) private var readerStyle
     @AppStorage("sidebarRowSpacing") private var rowSpacing = 0.0
     @State private var hovered = false
-    private let appearance = ReaderStyleSettings()
     private var client: StudioClient { .shared }
     private var selected: Bool { client.active && client.selected == row.chat }
     private var offline: Bool { client.directoryError != nil || (client.active && client.problem != nil) }
@@ -81,7 +81,7 @@ struct PeerChatCell: View {
         let backend = Backend(rawValue: row.backend) ?? .claude
         let size: CGFloat = card ? 20 * scale : 11
         return Image(backend.iconName).resizable().scaledToFit()
-            .frame(width: size, height: size).foregroundStyle(appearance.style.color(for: backend))
+            .frame(width: size, height: size).foregroundStyle(readerStyle.color(for: backend))
     }
 
     @ViewBuilder private var content: some View {

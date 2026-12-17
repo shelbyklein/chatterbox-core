@@ -279,8 +279,8 @@ struct PendingSaveLabel: View {
 /// A pinned session in the sidebar, as compact as an Activity row: its status, then its title.
 struct PinnedSidebarRow: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.readerStyle) private var readerStyle
     let session: ChatSession
-    private let appearance = ReaderStyleSettings()
 
     var body: some View {
         HStack(spacing: 7) {
@@ -293,7 +293,7 @@ struct PinnedSidebarRow: View {
                         .foregroundStyle(Color.attention)
                         .help("Needs your attention")
                 } else if session.isRunning {
-                    ActivitySpinner(color: appearance.style.color(for: session))
+                    ActivitySpinner(color: readerStyle.color(for: session))
                         .help("\(session.record.provider.label) is working")
                 } else if session.hasBackgroundWork {
                     ActivitySpinner(color: .secondary).help("Running in the background")
@@ -347,6 +347,7 @@ struct PinnedMark: View {
 struct SidebarRow: View {
     @Environment(\.inPinnedSection) private var inPinnedSection
     @Environment(\.inStudioList) private var inStudioList
+    @Environment(\.readerStyle) private var readerStyle
     @Environment(AppModel.self) private var model
     /// Centers a shape (spinner, dot) on the first line of text, which it's baseline-aligned
     /// with; shapes have no baseline, so they'd otherwise sit on it and look low.
@@ -368,7 +369,6 @@ struct SidebarRow: View {
     private var tags: [String] {
         session.tags.filter { tag in !parentTags.contains { $0.caseInsensitiveCompare(tag) == .orderedSame } }
     }
-    private let appearance = ReaderStyleSettings()
     /// Settings → Appearance → Sidebar: room between a row's lines.
     @AppStorage("sidebarLineSpacing") private var lineSpacing = 2.0
     @AppStorage(ProjectSort.key) private var projectSort = ProjectSort.recent.rawValue
@@ -399,13 +399,13 @@ struct SidebarRow: View {
                 Image(systemName: "cloud.fill")
                     .resizable().scaledToFit().frame(width: 11, height: 11)
                     .accessibilityLabel("Bedrock")
-                    .foregroundStyle(appearance.style.color(for: session))
+                    .foregroundStyle(readerStyle.color(for: session))
                     .help("Amazon Bedrock")
             } else {
                 Image(session.record.provider.iconName)
                     .resizable().scaledToFit().frame(width: 11, height: 11)
                     .accessibilityLabel(session.record.provider.label)
-                    .foregroundStyle(appearance.style.color(for: session))
+                    .foregroundStyle(readerStyle.color(for: session))
                     .help(session.record.provider == session.record.backend ? session.record.provider.label : "Claude model via Codex")
             }
             if session.record.projectFolder != nil {
@@ -467,7 +467,7 @@ struct SidebarRow: View {
             }
             Spacer(minLength: 0)
             if !session.queuedItems.isEmpty {
-                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: appearance.style.queuedColor)
+                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: readerStyle.queuedColor)
                     .alignmentGuide(.firstTextBaseline, computeValue: Self.centerOnTextLine)
             }
             SessionBrowserShortcut(session: session, compact: true)
@@ -505,7 +505,7 @@ struct SidebarRow: View {
                         }
                     }
                 }
-                ActivitySpinner(color: appearance.style.color(for: session))
+                ActivitySpinner(color: readerStyle.color(for: session))
                     .frame(width: 10, height: 10)
                     .alignmentGuide(.firstTextBaseline, computeValue: Self.centerOnTextLine)
                     .help("\(session.record.provider.label) is working")
@@ -1181,14 +1181,13 @@ struct NewSessionSheet: View {
 /// Chatterbox family card (main thread + sidechats, work threads, and worktrees).
 struct ChatterboxProjectDock: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.readerStyle) private var readerStyle
     let menu: (ChatSession) -> AnyView
     var onDelete: ((ChatSession) -> Void)? = nil
 
     @AppStorage("chatterboxDockExpanded") private var expanded = true
     @State private var hoveredHeader = false
     @State private var hoveredHeaderBar = false
-
-    private let appearance = ReaderStyleSettings()
 
     private var root: ChatSession? { model.chatterboxProject }
 
@@ -1248,7 +1247,7 @@ struct ChatterboxProjectDock: View {
                     Image(root.record.provider.iconName)
                         .resizable().scaledToFit()
                         .frame(width: 13, height: 13)
-                        .foregroundStyle(appearance.style.color(for: root))
+                        .foregroundStyle(readerStyle.color(for: root))
                     Text(root.title)
                         .font(.callout.weight(.semibold))
                         .lineLimit(1)
@@ -1313,7 +1312,7 @@ struct ChatterboxProjectDock: View {
                         Image(root.record.provider.iconName)
                             .resizable().scaledToFit()
                             .frame(width: 14, height: 14)
-                            .foregroundStyle(appearance.style.color(for: root))
+                            .foregroundStyle(readerStyle.color(for: root))
                         VStack(alignment: .leading, spacing: 1) {
                             Text(root.title)
                                 .font(.callout.weight(.semibold))
@@ -1423,7 +1422,7 @@ struct ChatterboxProjectDock: View {
             Image(session.record.provider.iconName)
                 .resizable().scaledToFit()
                 .frame(width: 11, height: 11)
-                .foregroundStyle(appearance.style.color(for: session))
+                .foregroundStyle(readerStyle.color(for: session))
             Text(session.title)
                 .font(.caption.weight(selected ? .semibold : .regular))
                 .lineLimit(1)
@@ -1460,7 +1459,7 @@ struct ChatterboxProjectDock: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Color.attention)
         } else if working {
-            ActivitySpinner(color: appearance.style.color(for: session))
+            ActivitySpinner(color: readerStyle.color(for: session))
                 .frame(width: 11, height: 11)
         } else if unread {
             Circle().fill(Color.accentColor).frame(width: 7, height: 7)

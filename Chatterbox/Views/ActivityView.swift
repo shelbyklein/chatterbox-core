@@ -131,8 +131,8 @@ struct ActivitySidebar: View {
 
     @AppStorage("macActivitySidebarCards") private var activityCardsPref = true
     @AppStorage("macActivityRecentCards") private var recentCards = true
+    @Environment(\.readerStyle) private var readerStyle
 
-    private let appearance = ReaderStyleSettings()
     private var desk: DeskModel { .shared }
     private var dismissals: MacActivityDismissals { MacActivityDismissals.shared }
     private var trimmedSearch: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -152,7 +152,7 @@ struct ActivitySidebar: View {
         var seenSessions = Set<UUID>()
 
         for agent in desk.agents {
-            let session = model.sessions.first { $0.id == agent.sessionID }
+            let session = model.session(id: agent.sessionID)
             if !needle.isEmpty {
                 let haystack = [agent.name, agent.scopeLabel, agent.lastSummary ?? "", session?.title ?? ""]
                 guard haystack.contains(where: { $0.localizedCaseInsensitiveContains(needle) }) else { continue }
@@ -450,7 +450,7 @@ struct ActivitySidebar: View {
                             title: "Queued",
                             count: queued.count,
                             icon: "clock",
-                            iconColor: appearance.style.queuedColor,
+                            iconColor: readerStyle.queuedColor,
                             showLayoutToggle: working.isEmpty && replies.isEmpty,
                             entries: queued
                         )
@@ -625,12 +625,12 @@ struct ActivitySidebar: View {
 
     private struct AgentCircleView: View {
         @Environment(AppModel.self) private var model
+        @Environment(\.readerStyle) private var readerStyle
         let item: ActivityAgentItem
         let size: CGFloat
         let open: (ChatSession) -> Void
         let menu: (ChatSession) -> AnyView
 
-        private let appearance = ReaderStyleSettings()
         private var desk: DeskModel { .shared }
 
         var body: some View {
@@ -638,7 +638,7 @@ struct ActivitySidebar: View {
             let avatar = max(32, size - 8)
             let session = item.session
             let selected = model.selectedID == item.sessionID
-            let modelColor = session.map { appearance.style.color(for: $0) } ?? Color.accentColor
+            let modelColor = session.map { readerStyle.color(for: $0) } ?? Color.accentColor
             let running = session?.isRunning == true || (item.agent.map { $0.isRunning == true || desk.runningAgents.contains($0.id) } ?? false)
             let waiting = session?.isWaitingOnYou == true
             let unread = Attention.shared.unread.contains(item.sessionID)
@@ -709,7 +709,7 @@ struct ActivitySidebar: View {
                             .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
                     } else if hasQueued {
                         Circle()
-                            .fill(appearance.style.queuedColor)
+                            .fill(readerStyle.queuedColor)
                             .frame(width: 11, height: 11)
                             .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
                     }

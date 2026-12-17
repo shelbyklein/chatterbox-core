@@ -13,29 +13,37 @@ final class StudioClient {
     var inChats = false
     private var loadingDirectory = false
 
-    private func updateDirectory(_ rows: [StudioThread]) {
-        if directoryError != nil { Flavor.current.threadLinkStatus("Connected", component:"client") }
-        directoryError = nil
+    private func updateDirectory(_ rows: [StudioThread]) async {
+        if directoryError != nil {
+            Flavor.current.threadLinkStatus("Connected", component:"client")
+            directoryError = nil
+        }
         let entries = rows.map { row in
             ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer,
                           chat: row.id, title: row.title, backend: row.backend, date: row.record.updatedAt,
                           running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags)
         }
-        saveDirectory(entries)
+        await saveDirectory(entries)
     }
 
-    private func saveDirectory(_ entries: [ThreadListing]) {
+    private func saveDirectory(_ entries: [ThreadListing]) async {
         guard entries != directory else { return }
         directory = entries
         // Only cache navigation metadata. Never put peer records into the
         // local conversation store, outbox, or workspace sync.
-        if let cache, let data = try? JSONEncoder().encode(entries) {
+        guard let cache else { return }
+        let ok = await Task.detached(priority: .utility) { () -> Bool in
+            guard let data = try? JSONEncoder().encode(entries) else { return false }
             do {
                 try data.write(to: cache, options: .atomic)
                 try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: cache.path)
+                return true
             } catch {
-                Flavor.current.threadLinkStatus("Could not cache the directory", component:"client")
+                return false
             }
+        }.value
+        if !ok {
+            Flavor.current.threadLinkStatus("Could not cache the directory", component:"client")
         }
     }
 
@@ -49,11 +57,12 @@ final class StudioClient {
         do {
             let snapshot = try await connection.snapshot(selected:nil, knownRevision:nil, limit:40)
             guard visit == generation && !active && !Task.isCancelled else { return }
-            updateDirectory(snapshot.threads)
+            await updateDirectory(snapshot.threads)
         } catch {
             guard visit == generation && !active && !Task.isCancelled else { return }
-            directoryError = error.localizedDescription
-            Flavor.current.threadLinkStatus("Directory unavailable: " + error.localizedDescription, component:"client")
+            let message = error.localizedDescription
+            if directoryError != message { directoryError = message }
+            Flavor.current.threadLinkStatus("Directory unavailable: " + message, component:"client")
         }
     }
 
@@ -91,6 +100,8 @@ final class StudioClient {
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var refreshing: UUID?
     @ObservationIgnored private var drafts: [String: Draft] = [:]
+    @ObservationIgnored private var pendingDraftWrites: [String: Draft] = [:]
+    @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
 
     init(defaults: UserDefaults = .standard, cache: URL? = nil, makeLink: @escaping () -> any StudioTransport = { StudioLink() }) {
         self.defaults = defaults
@@ -124,6 +135,7 @@ final class StudioClient {
     }
 
     func leave() {
+        flushDrafts()
         let previous = inChats ? nil : link
         active = false
         generation = UUID()
@@ -151,24 +163,50 @@ final class StudioClient {
         return (try? JSONDecoder().decode(Draft.self, from: data)) ?? Draft()
     }
 
-    private func store(_ value: Draft, for id: UUID) {
-        let key = namespace + id.uuidString
-        drafts[key] = value
+    private func persistDraft(_ value: Draft, forKey key: String) {
         if value == Draft() { defaults.removeObject(forKey: key) }
         else { defaults.set(try? JSONEncoder().encode(value), forKey: key) }
-        if selected == id { draft = value }
+    }
+
+    func flushDrafts() {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        guard !pendingDraftWrites.isEmpty else { return }
+        let pending = pendingDraftWrites
+        pendingDraftWrites.removeAll()
+        for (key, value) in pending {
+            persistDraft(value, forKey: key)
+        }
+    }
+
+    private func store(_ value: Draft, for id: UUID, persistNow: Bool = true) {
+        let key = namespace + id.uuidString
+        drafts[key] = value
+        if persistNow {
+            pendingDraftWrites.removeValue(forKey: key)
+            persistDraft(value, forKey: key)
+        } else {
+            pendingDraftWrites[key] = value
+            draftSaveTask?.cancel()
+            draftSaveTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                self?.flushDrafts()
+            }
+        }
+        if selected == id, draft != value { draft = value }
     }
 
     func edit(_ text: String) {
         guard let id = selected, sending != id, draft.pending == nil else { return }
-        store(Draft(text: text), for: id)
-        message = nil
+        store(Draft(text: text), for: id, persistNow: false)
+        if message != nil { message = nil }
     }
 
     func resolve(keep: Bool) {
         guard let id = selected, sending != id, draft.pending != nil else { return }
-        store(Draft(text: keep ? draft.text : ""), for: id)
-        message = nil
+        store(Draft(text: keep ? draft.text : ""), for: id, persistNow: true)
+        if message != nil { message = nil }
     }
 
     func select(_ id: UUID?) {
@@ -177,6 +215,7 @@ final class StudioClient {
     }
 
     private func assignSelection(_ id: UUID?) {
+        flushDrafts()
         generation = UUID()
         refreshing = nil
         selected = id
@@ -201,25 +240,27 @@ final class StudioClient {
             let result = try await link.snapshot(selected: selected, knownRevision: force ? nil : detail?.revision, limit: limit)
             guard active, visit == generation, refreshing == ticket, !Task.isCancelled else { return }
             if threads != result.threads { threads = result.threads }
-            updateDirectory(result.threads)
-            catalog = result.catalog
-            pressure = result.pressure
-            connected = true
+            await updateDirectory(result.threads)
+            if catalog != result.catalog { catalog = result.catalog }
+            if pressure != result.pressure { pressure = result.pressure }
+            if !connected { connected = true }
             lastRefresh = Date()
-            problem = nil
+            if problem != nil { problem = nil }
             if selected == nil {
                 select(threads.first?.id)
             } else if current == nil {
-                detail = nil
-                problem = "This thread is no longer available on " + Flavor.otherComputer + "."
-            } else if let value = result.detail, value.id == selected {
+                if detail != nil { detail = nil }
+                let missing = "This thread is no longer available on " + Flavor.otherComputer + "."
+                if problem != missing { problem = missing }
+            } else if let value = result.detail, value.id == selected, detail != value {
                 detail = value
             }
         } catch {
             guard active, visit == generation, refreshing == ticket, !Task.isCancelled else { return }
-            connected = false
-            problem = (error as? StudioLinkError ?? .disconnected).localizedDescription
-            directoryError = problem
+            if connected { connected = false }
+            let message = (error as? StudioLinkError ?? .disconnected).localizedDescription
+            if problem != message { problem = message }
+            if directoryError != message { directoryError = message }
         }
     }
 
@@ -250,7 +291,7 @@ final class StudioClient {
         let entry = ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer, chat: row.id,
                                   title: row.title, backend: row.backend, date: row.record.updatedAt,
                                   running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags)
-        saveDirectory([entry] + directory.filter { $0.chat != row.id })
+        await saveDirectory([entry] + directory.filter { $0.chat != row.id })
         directoryError = nil
         select(row.id)
         connected = true
@@ -260,6 +301,7 @@ final class StudioClient {
     }
 
     func submit() async {
+        flushDrafts()
         guard canSend, let id = selected, let link else { return }
         let op = UUID(), original = draft.text
         sending = id

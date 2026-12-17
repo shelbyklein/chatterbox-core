@@ -72,6 +72,7 @@ struct MenuBarPanel: View {
         }
         .padding(14)
         .frame(width: 300)
+        .environment(\.readerStyle, appearance.style)
     }
 
     @ViewBuilder

@@ -12,7 +12,7 @@ struct HubsSidebarView: View {
     var menu: (ChatSession) -> AnyView = { _ in AnyView(EmptyView()) }
     var onDeleteSession: ((ChatSession) -> Void)? = nil
     @Environment(AppModel.self) private var model
-    private let appearance = ReaderStyleSettings()
+    @Environment(\.readerStyle) private var readerStyle
     private var desk: DeskModel { .shared }
     @State private var tagRegistry = ContextTags.load()
     @State private var agentsWidth: CGFloat = 0
@@ -628,9 +628,9 @@ struct HubsSidebarView: View {
 
     private func agentCircle(_ agent: Companion.DeskAgent, hub: Hub, size: CGFloat) -> some View {
         let avatar = max(32, size - 8)
-        let session = model.sessions.first { $0.id == agent.sessionID }
+        let session = model.session(id: agent.sessionID)
         let selected = model.selectedID == agent.sessionID
-        let modelColor = session.map { appearance.style.color(for: $0) } ?? Color.accentColor
+        let modelColor = session.map { readerStyle.color(for: $0) } ?? Color.accentColor
         let running = session?.isRunning == true || agent.isRunning == true || desk.runningAgents.contains(agent.id)
         let waiting = session?.isWaitingOnYou == true
         let unread = Attention.shared.unread.contains(agent.sessionID)
@@ -689,7 +689,7 @@ struct HubsSidebarView: View {
                         .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
                 } else if hasQueued {
                     Circle()
-                        .fill(appearance.style.queuedColor)
+                        .fill(readerStyle.queuedColor)
                         .frame(width: 11, height: 11)
                         .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
                 }
