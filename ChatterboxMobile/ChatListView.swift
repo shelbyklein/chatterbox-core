@@ -889,14 +889,20 @@ struct ChatListView: View {
         ForEach(sections) { section in
             if !section.id.isEmpty { Text(section.id).font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
             if cards {
-                LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-                    ForEach(section.families) { item in
-                        let family = item.family
-                        if family.children.isEmpty {
-                            card(family.parent, hosted: item)
-                        } else {
-                            familyCard(family.parent, family.children, hosted: item)
-                        }
+                MobileAdaptiveCardGrid(
+                    items: section.families,
+                    columns: cardColumns,
+                    spacing: 10,
+                    isFullWidth: { item in
+                        !item.family.children.isEmpty
+                            && cardExpansion.isExpanded(item.family.parent.id, host: item.owner.computerKey)
+                    }
+                ) { item in
+                    let family = item.family
+                    if family.children.isEmpty {
+                        card(family.parent, hosted: item)
+                    } else {
+                        familyCard(family.parent, family.children, hosted: item)
                     }
                 }
             } else {
@@ -958,6 +964,20 @@ struct ChatListView: View {
         }
     }
 
+    private var cardExpansion: MobileCardFamilyExpansion { .shared }
+
+    private enum CardGridItem: Identifiable {
+        case single(Companion.ChatSummary)
+        case family(Companion.ChatSummary, [Companion.ChatSummary])
+
+        var id: UUID {
+            switch self {
+            case .single(let chat): return chat.id
+            case .family(let parent, _): return parent.id
+            }
+        }
+    }
+
     private var chatCards: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
@@ -973,16 +993,28 @@ struct ChatListView: View {
                         ForEach(groups) { group in
                             VStack(alignment: .leading, spacing: 8) {
                                 if showsHeader(group) { header(group).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).textCase(.uppercase) }
-                                // A session's sidequests, Sidechats and work threads are icons in its card,
-                                // so it takes one column like any other (Shelby, 2026-11-21).
-                                LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-                                    ForEach(Self.cardSegments(group.chats)) { segment in
-                                        switch segment {
-                                        case .grid(let chats):
-                                            ForEach(chats) { chat in card(chat) }
-                                        case .family(let parent, let children):
-                                            familyCard(parent, children)
+                                let items: [CardGridItem] = Self.cardSegments(group.chats).flatMap { segment -> [CardGridItem] in
+                                    switch segment {
+                                    case .grid(let chats): return chats.map { .single($0) }
+                                    case .family(let parent, let children): return [.family(parent, children)]
+                                    }
+                                }
+                                MobileAdaptiveCardGrid(
+                                    items: items,
+                                    columns: cardColumns,
+                                    spacing: 10,
+                                    isFullWidth: { item in
+                                        if case .family(let parent, _) = item {
+                                            return cardExpansion.isExpanded(parent.id, host: store.computerKey)
                                         }
+                                        return false
+                                    }
+                                ) { item in
+                                    switch item {
+                                    case .single(let chat):
+                                        card(chat)
+                                    case .family(let parent, let children):
+                                        familyCard(parent, children)
                                     }
                                 }
                             }
@@ -1005,33 +1037,48 @@ struct ChatListView: View {
             .contextMenu { chatActions(chat, on: owner) }
     }
 
-    /// A session with its worktrees, work threads, sidequests, and Sidechats: one card with
-    /// the session on top and each child as a compact row inside it.
+    /// A session with its worktrees, work threads, sidequests, and Sidechats: collapsed to half
+    /// width by default with live status badges, expanding to a full-width two-column card.
     private func familyCard(_ parent: Companion.ChatSummary, _ children: [Companion.ChatSummary], hosted: HostedChatFamily? = nil) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let owner = hosted?.owner ?? store
         let selected = owner === detailOwner && sizeClass == .regular && selection == parent.id
+        let expanded = cardExpansion.isExpanded(parent.id, host: owner.computerKey)
+        let childWaiting = children.contains(where: \.isWaitingOnYou)
+        let childWorking = !owner.isStale && children.contains(where: \.isRunning)
+        let ownerActivity = owner.chatList?.activity ?? []
+        let childUnread = children.contains { child in
+            ownerActivity.contains { $0.chatID == child.id && owner.seenReplies.isNew($0) }
+        }
+        let workingTint = children.first(where: \.isRunning).map { MobileConversationStyle.accent(for: $0.displayBackend) } ?? .secondary
         // A child waiting or working counts for the family; waiting-on-you always wins over the spinner.
         var shown = parent
-        if children.contains(where: \.isWaitingOnYou) { shown.isWaitingOnYou = true }
+        if childWaiting { shown.isWaitingOnYou = true }
         if children.contains(where: \.isRunning) { shown.isRunning = true }
-        return VStack(alignment: .leading, spacing: 0) {
-            card(shown, embedded: true, hosted: hosted)
-            if let subagents = shown.activeSubagents, !subagents.isEmpty {
-                MobileSubagentPills(tasks: subagents, backend: shown.displayBackend, stale: owner.isStale)
-                    .padding(.horizontal, 9)
-                    .padding(.bottom, 5)
+        return MobileFamilyCard(
+            parentID: parent.id,
+            childCount: children.count,
+            expanded: expanded,
+            selected: selected,
+            cornerRadius: 14,
+            hasWaitingChild: childWaiting,
+            hasWorkingChild: childWorking,
+            hasUnreadChild: childUnread,
+            workingTint: workingTint,
+            accessibilityID: "family-\(parent.id.uuidString)",
+            onToggle: { cardExpansion.toggle(parent.id, host: owner.computerKey) }
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                card(shown, embedded: true, hosted: hosted)
+                if let subagents = shown.activeSubagents, !subagents.isEmpty {
+                    MobileSubagentPills(tasks: subagents, backend: shown.displayBackend, stale: owner.isStale)
+                        .padding(.horizontal, 9)
+                        .padding(.bottom, 5)
+                }
             }
-            MobileSidequestIcons(quests: children, fullWidth: true, open: { open($0, on: owner) }).padding(.horizontal, 9)
+        } nested: {
+            MobileSidequestIcons(quests: children, fullWidth: true, open: { open($0, on: owner) })
         }
         .environment(owner)
-        .padding(.bottom, 9)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
-        .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.06),
-                                    lineWidth: selected ? 1.5 : 1))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("family-\(parent.id.uuidString)")
     }
 
     /// "Show N more" under a family's first children, "Show less" once it's open.
@@ -1192,10 +1239,15 @@ struct ChatListView: View {
                                 }
                                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
                             } else {
-                                LazyVGrid(columns: cardColumns, spacing: 10) {
-                                    ForEach(studioFamilies) { family in
-                                        studioFamilyCard(family)
+                                MobileAdaptiveCardGrid(
+                                    items: studioFamilies,
+                                    columns: cardColumns,
+                                    spacing: 10,
+                                    isFullWidth: { family in
+                                        !family.children.isEmpty && cardExpansion.isExpanded(family.parent.id, host: store.computerKey)
                                     }
+                                ) { family in
+                                    studioFamilyCard(family)
                                 }
                             }
                         }
@@ -1216,27 +1268,37 @@ struct ChatListView: View {
                      isNew: isNewReply(chat)) { open(chat) }
                 .contextMenu { chatActions(chat) }
         } else {
-            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            let expanded = cardExpansion.isExpanded(chat.id, host: store.computerKey)
+            let childWaiting = family.children.contains(where: \.isWaitingOnYou)
+            let childWorking = !store.isStale && family.children.contains(where: \.isRunning)
+            let childUnread = family.children.contains(where: isNewReply)
+            let workingTint = family.children.first(where: \.isRunning).map { MobileConversationStyle.accent(for: $0.displayBackend) } ?? .secondary
             let shown = {
                 var copy = chat
                 if family.children.contains(where: \.isRunning) { copy.isRunning = true }
-                if !copy.isRunning, family.children.contains(where: \.isWaitingOnYou) { copy.isWaitingOnYou = true }
+                if !copy.isRunning, childWaiting { copy.isWaitingOnYou = true }
                 return copy
             }()
-            VStack(alignment: .leading, spacing: 0) {
+            MobileFamilyCard(
+                parentID: chat.id,
+                childCount: family.children.count,
+                expanded: expanded,
+                selected: selected,
+                cornerRadius: 16,
+                borderOpacity: 0.08,
+                hasWaitingChild: childWaiting,
+                hasWorkingChild: childWorking,
+                hasUnreadChild: childUnread,
+                workingTint: workingTint,
+                accessibilityID: "family-\(chat.id.uuidString)",
+                onToggle: { cardExpansion.toggle(chat.id, host: store.computerKey) }
+            ) {
                 ChatCard(chat: shown, showsThumbnail: true, selected: selected,
                          isNew: isNewReply(chat), embedded: true) { open(chat) }
                     .contextMenu { chatActions(chat) }
-                MobileSidequestIcons(quests: family.children, fullWidth: true, open: open).padding(.horizontal, 9)
+            } nested: {
+                MobileSidequestIcons(quests: family.children, fullWidth: true, open: open)
             }
-            .padding(.bottom, 9)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.primary.opacity(0.08),
-                                        lineWidth: selected ? 1.5 : 1))
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("family-\(chat.id.uuidString)")
         }
     }
 

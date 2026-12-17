@@ -787,16 +787,46 @@ struct MobileNewReplies: View {
             : [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
     }
 
+    private var cardExpansion: MobileCardFamilyExpansion { .shared }
+
+    private enum ActivityGridItem: Identifiable {
+        case entry(MobileActivityEntry)
+        case family(owner: MobileStore, parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry])
+
+        var id: String {
+            switch self {
+            case .entry(let entry): return "entry-\(entry.id)"
+            case .family(let owner, let parent, _, _): return "family-\(owner.computerKey)-\(parent.id.uuidString)"
+            }
+        }
+    }
+
     @ViewBuilder
     private func cardGrid(for segments: [MobileActivityGroup]) -> some View {
-        LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-            ForEach(segments) { segment in
-                switch segment {
-                case .grid(let run):
-                    ForEach(run) { entry in expandedEntry(entry, card: true) }
-                case .family(let owner, let parent, let head, let children):
-                    familyCard(owner: owner, parent, head: head, children: children)
+        let items: [ActivityGridItem] = segments.flatMap { segment -> [ActivityGridItem] in
+            switch segment {
+            case .grid(let run):
+                return run.map { .entry($0) }
+            case .family(let owner, let parent, let head, let children):
+                return [.family(owner: owner, parent: parent, head: head, children: children)]
+            }
+        }
+        MobileAdaptiveCardGrid(
+            items: items,
+            columns: cardColumns,
+            spacing: 10,
+            isFullWidth: { item in
+                if case .family(let owner, let parent, _, _) = item {
+                    return cardExpansion.isExpanded(parent.id, host: owner.computerKey)
                 }
+                return false
+            }
+        ) { item in
+            switch item {
+            case .entry(let entry):
+                expandedEntry(entry, card: true)
+            case .family(let owner, let parent, let head, let children):
+                familyCard(owner: owner, parent, head: head, children: children)
             }
         }
     }
@@ -909,10 +939,16 @@ struct MobileNewReplies: View {
                         if activeCount > 0 { Divider().opacity(0.45) }
                         VStack(alignment: .leading, spacing: 8) {
                             sectionHeader(title: "Pinned", count: pinned.count, icon: "pin.fill", iconColor: .orange)
-                            LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-                                ForEach(pinned) { item in
-                                    secondaryThread(item, children: childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? [], card: true, idPrefix: "activity-pinned-")
+                            MobileAdaptiveCardGrid(
+                                items: pinned,
+                                columns: cardColumns,
+                                spacing: 10,
+                                isFullWidth: { item in
+                                    let kids = childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? []
+                                    return !kids.isEmpty && cardExpansion.isExpanded(item.chat.id, host: item.owner.computerKey)
                                 }
+                            ) { item in
+                                secondaryThread(item, children: childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? [], card: true, idPrefix: "activity-pinned-")
                             }
                             .accessibilityIdentifier("activity-pinned-cards")
                         }
@@ -922,10 +958,16 @@ struct MobileNewReplies: View {
                         if activeCount > 0 || !pinned.isEmpty { Divider().opacity(0.45) }
                         VStack(alignment: .leading, spacing: 8) {
                             sectionHeader(title: "Recent", count: recent.count, dotColor: .secondary.opacity(0.45))
-                            LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-                                ForEach(recent) { item in
-                                    secondaryThread(item, children: childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? [], card: true, idPrefix: "activity-recent-")
+                            MobileAdaptiveCardGrid(
+                                items: recent,
+                                columns: cardColumns,
+                                spacing: 10,
+                                isFullWidth: { item in
+                                    let kids = childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? []
+                                    return !kids.isEmpty && cardExpansion.isExpanded(item.chat.id, host: item.owner.computerKey)
                                 }
+                            ) { item in
+                                secondaryThread(item, children: childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? [], card: true, idPrefix: "activity-recent-")
                             }
                             .accessibilityIdentifier("activity-recent-cards")
                         }
@@ -1059,8 +1101,11 @@ struct MobileNewReplies: View {
     }
 
     private func familyCard(owner: MobileStore, _ parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry]) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let childWaiting = children.contains(where: { $0.reply == nil && $0.chat.isWaitingOnYou })
+        let childWorking = !owner.isStale && children.contains(where: { $0.chat.isRunning })
+        let childUnread = children.contains(where: { $0.reply != nil })
+        let workingTint = children.first(where: { $0.chat.isRunning }).map { MobileConversationStyle.accent(for: $0.chat.displayBackend) } ?? .secondary
+        let expanded = cardExpansion.isExpanded(parent.id, host: owner.computerKey)
         let shownHead: MobileActivityEntry? = head.map { entry in
             var copy = entry
             if childWaiting { copy.chat.isWaitingOnYou = true }
@@ -1068,31 +1113,39 @@ struct MobileNewReplies: View {
         }
         let subagents = (shownHead?.chat.activeSubagents ?? parent.activeSubagents) ?? []
         let subagentBackend = shownHead?.chat.displayBackend ?? parent.displayBackend
-        return VStack(alignment: .leading, spacing: 0) {
-            if let shownHead {
-                expandedEntry(shownHead, card: true, embedded: true)
-            } else {
-                ChatCard(
-                    chat: Self.familyShown(parent, children, stale: owner.isStale),
-                    originText: hubOrigin(for: parent),
-                    deskStatus: deskStatus(for: parent, on: owner),
-                    embedded: true
-                ) { openChat(parent, on: owner) }
+        return MobileFamilyCard(
+            parentID: parent.id,
+            childCount: children.count,
+            expanded: expanded,
+            cornerRadius: 14,
+            hasWaitingChild: childWaiting,
+            hasWorkingChild: childWorking,
+            hasUnreadChild: childUnread,
+            workingTint: workingTint,
+            accessibilityID: "activity-family-\(parent.id.uuidString)",
+            onToggle: { cardExpansion.toggle(parent.id, host: owner.computerKey) }
+        ) {
+            VStack(alignment: .leading, spacing: 0) {
+                if let shownHead {
+                    expandedEntry(shownHead, card: true, embedded: true)
+                } else {
+                    ChatCard(
+                        chat: Self.familyShown(parent, children, stale: owner.isStale),
+                        originText: hubOrigin(for: parent),
+                        deskStatus: deskStatus(for: parent, on: owner),
+                        embedded: true
+                    ) { openChat(parent, on: owner) }
+                }
+                if !subagents.isEmpty {
+                    MobileSubagentPills(tasks: subagents, backend: subagentBackend, stale: owner.isStale)
+                        .padding(.horizontal, 9)
+                        .padding(.bottom, 5)
+                }
             }
-            if !subagents.isEmpty {
-                MobileSubagentPills(tasks: subagents, backend: subagentBackend, stale: owner.isStale)
-                    .padding(.horizontal, 9)
-                    .padding(.bottom, 5)
-            }
-            questIcons(children, fullWidth: true).padding(.horizontal, 9)
+        } nested: {
+            questIcons(children, fullWidth: true)
         }
         .environment(owner)
-        .padding(.bottom, 9)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
-        .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("activity-family-\(parent.id.uuidString)")
     }
 
     /// A session's sidequests and Sidechats with activity, as compact rows (full-width inside cards)
@@ -1123,21 +1176,37 @@ struct MobileNewReplies: View {
                 if children.isEmpty {
                     ChatCard(chat: display, originText: origin, deskStatus: desk) { openChat(chat, on: owner) }
                 } else {
-                    let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    VStack(alignment: .leading, spacing: 0) {
-                        ChatCard(chat: display, originText: origin, deskStatus: desk, embedded: true) { openChat(chat, on: owner) }
-                        if let subagents = display.activeSubagents, !subagents.isEmpty {
-                            MobileSubagentPills(tasks: subagents, backend: display.displayBackend, stale: owner.isStale)
-                                .padding(.horizontal, 9)
-                                .padding(.bottom, 5)
-                        }
-                        MobileSidequestIcons(quests: children, fullWidth: true, open: { openChat($0, on: owner) }).padding(.horizontal, 9)
+                    let expanded = cardExpansion.isExpanded(chat.id, host: owner.computerKey)
+                    let childWaiting = children.contains(where: \.isWaitingOnYou)
+                    let childWorking = !owner.isStale && children.contains(where: \.isRunning)
+                    let ownerActivity = owner.chatList?.activity ?? []
+                    let childUnread = children.contains { child in
+                        ownerActivity.contains { $0.chatID == child.id && owner.seenReplies.isNew($0) }
                     }
-                    .padding(.bottom, 9)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
-                    .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
-                    .accessibilityElement(children: .contain)
+                    let workingTint = children.first(where: \.isRunning).map { MobileConversationStyle.accent(for: $0.displayBackend) } ?? .secondary
+                    MobileFamilyCard(
+                        parentID: chat.id,
+                        childCount: children.count,
+                        expanded: expanded,
+                        cornerRadius: 14,
+                        hasWaitingChild: childWaiting,
+                        hasWorkingChild: childWorking,
+                        hasUnreadChild: childUnread,
+                        workingTint: workingTint,
+                        accessibilityID: idPrefix + chat.id.uuidString,
+                        onToggle: { cardExpansion.toggle(chat.id, host: owner.computerKey) }
+                    ) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ChatCard(chat: display, originText: origin, deskStatus: desk, embedded: true) { openChat(chat, on: owner) }
+                            if let subagents = display.activeSubagents, !subagents.isEmpty {
+                                MobileSubagentPills(tasks: subagents, backend: display.displayBackend, stale: owner.isStale)
+                                    .padding(.horizontal, 9)
+                                    .padding(.bottom, 5)
+                            }
+                        }
+                    } nested: {
+                        MobileSidequestIcons(quests: children, fullWidth: true, open: { openChat($0, on: owner) })
+                    }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {

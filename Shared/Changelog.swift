@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-17", changes: [
+            "Nested chats on iPhone and Duo cards now collapse into a compact pill by default and expand into a full-width two-column card.",
             "Activity cards on Mac and iPhone/Duo now show each Hub thread's Hub › Space below the title and a color-coded Desk status row when linked to an open Desk card.",
             "Lower Mac memory and GPU use in chats with many HTML previews or looping videos, smoother sidebar card grids, and faster Tools settings panels.",
             "Snappier typing in Mac Studio threads and pinned notes, lighter sidebar cards, and lower CPU use during delayed-send countdowns.",

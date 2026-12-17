@@ -562,37 +562,56 @@ struct MobileHubsView: View {
             }
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         } else {
-            LazyVGrid(columns: cardColumns, spacing: 10) {
-                ForEach(families) { family in
-                    let chat = family.parent
-                    let selected = sizeClass == .regular && selectedChatID == chat.id
-                    let displayChat: Companion.ChatSummary = {
-                        var copy = chat
-                        // Keep `project` nil on Hub thread cards so `ChatCard` shows the actual
-                        // thread title instead of overwriting every thread with its Space name.
-                        copy.project = nil
-                        if family.children.contains(where: \.isRunning) { copy.isRunning = true }
-                        if !copy.isRunning, family.children.contains(where: \.isWaitingOnYou) { copy.isWaitingOnYou = true }
-                        return copy
-                    }()
-                    let spaceLabel = showSpacePill ? chat.spaceName : nil
-                    if family.children.isEmpty {
+            let cardExpansion = MobileCardFamilyExpansion.shared
+            MobileAdaptiveCardGrid(
+                items: families,
+                columns: cardColumns,
+                spacing: 10,
+                isFullWidth: { family in
+                    !family.children.isEmpty && cardExpansion.isExpanded(family.parent.id, host: store.computerKey)
+                }
+            ) { family in
+                let chat = family.parent
+                let selected = sizeClass == .regular && selectedChatID == chat.id
+                let childWaiting = family.children.contains(where: \.isWaitingOnYou)
+                let childWorking = !store.isStale && family.children.contains(where: \.isRunning)
+                let childUnread = family.children.contains(where: isNewReply)
+                let workingTint = family.children.first(where: \.isRunning).map { MobileConversationStyle.accent(for: $0.displayBackend) } ?? .secondary
+                let displayChat: Companion.ChatSummary = {
+                    var copy = chat
+                    // Keep `project` nil on Hub thread cards so `ChatCard` shows the actual
+                    // thread title instead of overwriting every thread with its Space name.
+                    copy.project = nil
+                    if family.children.contains(where: \.isRunning) { copy.isRunning = true }
+                    if !copy.isRunning, childWaiting { copy.isWaitingOnYou = true }
+                    return copy
+                }()
+                let spaceLabel = showSpacePill ? chat.spaceName : nil
+                if family.children.isEmpty {
+                    ChatCard(chat: displayChat, showsThumbnail: false, selected: selected,
+                             isNew: isNewReply(chat), status: spaceLabel) { open(chat) }
+                        .contextMenu { chatActions(chat) }
+                } else {
+                    let expanded = cardExpansion.isExpanded(chat.id, host: store.computerKey)
+                    MobileFamilyCard(
+                        parentID: chat.id,
+                        childCount: family.children.count,
+                        expanded: expanded,
+                        selected: selected,
+                        cornerRadius: 16,
+                        borderOpacity: 0.06,
+                        hasWaitingChild: childWaiting,
+                        hasWorkingChild: childWorking,
+                        hasUnreadChild: childUnread,
+                        workingTint: workingTint,
+                        accessibilityID: "family-\(chat.id.uuidString)",
+                        onToggle: { cardExpansion.toggle(chat.id, host: store.computerKey) }
+                    ) {
                         ChatCard(chat: displayChat, showsThumbnail: false, selected: selected,
-                                 isNew: isNewReply(chat), status: spaceLabel) { open(chat) }
+                                 isNew: isNewReply(chat), status: spaceLabel, embedded: true) { open(chat) }
                             .contextMenu { chatActions(chat) }
-                    } else {
-                        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        VStack(alignment: .leading, spacing: 0) {
-                            ChatCard(chat: displayChat, showsThumbnail: false, selected: selected,
-                                     isNew: isNewReply(chat), status: spaceLabel, embedded: true) { open(chat) }
-                                .contextMenu { chatActions(chat) }
-                            MobileSidequestIcons(quests: family.children, fullWidth: true, open: open)
-                                .padding(.horizontal, 9)
-                        }
-                        .padding(.bottom, 9)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
-                        .clipShape(shape)
+                    } nested: {
+                        MobileSidequestIcons(quests: family.children, fullWidth: true, open: open)
                     }
                 }
             }

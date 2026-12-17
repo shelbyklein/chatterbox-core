@@ -139,6 +139,317 @@ struct ChatRow: View {
     }
 }
 
+/// Persisted expanded/collapsed state for two-column collapsible nested chat cards across all
+/// mobile card grids. Collapsed by default; keys include host identity so paired Macs never collide.
+@MainActor @Observable final class MobileCardFamilyExpansion {
+    static let shared = MobileCardFamilyExpansion()
+    private static let defaultsKey = "mobileExpandedCardFamilies"
+    private static let maxStoredKeys = 200
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private var orderedKeys: [String]
+    private(set) var expandedKeys: Set<String>
+
+    init(defaults: UserDefaults = AppPreferences.defaults) {
+        self.defaults = defaults
+        let saved = defaults.stringArray(forKey: Self.defaultsKey) ?? []
+        let trimmed = saved.count > Self.maxStoredKeys ? Array(saved.suffix(Self.maxStoredKeys)) : saved
+        self.orderedKeys = trimmed
+        self.expandedKeys = Set(trimmed)
+    }
+
+    private static func storageKey(_ parentID: UUID, host: String?) -> String {
+        if let host, !host.isEmpty { return "\(host):\(parentID.uuidString)" }
+        return parentID.uuidString
+    }
+
+    func isExpanded(_ parentID: UUID, host: String? = nil) -> Bool {
+        expandedKeys.contains(Self.storageKey(parentID, host: host))
+    }
+
+    func toggle(_ parentID: UUID, host: String? = nil) {
+        let key = Self.storageKey(parentID, host: host)
+        if expandedKeys.contains(key) {
+            expandedKeys.remove(key)
+            orderedKeys.removeAll { $0 == key }
+        } else {
+            expandedKeys.insert(key)
+            orderedKeys.removeAll { $0 == key }
+            orderedKeys.append(key)
+            if orderedKeys.count > Self.maxStoredKeys {
+                let overflow = orderedKeys.count - Self.maxStoredKeys
+                let evicted = orderedKeys.prefix(overflow)
+                orderedKeys.removeFirst(overflow)
+                for old in evicted { expandedKeys.remove(old) }
+            }
+        }
+        defaults.set(orderedKeys, forKey: Self.defaultsKey)
+    }
+}
+
+/// Two-column split layout for an expanded nested-chat card (`leading`, 1pt hairline `divider`,
+/// `trailing`), automatically stacking vertically at accessibility text sizes or narrow widths.
+struct SplitCardLayout: Layout {
+    var leadingRatio: CGFloat = 0.44
+    var minSplitWidth: CGFloat = 280
+    var stackVertically: Bool = false
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 3 else {
+            let sizes = subviews.map { $0.sizeThatFits(proposal) }
+            return CGSize(width: proposal.width ?? (sizes.map(\.width).max() ?? 0),
+                          height: sizes.reduce(0) { $0 + $1.height })
+        }
+        let width = proposal.width ?? 340
+        if stackVertically || width < minSplitWidth {
+            let top = subviews[0].sizeThatFits(ProposedViewSize(width: width, height: nil))
+            let bottom = subviews[2].sizeThatFits(ProposedViewSize(width: width, height: nil))
+            return CGSize(width: width, height: top.height + 1 + bottom.height)
+        }
+        let leftWidth = floor(max(0, width - 1) * leadingRatio)
+        let rightWidth = max(0, width - 1 - leftWidth)
+        let left = subviews[0].sizeThatFits(ProposedViewSize(width: leftWidth, height: nil))
+        let right = subviews[2].sizeThatFits(ProposedViewSize(width: rightWidth, height: nil))
+        return CGSize(width: width, height: max(left.height, right.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        if stackVertically || bounds.width < minSplitWidth {
+            let topSize = subviews[0].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            let bottomSize = subviews[2].sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY),
+                              proposal: ProposedViewSize(width: bounds.width, height: topSize.height))
+            subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + topSize.height),
+                              proposal: ProposedViewSize(width: bounds.width, height: 1))
+            subviews[2].place(at: CGPoint(x: bounds.minX, y: bounds.minY + topSize.height + 1),
+                              proposal: ProposedViewSize(width: bounds.width, height: bottomSize.height))
+            return
+        }
+        let leftWidth = floor(max(0, bounds.width - 1) * leadingRatio)
+        let rightWidth = max(0, bounds.width - 1 - leftWidth)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY),
+                          proposal: ProposedViewSize(width: leftWidth, height: bounds.height))
+        subviews[1].place(at: CGPoint(x: bounds.minX + leftWidth, y: bounds.minY),
+                          proposal: ProposedViewSize(width: 1, height: bounds.height))
+        subviews[2].place(at: CGPoint(x: bounds.minX + leftWidth + 1, y: bounds.minY),
+                          proposal: ProposedViewSize(width: rightWidth, height: bounds.height))
+    }
+}
+
+/// Renders a flat list of card items in a 2-column grid while allowing expanded items to span
+/// full width cleanly ("Snap to Half").
+struct MobileAdaptiveCardGrid<Item: Identifiable, Content: View>: View {
+    let items: [Item]
+    let columns: [GridItem]
+    var spacing: CGFloat = 10
+    let isFullWidth: (Item) -> Bool
+    @ViewBuilder let content: (Item) -> Content
+
+    private enum Segment: Identifiable {
+        case pairGrid(id: String, items: [Item])
+        case fullWidth(Item)
+
+        var id: String {
+            switch self {
+            case .pairGrid(let id, _): return id
+            case .fullWidth(let item): return "full-\(item.id)"
+            }
+        }
+    }
+
+    private var segments: [Segment] {
+        var result: [Segment] = []
+        var run: [Item] = []
+        func flushRun() {
+            guard let first = run.first else { return }
+            result.append(.pairGrid(id: "grid-\(first.id)", items: run))
+            run.removeAll(keepingCapacity: true)
+        }
+        for item in items {
+            if isFullWidth(item) {
+                flushRun()
+                result.append(.fullWidth(item))
+            } else {
+                run.append(item)
+            }
+        }
+        flushRun()
+        return result
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacing) {
+            ForEach(segments) { segment in
+                switch segment {
+                case .pairGrid(_, let run):
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: spacing) {
+                        ForEach(run) { item in
+                            content(item)
+                        }
+                    }
+                case .fullWidth(let item):
+                    content(item)
+                }
+            }
+        }
+    }
+}
+
+/// Collapsible nested-chat card shared across Activity, All/Projects/Chats, Studios, and Hubs.
+/// Collapsed: standard half-width card with a compact `N nested ▸` pill showing live child badges.
+/// Expanded: full-width two-column split card (~44% parent left, ~56% nested chats right).
+struct MobileFamilyCard<Header: View, Nested: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let parentID: UUID
+    let childCount: Int
+    let expanded: Bool
+    var selected: Bool = false
+    var cornerRadius: CGFloat = 14
+    var borderOpacity: Double = 0.06
+    var hasWaitingChild: Bool = false
+    var hasWorkingChild: Bool = false
+    var hasUnreadChild: Bool = false
+    var workingTint: Color = .secondary
+    let accessibilityID: String
+    let onToggle: () -> Void
+    @ViewBuilder let header: () -> Header
+    @ViewBuilder let nested: () -> Nested
+
+    private var collapsedStatusSummary: String {
+        var parts: [String] = []
+        if hasWaitingChild { parts.append("needs you") }
+        if hasWorkingChild { parts.append("working") }
+        if hasUnreadChild { parts.append("new reply") }
+        return parts.isEmpty ? "" : ", " + parts.joined(separator: ", ")
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        Group {
+            if expanded {
+                SplitCardLayout(leadingRatio: 0.44, minSplitWidth: 280, stackVertically: typeSize.isAccessibilitySize) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        header()
+                        Spacer(minLength: 6)
+                        Button {
+                            withAnimation(.snappy(duration: 0.22)) { onToggle() }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 10, weight: .semibold))
+                                Text("Collapse (\(childCount))")
+                                    .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.primary.opacity(0.06)))
+                            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 9)
+                        .padding(.bottom, 9)
+                        .accessibilityIdentifier("nested-toggle-\(parentID.uuidString)")
+                        .accessibilityLabel("\(childCount) nested chats")
+                        .accessibilityValue("Expanded")
+                        .accessibilityHint("Collapses nested chats")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                    Color.primary.opacity(0.07)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text("Nested \u{00B7} \(childCount)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Button {
+                                withAnimation(.snappy(duration: 0.22)) { onToggle() }
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("Hide")
+                                        .font(.caption2.weight(.semibold))
+                                    Image(systemName: "chevron.up")
+                                        .font(.system(size: 9, weight: .semibold))
+                                }
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Hide nested chats")
+                        }
+                        nested()
+                        Spacer(minLength: 0)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(Color.primary.opacity(0.02))
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    header()
+                    Spacer(minLength: 0)
+                    Button {
+                        withAnimation(.snappy(duration: 0.22)) { onToggle() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "bubble.left.and.bubble.right")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Text("\(childCount) nested")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if hasWaitingChild {
+                                Image(systemName: "exclamationmark.circle.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.attention)
+                            }
+                            if hasWorkingChild {
+                                MobileWorkingMark(size: .mini, tint: workingTint)
+                            }
+                            if hasUnreadChild {
+                                Circle()
+                                    .fill(Color.blue)
+                                    .frame(width: 6, height: 6)
+                            }
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.horizontal, 9)
+                    .padding(.bottom, 9)
+                    .accessibilityIdentifier("nested-toggle-\(parentID.uuidString)")
+                    .accessibilityLabel("\(childCount) nested chats\(collapsedStatusSummary)")
+                    .accessibilityValue("Collapsed")
+                    .accessibilityHint("Expands nested chats")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: expanded ? nil : .infinity, alignment: .topLeading)
+        .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.primary.opacity(borderOpacity),
+                                    lineWidth: selected ? 1.5 : 1))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(accessibilityID)
+    }
+}
+
 /// A worktree, work thread, sidequest, or Sidechat as a row inside its session's card: its name, latest line and state.
 struct NestedChatRow: View {
     let chat: Companion.ChatSummary
