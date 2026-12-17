@@ -520,6 +520,7 @@ extension ChatSession {
 
     private func codexTurnDidGetID() {
         guard isRunning, let turn = codexTurnID else { return }
+        onChange?(self)
         if codexStopRequested {
             codexInterrupt()
             return
@@ -560,6 +561,7 @@ extension ChatSession {
         codexTurnID = nil
         codexStopRequested = false
         codexItems = [:]
+        codexPlanItems = [:]
         record.updatedAt = Date()
         turnEnded()
         if !preserveQueued {
@@ -1052,7 +1054,9 @@ extension ChatSession {
             switch item["kind"]?.string {
             case "started": codexHelperStarted(thread, name: Self.helperName(item))
             case "completed": finishBackgroundTask(thread)
-            case "interrupted": finishBackgroundTask(thread, failed: true)
+            case "interrupted":
+                finishBackgroundTask(thread, failed: true)
+                server.unregister(thread: thread)
             default: break
             }
         case "collabAgentToolCall":
@@ -1061,8 +1065,12 @@ extension ChatSession {
                 case "pendingInit", "running":
                     let prompt = item["prompt"]?.string.map { $0.count > 60 ? String($0.prefix(59)) + "\u{2026}" : $0 }
                     codexHelperStarted(thread, name: prompt)
-                case "completed": finishBackgroundTask(thread)
-                case "errored", "interrupted", "shutdown", "notFound": finishBackgroundTask(thread, failed: true)
+                case "completed":
+                    finishBackgroundTask(thread)
+                    server.unregister(thread: thread)
+                case "errored", "interrupted", "shutdown", "notFound":
+                    finishBackgroundTask(thread, failed: true)
+                    server.unregister(thread: thread)
                 default: break
                 }
             }
@@ -1094,6 +1102,7 @@ extension ChatSession {
             }
         case "turn/completed":
             finishBackgroundTask(thread, failed: params["turn"]?["status"]?.string == "failed")
+            server.unregister(thread: thread)
         default:
             break
         }

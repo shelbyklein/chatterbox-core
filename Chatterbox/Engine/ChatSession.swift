@@ -366,6 +366,8 @@ final class ChatSession: Identifiable {
     /// The save guard refuses to write an unloaded session until `ensureHistory()` loads its
     /// full record from disk.
     private(set) var historyLoaded = true
+    /// Last time this session's full transcript was accessed or mutated (for idle RAM eviction).
+    @ObservationIgnored var lastHistoryAccessAt = Date()
     /// Installed by `ConversationRuntime` on unloaded sessions: decodes `Conversations/<id>.json`.
     @ObservationIgnored var historyLoader: (() -> ConversationRecord?)?
     /// True when the index entry flagged pending/streaming/running/background work to settle.
@@ -455,6 +457,7 @@ final class ChatSession: Identifiable {
     /// Returns true when full history is present in memory.
     @discardableResult
     func ensureHistory() -> Bool {
+        lastHistoryAccessAt = Date()
         if historyLoaded { return true }
         guard let loader = historyLoader, let disk = loader() else {
             RuntimeHooks.note("Could not load history for \u{201C}\(title)\u{201D} (\(id.uuidString))")
@@ -482,6 +485,36 @@ final class ChatSession: Identifiable {
         self.thumbnailLookupKey = nil
         self.requestRowCache = RequestRowCache()
         self.scrubbedRows = ScrubbedRows()
+        return true
+    }
+
+    /// Releases this idle session's in-memory transcript back to an indexed projection while
+    /// preserving all routing metadata and list summary. The next `ensureHistory()` reloads
+    /// `Conversations/<id>.json` transparently via `loader`.
+    @discardableResult
+    func unloadHistory(loader: @escaping () -> ConversationRecord?) -> Bool {
+        guard historyLoaded,
+              !isRunning, !hasBackgroundWork, !isWorkPending, !awaitingHostResume,
+              queuedItems.isEmpty, pendingRequests.isEmpty,
+              claudeProcess?.isRunning != true, geminiProcess?.isRunning != true else {
+            return false
+        }
+        let summary = SessionListSummary.build(from: record, isRunning: false, workingFolder: workingFolder)
+        let total = record.items.count
+        var userTurns = 0
+        for item in record.items where item.kind == .user { userTurns += 1 }
+        record.items = []
+        historyLoaded = false
+        historyLoader = loader
+        listSummary = summary
+        projectedPendingItems = []
+        projectedQueuedItems = nil
+        transcriptTotalCount = total
+        indexedUserTurnCount = userTurns
+        thumbnailLookupKey = nil
+        thumbnailLookupURL = nil
+        requestRowCache = RequestRowCache()
+        scrubbedRows = ScrubbedRows()
         return true
     }
 

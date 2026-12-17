@@ -204,7 +204,10 @@ protocol StudioTransport: Sendable {
 /// One fixed, encrypted connection per visit. Only this type can issue RPCs.
 /// No user input is ever part of the SSH command. The peer uses the same unprivileged
 /// role as the Desk CLI, never the Mac UI role. No port forwards or local fallback.
-actor StudioLink: StudioTransport {
+/// Blocking `Darwin.poll`/`read` I/O runs on a dedicated serial queue rather than Swift's
+/// cooperative thread pool so slow or offline links can never starve async tasks.
+final class StudioLink: StudioTransport, @unchecked Sendable {
+    private let queue = DispatchQueue(label: "chatterbox.studio-link", qos: .userInitiated)
     private var process: Process?
     private var channel: FileHandle?
     private var buffer = Data()
@@ -232,7 +235,15 @@ actor StudioLink: StudioTransport {
         if let process, process.isRunning { process.terminate() }
         process = nil
     }
-    func close() { closed = true; disconnect() }
+    func close() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async { [weak self] in
+                self?.closed = true
+                self?.disconnect()
+                continuation.resume()
+            }
+        }
+    }
 
     private func connect() throws {
         guard !closed, Flavor.studioConfigured else { throw StudioLinkError.wrongHost }
@@ -341,56 +352,81 @@ actor StudioLink: StudioTransport {
         return response.result
     }
 
-    func snapshot(selected: UUID?, knownRevision: Int?, limit: Int) throws -> StudioSnapshot {
-        do {
-            try Task.checkCancellation()
-            // Re-read the verified catalog on the sync cadence, between RPCs.
-            if !Flavor.onStudio && Date().timeIntervalSince(connectedAt) >= 300 { disconnect() }
-            try connect()
-            let all: [StudioThread] = try call("list", ["summaryOnly":true])
-            let threads = all.filter { $0.record.archivedAt == nil }.sorted { $0.record.updatedAt > $1.record.updatedAt }
-            let pressure: StudioReading? = Flavor.onStudio ? nil : try optionalCall("pressure", [:], id: UUID())
-            var detail: StudioThread?
-            if let selected, let row = threads.first(where: { $0.id == selected }), row.revision != knownRevision {
-                try Task.checkCancellation()
-                detail = try call("get", ["chatID":selected.uuidString, "limit":min(500,max(40,limit))])
-                guard detail?.id == selected else { throw StudioLinkError.incompatible }
-            }
-            return StudioSnapshot(threads: threads, detail: detail, pressure: pressure, catalog: catalog)
-        } catch { disconnect(); throw error }
-    }
-
-    func create(_ request: StudioCreation, operation: UUID) throws -> StudioThread {
+    func snapshot(selected: UUID?, knownRevision: Int?, limit: Int) async throws -> StudioSnapshot {
         try Task.checkCancellation()
-        try connect()
-        do {
-            let row: StudioThread = try call("studio.newChat", request.body, id: operation)
-            return row
-        } catch {
-            disconnect()
-            if case StudioLinkError.rejected = error { throw StudioLinkError.rejected }
-            throw StudioLinkError.uncertain
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else { continuation.resume(throwing: StudioLinkError.disconnected); return }
+                do {
+                    // Re-read the verified catalog on the sync cadence, between RPCs.
+                    if !Flavor.onStudio && Date().timeIntervalSince(self.connectedAt) >= 300 { self.disconnect() }
+                    try self.connect()
+                    let all: [StudioThread] = try self.call("list", ["summaryOnly":true])
+                    let threads = all.filter { $0.record.archivedAt == nil }.sorted { $0.record.updatedAt > $1.record.updatedAt }
+                    let pressure: StudioReading? = Flavor.onStudio ? nil : try self.optionalCall("pressure", [:], id: UUID())
+                    var detail: StudioThread?
+                    if let selected, let row = threads.first(where: { $0.id == selected }), row.revision != knownRevision {
+                        detail = try self.call("get", ["chatID":selected.uuidString, "limit":min(500,max(40,limit))])
+                        guard detail?.id == selected else { throw StudioLinkError.incompatible }
+                    }
+                    continuation.resume(returning: StudioSnapshot(threads: threads, detail: detail, pressure: pressure, catalog: self.catalog))
+                } catch {
+                    self.disconnect()
+                    continuation.resume(throwing: error)
+                }
+            }
         }
     }
 
-    func send(_ text: String, to id: UUID, operation: UUID) throws {
+    func create(_ request: StudioCreation, operation: UUID) async throws -> StudioThread {
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else { continuation.resume(throwing: StudioLinkError.disconnected); return }
+                do {
+                    try self.connect()
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                do {
+                    let row: StudioThread = try self.call("studio.newChat", request.body, id: operation)
+                    continuation.resume(returning: row)
+                } catch {
+                    self.disconnect()
+                    if case StudioLinkError.rejected = error {
+                        continuation.resume(throwing: StudioLinkError.rejected)
+                    } else {
+                        continuation.resume(throwing: StudioLinkError.uncertain)
+                    }
+                }
+            }
+        }
+    }
+
+    func send(_ text: String, to id: UUID, operation: UUID) async throws {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty, !input.hasPrefix("!"), input.utf8.count <= 16000 else { throw StudioLinkError.rejected }
-        var attempted = false
-        do {
-            try Task.checkCancellation()
-            try connect()
-            let row: StudioThread = try call("get", ["chatID":id.uuidString, "summaryOnly":true])
-            guard row.id == id, row.available else { throw StudioLinkError.unavailable }
-            try Task.checkCancellation()
-            attempted = true
-            // The running Studio persists a receipt keyed by this ID. Never replay on reconnect.
-            let receipt: Receipt = try call("send", ["chatID":id.uuidString, "text":input], id: operation)
-            guard receipt.ok else { throw StudioLinkError.uncertain }
-        } catch {
-            disconnect()
-            if attempted { throw StudioLinkError.uncertain }
-            throw error
+        try Task.checkCancellation()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async { [weak self] in
+                guard let self else { continuation.resume(throwing: StudioLinkError.disconnected); return }
+                var attempted = false
+                do {
+                    try self.connect()
+                    let row: StudioThread = try self.call("get", ["chatID":id.uuidString, "summaryOnly":true])
+                    guard row.id == id, row.available else { throw StudioLinkError.unavailable }
+                    attempted = true
+                    // The running Studio persists a receipt keyed by this ID. Never replay on reconnect.
+                    let receipt: Receipt = try self.call("send", ["chatID":id.uuidString, "text":input], id: operation)
+                    guard receipt.ok else { throw StudioLinkError.uncertain }
+                    continuation.resume()
+                } catch {
+                    self.disconnect()
+                    if attempted { continuation.resume(throwing: StudioLinkError.uncertain) }
+                    else { continuation.resume(throwing: error) }
+                }
+            }
         }
     }
 }

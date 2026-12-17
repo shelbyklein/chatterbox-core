@@ -131,12 +131,44 @@ enum SkillCatalog {
         return dir
     }
 
+    private struct FileStamp: Equatable {
+        let path: String
+        let inode: UInt64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+
+        static func of(_ url: URL) -> FileStamp? {
+            var st = stat()
+            guard stat(url.path, &st) == 0 else { return nil }
+            return FileStamp(path: url.path, inode: st.st_ino, mtimeSec: st.st_mtimespec.tv_sec,
+                             mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size)
+        }
+    }
+
+    private static let storeCacheLock = NSLock()
+    private nonisolated(unsafe) static var storeCache: (stamp: FileStamp, value: SkillCatalogStore)?
+
     static func loadStore() -> SkillCatalogStore {
-        guard let data = try? Data(contentsOf: metadataFile),
+        let url = metadataFile
+        guard let stamp = FileStamp.of(url) else {
+            storeCacheLock.lock(); storeCache = nil; storeCacheLock.unlock()
+            return SkillCatalogStore()
+        }
+        storeCacheLock.lock()
+        if let cached = storeCache, cached.stamp == stamp {
+            storeCacheLock.unlock()
+            return cached.value
+        }
+        storeCacheLock.unlock()
+        guard let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(SkillCatalogStore.self, from: data)
         else {
             return SkillCatalogStore()
         }
+        storeCacheLock.lock()
+        storeCache = (stamp, decoded)
+        storeCacheLock.unlock()
         return decoded
     }
 
@@ -167,9 +199,14 @@ enum SkillCatalog {
         }
         cleaned.skills = nextSkills
         ensureDirectory()
+        let url = metadataFile
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(cleaned).write(to: metadataFile, options: .atomic)
+        try encoder.encode(cleaned).write(to: url, options: .atomic)
+        let stamp = FileStamp.of(url)
+        storeCacheLock.lock()
+        storeCache = stamp.map { ($0, cleaned) }
+        storeCacheLock.unlock()
     }
 
     /// Fast O(1) lookup of a canonical skill folder path by slug.

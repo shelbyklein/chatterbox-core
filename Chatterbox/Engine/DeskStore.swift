@@ -1933,7 +1933,7 @@ final class DeskStore {
                 changed = true
             }
             if tasks[index].isOpen, tasks[index].heldAt == nil {
-                switch Self.review(for: tasks[index], in: session) {
+                switch review(for: tasks[index], in: session) {
                 case .waiting(let turn):
                     tasks[index].markDraftSent(turn: turn)
                     changed = true
@@ -2056,7 +2056,76 @@ final class DeskStore {
         case waiting(UUID)
     }
 
-    private static func review(for task: TaskRecord, in session: ChatSession) -> DraftTransition {
+    /// Lightweight per-session cache stamps so Desk polling neither re-scans unchanged
+    /// loaded transcripts nor re-loads evicted idle sessions from disk.
+    private struct SessionUnloadedStamp: Equatable {
+        let updatedAt: Date
+        let isRunning: Bool
+        let pendingCount: Int
+        let itemCount: Int
+    }
+    private struct SessionLoadedStamp: Equatable {
+        let lastID: UUID?
+        let lastTextLen: Int
+        let lastPhase: DisplayItem.Phase?
+    }
+    private struct ReviewCacheKey: Equatable {
+        let taskID: UUID
+        let draftReview: DraftReview?
+        let sentDraftTurn: UUID?
+        let session: SessionUnloadedStamp
+    }
+    private struct FinishedReplySummary {
+        let replyID: UUID?
+        let replyTimestamp: Date?
+        let firstSentence: String?
+        let draftSubject: String?
+        let assets: [Companion.DeskAsset]?
+        let hasReply: Bool
+    }
+    private struct ReplyWaitValue {
+        let date: Date
+        let question: String
+        let draftTitle: String?
+        let itemID: UUID
+    }
+    private var reviewCache: [UUID: (key: ReviewCacheKey, loaded: SessionLoadedStamp?, result: DraftTransition)] = [:]
+    private var finishedReplyCache: [UUID: (folder: String?, key: SessionUnloadedStamp, loaded: SessionLoadedStamp?, result: FinishedReplySummary)] = [:]
+    private var replyWaitCache: [UUID: (key: SessionUnloadedStamp, loaded: SessionLoadedStamp?, result: ReplyWaitValue?)] = [:]
+
+    private static func unloadedStamp(for session: ChatSession) -> SessionUnloadedStamp {
+        SessionUnloadedStamp(
+            updatedAt: session.record.updatedAt,
+            isRunning: session.isRunning,
+            pendingCount: session.pendingRequests.count,
+            itemCount: session.historyLoaded ? session.items.count : (session.transcriptTotalCount ?? 0)
+        )
+    }
+
+    private static func loadedStamp(for session: ChatSession) -> SessionLoadedStamp? {
+        guard session.historyLoaded else { return nil }
+        let last = session.items.last
+        return SessionLoadedStamp(lastID: last?.id, lastTextLen: last?.text.count ?? 0, lastPhase: last?.phase)
+    }
+
+    private func review(for task: TaskRecord, in session: ChatSession) -> DraftTransition {
+        let uStamp = Self.unloadedStamp(for: session)
+        let lStamp = Self.loadedStamp(for: session)
+        let key = ReviewCacheKey(taskID: task.id, draftReview: task.draftReview, sentDraftTurn: task.sentDraftTurn, session: uStamp)
+        if let cached = reviewCache[session.id], cached.key == key,
+           (lStamp == nil || cached.loaded == lStamp) {
+            return cached.result
+        }
+        let result = Self.computeReview(for: task, in: session)
+        reviewCache[session.id] = (
+            ReviewCacheKey(taskID: task.id, draftReview: task.draftReview, sentDraftTurn: task.sentDraftTurn, session: Self.unloadedStamp(for: session)),
+            Self.loadedStamp(for: session),
+            result
+        )
+        return result
+    }
+
+    private static func computeReview(for task: TaskRecord, in session: ChatSession) -> DraftTransition {
         let old = task.draftReview
         if old == nil && session.isRunning { return .review(nil) }
         guard session.ensureHistory() else { return .review(old) }
@@ -2105,31 +2174,50 @@ final class DeskStore {
     }
 
     private func finished(_ session: ChatSession, task: TaskRecord?) -> Finished {
-        session.ensureHistory()
+        let uStamp = Self.unloadedStamp(for: session)
+        let lStamp = Self.loadedStamp(for: session)
+        let summary: FinishedReplySummary
+        if let cached = finishedReplyCache[session.id],
+           cached.folder == session.workingFolder,
+           cached.key == uStamp,
+           (lStamp == nil || cached.loaded == lStamp) {
+            summary = cached.result
+        } else {
+            session.ensureHistory()
+            let last = session.items.last(where: { $0.kind == .user || ($0.kind == .assistant && $0.phase == .final) })
+            let reply = last?.kind == .assistant ? last : nil
+            let built = FinishedReplySummary(
+                replyID: reply?.id,
+                replyTimestamp: reply?.timestamp,
+                firstSentence: reply.flatMap { ChatSession.firstSentence(of: $0.text, limit: 160) },
+                draftSubject: reply.flatMap { Self.draftBlock(in: $0.text)?.subject },
+                assets: reply.map { Self.assets(of: $0, folder: session.workingFolder) }.flatMap { $0.isEmpty ? nil : $0 },
+                hasReply: reply != nil
+            )
+            finishedReplyCache[session.id] = (session.workingFolder, Self.unloadedStamp(for: session), Self.loadedStamp(for: session), built)
+            summary = built
+        }
         let name = CompanionMapper.heading(session)
-        let last = session.items.last(where: { $0.kind == .user || ($0.kind == .assistant && $0.phase == .final) })
-        let reply = last?.kind == .assistant ? last : nil
         let review = task?.draftReview
-        let date = review?.changedAt ?? reply?.timestamp ?? session.record.updatedAt
+        let date = review?.changedAt ?? summary.replyTimestamp ?? session.record.updatedAt
         let text: String
         if let review {
-            let subject = review.subject ?? reply.flatMap { Self.draftBlock(in: $0.text)?.subject }
+            let subject = review.subject ?? summary.draftSubject
             text = Self.short(subject ?? task?.origin?.title ?? task?.text ?? "Draft ready to review", limit: 120)
         } else {
-            text = reply.flatMap { ChatSession.firstSentence(of: $0.text, limit: 160) }
-                ?? (reply == nil ? "No reply yet." : "Finished its reply.")
+            text = summary.firstSentence ?? (summary.hasReply ? "Finished its reply." : "No reply yet.")
         }
         let draftTitle = review?.ready == true ? "Draft ready to review" : nil
         return Finished(date: date, item: .init(id: session.id, title: name.title, place: placeName(session), subtitle: name.subtitle,
                                                 text: text, finishedAt: date, task: task?.id, taskText: task?.text, goal: task?.goal,
-                                                assets: reply.map { Self.assets(of: $0, folder: session.workingFolder) }.flatMap { $0.isEmpty ? nil : $0 },
+                                                assets: summary.assets,
                                                 origin: task?.origin, check: DeskOriginRules.check(task?.origin, column: .review, since: date),
                                                 autoStarted: task?.autoStarted,
                                                 agentID: task?.agentID, agentName: agentName(for: task?.agentID),
                                                 lastUpdatedByAgentAt: task?.lastUpdatedByAgentAt, lastAgentNote: task?.lastAgentNote,
                                                 suggestedDoneReason: task?.suggestedDoneReason,
                                                 draftTitle: draftTitle),
-                        replyID: reply?.id ?? session.id)
+                        replyID: summary.replyID ?? session.id)
     }
 
     /// What a finished reply made or points to, for the Review column: files and images it
@@ -2199,14 +2287,32 @@ final class DeskStore {
         // A work thread's reply between turns (background work still going) is progress.
         guard !session.isRunning, !session.isWorkPending, session.record.sidequestOf == nil, session.record.automationID == nil,
               now.timeIntervalSince(session.record.updatedAt) < Self.replyWindow else { return [] }
-        session.ensureHistory()
-        guard let last = session.items.last(where: { $0.kind == .user || ($0.kind == .assistant && $0.phase == .final) }),
-              last.kind == .assistant else { return [] }
-        let date = last.timestamp ?? session.record.updatedAt
-        guard now.timeIntervalSince(date) < Self.replyWindow, let question = Self.question(in: last.text) else { return [] }
-        var replyItem = item(id: session.id, kind: "reply", text: question)
-        replyItem.draftTitle = Self.draftSummary(in: last.text)
-        return [Waiting(date: date, item: replyItem, itemID: last.id)]
+        let uStamp = Self.unloadedStamp(for: session)
+        let lStamp = Self.loadedStamp(for: session)
+        let extracted: ReplyWaitValue?
+        if let cached = replyWaitCache[session.id], cached.key == uStamp,
+           (lStamp == nil || cached.loaded == lStamp) {
+            extracted = cached.result
+        } else {
+            session.ensureHistory()
+            if let last = session.items.last(where: { $0.kind == .user || ($0.kind == .assistant && $0.phase == .final) }),
+               last.kind == .assistant,
+               let question = Self.question(in: last.text) {
+                extracted = ReplyWaitValue(
+                    date: last.timestamp ?? session.record.updatedAt,
+                    question: question,
+                    draftTitle: Self.draftSummary(in: last.text),
+                    itemID: last.id
+                )
+            } else {
+                extracted = nil
+            }
+            replyWaitCache[session.id] = (Self.unloadedStamp(for: session), Self.loadedStamp(for: session), extracted)
+        }
+        guard let extracted, now.timeIntervalSince(extracted.date) < Self.replyWindow else { return [] }
+        var replyItem = item(id: session.id, kind: "reply", text: extracted.question)
+        replyItem.draftTitle = extracted.draftTitle
+        return [Waiting(date: extracted.date, item: replyItem, itemID: extracted.itemID)]
     }
 
     /// A session's Studio or project, or its parent's for a Sidechat, sidequest or work thread.

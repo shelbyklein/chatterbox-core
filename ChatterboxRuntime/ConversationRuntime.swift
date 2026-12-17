@@ -131,7 +131,13 @@ struct CommandReceipt: Codable {
     private let indexStore: ConversationIndexStore
     private var dirty: Set<UUID> = []
     private var stateDirty = false
-    private var saveScheduled = false
+    /// Coalesced per-session progress broadcasts (one timer serves all concurrently streaming chats).
+    private var progressPending: Set<UUID> = []
+    private var progressTimerArmed = false
+    private var nonStreamFlushScheduled = false
+    /// Keep the 20 most recently accessed loaded histories warm in RAM; evict older idle ones.
+    var historyHotLimit = 20
+    var historyEvictIdleInterval: TimeInterval = 1800
     private var agentIdleSince: [UUID: Date] = [:]
     private var codexThreadIdleSince: [String: Date] = [:]
     private var codexThreadCleanup: Set<String> = []
@@ -450,6 +456,26 @@ struct CommandReceipt: Codable {
         }
         for codex in CodexAppServer.all { releaseIdleCodex(codex, now: now) }
         if !dirty.isEmpty { flushNow() }
+        evictIdleHistories(now: now)
+    }
+
+    /// Unloads full transcripts of idle, already-saved sessions beyond `historyHotLimit` so
+    /// multi-day daemon RSS stays bounded without slowing down active chats.
+    func evictIdleHistories(now: Date = Date()) {
+        let fm = FileManager.default
+        let loaded = sessions.filter { $0.historyLoaded }
+        guard loaded.count > historyHotLimit else { return }
+        let sorted = loaded.sorted {
+            max($0.lastHistoryAccessAt, $0.record.updatedAt) > max($1.lastHistoryAccessAt, $1.record.updatedAt)
+        }
+        for session in sorted.dropFirst(historyHotLimit) {
+            guard !dirty.contains(session.id) else { continue }
+            let lastTouch = max(session.lastHistoryAccessAt, session.record.updatedAt)
+            guard now.timeIntervalSince(lastTouch) >= historyEvictIdleInterval else { continue }
+            let id = session.id
+            guard fm.fileExists(atPath: file(id).path) else { continue }
+            session.unloadHistory { [weak self] in self?.loadHistoryFromDisk(id) }
+        }
     }
 
     /// One machine's app-server: unsubscribes idle threads, then stops it once every chat
@@ -840,6 +866,7 @@ struct CommandReceipt: Codable {
         }
     }
     private func changed(_ s: ChatSession, streamed: Bool) {
+        s.lastHistoryAccessAt = Date()
         agentIdleSince[s.id] = nil
         if let thread = s.record.codex?.threadId { codexThreadIdleSince[thread] = nil }
         if s.record.codex?.threadId != nil || s.record.backend == .codex { codexIdleSince[s.record.runOn ?? ""] = nil }
@@ -871,16 +898,34 @@ struct CommandReceipt: Codable {
             }
             pendingByChat[s.id]=pending
         }
-        if !streamed { publish(s,kind:"chat.changed") }
-        guard !saveScheduled else { return }
-        saveScheduled=true
-        DispatchQueue.main.asyncAfter(deadline:.now()+(streamed ? 0.1:0)) { [weak self] in
-            guard let self else { return };self.saveScheduled=false
-            if streamed { self.publish(s,kind:"turn.progress") }
+        if !streamed {
+            publish(s,kind:"chat.changed")
+            guard !nonStreamFlushScheduled else { return }
+            nonStreamFlushScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.nonStreamFlushScheduled = false
+                if !self.dirty.isEmpty || self.stateDirty { self.flushNow() }
+            }
+            return
+        }
+        progressPending.insert(s.id)
+        guard !progressTimerArmed else { return }
+        progressTimerArmed = true
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.1) { [weak self] in
+            guard let self else { return }
+            self.progressTimerArmed = false
+            let pendingIDs = self.progressPending
+            self.progressPending.removeAll(keepingCapacity: true)
+            for id in pendingIDs {
+                if let chat = self.session(id) {
+                    self.publish(chat, kind: "turn.progress")
+                }
+            }
             // Saving writes the chat's whole transcript and the runtime state; ten times a second
             // that kept the service busy on long chats. While streaming, save at most once a
             // second (clients still get progress every 0.1 s); anything else saves right away.
-            if streamed, Date().timeIntervalSince(self.lastFlush) < 1 { self.flushSoon(); return }
+            if Date().timeIntervalSince(self.lastFlush) < 1 { self.flushSoon(); return }
             self.flushNow()
         }
     }

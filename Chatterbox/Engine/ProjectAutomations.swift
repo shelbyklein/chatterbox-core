@@ -241,23 +241,82 @@ enum ProjectAutomations {
         return decoder
     }()
 
+    private struct FileStamp: Equatable {
+        let path: String
+        let inode: UInt64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+
+        static func of(_ url: URL) -> FileStamp? {
+            var st = stat()
+            guard stat(url.path, &st) == 0 else { return nil }
+            return FileStamp(path: url.path, inode: st.st_ino, mtimeSec: st.st_mtimespec.tv_sec,
+                             mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size)
+        }
+    }
+
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var configCache: (stamp: FileStamp, value: [ProjectAutomation])?
+    private nonisolated(unsafe) static var stateCache: (stamp: FileStamp, value: [String: AutomationRunState])?
+
     static func load() -> [ProjectAutomation] {
-        guard let data = try? Data(contentsOf: configFile) else { return [] }
-        return (try? decoder.decode([ProjectAutomation].self, from: data)) ?? []
+        let url = configFile
+        guard let stamp = FileStamp.of(url) else {
+            cacheLock.lock(); configCache = nil; cacheLock.unlock()
+            return []
+        }
+        cacheLock.lock()
+        if let cached = configCache, cached.stamp == stamp {
+            cacheLock.unlock()
+            return cached.value
+        }
+        cacheLock.unlock()
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? decoder.decode([ProjectAutomation].self, from: data) else { return [] }
+        cacheLock.lock()
+        configCache = (stamp, decoded)
+        cacheLock.unlock()
+        return decoded
     }
 
     static func save(_ automations: [ProjectAutomation]) throws {
         for automation in automations { try automation.validateTarget() }
-        try encoder.encode(automations).write(to: configFile, options: .atomic)
+        let url = configFile
+        try encoder.encode(automations).write(to: url, options: .atomic)
+        let stamp = FileStamp.of(url)
+        cacheLock.lock()
+        configCache = stamp.map { ($0, automations) }
+        cacheLock.unlock()
     }
 
     static func loadState() -> [String: AutomationRunState] {
-        guard let data = try? Data(contentsOf: stateFile) else { return [:] }
-        return (try? decoder.decode([String: AutomationRunState].self, from: data)) ?? [:]
+        let url = stateFile
+        guard let stamp = FileStamp.of(url) else {
+            cacheLock.lock(); stateCache = nil; cacheLock.unlock()
+            return [:]
+        }
+        cacheLock.lock()
+        if let cached = stateCache, cached.stamp == stamp {
+            cacheLock.unlock()
+            return cached.value
+        }
+        cacheLock.unlock()
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? decoder.decode([String: AutomationRunState].self, from: data) else { return [:] }
+        cacheLock.lock()
+        stateCache = (stamp, decoded)
+        cacheLock.unlock()
+        return decoded
     }
 
     static func saveState(_ state: [String: AutomationRunState]) throws {
-        try encoder.encode(state).write(to: stateFile, options: .atomic)
+        let url = stateFile
+        try encoder.encode(state).write(to: url, options: .atomic)
+        let stamp = FileStamp.of(url)
+        cacheLock.lock()
+        stateCache = stamp.map { ($0, state) }
+        cacheLock.unlock()
     }
 
     // MARK: - The schedule

@@ -1,6 +1,9 @@
 import Foundation
 import SQLite3
 import CryptoKit
+#if canImport(AppKit)
+import AppKit
+#endif
 
 /// Where each watcher left off, and what it last saw of each task, so a change is reported
 /// once. `Desk/checkpoints.json`; only advanced after a complete, successful check.
@@ -225,9 +228,13 @@ final class MailWatcher {
         defer { checking = false }
         var points = DeskCheckpoints.load(checkpointsFile)
         do {
+            let mailDomain = domain(), accountsURL = accountsFile
             let account: String
-            do { account = try Self.accountID(domain: domain(), in: accountsFile) }
-            catch {
+            do {
+                account = try await Task.detached(priority: .utility) {
+                    try Self.accountID(domain: mailDomain, in: accountsURL)
+                }.value
+            } catch {
                 // No account in Apple Mail: Outlook is checked at set times instead.
                 return sweepIfDue(now: now, points: &points)
             }
@@ -276,8 +283,9 @@ final class MailWatcher {
     }
 
     private func sweepIfDue(now: Date, points: inout DeskCheckpoints) -> Int {
+        let before = points
         points.problems["mail"] = nil
-        defer { points.save(checkpointsFile) }
+        defer { if points != before { points.save(checkpointsFile) } }
         guard let slot = dueSlot(now), points.mailSweepSlot != slot.key else { return 0 }
         let since = points.lastChecked["mail"].map { "since " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "since the start of yesterday"
         let event = DeskEvent(source: "mail", sourceEventID: "sweep:\(slot.key)", kind: "email.check",
@@ -329,6 +337,9 @@ final class MailWatcher {
 
     /// Mail syncs only while it runs: open it hidden, in the background, when it isn't.
     static func keepMailRunning() {
+        #if canImport(AppKit)
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.mail").isEmpty else { return }
+        #else
         let check = Process()
         check.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
         check.arguments = ["-x", "Mail"]
@@ -336,6 +347,7 @@ final class MailWatcher {
         guard (try? check.run()) != nil else { return }
         check.waitUntilExit()
         guard check.terminationStatus != 0 else { return }
+        #endif
         let open = Process()
         open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         open.arguments = ["-g", "-j", "-a", "Mail"]
@@ -404,14 +416,53 @@ struct AgentWatcherCheckpoints: Codable, Equatable {
 
     static var file: URL { RuntimePaths.data.appendingPathComponent("Desk/agent-watcher-checkpoints.json") }
 
+    private struct FileStamp: Equatable {
+        let inode: UInt64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+
+        static func of(_ url: URL) -> FileStamp? {
+            var st = stat()
+            guard stat(url.path, &st) == 0 else { return nil }
+            return FileStamp(inode: st.st_ino, mtimeSec: st.st_mtimespec.tv_sec,
+                             mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size)
+        }
+    }
+
+    private static let cacheLock = NSLock()
+    private nonisolated(unsafe) static var fileCache: [String: (stamp: FileStamp, value: AgentWatcherCheckpoints)] = [:]
+
     static func load(_ file: URL = Self.file) -> AgentWatcherCheckpoints {
-        (try? Data(contentsOf: file)).flatMap { try? Companion.decoder.decode(AgentWatcherCheckpoints.self, from: $0) }
-            ?? AgentWatcherCheckpoints()
+        let key = file.path
+        guard let stamp = FileStamp.of(file) else {
+            cacheLock.lock(); fileCache.removeValue(forKey: key); cacheLock.unlock()
+            return AgentWatcherCheckpoints()
+        }
+        cacheLock.lock()
+        if let cached = fileCache[key], cached.stamp == stamp {
+            cacheLock.unlock()
+            return cached.value
+        }
+        cacheLock.unlock()
+        guard let data = try? Data(contentsOf: file),
+              let decoded = try? Companion.decoder.decode(AgentWatcherCheckpoints.self, from: data) else {
+            return AgentWatcherCheckpoints()
+        }
+        cacheLock.lock()
+        fileCache[key] = (stamp, decoded)
+        cacheLock.unlock()
+        return decoded
     }
 
     func save(_ file: URL = Self.file) {
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? Companion.encoder.encode(self).write(to: file, options: .atomic)
+        let key = file.path
+        let stamp = FileStamp.of(file)
+        Self.cacheLock.lock()
+        if let stamp { Self.fileCache[key] = (stamp, self) } else { Self.fileCache.removeValue(forKey: key) }
+        Self.cacheLock.unlock()
     }
 
     /// Independent probes suspend on the network. Reload the other watchers
@@ -423,6 +474,11 @@ struct AgentWatcherCheckpoints: Codable, Equatable {
         try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
         let data = try Companion.encoder.encode(latest)
         try data.write(to:file,options:.atomic)
+        let pathKey = file.path
+        let stamp = FileStamp.of(file)
+        Self.cacheLock.lock()
+        if let stamp { Self.fileCache[pathKey] = (stamp, latest) } else { Self.fileCache.removeValue(forKey: pathKey) }
+        Self.cacheLock.unlock()
     }
 
     mutating func collectMail(_ items: [AgentWatchedItem], sent: Bool, tab: String,

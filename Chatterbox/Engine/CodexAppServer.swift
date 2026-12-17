@@ -276,6 +276,10 @@ final class CodexAppServer {
         threadHandlers[thread] = handler
     }
 
+    func unregister(thread: String) {
+        threadHandlers.removeValue(forKey: thread)
+    }
+
     func markLoaded(_ thread: String) {
         loadedThreads.insert(thread)
         unsubscribedThreads.remove(thread)

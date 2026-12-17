@@ -190,15 +190,29 @@ enum TurnOutputs {
     // MARK: Web media
 
     static let webExtensions: Set<String> = MediaKind.stillImageExtensions.union(MediaKind.videoExtensions).union(["gif", "pdf"])
+    private nonisolated static let mediaMentionRegex = try? NSRegularExpression(
+        pattern: #"\.(png|jpg|jpeg|webp|heic|tif|tiff|bmp|gif|pdf|lottie|usdz|mp4|mov|m4v|webm|glb|gltf|stl|obj|fbx)\b"#,
+        options: .caseInsensitive
+    )
+
+    /// Fast pre-check: `choose` only matches working-folder files whose filename appears in `mentioned`
+    /// and passes `shows(_:)`. If `mentioned` contains no media/document extension, walking `workingFolder`
+    /// can never yield a match.
+    nonisolated static func mayMentionMedia(in text: String) -> Bool {
+        guard !text.isEmpty, let regex = mediaMentionRegex else { return false }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
 
     private nonisolated static let markdownImageRegex = try? NSRegularExpression(pattern: #"!\[[^\]]*\]\((https?://[^)\s]+)\)"#)
+    private nonisolated static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
     /// Web links in a reply that are pictures, videos or PDFs: by their file name, or written
     /// as a Markdown image. At most six.
     nonisolated static func webMedia(in text: String) -> [URL] {
         guard text.range(of: "http", options: .caseInsensitive) != nil else { return [] }
         var urls: [URL] = []
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return [] }
+        guard let detector = linkDetector else { return [] }
         let source = text as NSString
         let images = markdownImageRegex?
             .matches(in: text, range: NSRange(location: 0, length: source.length))
@@ -232,6 +246,7 @@ enum TurnOutputs {
     nonisolated static func download(_ urls: [URL], folder: URL) async -> [String] {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var copies: [String] = []
+        var downloadedAny = false
         let kept = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         for url in urls {
             let key = digest(url)
@@ -248,9 +263,39 @@ enum TurnOutputs {
             let target = folder.appendingPathComponent(key + "." + fileExtension(url, type: type))
             try? FileManager.default.removeItem(at: target)
             guard (try? FileManager.default.moveItem(at: file, to: target)) != nil else { continue }
+            downloadedAny = true
             copies.append(normal(target.path))
         }
+        if downloadedAny {
+            pruneCache(folder: folder, maxBytes: 500 * 1024 * 1024)
+        }
         return copies
+    }
+
+    /// Keeps Reply Media under `maxBytes` by removing the oldest files first.
+    nonisolated static func pruneCache(folder: URL, maxBytes: Int64) {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        var entries: [(url: URL, size: Int64, date: Date)] = []
+        var total: Int64 = 0
+        for url in urls {
+            guard let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+                  let size = vals.fileSize else { continue }
+            let bytes = Int64(size)
+            total += bytes
+            entries.append((url, bytes, vals.contentModificationDate ?? .distantPast))
+        }
+        guard total > maxBytes else { return }
+        entries.sort { $0.date < $1.date }
+        for entry in entries where total > maxBytes {
+            if (try? fm.removeItem(at: entry.url)) != nil {
+                total -= entry.size
+            }
+        }
     }
 }
 
@@ -271,7 +316,7 @@ extension ChatSession {
             .map { $0.text + " " + ($0.detail ?? "") }
             .joined(separator: "\n")
         var folders: [String] = []
-        if ranLocalAction, !workingFolder.isEmpty {
+        if ranLocalAction, !workingFolder.isEmpty, TurnOutputs.mayMentionMedia(in: mentioned) {
             folders.append(workingFolder)
         }
         var generated: String?

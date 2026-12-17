@@ -516,6 +516,8 @@ extension ChatSession {
         claudeStopRequested = false
         claudeRender = ResponseRender()
         claudeStreamedMessages = []
+        claudeToolCalls = [:]
+        claudeToolItems = [:]
         isRunning = false
         record.updatedAt = Date()
         turnEnded()
@@ -545,6 +547,8 @@ extension ChatSession {
         expirePendingApprovals()
         if claudeStopRequested { skipFinishedAlert = true }
         claudeStopRequested = false
+        claudeToolCalls = [:]
+        claudeToolItems = [:]
         pendingSendNowIDs = []
         stoppingToSend = false
         clearBackgroundTasks()

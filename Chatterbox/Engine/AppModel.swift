@@ -1316,12 +1316,23 @@ final class AppModel {
         sessions.first { $0.record.githubRepo?.lowercased() == repo.lowercased() }
     }
 
-    /// Reads each project's git remote at launch, so repos show without opening every chat.
+    /// Reads each active project's git remote at launch, deduplicated by folder so multiple
+    /// threads in the same repo don't spawn redundant git commands.
     func refreshProjectRepos() async {
-        for session in sessions {
-            guard let folder = session.record.projectFolder else { continue }
+        var byFolder: [String: [ChatSession]] = [:]
+        var folderOrder: [String] = []
+        for session in sessions where session.record.archivedAt == nil {
+            guard let raw = session.record.projectFolder else { continue }
+            let folder = Self.normalize(raw)
+            if byFolder[folder] == nil { folderOrder.append(folder) }
+            byFolder[folder, default: []].append(session)
+        }
+        for folder in folderOrder {
             await GitStatusStore.shared.refresh(folder)
-            session.updateGitHubRepo(from: GitStatusStore.shared.status(for: folder))
+            let status = GitStatusStore.shared.status(for: folder)
+            for session in byFolder[folder] ?? [] {
+                session.updateGitHubRepo(from: status)
+            }
         }
     }
 
