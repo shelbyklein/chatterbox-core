@@ -2526,6 +2526,7 @@ final class MobileChatHistory {
     private(set) var loadingEarlier = false
     private(set) var canLoadEarlier = false
     @ObservationIgnored private var visibleTurns = MobileTranscriptCache.turnLimit
+    @ObservationIgnored private var fullDetail: Companion.ChatDetail?
     @ObservationIgnored var keepReadingPosition = false
     /// Showing the copy saved on the last visit until the Mac's arrives.
     private(set) var isCached = false
@@ -2551,6 +2552,7 @@ final class MobileChatHistory {
     /// Only an explicit request expands the open view. Cache writes always
     /// trim independently, including prefetches and mutation responses.
     private func display(_ fresh: Companion.ChatDetail, preserveReading: Bool = false) {
+        fullDetail = fresh
         // A new turn must not evict the one currently being read. Only retain
         // these additional turns for this visit. Disk cache stays at two.
         if (keepReadingPosition || preserveReading),
@@ -2565,9 +2567,22 @@ final class MobileChatHistory {
         transcripts.save(shown)
     }
 
-    func loadEarlier(in store: MobileStore) async {
-        guard canLoadEarlier, !loadingEarlier else { return }
+    /// Loads one previous turn into the open transcript. Uses the already-fetched full
+    /// transcript immediately when available so scrolling up feels instant with no flicker.
+    @discardableResult
+    func loadEarlier(in store: MobileStore) async -> Bool {
+        guard canLoadEarlier, !loadingEarlier else { return false }
+        if let fullDetail {
+            visibleTurns += 1
+            let shown = fullDetail.keepingRecentTurns(visibleTurns)
+            let added = shown.items.count > (detail?.items.count ?? 0)
+            detail = shown
+            canLoadEarlier = shown.items.count < fullDetail.items.count
+            return added
+        }
+        let before = detail?.items.count ?? 0
         await refresh(in: store, force: true, expand: true).value
+        return (detail?.items.count ?? 0) > before
     }
 
     /// A mutation's returned transcript supersedes any older GET still in flight.
@@ -2596,7 +2611,7 @@ final class MobileChatHistory {
                 guard !Task.isCancelled, generation == token else { return }
                 if case .detail(let fresh) = response {
                     let wasRunning = detail?.summary.isRunning == true
-                    if expand { visibleTurns += MobileTranscriptCache.turnLimit }
+                    if expand { visibleTurns += 1 }
                     display(fresh)
                     store.applySummary(fresh.summary)
                     // When an open turn finishes, pull the full list immediately so Activity,

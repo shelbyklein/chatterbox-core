@@ -92,6 +92,7 @@ final class ScrollWork {
     weak var scrollView: UIScrollView?
     var covered = false
     private var frames: [UUID: CGRect] = [:]
+    private var prependAnchor: (id: UUID, minY: CGFloat)?
 
     // Leave the arrow available for the last few lines, even when incoming
     // messages should already follow. Allow for a fractional layout offset.
@@ -107,6 +108,21 @@ final class ScrollWork {
         guard let view = scrollView else { return nil }
         let end = view.contentSize.height + view.adjustedContentInset.bottom
         return BottomPosition(gap: end - view.contentOffset.y - view.bounds.height)
+    }
+
+    @MainActor var topGap: CGFloat? {
+        guard let view = scrollView else { return nil }
+        return view.contentOffset.y + view.adjustedContentInset.top
+    }
+
+    @MainActor func beginPrependAnchor(id: UUID) {
+        if let frame = frames[id] {
+            prependAnchor = (id, frame.minY)
+        }
+    }
+
+    @MainActor func clearPrependAnchor() {
+        prependAnchor = nil
     }
 
     /// Measured vertical span from `items[start]` through the last measured row in `items[start...]`.
@@ -135,6 +151,15 @@ final class ScrollWork {
     /// Compensate only for layout changes entirely above the reader while reading older rows.
     /// Never fight a finger, momentum, or active bottom-following.
     @MainActor func measured(_ id: UUID, frame new: CGRect) {
+        if let anchor = prependAnchor, anchor.id == id {
+            let delta = new.minY - anchor.minY
+            if delta > 0.5, let view = scrollView {
+                prependAnchor = nil
+                frames[id] = new
+                view.contentOffset.y += delta
+                return
+            }
+        }
         guard let old = frames.updateValue(new, forKey: id),
               let view = scrollView, !following, !dragging, !view.isTracking, !view.isDragging,
               !view.isDecelerating, old.width == new.width, old.height > 0,
@@ -149,6 +174,7 @@ final class ScrollWork {
 private struct NearBottom: ViewModifier {
     var report: (ScrollWork.BottomPosition) -> Void
     var onScrollingDown: () -> Void
+    var onNearTop: (CGFloat) -> Void
     var settled: (ScrollWork.BottomPosition, CGFloat) -> Void
     @State private var dragStartY: CGFloat?
 
@@ -158,6 +184,10 @@ private struct NearBottom: ViewModifier {
         let end = geometry.contentSize.height + geometry.contentInsets.bottom
         return .init(gap: end - geometry.contentOffset.y - geometry.containerSize.height)
     }
+    @available(iOS 18, *)
+    private func topDistance(_ geometry: ScrollGeometry) -> CGFloat {
+        geometry.contentOffset.y + geometry.contentInsets.top
+    }
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
             content.onScrollGeometryChange(for: ScrollWork.BottomPosition.self) { position($0) } action: { _, newPosition in
@@ -166,6 +196,7 @@ private struct NearBottom: ViewModifier {
             .onScrollPhaseChange { oldPhase, phase, context in
                 let current = position(context.geometry)
                 let y = context.geometry.contentOffset.y
+                let top = topDistance(context.geometry)
                 switch phase {
                 case .tracking, .interacting:
                     // Always reset baseline on a new touch (including catching a decelerating scroll).
@@ -176,10 +207,16 @@ private struct NearBottom: ViewModifier {
                     if let start = dragStartY, y - start >= 12, current != .end {
                         onScrollingDown()
                     }
+                    if top <= 180, dragStartY.map({ y < $0 - 6 }) ?? false {
+                        onNearTop(top)
+                    }
                 case .idle:
                     let delta = dragStartY.map { y - $0 } ?? 0
                     dragStartY = nil
                     settled(current, delta)
+                    if top <= 180, delta <= 0 {
+                        onNearTop(top)
+                    }
                 case .animating:
                     break
                 }
@@ -281,6 +318,7 @@ struct ChatDetailView: View {
     @State private var scrollToBottomHideTask: Task<Void, Never>?
     /// Counts the reader's drags: scroll work queued before one is dropped.
     @State private var scrollWork = ScrollWork()
+    @State private var lastAutoLoadedAnchor: UUID?
     @State private var submissionGeneration = 0
     @State private var layoutRequests = 0
     /// Only an explicit first arrow tap needs space below a short answer.
@@ -671,20 +709,12 @@ struct ChatDetailView: View {
                 // the at most Companion.itemLimit (300) rows once and never froze.
                 VStack(alignment: .leading, spacing: 14) {
                     if let detail {
-                        if history.canLoadEarlier {
-                            Button {
-                                followingNewest = false
-                                scrollWork.generation += 1
-                                Task { await history.loadEarlier(in: store) }
-                            } label: {
-                                Label(history.loadingEarlier ? "Loading earlier messages…" : "Load earlier messages",
-                                      systemImage: "chevron.up")
-                            }
-                            .disabled(history.loadingEarlier)
-                            .font(.caption)
-                            .frame(maxWidth: .infinity)
-                            .accessibilityIdentifier("load-earlier-messages")
-                        } else if detail.earlierCount > 0 {
+                        if history.loadingEarlier {
+                            ProgressView().controlSize(.small)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .accessibilityIdentifier("loading-earlier-messages")
+                        } else if !history.canLoadEarlier && detail.earlierCount > 0 {
                             Text("\(detail.earlierCount) earlier messages are on the Mac.")
                                 .font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity)
@@ -758,6 +788,8 @@ struct ChatDetailView: View {
                 if atBottom && scrollJump != .end { hideScrollToBottom() }
             }, onScrollingDown: {
                 revealScrollToBottom()
+            }, onNearTop: { top in
+                autoLoadEarlierIfNeeded(topGap: top)
             }, settled: { reported, delta in
                 // SwiftUI's phase geometry can count space covered by the composer
                 // and queue twice. Use the transcript's actual inset and offset.
@@ -775,6 +807,12 @@ struct ChatDetailView: View {
                     scheduleHideScrollToBottom()
                 }
                 guard wasDragging else { return }
+                if delta <= 0, (scrollWork.topGap ?? .infinity) <= 180, history.canLoadEarlier {
+                    followingNewest = false
+                    scrollWork.following = false
+                    autoLoadEarlierIfNeeded()
+                    return
+                }
                 // Use where the transcript settled, even after a bounce or a small drag.
                 followingNewest = bottomPosition != .above
             }))
@@ -927,6 +965,14 @@ struct ChatDetailView: View {
             } while scrollWork.scrollView?.isDecelerating == true || scrollWork.scrollView?.isDragging == true
             scrollWork.dragging = false
             bottomPosition = scrollWork.bottomPosition ?? bottomPosition
+            if !towardNewest, (scrollWork.topGap ?? .infinity) <= 180, history.canLoadEarlier {
+                // Keep reading position above the bottom so auto-loading the previous turn works
+                // even when the initial two turns fit inside one viewport.
+                followingNewest = false
+                scrollWork.following = false
+                autoLoadEarlierIfNeeded()
+                return
+            }
             followingNewest = bottomPosition != .above
             if atBottom {
                 hideScrollToBottom()
@@ -980,10 +1026,27 @@ struct ChatDetailView: View {
         if followingNewest { pin(proxy, for: 1.5) }
     }
 
+    private func autoLoadEarlierIfNeeded(topGap: CGFloat? = nil) {
+        guard history.canLoadEarlier, !history.loadingEarlier, !followingNewest, !scrollWork.dragging else { return }
+        guard let gap = scrollWork.topGap ?? topGap, gap <= 180 else { return }
+        guard let anchorID = visibleItems.first?.id, anchorID != lastAutoLoadedAnchor else { return }
+        lastAutoLoadedAnchor = anchorID
+        scrollWork.generation += 1
+        scrollWork.beginPrependAnchor(id: anchorID)
+        Task {
+            let loaded = await history.loadEarlier(in: store)
+            if !loaded {
+                lastAutoLoadedAnchor = nil
+                scrollWork.clearPrependAnchor()
+            }
+        }
+    }
+
     private func interruptTranscriptScroll() {
         scrollWork.generation += 1
         scrollWork.dragging = false
         scrollWork.pinUntil = .distantPast
+        scrollWork.clearPrependAnchor()
         if let view = scrollWork.scrollView, view.isDecelerating {
             view.setContentOffset(view.contentOffset, animated: false)
         }
