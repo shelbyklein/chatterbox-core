@@ -53,29 +53,32 @@ final class NotificationService: UNNotificationServiceExtension {
 
         workTask = Task { [weak self] in
             guard let self else { return }
-            let fetched = await Self.fetchMedia(media, chatID: chatID, access: access)
-            guard !Task.isCancelled else { return }
-
             let imageFolder = MobileSharedMedia.imageCacheFolder
             let mediaFolder = MobileSharedMedia.mediaCacheFolder
             try? FileManager.default.createDirectory(at: imageFolder, withIntermediateDirectories: true)
             try? FileManager.default.createDirectory(at: mediaFolder, withIntermediateDirectories: true)
 
-            var previewAttachment: UNNotificationAttachment?
-            for item in media {
-                guard let data = fetched[item.id], !data.isEmpty else { continue }
+            let destinations: [UUID: URL] = Dictionary(uniqueKeysWithValues: media.map { item in
+                let url: URL
                 if item.isImage {
                     let size = item.maxPixels.map(String.init) ?? "full"
                     let key = MobileSharedMedia.imageCacheKey(chat: chatID, fileID: item.id, revision: item.revision, size: size)
-                    let url = MobileSharedMedia.imageCacheFileURL(for: key, in: imageFolder)
-                    try? data.write(to: url, options: .atomic)
+                    url = MobileSharedMedia.imageCacheFileURL(for: key, in: imageFolder)
                 } else {
                     let key = MobileSharedMedia.mediaCacheKey(chat: chatID, fileID: item.id, revision: item.revision)
-                    let url = MobileSharedMedia.mediaCacheFileURL(for: key, in: mediaFolder)
-                    try? data.write(to: url, options: .atomic)
+                    url = MobileSharedMedia.mediaCacheFileURL(for: key, in: mediaFolder)
                 }
+                return (item.id, url)
+            })
+
+            let fetched = await Self.fetchMediaToDisk(media, chatID: chatID, access: access, destinations: destinations)
+            guard !Task.isCancelled else { return }
+
+            var previewAttachment: UNNotificationAttachment?
+            for item in media {
+                guard let cachedURL = fetched[item.id] else { continue }
                 if previewAttachment == nil {
-                    previewAttachment = Self.makeNotificationAttachment(id: item.id, data: data, fallbackName: item.name)
+                    previewAttachment = Self.makeNotificationAttachment(id: item.id, fileURL: cachedURL, fallbackName: item.name)
                 }
             }
 
@@ -119,7 +122,14 @@ final class NotificationService: UNNotificationServiceExtension {
         return URL(string: "http://\(address):\(port)\(path)")
     }
 
-    private static func fetchMedia(_ items: [PushMedia], chatID: UUID, access: MobileSharedMedia.ExtensionAccess) async -> [UUID: Data] {
+    /// Streams reply media directly to disk via `URLSession.download(for:)` so peak memory stays
+    /// well below the 24 MB Notification Service Extension Jetsam limit even for multi-MB GIF batches.
+    private static func fetchMediaToDisk(
+        _ items: [PushMedia],
+        chatID: UUID,
+        access: MobileSharedMedia.ExtensionAccess,
+        destinations: [UUID: URL]
+    ) async -> [UUID: URL] {
         let session = makeSession()
         defer { session.invalidateAndCancel() }
 
@@ -138,7 +148,7 @@ final class NotificationService: UNNotificationServiceExtension {
         }
         guard let host = activeHost else { return [:] }
 
-        // 2. Fetch all reply media in one single batched round-trip.
+        // 2. Fetch all reply media in one single batched round-trip, streamed straight to disk.
         if let batchURL = hostURL(host: host, port: access.port, path: "/v1/chats/\(chatID.uuidString)/files/batch") {
             let entries: [[String: Any]] = items.map { item in
                 var entry: [String: Any] = ["id": item.id.uuidString]
@@ -151,40 +161,57 @@ final class NotificationService: UNNotificationServiceExtension {
                 req.httpBody = body
                 req.setValue(access.token, forHTTPHeaderField: "X-Chatterbox-Token")
                 req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                if let (data, response) = try? await session.data(for: req),
-                   let http = response as? HTTPURLResponse, http.statusCode == 200 {
-                    let frames = MobileSharedMedia.decodeBatchFrames(data)
-                    if !frames.isEmpty {
-                        var byID: [UUID: Data] = [:]
-                        for frame in frames { byID[frame.id] = frame.data }
-                        return byID
+                if let (tempURL, response) = try? await session.download(for: req) {
+                    defer { try? FileManager.default.removeItem(at: tempURL) }
+                    if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                        let written = MobileSharedMedia.streamBatchFrames(from: tempURL) { destinations[$0] }
+                        if !written.isEmpty { return written }
                     }
                 }
             }
         }
 
-        // 3. Fallback to individual GETs for older Mac daemons that don't have /files/batch yet.
-        var out: [UUID: Data] = [:]
+        // 3. Fallback to individual streamed GETs for older Mac daemons that don't have /files/batch yet.
+        let fm = FileManager.default
+        var out: [UUID: URL] = [:]
         for item in items {
             if Task.isCancelled { break }
+            guard let dest = destinations[item.id] else { continue }
             let query = item.maxPixels.map { "?max=\($0)" } ?? ""
             guard let url = hostURL(host: host, port: access.port, path: "/v1/chats/\(chatID.uuidString)/files/\(item.id.uuidString)\(query)") else { continue }
             var req = URLRequest(url: url, timeoutInterval: 8)
             req.setValue(access.token, forHTTPHeaderField: "X-Chatterbox-Token")
-            if let (data, response) = try? await session.data(for: req),
-               let http = response as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty {
-                out[item.id] = data
+            if let (tempURL, response) = try? await session.download(for: req) {
+                if let http = response as? HTTPURLResponse, http.statusCode == 200,
+                   let size = (try? tempURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 {
+                    try? fm.removeItem(at: dest)
+                    if (try? fm.moveItem(at: tempURL, to: dest)) != nil {
+                        out[item.id] = dest
+                    } else {
+                        try? fm.removeItem(at: tempURL)
+                    }
+                } else {
+                    try? fm.removeItem(at: tempURL)
+                }
             }
         }
         return out
     }
 
-    private static func makeNotificationAttachment(id: UUID, data: Data, fallbackName: String) -> UNNotificationAttachment? {
-        let ext = detectedExtension(for: data, fallbackName: fallbackName)
+    private static func makeNotificationAttachment(id: UUID, fileURL: URL, fallbackName: String) -> UNNotificationAttachment? {
+        let header: Data
+        if let handle = try? FileHandle(forReadingFrom: fileURL) {
+            header = (try? handle.read(upToCount: 8)) ?? Data()
+            try? handle.close()
+        } else {
+            header = Data()
+        }
+        let ext = detectedExtension(for: header, fallbackName: fallbackName)
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("push-\(id.uuidString).\(ext)")
         do {
-            try data.write(to: tempURL, options: .atomic)
+            try? FileManager.default.removeItem(at: tempURL)
+            try FileManager.default.copyItem(at: fileURL, to: tempURL)
             return try UNNotificationAttachment(identifier: id.uuidString, url: tempURL, options: nil)
         } catch {
             try? FileManager.default.removeItem(at: tempURL)

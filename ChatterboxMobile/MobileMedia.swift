@@ -133,6 +133,8 @@ struct RemoteMedia: View {
     @State private var loadedKey: String?
     @State private var failed = false
     @State private var retry = 0
+    @State private var visible = true
+    @State private var gifAspect: CGFloat?
     /// Owned outside `.task` so `NavigationSplitView`'s transient compact-column transitions
     /// cannot cancel an in-flight cache read or download and leave the spinner stuck forever.
     @State private var loadTask: Task<Void, Never>?
@@ -172,7 +174,7 @@ struct RemoteMedia: View {
         Group {
             switch loaded {
             case .gif(let image):
-                AnimatedImageView(image: image)
+                AnimatedImageView(image: image, isPlaying: visible && app.isActive)
                     .aspectRatio(image.size.width / max(image.size.height, 1), contentMode: .fit)
                     .frame(maxWidth: 360)
                     .accessibilityElement(children: .ignore)
@@ -180,7 +182,7 @@ struct RemoteMedia: View {
                     .accessibilityLabel(file.name)
                     .accessibilityIdentifier("chat-media-\(file.id.uuidString.lowercased())")
             case .video(let url):
-                LoopingVideo(url: url, fileID: file.id, fileName: file.name).frame(maxWidth: 520)
+                LoopingVideo(url: url, fileID: file.id, fileName: file.name, isVisible: visible && app.isActive).frame(maxWidth: 520)
             case .page(let html):
                 HTMLPreview(source: .html(html), maxHeight: 480)
             case .model(let html):
@@ -188,31 +190,53 @@ struct RemoteMedia: View {
             case .scene(let scene):
                 SceneView(scene: scene, options: [.allowsCameraControl, .autoenablesDefaultLighting]).frame(height: 360)
             case nil:
-                RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
-                    .frame(height: 160)
-                    .overlay {
-                        if failed {
-                            Button("Couldn't load \(file.name). Tap to retry.") {
-                                failed = false
-                                retry += 1
-                            }
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(8)
-                            .accessibilityIdentifier("retry-media-\(file.id.uuidString.lowercased())")
-                        } else {
-                            ProgressView()
+                Group {
+                    if let aspect = gifAspect {
+                        RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
+                            .aspectRatio(aspect, contentMode: .fit)
+                            .frame(maxWidth: 360)
+                    } else {
+                        RoundedRectangle(cornerRadius: 10).fill(Color(uiColor: .secondarySystemBackground))
+                            .frame(height: 160)
+                    }
+                }
+                .overlay {
+                    if failed {
+                        Button("Couldn't load \(file.name). Tap to retry.") {
+                            failed = false
+                            retry += 1
                         }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(8)
+                        .accessibilityIdentifier("retry-media-\(file.id.uuidString.lowercased())")
+                    } else if visible {
+                        ProgressView()
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        guard !failed, loadTask == nil else { return }
-                        activeRequest = nil
-                        ensureLoad(for: loadRequest)
-                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard !failed, loadTask == nil else { return }
+                    activeRequest = nil
+                    ensureLoad(for: loadRequest)
+                }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 10))
+        .modifier(ImageVisibility(report: { now in
+            guard visible != now else { return }
+            visible = now
+            if now {
+                ensureLoad(for: loadRequest)
+            } else {
+                // Release decoded animated GIF frames offscreen while preserving measured height.
+                if case .gif(let image) = loaded {
+                    gifAspect = image.size.width / max(image.size.height, 1)
+                    loaded = nil
+                    activeRequest = nil
+                }
+            }
+        }))
         .onAppear { ensureLoad(for: loadRequest) }
         .onChange(of: loadRequest, initial: true) { _, request in
             ensureLoad(for: request)
@@ -348,21 +372,43 @@ struct RemoteMedia: View {
         }
     }
 
-    /// A GIF's frames as one animating image, at its own timing.
+    /// A GIF's frames downsampled to display size with a bounded frame count so multi-hundred-frame
+    /// GIFs cannot exhaust iOS memory while preserving accurate total animation timing.
     nonisolated static func animatedImage(_ data: Data) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return UIImage(data: data) }
         let count = CGImageSourceGetCount(source)
-        guard count > 1 else { return UIImage(data: data) }
+        guard count > 1 else {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 720,
+            ]
+            if let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return UIImage(cgImage: cg)
+            }
+            return UIImage(data: data)
+        }
+        let maxFrames = 60
+        let step = max(1, (count + maxFrames - 1) / maxFrames)
+        let maxPixelSize = count > 40 ? 480 : 720
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
         var frames: [UIImage] = []
-        frames.reserveCapacity(count)
+        frames.reserveCapacity(min(count, maxFrames))
         var duration = 0.0
         for index in 0..<count {
-            guard let frame = CGImageSourceCreateImageAtIndex(source, index, nil) else { continue }
-            frames.append(UIImage(cgImage: frame))
             let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
             let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
             let delay = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
             duration += delay < 0.02 ? 0.1 : delay
+            guard index % step == 0 else { continue }
+            if let frame = CGImageSourceCreateThumbnailAtIndex(source, index, thumbOptions as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, index, nil) {
+                frames.append(UIImage(cgImage: frame))
+            }
         }
         guard !frames.isEmpty else { return UIImage(data: data) }
         return UIImage.animatedImage(with: frames, duration: max(duration, 0.1)) ?? frames.first
@@ -372,22 +418,25 @@ struct RemoteMedia: View {
 /// UIImageView plays an animated UIImage; SwiftUI's Image shows only its first frame.
 struct AnimatedImageView: UIViewRepresentable {
     let image: UIImage
+    var isPlaying: Bool = true
 
     func makeUIView(context: Context) -> UIImageView {
         let view = UIImageView(image: image)
         view.contentMode = .scaleAspectFit
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        view.startAnimating()
+        if isPlaying { view.startAnimating() }
         return view
     }
 
     func updateUIView(_ view: UIImageView, context: Context) {
         if view.image !== image {
             view.image = image
-            view.startAnimating()
-        } else if !view.isAnimating {
-            view.startAnimating()
+        }
+        if isPlaying {
+            if !view.isAnimating { view.startAnimating() }
+        } else if view.isAnimating {
+            view.stopAnimating()
         }
     }
 }
@@ -397,6 +446,7 @@ private struct LoopingVideo: View {
     let url: URL
     let fileID: UUID
     let fileName: String
+    var isVisible: Bool = true
     @State private var player: AVQueuePlayer?
     @State private var looper: AVPlayerLooper?
     @State private var loadedURL: URL?
@@ -410,12 +460,19 @@ private struct LoopingVideo: View {
             .accessibilityIdentifier("chat-media-\(fileID.uuidString.lowercased())")
             .onAppear { ensurePlayer() }
             .onChange(of: url) { _, _ in ensurePlayer() }
+            .onChange(of: isVisible) { _, visible in
+                if visible {
+                    ensurePlayer()
+                } else {
+                    player?.pause()
+                }
+            }
             .onDisappear { player?.pause() }
     }
 
     private func ensurePlayer() {
         if loadedURL == url, let player {
-            player.play()
+            if isVisible { player.play() } else { player.pause() }
             return
         }
         aspectTask?.cancel()
@@ -424,7 +481,7 @@ private struct LoopingVideo: View {
         queue.isMuted = true
         looper = AVPlayerLooper(player: queue, templateItem: AVPlayerItem(url: url))
         player = queue
-        queue.play()
+        if isVisible { queue.play() }
         let target = url
         aspectTask = Task {
             if let track = try? await AVURLAsset(url: target).loadTracks(withMediaType: .video).first,

@@ -99,6 +99,76 @@ enum MobileSharedMedia {
         return result
     }
 
+    /// Streams binary batch frames directly from a downloaded file on disk in 64 KB chunks so
+    /// the Notification Service Extension never holds the full batch payload in RAM (24 MB Jetsam cap).
+    static func streamBatchFrames(
+        from fileURL: URL,
+        destinationFor: (UUID) -> URL?
+    ) -> [UUID: URL] {
+        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return [:] }
+        defer { try? handle.close() }
+        var written: [UUID: URL] = [:]
+        let fm = FileManager.default
+        let chunkSize = 64 * 1024
+        while true {
+            guard let header = try? handle.read(upToCount: 20), header.count == 20 else { break }
+            let uuidBytes = Array(header[0 ..< 16])
+            let id = UUID(uuid: (
+                uuidBytes[0], uuidBytes[1], uuidBytes[2], uuidBytes[3],
+                uuidBytes[4], uuidBytes[5], uuidBytes[6], uuidBytes[7],
+                uuidBytes[8], uuidBytes[9], uuidBytes[10], uuidBytes[11],
+                uuidBytes[12], uuidBytes[13], uuidBytes[14], uuidBytes[15]
+            ))
+            let length = Int(
+                (UInt32(header[16]) << 24) |
+                (UInt32(header[17]) << 16) |
+                (UInt32(header[18]) << 8) |
+                UInt32(header[19])
+            )
+            guard length > 0 else { continue }
+            guard let dest = destinationFor(id) else {
+                let currentOffset = (try? handle.offset()) ?? 0
+                try? handle.seek(toOffset: currentOffset + UInt64(length))
+                continue
+            }
+            let temp = dest.appendingPathExtension("tmp.\(UUID().uuidString)")
+            fm.createFile(atPath: temp.path, contents: nil)
+            guard let out = try? FileHandle(forWritingTo: temp) else {
+                try? fm.removeItem(at: temp)
+                break
+            }
+            var remaining = length
+            var ok = true
+            while remaining > 0 {
+                let take = min(chunkSize, remaining)
+                guard let chunk = try? handle.read(upToCount: take), !chunk.isEmpty else {
+                    ok = false
+                    break
+                }
+                do {
+                    try out.write(contentsOf: chunk)
+                } catch {
+                    ok = false
+                    break
+                }
+                remaining -= chunk.count
+            }
+            try? out.close()
+            if ok {
+                try? fm.removeItem(at: dest)
+                if (try? fm.moveItem(at: temp, to: dest)) != nil {
+                    written[id] = dest
+                } else {
+                    try? fm.removeItem(at: temp)
+                }
+            } else {
+                try? fm.removeItem(at: temp)
+                break
+            }
+        }
+        return written
+    }
+
     // MARK: - App Group Extension Credentials
 
     struct ExtensionAccess: Codable, Sendable, Equatable {

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-17", changes: [
+            "Lower iPhone and Duo memory use for GIFs, HTML previews, PDF reviews, and rich push notifications.",
             "Smoother iPhone and Duo streaming, faster multi-Mac search and Hubs loading, and shared image memory across paired Macs.",
             "Faster chat switching in Activity, smoother live Agent Browser frames, and snappier Settings and model picker search.",
             "Snappier typing, shortcuts, and streaming auto-scroll in long Mac chats.",

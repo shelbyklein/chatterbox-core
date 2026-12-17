@@ -182,9 +182,14 @@ private struct PDFReviewDocument: View {
             else { ProgressView() }
         }
         .task(id: revision) {
-            document = PDFDocument(url: url); locked = document?.isLocked == true
+            let targetURL = url
+            let loaded = await Task.detached(priority: .userInitiated) {
+                PDFDocument(url: targetURL)
+            }.value
+            guard !Task.isCancelled else { return }
+            document = loaded; locked = loaded?.isLocked == true
             password = ""; incorrect = false
-            ready(locked ? nil : document)
+            ready(locked ? nil : loaded)
         }
     }
 }

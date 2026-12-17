@@ -647,6 +647,7 @@ struct MobileReviewView: View {
                 seriesCache[targetIndex] = loaded
                 picture = loaded
             }
+            seriesCache = seriesCache.filter { abs($0.key - targetIndex) <= 1 }
             for neighbor in [targetIndex + 1, targetIndex - 1] where items.indices.contains(neighbor) {
                 guard !Task.isCancelled, pageIndex == targetIndex else { return }
                 if seriesCache[neighbor] == nil, let loaded = await items[neighbor].load(), !Task.isCancelled {
@@ -659,20 +660,25 @@ struct MobileReviewView: View {
                 picture = cached
             } else {
                 picture = nil
-                // Let the spinner show; a page renders in a moment.
-                await Task.yield()
                 guard !Task.isCancelled, pageIndex == targetIndex, let pdfPage = document.page(at: targetIndex) else { return }
-                let rendered = ReviewRendering.page(pdfPage, longSide: 2200)
+                nonisolated(unsafe) let pageRef = pdfPage
+                let rendered = await Task.detached(priority: .userInitiated) {
+                    ReviewRendering.page(pageRef, longSide: 2200)
+                }.value
+                guard !Task.isCancelled, pageIndex == targetIndex else { return }
                 pdfCache[targetIndex] = rendered
                 picture = rendered
             }
             pdfCache = pdfCache.filter { abs($0.key - targetIndex) <= 1 }
             for neighbor in [targetIndex + 1, targetIndex - 1] where neighbor >= 0 && neighbor < document.pageCount {
                 guard !Task.isCancelled, pageIndex == targetIndex else { return }
-                if pdfCache[neighbor] == nil {
-                    await Task.yield()
-                    guard !Task.isCancelled, pageIndex == targetIndex, let pdfPage = document.page(at: neighbor) else { return }
-                    pdfCache[neighbor] = ReviewRendering.page(pdfPage, longSide: 2200)
+                if pdfCache[neighbor] == nil, let pdfPage = document.page(at: neighbor) {
+                    nonisolated(unsafe) let pageRef = pdfPage
+                    let rendered = await Task.detached(priority: .utility) {
+                        ReviewRendering.page(pageRef, longSide: 2200)
+                    }.value
+                    guard !Task.isCancelled, pageIndex == targetIndex else { return }
+                    pdfCache[neighbor] = rendered
                 }
             }
         }
@@ -1099,25 +1105,38 @@ struct MobileReviewView: View {
         adding = true
         let notes = marks.map { ReviewNotes.Mark(page: $0.page, rect: $0.rect, comment: Self.oneLine($0.comment)) }
         let base = (name as NSString).deletingPathExtension
-        var images: [PendingImage] = []
+        let marksSnapshot = marks
+        let strokesSnapshot = strokes
+        let overallSnapshot = overall
         switch source {
         case .image(let image, let name):
-            if !marks.isEmpty || !strokes.isEmpty {
-                let marked = ReviewRendering.annotated(image, marks: marks.map(\.rect), strokes: strokes)
-                guard let pending = ReviewRendering.pending(marked, name: "Marked up \(base)") else { return failed() }
-                images.append(pending)
-            } else if alwaysAttachImage {
-                guard let pending = ReviewRendering.pending(image, name: base) else { return failed() }
-                images.append(pending)
+            let baseMessage = ReviewNotes.message(file: name, marks: notes, overall: "", originalAttached: originalAttached, drawn: !strokesSnapshot.isEmpty)
+            let text = appendMarkupNotes(baseMessage, colorLines: markupColorLines(for: nil), overallText: overallSnapshot)
+            let attachUnmarked = alwaysAttachImage
+            let rects = marksSnapshot.map(\.rect)
+            let hasMarkup = !marksSnapshot.isEmpty || !strokesSnapshot.isEmpty
+            Task { @MainActor in
+                var images: [PendingImage] = []
+                if hasMarkup {
+                    let pending = await Task.detached(priority: .userInitiated) {
+                        let marked = ReviewRendering.annotated(image, marks: rects, strokes: strokesSnapshot)
+                        return ReviewRendering.pending(marked, name: "Marked up \(base)")
+                    }.value
+                    guard let pending else { failed(); return }
+                    images.append(pending)
+                } else if attachUnmarked {
+                    let pending = await Task.detached(priority: .userInitiated) {
+                        ReviewRendering.pending(image, name: base)
+                    }.value
+                    guard let pending else { failed(); return }
+                    images.append(pending)
+                }
+                finish(MobileReviewResult(text: text, images: images))
             }
-            // The original is already in the session (or attached in the prompt when `originalAttached`).
-            let baseMessage = ReviewNotes.message(file: name, marks: notes, overall: "", originalAttached: originalAttached, drawn: !strokes.isEmpty)
-            let text = appendMarkupNotes(baseMessage, colorLines: markupColorLines(for: nil), overallText: overall)
-            finish(MobileReviewResult(text: text, images: images))
         case .series(let items, _):
-            let pages = Set(marks.compactMap(\.page) + strokes.compactMap(\.page)).sorted()
+            let pages = Set(marksSnapshot.compactMap(\.page) + strokesSnapshot.compactMap(\.page)).sorted()
             if pages.isEmpty {
-                let text = ReviewNotes.message(file: name, marks: [], overall: overall, originalAttached: originalAttached)
+                let text = ReviewNotes.message(file: name, marks: [], overall: overallSnapshot, originalAttached: originalAttached)
                 finish(MobileReviewResult(text: text, images: []))
             } else {
                 Task { @MainActor in
@@ -1136,18 +1155,22 @@ struct MobileReviewView: View {
                             loaded = item.initialImage
                         }
                         guard let sourceImage = loaded else { failed(); return }
-                        let itemMarks = marks.filter { $0.page == number }
-                        let itemStrokes = strokes.filter { $0.page == number }
-                        let marked = ReviewRendering.annotated(sourceImage, marks: itemMarks.map(\.rect), strokes: itemStrokes)
+                        let itemMarks = marksSnapshot.filter { $0.page == number }
+                        let itemStrokes = strokesSnapshot.filter { $0.page == number }
+                        let itemRects = itemMarks.map(\.rect)
                         let itemBase = (item.name as NSString).deletingPathExtension
-                        guard let pending = ReviewRendering.pending(marked, name: "Marked up \(itemBase)") else { failed(); return }
+                        let pending = await Task.detached(priority: .userInitiated) {
+                            let marked = ReviewRendering.annotated(sourceImage, marks: itemRects, strokes: itemStrokes)
+                            return ReviewRendering.pending(marked, name: "Marked up \(itemBase)")
+                        }.value
+                        guard let pending else { failed(); return }
                         builtImages.append(pending)
                         let reviewMarks = itemMarks.map { ReviewNotes.Mark(page: nil, rect: $0.rect, comment: Self.oneLine($0.comment)) }
                         let itemMessage = ReviewNotes.message(file: item.name, marks: reviewMarks, overall: "",
                                                               originalAttached: originalAttached, drawn: !itemStrokes.isEmpty)
                         sections.append(appendMarkupNotes(itemMessage, colorLines: markupColorLines(for: number), overallText: ""))
                     }
-                    let trimmedOverall = overall.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let trimmedOverall = overallSnapshot.trimmingCharacters(in: .whitespacesAndNewlines)
                     var combined = sections.joined(separator: "\n\n")
                     if !trimmedOverall.isEmpty {
                         combined = combined.isEmpty ? trimmedOverall : combined + "\n\nOverall: " + trimmedOverall
@@ -1156,17 +1179,8 @@ struct MobileReviewView: View {
                 }
             }
         case .pdf(let document, let name, _):
-            let pages = Set(marks.compactMap(\.page) + strokes.compactMap(\.page)).sorted()
-            for number in pages {
-                guard let pdfPage = document.page(at: number - 1) else { continue }
-                let shot = ReviewRendering.page(pdfPage, longSide: 1800)
-                let pageMarksList = marks.filter { $0.page == number }.map(\.rect)
-                let pageStrokesList = strokes.filter { $0.page == number }
-                let marked = ReviewRendering.annotated(shot, marks: pageMarksList, strokes: pageStrokesList)
-                guard let pending = ReviewRendering.pending(marked, name: "Marked up \(base) page \(number)") else { return failed() }
-                images.append(pending)
-            }
-            let baseMessage = ReviewNotes.message(file: name, marks: notes, overall: "", attachedPages: pages, drawn: !strokes.isEmpty)
+            let pages = Set(marksSnapshot.compactMap(\.page) + strokesSnapshot.compactMap(\.page)).sorted()
+            let baseMessage = ReviewNotes.message(file: name, marks: notes, overall: "", attachedPages: pages, drawn: !strokesSnapshot.isEmpty)
             var extraColorBlocks: [String] = []
             for number in pages {
                 let lines = markupColorLines(for: number)
@@ -1177,9 +1191,27 @@ struct MobileReviewView: View {
             var parts: [String] = []
             if !baseMessage.isEmpty { parts.append(baseMessage) }
             if !extraColorBlocks.isEmpty { parts.append(extraColorBlocks.joined(separator: "\n\n")) }
-            let trimmedOverall = overall.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedOverall = overallSnapshot.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmedOverall.isEmpty { parts.append(parts.isEmpty ? trimmedOverall : "Overall: \(trimmedOverall)") }
-            finish(MobileReviewResult(text: parts.joined(separator: "\n\n"), images: images))
+            let finalText = parts.joined(separator: "\n\n")
+            nonisolated(unsafe) let docRef = document
+            Task { @MainActor in
+                let builtImages: [PendingImage]? = await Task.detached(priority: .userInitiated) {
+                    var out: [PendingImage] = []
+                    for number in pages {
+                        guard let pdfPage = docRef.page(at: number - 1) else { continue }
+                        let shot = ReviewRendering.page(pdfPage, longSide: 1800)
+                        let pageMarksList = marksSnapshot.filter { $0.page == number }.map(\.rect)
+                        let pageStrokesList = strokesSnapshot.filter { $0.page == number }
+                        let marked = ReviewRendering.annotated(shot, marks: pageMarksList, strokes: pageStrokesList)
+                        guard let pending = ReviewRendering.pending(marked, name: "Marked up \(base) page \(number)") else { return nil }
+                        out.append(pending)
+                    }
+                    return out
+                }.value
+                guard let builtImages else { failed(); return }
+                finish(MobileReviewResult(text: finalText, images: builtImages))
+            }
         }
     }
 

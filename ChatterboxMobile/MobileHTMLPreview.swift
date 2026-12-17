@@ -18,6 +18,7 @@ struct HTMLPreview: View {
     var maxHeight: CGFloat = 640
     @State private var height: CGFloat = 160
     @State private var width: CGFloat = 360
+    @State private var visible = true
 
     private var isPage: Bool {
         if case .svg = source { return false }
@@ -30,13 +31,22 @@ struct HTMLPreview: View {
     }
 
     var body: some View {
-        PreviewWebView(source: source, height: $height)
-            .frame(maxWidth: .infinity)
-            .frame(height: frameHeight)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .background(Color.white)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+        Group {
+            if visible {
+                PreviewWebView(source: source, height: $height)
+            } else {
+                Color.white
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: frameHeight)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .modifier(ImageVisibility(report: { now in
+            if visible != now { visible = now }
+        }))
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
     }
 }
 
