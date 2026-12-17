@@ -101,42 +101,51 @@ struct CategorizedChatsSidebar<HeaderContent: View, RowContent: View>: View {
         }
     }
 
-    private var validCategoryIDs: Set<UUID> {
-        Set(model.orderedChatCategories.map(\.id))
-    }
-
-    private func chats(in categoryID: UUID?) -> [MacChatEntry] {
-        let filtered: [ChatSession]
-        if let categoryID {
-            filtered = chats.filter { $0.record.chatCategoryID == categoryID }
-        } else {
-            filtered = chats.filter { session in
-                guard let cid = session.record.chatCategoryID else { return true }
-                return !validCategoryIDs.contains(cid)
-            }
+    /// Groups local and peer chats by category in a single O(N + P) pass instead of
+    /// filtering all chats/peers and rebuilding `validCategoryIDs` per category.
+    private func buildCategoryBuckets(categories: [ChatCategory]) -> [UUID?: [MacChatEntry]] {
+        let validIDs = Set(categories.map(\.id))
+        var localByCategory: [UUID?: [ChatSession]] = [:]
+        for session in chats {
+            let bucket: UUID? = session.record.chatCategoryID.flatMap { validIDs.contains($0) ? $0 : nil }
+            localByCategory[bucket, default: []].append(session)
         }
-        let known = validCategoryIDs
-        let remote = peers.filter { row in
-            let category = row.category.flatMap { known.contains($0) ? $0 : nil }
-            return category == categoryID
+        var peersByCategory: [UUID?: [ThreadListing]] = [:]
+        for row in peers {
+            let bucket: UUID? = row.category.flatMap { validIDs.contains($0) ? $0 : nil }
+            peersByCategory[bucket, default: []].append(row)
         }
-        let manual = model.chatCategories.chatOrder(for: categoryID)
-        return MacChatEntry.merge(model.orderedChats(filtered, in: categoryID), remote, sort: .currentForChats,
-                                  fixed: Set(manual + model.pinnedThreadIDs))
+        let pinnedIDs = model.pinnedThreadIDs
+        var merged: [UUID?: [MacChatEntry]] = [:]
+        let allBuckets: [UUID?] = categories.map { Optional($0.id) } + [nil]
+        for bucket in allBuckets {
+            let local = localByCategory[bucket] ?? []
+            let remote = peersByCategory[bucket] ?? []
+            let manual = model.chatCategories.chatOrder(for: bucket)
+            merged[bucket] = MacChatEntry.merge(
+                model.orderedChats(local, in: bucket),
+                remote,
+                sort: .currentForChats,
+                fixed: Set(manual + pinnedIDs)
+            )
+        }
+        return merged
     }
 
     var body: some View {
+        let categories = model.orderedChatCategories
+        let buckets = buildCategoryBuckets(categories: categories)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 8) {
                 headerContent()
-                ForEach(model.orderedChatCategories) { category in
-                    let groupChats = chats(in: category.id)
+                ForEach(categories) { category in
+                    let groupChats = buckets[category.id] ?? []
                     if !isFiltering || !groupChats.isEmpty {
                         categorySection(category: category, groupChats: groupChats)
                     }
                 }
-                let uncategorized = chats(in: nil)
-                if model.orderedChatCategories.isEmpty {
+                let uncategorized = buckets[nil] ?? []
+                if categories.isEmpty {
                     if !uncategorized.isEmpty {
                         groupRows(uncategorized, in: nil)
                             .padding(cardMode ? 0 : 4)

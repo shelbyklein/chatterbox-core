@@ -962,12 +962,19 @@ private struct AppearanceSettingsView: View {
 /// chat, and each agent's own global file. Read-only previews come from the same Prompts
 /// functions a launch uses.
 struct InstructionsSettingsView: View {
+    private struct ProjectFileInfo: Identifiable, Sendable {
+        let name: String
+        let folder: String
+        let claude: String
+        let codex: String
+        let summary: String
+        var id: String { folder }
+    }
+
     @AppStorage("defaultPersonality") private var personality = Personality.friendly
     @Environment(AppModel.self) private var model
-    @State private var draft = Prompts.userInstructions
-    @State private var saved = Prompts.userInstructions
-    /// Each project's handed-across file, per agent: (name, folder, Claude's, Codex's).
-    @State private var projectFiles: [(name: String, folder: String, claude: String, codex: String)] = []
+    /// Each project's handed-across file, per agent, with precomputed summary loaded off-main.
+    @State private var projectFiles: [ProjectFileInfo] = []
 
     var body: some View {
         Form {
@@ -999,13 +1006,13 @@ struct InstructionsSettingsView: View {
                 if projectFiles.isEmpty {
                     Text("No projects yet.").font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(projectFiles, id: \.folder) { project in
+                ForEach(projectFiles) { project in
                     DisclosureGroup {
                         if !project.claude.isEmpty { Text("Claude gets").font(.caption.weight(.medium)); preview(project.claude) }
                         if !project.codex.isEmpty { Text("Codex gets").font(.caption.weight(.medium)); preview(project.codex) }
                     } label: {
                         LabeledContent(project.name) {
-                            Text(handedAcross(project.folder, claude: project.claude, codex: project.codex)).font(.caption).foregroundStyle(.secondary)
+                            Text(project.summary).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .disabled(project.claude.isEmpty && project.codex.isEmpty)
@@ -1016,24 +1023,9 @@ struct InstructionsSettingsView: View {
                 Text("Claude gets the project's AGENTS.md and Codex gets its CLAUDE.md, so one file reaches both. Skipped when CLAUDE.md already imports AGENTS.md (an @AGENTS.md line), since Claude reads it then.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            .task(id: model.sidebarProjects.compactMap(\.record.projectFolder)) { loadProjectFiles() }
+            .task(id: model.sidebarProjects.compactMap(\.record.projectFolder)) { await loadProjectFiles() }
 
-            Section {
-                TextEditor(text: $draft)
-                    .font(.system(.callout, design: .monospaced))
-                    .frame(height: 170)
-                HStack {
-                    Button("Save") { save() }.disabled(draft == saved)
-                    Button("Revert") { draft = saved }.disabled(draft == saved)
-                    Spacer()
-                    Button("Show File") { reveal(Prompts.userInstructionsFile) }
-                }
-            } header: {
-                Text("Your instructions for every session")
-            } footer: {
-                Text("Sent to both agents. New sessions get them in their instructions; ongoing sessions get the update with your next message. Stored in \((Prompts.userInstructionsFile.path as NSString).abbreviatingWithTildeInPath).")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+            UserInstructionsEditorSection()
 
             Section {
                 fileRow("Claude Code: ~/.claude/CLAUDE.md", "\(NSHomeDirectory())/.claude/CLAUDE.md")
@@ -1049,22 +1041,10 @@ struct InstructionsSettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func save() {
-        let url = Prompts.userInstructionsFile
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? draft.write(to: url, atomically: true, encoding: .utf8)
-        saved = draft
-    }
-
     private func fileRow(_ title: String, _ path: String) -> some View {
         LabeledContent(title) {
             Button(FileManager.default.fileExists(atPath: path) ? "Edit" : "Create") { openForEditing(path) }
         }
-    }
-
-    private func reveal(_ url: URL) {
-        if !FileManager.default.fileExists(atPath: url.path) { save() }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     private func preview(_ text: String) -> some View {
@@ -1078,7 +1058,7 @@ struct InstructionsSettingsView: View {
     }
 
     /// What each agent gets from the project, in a few words.
-    private func handedAcross(_ folder: String, claude: String, codex: String) -> String {
+    nonisolated private static func handedAcross(_ folder: String, claude: String, codex: String) -> String {
         func has(_ name: String) -> Bool {
             ((try? String(contentsOfFile: folder + "/" + name, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }
@@ -1090,15 +1070,61 @@ struct InstructionsSettingsView: View {
         return parts.isEmpty ? "No CLAUDE.md or AGENTS.md" : parts.joined(separator: " \u{00B7} ")
     }
 
-    /// Each project's file for the other agent, as a launch builds it.
-    private func loadProjectFiles() {
+    /// Each project's file for the other agent, loaded off the main thread.
+    private func loadProjectFiles() async {
         var seen = Set<String>()
-        projectFiles = model.sidebarProjects.compactMap { session in
+        let inputs: [(name: String, folder: String)] = model.sidebarProjects.compactMap { session in
             guard let folder = session.record.projectFolder, seen.insert(folder).inserted else { return nil }
-            return (session.projectName, folder,
-                    Prompts.crossAgentProjectFile(for: .claude, folder: folder), Prompts.crossAgentProjectFile(for: .codex, folder: folder))
+            return (session.projectName, folder)
         }
-        .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let loaded = await Task.detached(priority: .userInitiated) {
+            inputs.map { item -> ProjectFileInfo in
+                let claude = Prompts.crossAgentProjectFile(for: .claude, folder: item.folder)
+                let codex = Prompts.crossAgentProjectFile(for: .codex, folder: item.folder)
+                let summary = Self.handedAcross(item.folder, claude: claude, codex: codex)
+                return ProjectFileInfo(name: item.name, folder: item.folder, claude: claude, codex: codex, summary: summary)
+            }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }.value
+        guard !Task.isCancelled else { return }
+        projectFiles = loaded
+    }
+}
+
+/// Isolated so typing in user instructions doesn't re-evaluate the rest of `InstructionsSettingsView`.
+private struct UserInstructionsEditorSection: View {
+    @State private var draft = Prompts.userInstructions
+    @State private var saved = Prompts.userInstructions
+
+    var body: some View {
+        Section {
+            TextEditor(text: $draft)
+                .font(.system(.callout, design: .monospaced))
+                .frame(height: 170)
+            HStack {
+                Button("Save") { save() }.disabled(draft == saved)
+                Button("Revert") { draft = saved }.disabled(draft == saved)
+                Spacer()
+                Button("Show File") { reveal(Prompts.userInstructionsFile) }
+            }
+        } header: {
+            Text("Your instructions for every session")
+        } footer: {
+            Text("Sent to both agents. New sessions get them in their instructions; ongoing sessions get the update with your next message. Stored in \((Prompts.userInstructionsFile.path as NSString).abbreviatingWithTildeInPath).")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func save() {
+        let url = Prompts.userInstructionsFile
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? draft.write(to: url, atomically: true, encoding: .utf8)
+        saved = draft
+    }
+
+    private func reveal(_ url: URL) {
+        if !FileManager.default.fileExists(atPath: url.path) { save() }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }
 

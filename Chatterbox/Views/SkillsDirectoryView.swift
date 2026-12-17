@@ -195,22 +195,38 @@ struct SkillsDirectoryView: View {
     }
 
     private var categoryBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let entries = catalog.entries
+        var countsByCategory: [String: Int] = [:]
+        var uncategorized = 0
+        for entry in entries {
+            if entry.categories.isEmpty {
+                uncategorized += 1
+            } else {
+                var seen = Set<String>()
+                for cat in entry.categories {
+                    let key = cat.lowercased()
+                    if seen.insert(key).inserted {
+                        countsByCategory[key, default: 0] += 1
+                    }
+                }
+            }
+        }
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                filterChip("All", count: catalog.entries.count, active: selectedFilter == .all) {
+                filterChip("All", count: entries.count, active: selectedFilter == .all) {
                     selectedFilter = .all
                 }
                 filterChip("Global", count: globalSkillIDs.count, icon: "globe", active: selectedFilter == .global) {
                     selectedFilter = .global
                 }
                 ForEach(catalog.categories, id: \.self) { cat in
-                    let count = SkillCatalog.entries(inCategory: cat, from: catalog.entries).count
+                    let count = countsByCategory[cat.lowercased()] ?? 0
                     filterChip(cat, count: count, active: selectedFilter == .category(cat)) {
                         selectedFilter = .category(cat)
                     }
                 }
-                if uncategorizedCount > 0 {
-                    filterChip("Uncategorized", count: uncategorizedCount, active: selectedFilter == .uncategorized) {
+                if uncategorized > 0 {
+                    filterChip("Uncategorized", count: uncategorized, active: selectedFilter == .uncategorized) {
                         selectedFilter = .uncategorized
                     }
                 }
@@ -347,11 +363,14 @@ struct SkillsDirectoryView: View {
     }
 
     private var skillRepoSidebar: some View {
-        ScrollView {
+        let entries = filteredEntries
+        let activeID = currentEntry?.id
+        let globals = globalSkillIDs
+        return ScrollView {
             LazyVStack(spacing: 3) {
-                ForEach(filteredEntries) { entry in
-                    let isSelected = currentEntry?.id == entry.id
-                    let isGlobal = globalSkillIDs.contains(entry.id)
+                ForEach(entries) { entry in
+                    let isSelected = activeID == entry.id
+                    let isGlobal = globals.contains(entry.id)
                     let scopedCount = explicitSkillScopeCount(entry.id)
                     Button { selectedSkillID = entry.id } label: {
                         HStack(spacing: 8) {

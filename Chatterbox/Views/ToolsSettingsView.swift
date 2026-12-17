@@ -140,10 +140,6 @@ struct ToolsSettingsView: View {
         return list
     }
 
-    private var currentSegment: Segment {
-        allSegments.first(where: { $0.scope.key == scopeName }) ?? allSegments[0]
-    }
-
     private func matches(_ text: String, subtitle: String? = nil) -> Bool {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return true }
@@ -158,9 +154,10 @@ struct ToolsSettingsView: View {
     }
 
     var body: some View {
-        let current = currentSegment
+        let segments = allSegments
+        let current = segments.first(where: { $0.scope.key == scopeName }) ?? segments[0]
         HStack(spacing: 0) {
-            segmentSidebar(selectedKey: current.scope.key)
+            segmentSidebar(segments: segments, selectedKey: current.scope.key)
                 .frame(width: 215)
             Divider()
             ToolsPanel(
@@ -180,17 +177,31 @@ struct ToolsSettingsView: View {
         }
     }
 
-    private func segmentSidebar(selectedKey: String) -> some View {
-        let tagSegs = allSegments.filter { if case .tag = $0.scope { return matches($0.title, subtitle: $0.subtitle) }; return false }
-        let hubSegs = allSegments.filter { if case .hub = $0.scope { return matches($0.title, subtitle: $0.subtitle) }; return false }
-        let agentSegs = allSegments.filter { if case .agent = $0.scope { return matches($0.title, subtitle: $0.subtitle) }; return false }
-        let studioSegs = allSegments.filter { if case .studio = $0.scope { return matches($0.title) }; return false }
-        let projectSegs = allSegments.filter { if case .project = $0.scope { return matches($0.title) }; return false }
-        let chatSegs = allSegments.filter {
-            switch $0.scope {
-            case .chats: return matches($0.title, subtitle: $0.subtitle)
-            case .chat: return matches($0.title)
-            default: return false
+    private func segmentSidebar(segments: [Segment], selectedKey: String) -> some View {
+        var tagSegs: [Segment] = []
+        var hubSegs: [Segment] = []
+        var agentSegs: [Segment] = []
+        var studioSegs: [Segment] = []
+        var projectSegs: [Segment] = []
+        var chatSegs: [Segment] = []
+        for seg in segments {
+            switch seg.scope {
+            case .tag:
+                if matches(seg.title, subtitle: seg.subtitle) { tagSegs.append(seg) }
+            case .hub:
+                if matches(seg.title, subtitle: seg.subtitle) { hubSegs.append(seg) }
+            case .agent:
+                if matches(seg.title, subtitle: seg.subtitle) { agentSegs.append(seg) }
+            case .studio:
+                if matches(seg.title) { studioSegs.append(seg) }
+            case .project:
+                if matches(seg.title) { projectSegs.append(seg) }
+            case .chats:
+                if matches(seg.title, subtitle: seg.subtitle) { chatSegs.append(seg) }
+            case .chat:
+                if matches(seg.title) { chatSegs.append(seg) }
+            default:
+                break
             }
         }
         let visibleChatSegs = searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Array(chatSegs.prefix(26)) : chatSegs
@@ -215,7 +226,7 @@ struct ToolsSettingsView: View {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if matches("All Sessions", subtitle: "Universal Chatterbox") {
                         sectionHeader("Universal")
-                        segmentRow(allSegments[0], selected: selectedKey == allSegments[0].scope.key)
+                        segmentRow(segments[0], selected: selectedKey == segments[0].scope.key)
                     }
                     if !tagSegs.isEmpty {
                         sectionHeader("Playbooks")

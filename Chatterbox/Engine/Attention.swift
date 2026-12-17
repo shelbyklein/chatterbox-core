@@ -335,6 +335,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
             }
         }
         if updatesBadge { refreshBadge() }
+        MacActivityDismissals.shared.reconcile(session)
     }
 
     func refreshBadge() {

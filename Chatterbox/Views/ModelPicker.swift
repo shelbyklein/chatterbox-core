@@ -692,7 +692,7 @@ struct ModelPopover: View {
                         }
                     }
                 }
-                .id(searching ? "search:" + query : provider.rawValue)
+                .id(searching ? "search" : provider.rawValue)
                 .onChange(of: expanded) {
                     let row = expanded ? shown.first(where: \.extra) : shown.first
                     if let row { proxy.scrollTo(row.id, anchor: .top) }

@@ -705,10 +705,12 @@ struct MCPServersSettingsView: View {
     }
 
     private var repoSidebar: some View {
-        ScrollView {
+        let entries = filteredRepo
+        let activeID = currentServer?.id
+        return ScrollView {
             LazyVStack(spacing: 3) {
-                ForEach(filteredRepo) { entry in
-                    let isSelected = currentServer?.id == entry.id
+                ForEach(entries) { entry in
+                    let isSelected = activeID == entry.id
                     let globalOn = isEffectiveOn(entry, scope: .chatterbox, parents: [])
                     let scopedCount = explicitScopeCount(entry)
                     Button { selectedID = entry.id } label: {
@@ -1117,10 +1119,12 @@ struct ConnectorsSettingsView: View {
     }
 
     private var sidebar: some View {
-        ScrollView {
+        let entries = filteredConnectors
+        let activeID = currentConnector?.id
+        return ScrollView {
             LazyVStack(spacing: 3) {
-                ForEach(filteredConnectors) { item in
-                    let isSelected = currentConnector?.id == item.id
+                ForEach(entries) { item in
+                    let isSelected = activeID == item.id
                     let globalOn = isEffectiveOn(item, scope: .chatterbox, parents: [])
                     let scopedCount = explicitEnabledCount(item)
                     Button { selectedID = item.id } label: {

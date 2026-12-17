@@ -388,23 +388,10 @@ struct AgentBrowserView: View {
                             .buttonStyle(.borderedProminent)
                     }
                 } else {
-                    AgentBrowserCanvasView(
+                    AgentBrowserLiveViewport(
                         client: client,
-                        frame: client.currentFrame,
-                        viewportSize: CGSize(width: client.viewportWidth, height: client.viewportHeight),
                         onFocusAddressBar: { urlFocused = true }
                     )
-                    .clipped()
-                    if client.currentFrame == nil {
-                        VStack(spacing: 10) {
-                            ProgressView()
-                            Text("Connecting to Chrome…")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(16)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
-                    }
                 }
             }
         }
@@ -778,6 +765,35 @@ struct AgentBrowserSaveSecretCard: View {
     }
 }
 
+/// Isolates `client.currentFrame` observation to a leaf view so 15–30 fps screencast frames
+/// never rebuild `AgentBrowserView`'s navigation bar or 923-line tab sidebar.
+private struct AgentBrowserLiveViewport: View {
+    let client: AgentBrowserClient
+    let onFocusAddressBar: () -> Void
+
+    var body: some View {
+        ZStack {
+            AgentBrowserCanvasView(
+                client: client,
+                frame: client.currentFrame,
+                viewportSize: CGSize(width: client.viewportWidth, height: client.viewportHeight),
+                onFocusAddressBar: onFocusAddressBar
+            )
+            .clipped()
+            if client.currentFrame == nil {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("Connecting to Chrome…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(16)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+}
+
 /// The Agent Browser's tab list (Shelby, 2026-12-08): the chat you're in on top and open, other
 /// chats' tabs closed, everything else folded at the bottom (BrowserTabListLayout); no group
 /// colors, and the tab that's showing in solid accent blue. Its own view so a test can render it
@@ -798,10 +814,10 @@ private struct AgentBrowserCanvasView: NSViewRepresentable {
     func updateNSView(_ nsView: AgentBrowserNSView, context: Context) {
         nsView.client = client
         nsView.onFocusAddressBar = onFocusAddressBar
+        let sizeChanged = nsView.viewportSize != viewportSize
         nsView.viewportSize = viewportSize
-        if nsView.frameImage !== frame {
-            nsView.frameImage = frame
-            nsView.needsDisplay = true
+        if nsView.frameImage !== frame || sizeChanged {
+            nsView.updateFrame(frame)
         }
     }
 }
@@ -811,19 +827,41 @@ private final class AgentBrowserNSView: NSView {
     var onFocusAddressBar: (() -> Void)?
     var frameImage: NSImage?
     var viewportSize: CGSize = CGSize(width: 1440, height: 960)
+    private let imageLayer = CALayer()
     private var tracking: NSTrackingArea?
     private var pressedButtonsMask = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
-        clipsToBounds = true
+        configureLayers()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+        configureLayers()
+    }
+
+    private func configureLayers() {
         wantsLayer = true
         clipsToBounds = true
+        layer?.backgroundColor = NSColor(white: 0.08, alpha: 1).cgColor
+        imageLayer.contentsGravity = .resize
+        imageLayer.magnificationFilter = .trilinear
+        imageLayer.minificationFilter = .trilinear
+        layer?.addSublayer(imageLayer)
+    }
+
+    func updateFrame(_ image: NSImage?) {
+        frameImage = image
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            imageLayer.contents = cg
+            imageLayer.frame = renderedRect()
+        } else {
+            imageLayer.contents = nil
+        }
+        CATransaction.commit()
     }
 
     override var acceptsFirstResponder: Bool { true }
@@ -852,6 +890,10 @@ private final class AgentBrowserNSView: NSView {
 
     override func layout() {
         super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        imageLayer.frame = renderedRect()
+        CATransaction.commit()
         syncContainerMetrics()
     }
 
@@ -877,12 +919,7 @@ private final class AgentBrowserNSView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor(white: 0.08, alpha: 1).setFill()
-        bounds.fill()
-        guard let image = frameImage else { return }
-        let dest = renderedRect()
-        NSGraphicsContext.current?.imageInterpolation = .high
-        image.draw(in: dest, from: .zero, operation: .sourceOver, fraction: 1)
+        // Rendered directly via GPU-composited `imageLayer.contents` (CGImage).
     }
 
     private func cdpPoint(for event: NSEvent) -> (Double, Double)? {

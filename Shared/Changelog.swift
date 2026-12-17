@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-17", changes: [
+            "Faster chat switching in Activity, smoother live Agent Browser frames, and snappier Settings and model picker search.",
             "Snappier typing, shortcuts, and streaming auto-scroll in long Mac chats.",
             "Smoother streaming for long Markdown replies, code blocks, and interactive cards on Mac and iOS.",
             "Made iPhone and Duo Activity scrolling smoother, cut background polling and battery use with multiple paired Macs, and fixed agent avatar flicker.",

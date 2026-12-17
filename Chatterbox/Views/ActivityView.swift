@@ -53,6 +53,7 @@ final class MacActivityDismissals {
     }
 
     func reconcile(_ sessions: [ChatSession]) {
+        guard !records.isEmpty else { return }
         let byID = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id.uuidString, $0) })
         var changed = false
         for id in Array(records.keys) {
@@ -65,6 +66,22 @@ final class MacActivityDismissals {
                 records[id]?.queuedCount = nil
                 changed = true
             }
+        }
+        if changed { save() }
+    }
+
+    func reconcile(_ session: ChatSession) {
+        guard !records.isEmpty, session.record.archivedAt == nil else { return }
+        let id = session.id.uuidString
+        guard records[id] != nil else { return }
+        var changed = false
+        if !session.isRunning && !session.hasBackgroundWork && records[id]?.runningKey != nil {
+            records[id]?.runningKey = nil
+            changed = true
+        }
+        if session.queuedItems.isEmpty && records[id]?.queuedCount != nil {
+            records[id]?.queuedCount = nil
+            changed = true
         }
         if changed { save() }
     }
@@ -333,7 +350,7 @@ struct ActivitySidebar: View {
             LazyVStack(alignment: .leading, spacing: 14) { underAgentsSections }
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("agents-sidebar-activity")
-                .onChange(of: model.sessions.map { "\($0.id)-\($0.isRunning)-\($0.queuedItems.count)" }, initial: true) {
+                .onAppear {
                     dismissals.reconcile(model.sessions)
                 }
         } else {
@@ -471,11 +488,11 @@ struct ActivitySidebar: View {
         }
         .accessibilityLabel("Activity")
         .accessibilityIdentifier("mac-activity-sidebar")
-        .onAppear { desk.appeared() }
-        .onDisappear { desk.disappeared() }
-        .onChange(of: model.sessions.map { "\($0.id)-\($0.isRunning)-\($0.queuedItems.count)" }, initial: true) {
+        .onAppear {
+            desk.appeared()
             dismissals.reconcile(model.sessions)
         }
+        .onDisappear { desk.disappeared() }
     }
 
     // MARK: - Agents section
@@ -521,106 +538,7 @@ struct ActivitySidebar: View {
     }
 
     private func agentCircle(_ item: ActivityAgentItem, size: CGFloat) -> some View {
-        // The picture fills the cell inside its model ring (3.5pt gap each side).
-        let avatar = max(32, size - 8)
-        let session = item.session
-        let selected = model.selectedID == item.sessionID
-        let modelColor = session.map { appearance.style.color(for: $0) } ?? Color.accentColor
-        let running = session?.isRunning == true || (item.agent.map { $0.isRunning == true || desk.runningAgents.contains($0.id) } ?? false)
-        let waiting = session?.isWaitingOnYou == true
-        let unread = Attention.shared.unread.contains(item.sessionID)
-        let hasQueued = !(session?.queuedItems.isEmpty ?? true)
-        let modelLabel = session?.record.provider.label ?? session?.record.backend.label ?? ""
-        let helpParts = [
-            item.name,
-            (!item.scopeLabel.isEmpty && item.scopeLabel.caseInsensitiveCompare(item.name) != .orderedSame) ? item.scopeLabel : nil,
-            modelLabel.isEmpty ? nil : modelLabel
-        ].compactMap { $0 }
-
-        return Button {
-            if let session {
-                open(session)
-            } else {
-                Task { await desk.openWhenListed(item.sessionID, in: model) }
-            }
-        } label: {
-            ZStack(alignment: .bottomTrailing) {
-                ZStack {
-                    if let agent = item.agent {
-                        DeskAgentAvatar(agent: agent, size: avatar)
-                    } else {
-                        Circle()
-                            .fill(modelColor.opacity(0.16))
-                            .frame(width: avatar, height: avatar)
-                            .overlay {
-                                Image(systemName: "person.fill")
-                                    .font(.system(size: avatar * 0.42, weight: .semibold))
-                                    .foregroundStyle(modelColor)
-                            }
-                    }
-                }
-                .padding(3.5)
-                .background(
-                    Circle()
-                        .fill(selected ? modelColor.opacity(0.16) : Color.clear)
-                )
-                .overlay(
-                    Circle()
-                        .strokeBorder(modelColor.opacity(selected ? 1.0 : 0.85), lineWidth: selected ? 3 : 2.25)
-                )
-                .contentShape(Circle())
-
-                if waiting {
-                    Circle()
-                        .fill(Color.attention)
-                        .frame(width: 15, height: 15)
-                        .overlay {
-                            Image(systemName: "exclamationmark")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
-                } else if running {
-                    Circle()
-                        .fill(Color(nsColor: .controlBackgroundColor))
-                        .frame(width: 16, height: 16)
-                        .overlay {
-                            ActivitySpinner(color: modelColor)
-                                .frame(width: 10, height: 10)
-                        }
-                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
-                } else if unread {
-                    Circle()
-                        .fill(Color.blue)
-                        .frame(width: 11, height: 11)
-                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
-                } else if hasQueued {
-                    Circle()
-                        .fill(appearance.style.queuedColor)
-                        .frame(width: 11, height: 11)
-                        .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .help(helpParts.joined(separator: " \u{00B7} "))
-        .accessibilityLabel(helpParts.joined(separator: ", "))
-        .accessibilityIdentifier("activity-agent-\(item.id.uuidString)")
-        .contextMenu {
-            if unread {
-                Button { Attention.shared.markSeen(item.sessionID) } label: {
-                    Label("Mark as Read", systemImage: "checkmark.circle")
-                }
-            }
-            if let agent = item.agent {
-                Button("Check Now") { Task { await desk.runAgent(agent.id) } }
-                    .disabled(running)
-            }
-            if let session {
-                if unread || item.agent != nil { Divider() }
-                menu(session)
-            }
-        }
+        AgentCircleView(item: item, size: size, open: open, menu: menu)
     }
 
     // MARK: - Section rendering
@@ -688,59 +606,207 @@ struct ActivitySidebar: View {
     }
 
     private func cardItem(_ entry: Entry) -> some View {
-        ThreadCard(
-            session: entry.session,
-            expanded: false,
-            iconOnly: false,
-            selected: model.selectedID == entry.session.id,
-            showsThumbnail: false,
-            showOrigin: true
-        ) {
-            open(entry.session)
+        CardItemView(entry: entry, open: open) {
+            AnyView(entryMenu(entry))
         }
-        .contextMenu { entryMenu(entry) }
     }
 
     private func rowItem(_ entry: Entry) -> some View {
-        let selected = model.selectedID == entry.session.id
-        let children = model.childChats(of: entry.session)
-        let waiting = entry.session.isWaitingOnYou || children.contains(where: \.isWaitingOnYou)
-        return VStack(alignment: .leading, spacing: 2) {
-            SidebarRow(session: entry.session, shortcut: nil, showOrigin: true)
-                .padding(.horizontal, 8)
-                .padding(.vertical, sidebarRowSpacing / 2 + 4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(selected ? SessionMarks.selectedFill : Color.clear)
-                        .needsYouBar(waiting)
-                )
-                .contentShape(Rectangle())
-                .onTapGesture { open(entry.session) }
-                .contextMenu { entryMenu(entry) }
-            ForEach(children) { child in
-                let childSelected = model.selectedID == child.id
-                SidebarRow(session: child, shortcut: nil, compact: true)
-                    .padding(.vertical, 3)
-                    .padding(.leading, 26)
-                    .padding(.trailing, 8)
-                    .overlay(alignment: .leading) {
-                        Image(systemName: child.record.worktreeOf != nil ? "arrow.triangle.branch"
-                              : child.record.workOf != nil ? "arrow.turn.down.right"
-                              : child.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath"
-                              : "bubble.left.and.bubble.right")
-                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-                            .padding(.leading, 10)
+        RowItemView(
+            entry: entry,
+            sidebarRowSpacing: sidebarRowSpacing,
+            open: open,
+            entryMenu: { AnyView(entryMenu(entry)) },
+            menu: menu
+        )
+    }
+
+    // MARK: - Leaf selection views (isolate model.selectedID from bucket recomputation)
+
+    private struct AgentCircleView: View {
+        @Environment(AppModel.self) private var model
+        let item: ActivityAgentItem
+        let size: CGFloat
+        let open: (ChatSession) -> Void
+        let menu: (ChatSession) -> AnyView
+
+        private let appearance = ReaderStyleSettings()
+        private var desk: DeskModel { .shared }
+
+        var body: some View {
+            // The picture fills the cell inside its model ring (3.5pt gap each side).
+            let avatar = max(32, size - 8)
+            let session = item.session
+            let selected = model.selectedID == item.sessionID
+            let modelColor = session.map { appearance.style.color(for: $0) } ?? Color.accentColor
+            let running = session?.isRunning == true || (item.agent.map { $0.isRunning == true || desk.runningAgents.contains($0.id) } ?? false)
+            let waiting = session?.isWaitingOnYou == true
+            let unread = Attention.shared.unread.contains(item.sessionID)
+            let hasQueued = !(session?.queuedItems.isEmpty ?? true)
+            let modelLabel = session?.record.provider.label ?? session?.record.backend.label ?? ""
+            let helpParts = [
+                item.name,
+                (!item.scopeLabel.isEmpty && item.scopeLabel.caseInsensitiveCompare(item.name) != .orderedSame) ? item.scopeLabel : nil,
+                modelLabel.isEmpty ? nil : modelLabel
+            ].compactMap { $0 }
+
+            Button {
+                if let session {
+                    open(session)
+                } else {
+                    Task { await desk.openWhenListed(item.sessionID, in: model) }
+                }
+            } label: {
+                ZStack(alignment: .bottomTrailing) {
+                    ZStack {
+                        if let agent = item.agent {
+                            DeskAgentAvatar(agent: agent, size: avatar)
+                        } else {
+                            Circle()
+                                .fill(modelColor.opacity(0.16))
+                                .frame(width: avatar, height: avatar)
+                                .overlay {
+                                    Image(systemName: "person.fill")
+                                        .font(.system(size: avatar * 0.42, weight: .semibold))
+                                        .foregroundStyle(modelColor)
+                                }
+                        }
                     }
+                    .padding(3.5)
+                    .background(
+                        Circle()
+                            .fill(selected ? modelColor.opacity(0.16) : Color.clear)
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(modelColor.opacity(selected ? 1.0 : 0.85), lineWidth: selected ? 3 : 2.25)
+                    )
+                    .contentShape(Circle())
+
+                    if waiting {
+                        Circle()
+                            .fill(Color.attention)
+                            .frame(width: 15, height: 15)
+                            .overlay {
+                                Image(systemName: "exclamationmark")
+                                    .font(.system(size: 8.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                            .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+                    } else if running {
+                        Circle()
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                            .frame(width: 16, height: 16)
+                            .overlay {
+                                ActivitySpinner(color: modelColor)
+                                    .frame(width: 10, height: 10)
+                            }
+                            .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 1.5))
+                    } else if unread {
+                        Circle()
+                            .fill(Color.blue)
+                            .frame(width: 11, height: 11)
+                            .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+                    } else if hasQueued {
+                        Circle()
+                            .fill(appearance.style.queuedColor)
+                            .frame(width: 11, height: 11)
+                            .overlay(Circle().stroke(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .help(helpParts.joined(separator: " \u{00B7} "))
+            .accessibilityLabel(helpParts.joined(separator: ", "))
+            .accessibilityIdentifier("activity-agent-\(item.id.uuidString)")
+            .contextMenu {
+                if unread {
+                    Button { Attention.shared.markSeen(item.sessionID) } label: {
+                        Label("Mark as Read", systemImage: "checkmark.circle")
+                    }
+                }
+                if let agent = item.agent {
+                    Button("Check Now") { Task { await desk.runAgent(agent.id) } }
+                        .disabled(running)
+                }
+                if let session {
+                    if unread || item.agent != nil { Divider() }
+                    menu(session)
+                }
+            }
+        }
+    }
+
+    private struct CardItemView: View {
+        @Environment(AppModel.self) private var model
+        let entry: Entry
+        let open: (ChatSession) -> Void
+        let entryMenu: () -> AnyView
+
+        var body: some View {
+            ThreadCard(
+                session: entry.session,
+                expanded: false,
+                iconOnly: false,
+                selected: model.selectedID == entry.session.id,
+                showsThumbnail: false,
+                showOrigin: true
+            ) {
+                open(entry.session)
+            }
+            .contextMenu { entryMenu() }
+        }
+    }
+
+    private struct RowItemView: View {
+        @Environment(AppModel.self) private var model
+        let entry: Entry
+        let sidebarRowSpacing: Double
+        let open: (ChatSession) -> Void
+        let entryMenu: () -> AnyView
+        let menu: (ChatSession) -> AnyView
+
+        var body: some View {
+            let selected = model.selectedID == entry.session.id
+            let children = model.childChats(of: entry.session)
+            let waiting = entry.session.isWaitingOnYou || children.contains(where: \.isWaitingOnYou)
+            VStack(alignment: .leading, spacing: 2) {
+                SidebarRow(session: entry.session, shortcut: nil, showOrigin: true)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, sidebarRowSpacing / 2 + 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
-                        RoundedRectangle(cornerRadius: 7)
-                            .fill(childSelected ? SessionMarks.selectedFill : Color.clear)
-                            .needsYouBar(child.isWaitingOnYou)
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(selected ? SessionMarks.selectedFill : Color.clear)
+                            .needsYouBar(waiting)
                     )
                     .contentShape(Rectangle())
-                    .onTapGesture { open(child) }
-                    .contextMenu { menu(child) }
+                    .onTapGesture { open(entry.session) }
+                    .contextMenu { entryMenu() }
+                ForEach(children) { child in
+                    let childSelected = model.selectedID == child.id
+                    SidebarRow(session: child, shortcut: nil, compact: true)
+                        .padding(.vertical, 3)
+                        .padding(.leading, 26)
+                        .padding(.trailing, 8)
+                        .overlay(alignment: .leading) {
+                            Image(systemName: child.record.worktreeOf != nil ? "arrow.triangle.branch"
+                                  : child.record.workOf != nil ? "arrow.turn.down.right"
+                                  : child.isSidequest ? "point.topleft.down.to.point.bottomright.curvepath"
+                                  : "bubble.left.and.bubble.right")
+                                .font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                                .padding(.leading, 10)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(childSelected ? SessionMarks.selectedFill : Color.clear)
+                                .needsYouBar(child.isWaitingOnYou)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture { open(child) }
+                        .contextMenu { menu(child) }
+                }
             }
         }
     }
