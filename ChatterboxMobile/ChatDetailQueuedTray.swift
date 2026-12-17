@@ -1043,11 +1043,10 @@ struct MobileDelayedPromptRow: View {
 
     var body: some View {
         let bubbleColor = MobileConversationStyle.bubble(for: backend)
-        TimelineView(.animation) { context in
-            let progress = SendDelayPreference.progress(from: prompt.startedAt, to: prompt.fireAt, now: context.date)
-            let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
-            VStack(alignment: .trailing, spacing: 4) {
-                HStack(alignment: .bottom, spacing: 4) {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(alignment: .bottom, spacing: 4) {
+                TimelineView(.animation) { context in
+                    let progress = SendDelayPreference.progress(from: prompt.startedAt, to: prompt.fireAt, now: context.date)
                     VStack(alignment: .trailing, spacing: 6) {
                         if !prompt.text.isEmpty {
                             DelayedPromptBubble(
@@ -1077,41 +1076,44 @@ struct MobileDelayedPromptRow: View {
                             .delayedAttachmentsStyle(delayStyle, progress: progress)
                         }
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture { onRecall() }
-
-                    HStack(spacing: 2) {
-                        Button(action: onRecall) {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 30, height: 30)
-                                .background(Circle().fill(Color.primary.opacity(0.10)))
-                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 1))
-                                .frame(width: 36, height: 36, alignment: .bottom)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Recall & Edit")
-                        .accessibilityHint("Pulls the message back into the message box to edit")
-                        .accessibilityIdentifier("delayed-recall")
-
-                        Button(action: onSendNow) {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 30, height: 30)
-                                .background(Circle().fill(bubbleColor))
-                                .frame(width: 36, height: 36, alignment: .bottom)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Send Now")
-                        .accessibilityHint("Sends the message immediately")
-                        .accessibilityIdentifier("delayed-send-now")
-                    }
                 }
+                .contentShape(Rectangle())
+                .onTapGesture { onRecall() }
 
+                HStack(spacing: 2) {
+                    Button(action: onRecall) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(Color.primary.opacity(0.10)))
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 1))
+                            .frame(width: 36, height: 36, alignment: .bottom)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Recall & Edit")
+                    .accessibilityHint("Pulls the message back into the message box to edit")
+                    .accessibilityIdentifier("delayed-recall")
+
+                    Button(action: onSendNow) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 30, height: 30)
+                            .background(Circle().fill(bubbleColor))
+                            .frame(width: 36, height: 36, alignment: .bottom)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Send Now")
+                    .accessibilityHint("Sends the message immediately")
+                    .accessibilityIdentifier("delayed-send-now")
+                }
+            }
+
+            TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                let remaining = SendDelayPreference.remainingSeconds(until: prompt.fireAt, now: context.date)
                 Label("Sending in \(remaining)s", systemImage: "clock")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)

@@ -1,3 +1,4 @@
+import ImageIO
 import PhotosUI
 import SwiftUI
 
@@ -340,11 +341,26 @@ struct MobileDeskAgentEditorSheet: View {
                 guard let item else { return }
                 Task { @MainActor in
                     defer { avatarPick = nil }
-                    guard let raw = try? await item.loadTransferable(type: Data.self),
-                          let image = UIImage(data: raw),
-                          let png = image.pngData() ?? image.jpegData(compressionQuality: 0.9) else { return }
+                    guard let raw = try? await item.loadTransferable(type: Data.self) else { return }
+                    let prepared: (UIImage, Data)? = await Task.detached(priority: .userInitiated) {
+                        let image: UIImage?
+                        if let source = CGImageSourceCreateWithData(raw as CFData, nil),
+                           let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                               kCGImageSourceCreateThumbnailFromImageAlways: true,
+                               kCGImageSourceCreateThumbnailWithTransform: true,
+                               kCGImageSourceThumbnailMaxPixelSize: 512,
+                           ] as CFDictionary) {
+                            image = UIImage(cgImage: cg)
+                        } else {
+                            image = UIImage(data: raw)
+                        }
+                        guard let image,
+                              let encoded = image.jpegData(compressionQuality: 0.9) ?? image.pngData() else { return nil }
+                        return (image, encoded)
+                    }.value
+                    guard let (image, encoded) = prepared else { return }
                     avatarImage = image
-                    pendingAvatarData = png
+                    pendingAvatarData = encoded
                     pendingRemoveAvatar = false
                 }
             }

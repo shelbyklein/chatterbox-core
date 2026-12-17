@@ -184,14 +184,27 @@ final class MobileStore {
     private(set) var connection: Connection?
     private(set) var chatListRevision = 0
     private(set) var waitingCounts = TabWaitingCounts()
+    @ObservationIgnored private var chatSummaryByID: [UUID: Companion.ChatSummary] = [:]
     private(set) var chatList: Companion.ChatList? {
         didSet {
             chatListRevision &+= 1
+            var byID: [UUID: Companion.ChatSummary] = [:]
+            for group in chatList?.groups ?? [] {
+                for chat in group.chats where byID[chat.id] == nil {
+                    byID[chat.id] = chat
+                }
+            }
+            chatSummaryByID = byID
             let nextWaiting = TabWaitingCounts.compute(from: chatList)
             if nextWaiting != waitingCounts { waitingCounts = nextWaiting }
             // Widget and notification links carry no host ID. Keep them on the original Mac.
             if hostID == nil { MobileWidgetSync.update(chatList, macName: connection?.macName ?? "") }
         }
+    }
+
+    func chatSummary(_ id: UUID) -> Companion.ChatSummary? {
+        _ = chatListRevision
+        return chatSummaryByID[id]
     }
     private(set) var hubList: Companion.HubList?
     private(set) var skills: [Companion.SkillSummary] = []
@@ -267,6 +280,7 @@ final class MobileStore {
     private(set) var offlineFlushed: (chatID: UUID, seq: Int)?
 
     @ObservationIgnored private var composers: [UUID: MobileComposerDraft<PendingImage>] = [:]
+    @ObservationIgnored private var draftSaveTask: Task<Void, Never>?
     /// Prompts waiting out the send-delay countdown, shown at 50% opacity in their chat.
     struct MobileDelayedPrompt: Identifiable {
         let id = UUID()
@@ -566,7 +580,31 @@ final class MobileStore {
 
     func saveDraft(_ text: String, for chat: UUID) {
         drafts[chat] = text.isEmpty ? nil : text
-        AppPreferences.defaults.set(Dictionary(uniqueKeysWithValues: drafts.map { ($0.key.uuidString, $0.value) }), forKey: scoped("drafts"))
+        if text.isEmpty,
+           let draft = composers[chat],
+           draft.images.isEmpty,
+           !draft.sending,
+           !draft.sendPending {
+            composers[chat] = nil
+        }
+        draftSaveTask?.cancel()
+        if text.isEmpty {
+            flushDrafts()
+        } else {
+            draftSaveTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                self?.flushDrafts()
+            }
+        }
+    }
+
+    private func flushDrafts() {
+        draftSaveTask = nil
+        AppPreferences.defaults.set(
+            Dictionary(uniqueKeysWithValues: drafts.map { ($0.key.uuidString, $0.value) }),
+            forKey: scoped("drafts")
+        )
     }
 
     var isPaired: Bool { connection != nil && token != nil }
@@ -1762,7 +1800,10 @@ final class MobileStore {
                     return BrowserFrameResult(image: nil, seq: nextSeq, viewportWidth: vw, viewportHeight: vh, tabID: returnedTab)
                 }
                 try checkStatus(data, response)
-                let decoded = await Task.detached(priority: .userInitiated) { UIImage(data: data) }.value
+                let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                    guard let image = UIImage(data: data) else { return nil }
+                    return image.preparingForDisplay() ?? image
+                }.value
                 return BrowserFrameResult(image: decoded, seq: nextSeq, viewportWidth: vw, viewportHeight: vh, tabID: returnedTab)
             } catch let err as MobileError {
                 throw err

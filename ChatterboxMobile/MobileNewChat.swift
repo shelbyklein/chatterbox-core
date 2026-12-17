@@ -147,7 +147,9 @@ struct MobileNewChatPrompt: ViewModifier {
                     }
                 }
                 await target.loadChats(force: true)
-                if chosen.hub != nil { await target.loadHubs(force: true) }
+                if chosen.hub != nil, target.hosts != nil, target.hosts?.active !== target {
+                    await target.loadHubs(force: true)
+                }
             } catch {
                 guard store.dismissSheetsToken == token else { return }
                 name = requested
@@ -820,7 +822,9 @@ struct MobileNewChatSheet: View {
                 }
                 openCreated(detail)
                 await store.loadChats(force: true)
-                await store.loadHubs(force: true)
+                if store.hosts != nil, store.hosts?.active !== store {
+                    await store.loadHubs(force: true)
+                }
             } catch {
                 problem = error.localizedDescription
                 starting = false

@@ -107,6 +107,15 @@ final class KeyboardSurfaceView: UIView {
     private var repeatTimer: Timer?
     private var repeatingKeyID: String?
 
+    /// Cached unpressed keyboard bitmap + fonts/symbols so key press/release blits the base
+    /// image and only rasterizes the single active keycap inside its dirty rect.
+    private var cachedBaseImage: UIImage?
+    private var cachedBaseKey: String?
+    private var cachedFontsHeight: CGFloat = 0
+    private var cachedLetterFont = UIFont.systemFont(ofSize: 20, weight: .regular)
+    private var cachedLabelFont = UIFont.systemFont(ofSize: 15, weight: .regular)
+    private var cachedSymbols: [String: UIImage] = [:]
+
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
     override init(frame: CGRect) {
@@ -207,73 +216,117 @@ final class KeyboardSurfaceView: UIView {
         placed.append(PlacedKey(id: "Enter", rect: CGRect(x: W * 0.8522, y: y3, width: W * 0.1201, height: rowH), kind: .enter))
     }
 
-    override func draw(_ rect: CGRect) {
-        guard let ctx = UIGraphicsGetCurrentContext() else { return }
-        let pressedIDs = Set(activeTouches.values)
+    private func updateFontCache(rowH: CGFloat) {
+        guard abs(rowH - cachedFontsHeight) > 0.25 else { return }
+        cachedFontsHeight = rowH
+        cachedLetterFont = UIFont.systemFont(ofSize: max(20, rowH * 0.47), weight: .regular)
+        cachedLabelFont = UIFont.systemFont(ofSize: max(15, rowH * 0.33), weight: .regular)
+        cachedSymbols.removeAll()
+    }
 
-        for item in placed {
-            let pressed = pressedIDs.contains(item.id)
-            let radius = min(13.0, item.rect.height * 0.24)
-            let path = UIBezierPath(roundedRect: item.rect, cornerRadius: radius)
+    private func baseCacheKey() -> String {
+        "\(Int(bounds.width.rounded()))x\(Int(bounds.height.rounded()))|\(page)|\(isUppercase)|\(capsLock)"
+    }
 
-            let fillColor: UIColor
-            let fgColor: UIColor
-            switch item.kind {
-            case .letter, .symbol, .space:
-                fillColor = pressed ? UIColor(white: 0.44, alpha: 1) : UIColor(white: 0.275, alpha: 1)
-                fgColor = .white
-            case .shift:
-                if isUppercase {
-                    fillColor = pressed ? UIColor(white: 0.80, alpha: 1) : UIColor(white: 0.94, alpha: 1)
-                    fgColor = .black
-                } else {
-                    fillColor = pressed ? UIColor(white: 0.36, alpha: 1) : UIColor(white: 0.19, alpha: 1)
-                    fgColor = .white
-                }
-            case .backspace, .switchPage, .tab, .dictate, .enter:
+    private func ensureBaseImage() -> UIImage? {
+        guard bounds.width > 10, bounds.height > 10 else { return nil }
+        let key = baseCacheKey()
+        if let cachedBaseImage, cachedBaseKey == key { return cachedBaseImage }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = contentScaleFactor > 0 ? contentScaleFactor : UIScreen.main.scale
+        format.opaque = false
+        let rendered = UIGraphicsImageRenderer(size: bounds.size, format: format).image { rendererCtx in
+            let ctx = rendererCtx.cgContext
+            for item in placed {
+                drawKey(item, pressed: false, in: ctx)
+            }
+        }
+        cachedBaseImage = rendered
+        cachedBaseKey = key
+        return rendered
+    }
+
+    private func drawKey(_ item: PlacedKey, pressed: Bool, in ctx: CGContext) {
+        let radius = min(13.0, item.rect.height * 0.24)
+        let path = UIBezierPath(roundedRect: item.rect, cornerRadius: radius)
+
+        let fillColor: UIColor
+        let fgColor: UIColor
+        switch item.kind {
+        case .letter, .symbol, .space:
+            fillColor = pressed ? UIColor(white: 0.44, alpha: 1) : UIColor(white: 0.275, alpha: 1)
+            fgColor = .white
+        case .shift:
+            if isUppercase {
+                fillColor = pressed ? UIColor(white: 0.80, alpha: 1) : UIColor(white: 0.94, alpha: 1)
+                fgColor = .black
+            } else {
                 fillColor = pressed ? UIColor(white: 0.36, alpha: 1) : UIColor(white: 0.19, alpha: 1)
                 fgColor = .white
             }
+        case .backspace, .switchPage, .tab, .dictate, .enter:
+            fillColor = pressed ? UIColor(white: 0.36, alpha: 1) : UIColor(white: 0.19, alpha: 1)
+            fgColor = .white
+        }
 
-            ctx.saveGState()
-            // Subtle iOS keycap drop shadow
-            ctx.setShadow(offset: CGSize(width: 0, height: 1), blur: 0.5, color: UIColor.black.withAlphaComponent(0.45).cgColor)
-            fillColor.setFill()
-            path.fill()
-            ctx.setShadow(offset: .zero, blur: 0, color: nil)
+        ctx.saveGState()
+        // Subtle iOS keycap drop shadow
+        ctx.setShadow(offset: CGSize(width: 0, height: 1), blur: 0.5, color: UIColor.black.withAlphaComponent(0.45).cgColor)
+        fillColor.setFill()
+        path.fill()
+        ctx.setShadow(offset: .zero, blur: 0, color: nil)
 
-            // Crisp hairline glass rim
-            UIColor.white.withAlphaComponent(pressed ? 0.22 : 0.07).setStroke()
-            path.lineWidth = 0.75
-            path.stroke()
+        // Crisp hairline glass rim
+        UIColor.white.withAlphaComponent(pressed ? 0.22 : 0.07).setStroke()
+        path.lineWidth = 0.75
+        path.stroke()
 
-            let rowH = item.rect.height
-            let letterFont = UIFont.systemFont(ofSize: max(20, rowH * 0.47), weight: .regular)
-            let labelFont = UIFont.systemFont(ofSize: max(15, rowH * 0.33), weight: .regular)
-            let symbolSize = max(17, rowH * 0.38)
+        let rowH = item.rect.height
+        updateFontCache(rowH: rowH)
+        let symbolSize = max(17, rowH * 0.38)
 
-            switch item.kind {
-            case .letter(let ch, _):
-                drawCentered(isUppercase ? ch.uppercased() : ch, in: item.rect, font: letterFont, color: fgColor)
-            case .symbol(let ch, _, _):
-                drawCentered(ch, in: item.rect, font: letterFont, color: fgColor)
-            case .shift:
-                let name = capsLock ? "capslock.fill" : (isUppercase ? "shift.fill" : "shift")
-                drawSymbol(name, in: item.rect, pointSize: symbolSize, color: fgColor)
-            case .backspace:
-                drawSymbol(pressed ? "delete.left.fill" : "delete.left", in: item.rect, pointSize: symbolSize, color: fgColor)
-            case .switchPage(let label, _):
-                drawCentered(label, in: item.rect, font: labelFont, color: fgColor)
-            case .tab:
-                drawSymbol("arrow.right.to.line", in: item.rect, pointSize: symbolSize * 0.88, color: fgColor)
-            case .space:
-                break
-            case .dictate:
-                drawSymbol("mic", in: item.rect, pointSize: symbolSize * 0.92, color: fgColor)
-            case .enter:
-                drawSymbol("return.left", in: item.rect, pointSize: symbolSize * 0.95, color: fgColor)
+        switch item.kind {
+        case .letter(let ch, _):
+            drawCentered(isUppercase ? ch.uppercased() : ch, in: item.rect, font: cachedLetterFont, color: fgColor)
+        case .symbol(let ch, _, _):
+            drawCentered(ch, in: item.rect, font: cachedLetterFont, color: fgColor)
+        case .shift:
+            let name = capsLock ? "capslock.fill" : (isUppercase ? "shift.fill" : "shift")
+            drawSymbol(name, in: item.rect, pointSize: symbolSize, color: fgColor)
+        case .backspace:
+            drawSymbol(pressed ? "delete.left.fill" : "delete.left", in: item.rect, pointSize: symbolSize, color: fgColor)
+        case .switchPage(let label, _):
+            drawCentered(label, in: item.rect, font: cachedLabelFont, color: fgColor)
+        case .tab:
+            drawSymbol("arrow.right.to.line", in: item.rect, pointSize: symbolSize * 0.88, color: fgColor)
+        case .space:
+            break
+        case .dictate:
+            drawSymbol("mic", in: item.rect, pointSize: symbolSize * 0.92, color: fgColor)
+        case .enter:
+            drawSymbol("return.left", in: item.rect, pointSize: symbolSize * 0.95, color: fgColor)
+        }
+        ctx.restoreGState()
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        if let base = ensureBaseImage() {
+            base.draw(in: bounds)
+        }
+        let pressedIDs = Set(activeTouches.values)
+        guard !pressedIDs.isEmpty else { return }
+        for item in placed where pressedIDs.contains(item.id) && item.rect.insetBy(dx: -4, dy: -4).intersects(rect) {
+            ctx.clear(item.rect.insetBy(dx: -2, dy: -2))
+            drawKey(item, pressed: true, in: ctx)
+        }
+    }
+
+    private func invalidateKeys(_ ids: [String]) {
+        for id in ids {
+            if let item = placed.first(where: { $0.id == id }) {
+                setNeedsDisplay(item.rect.insetBy(dx: -4, dy: -4))
             }
-            ctx.restoreGState()
         }
     }
 
@@ -285,8 +338,16 @@ final class KeyboardSurfaceView: UIView {
     }
 
     private func drawSymbol(_ name: String, in rect: CGRect, pointSize: CGFloat, color: UIColor) {
-        let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
-        guard let img = UIImage(systemName: name, withConfiguration: cfg)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return }
+        let key = "\(name)|\(Int((pointSize * 10).rounded()))|\(color == .black ? "b" : "w")"
+        let img: UIImage
+        if let cached = cachedSymbols[key] {
+            img = cached
+        } else {
+            let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
+            guard let fresh = UIImage(systemName: name, withConfiguration: cfg)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return }
+            cachedSymbols[key] = fresh
+            img = fresh
+        }
         let s = img.size
         img.draw(in: CGRect(x: rect.midX - s.width / 2, y: rect.midY - s.height / 2, width: s.width, height: s.height))
     }
@@ -305,9 +366,12 @@ final class KeyboardSurfaceView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let prevKey = baseCacheKey()
+        var dirtyIDs: [String] = []
         for touch in touches {
             guard let item = key(at: touch.location(in: self)) else { continue }
             activeTouches[touch] = item.id
+            dirtyIDs.append(item.id)
             haptic.impactOccurred(intensity: 0.65)
             haptic.prepare()
 
@@ -328,7 +392,11 @@ final class KeyboardSurfaceView: UIView {
                 if isRepeatable(item) { startAutoRepeat(for: item) }
             }
         }
-        setNeedsDisplay()
+        if baseCacheKey() != prevKey {
+            setNeedsDisplay()
+        } else {
+            invalidateKeys(dirtyIDs)
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -340,8 +408,11 @@ final class KeyboardSurfaceView: UIView {
     }
 
     private func finishTouches(_ touches: Set<UITouch>, cancelled: Bool) {
+        let prevKey = baseCacheKey()
+        var dirtyIDs: [String] = []
         for touch in touches {
             guard let keyID = activeTouches.removeValue(forKey: touch) else { continue }
+            dirtyIDs.append(keyID)
             if repeatingKeyID == keyID { stopAutoRepeat() }
             if keyID == "Shift" {
                 shiftHeld = false
@@ -363,7 +434,11 @@ final class KeyboardSurfaceView: UIView {
                 shiftUsedWhileHeld = false
             }
         }
-        setNeedsDisplay()
+        if baseCacheKey() != prevKey {
+            setNeedsDisplay()
+        } else {
+            invalidateKeys(dirtyIDs)
+        }
     }
 
     private func isRepeatable(_ item: PlacedKey) -> Bool {

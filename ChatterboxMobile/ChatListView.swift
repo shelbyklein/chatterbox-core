@@ -727,16 +727,27 @@ struct ChatListView: View {
     /// its other sidequests (a sidequest of a project can be filed under Chats), so it nests in
     /// the parent's card instead of standing alone or being left out.
     static func nestingSidequests(_ groups: [Companion.ChatGroup], everyChat: [Companion.ChatSummary]) -> [Companion.ChatGroup] {
-        let moving = everyChat.filter { MobileSidequests.listedWithParent($0, in: everyChat) && $0.worktreeBranch == nil }
-        guard !moving.isEmpty else { return groups }
-        let movingIDs = Set(moving.map(\.id))
+        let allIDs = Set(everyChat.map(\.id))
+        var movingByParent: [UUID: [Companion.ChatSummary]] = [:]
+        var movingIDs: Set<UUID> = []
+        for chat in everyChat {
+            guard chat.worktreeBranch == nil, let parent = chat.sidequestOf, allIDs.contains(parent) else { continue }
+            movingByParent[parent, default: []].append(chat)
+            movingIDs.insert(chat.id)
+        }
+        guard !movingIDs.isEmpty else { return groups }
+        for (parent, list) in movingByParent where list.count > 1 {
+            movingByParent[parent] = list.sorted { $0.updatedAt > $1.updatedAt }
+        }
         return groups.map { group in
             var group = group
-            var chats = group.chats.filter { !movingIDs.contains($0.id) }
-            for parent in chats.map(\.id) {
-                let quests = moving.filter { $0.sidequestOf == parent }.sorted { $0.updatedAt > $1.updatedAt }
-                guard !quests.isEmpty, let at = chats.firstIndex(where: { $0.id == parent }) else { continue }
-                chats.insert(contentsOf: quests, at: at + 1)
+            var chats: [Companion.ChatSummary] = []
+            chats.reserveCapacity(group.chats.count)
+            for chat in group.chats where !movingIDs.contains(chat.id) {
+                chats.append(chat)
+                if let quests = movingByParent[chat.id] {
+                    chats.append(contentsOf: quests)
+                }
             }
             group.chats = chats
             return group

@@ -1384,6 +1384,6 @@ func deskContext(title: String, place: String?, subtitle: String?) -> String {
 extension MobileStore {
     /// A Desk card's session, as the session lists have it, for its card inside the Desk card.
     func deskSession(_ id: UUID) -> Companion.ChatSummary? {
-        chatList?.groups.lazy.flatMap(\.chats).first { $0.id == id }
+        chatSummary(id)
     }
 }

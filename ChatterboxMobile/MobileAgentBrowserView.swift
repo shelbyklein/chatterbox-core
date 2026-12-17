@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import UIKit
 
@@ -18,7 +19,11 @@ struct MobileAgentBrowserView: View {
     @Environment(\.displayScale) private var displayScale
 
     @State private var status: Companion.BrowserStatus?
-    @State private var frameImage: UIImage?
+    /// Isolated live canvas state so incoming 15–30 fps frames and 60–120 Hz cursor moves
+    /// re-render only `BrowserLiveCanvas`, never the 2,100-line browser chrome/sidebars/deck.
+    @State private var canvas = BrowserLiveCanvasState()
+    /// Non-observed gesture accumulators, throttles, and serialized action dispatcher.
+    @State private var gestureScratch = BrowserGestureScratch()
     @State private var frameSeq = 0
     /// Optimistic tab selection while a `selectTab` / `newTab` round-trip is in flight, preventing
     /// the background frame poll or 3s status sync from snapping back to the previous tab.
@@ -51,13 +56,7 @@ struct MobileAgentBrowserView: View {
     @Environment(\.foldDivision) private var division
     @State private var deckEnabled = true
     @State private var showingSystemInput = false
-    @State private var cursorCDP = CGPoint(x: 720, y: 480)
-    @State private var cursorVisible = false
-    @State private var cursorClicking = false
     @State private var leftMouseHeld = false
-    @State private var lastMoveSend = Date.distantPast
-    @State private var lastTrackpadScrollSend = Date.distantPast
-    @State private var trackpadScrollAccum = CGSize.zero
     @State private var trackpadHintDismissed = false
 
     @State private var starting = false
@@ -71,11 +70,6 @@ struct MobileAgentBrowserView: View {
     @State private var baseZoomScale: CGFloat = 1
     @State private var panOffset: CGSize = .zero
     @State private var basePanOffset: CGSize = .zero
-    @State private var tapRipple: CGPoint?
-
-    @State private var scrollAccumulator = CGSize.zero
-    @State private var lastScrollSend = Date.distantPast
-    @State private var lastDragLocation: CGPoint?
     @State private var dismissDragY: CGFloat = 0
 
     private var isRunning: Bool { status?.isRunning == true }
@@ -489,85 +483,39 @@ struct MobileAgentBrowserView: View {
                         .buttonStyle(.borderedProminent)
                 }
             } else {
-                GeometryReader { geo in
-                    let fitted = aspectFitRect(imageSize: frameImage?.size ?? viewportSize, in: geo.size, alignTop: alignTop)
-                    ZStack {
-                        if let image = frameImage {
-                            Image(uiImage: image)
-                                .resizable()
-                                .interpolation(.high)
-                                .frame(width: fitted.width, height: fitted.height)
-                                .scaleEffect(zoomScale)
-                                .offset(panOffset)
-                                .position(x: fitted.midX, y: fitted.midY)
-                        } else {
-                            VStack(spacing: 10) {
-                                ProgressView().tint(.white)
-                                Text("Connecting to Mac browser…")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .position(x: geo.size.width / 2, y: geo.size.height / 2)
-                        }
-
-                        if cursorVisible, frameImage != nil {
-                            let pt = screenPoint(from: cursorCDP, fitted: fitted)
-                            BrowserPointerView(clicking: cursorClicking, dragging: leftMouseHeld)
-                                .position(x: pt.x, y: pt.y)
-                                .allowsHitTesting(false)
-                        }
-
-                        if let ripple = tapRipple {
-                            Circle()
-                                .stroke(Color.accentColor, lineWidth: 2)
-                                .fill(Color.accentColor.opacity(0.22))
-                                .frame(width: 28, height: 28)
-                                .position(ripple)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .contentShape(Rectangle())
-                    .clipped()
-                    .onAppear {
-                        updateViewportContainer(geo.size)
-                    }
-                    .onChange(of: geo.size) { _, next in
-                        updateViewportContainer(next)
-                    }
-                    .onChange(of: isRunning) { _, running in
+                BrowserLiveCanvas(
+                    canvas: canvas,
+                    viewportSize: viewportSize,
+                    alignTop: alignTop,
+                    zoomScale: zoomScale,
+                    panOffset: panOffset,
+                    leftMouseHeld: leftMouseHeld,
+                    isRunning: isRunning,
+                    onContainerSizeChange: { updateViewportContainer($0) },
+                    onRunningChanged: { running in
                         if running {
                             lastSentViewport = nil
                             scheduleViewportSync(immediate: true)
                         }
+                    },
+                    onDragChanged: { value, fitted in handleDragChanged(value, fitted: fitted) },
+                    onDragEnded: { value, fitted in handleDragEnded(value, fitted: fitted) },
+                    onPinchChanged: { value in
+                        zoomScale = min(3.5, max(1.0, baseZoomScale * value))
+                        if zoomScale <= 1.02 { panOffset = .zero }
+                    },
+                    onPinchEnded: {
+                        if zoomScale <= 1.05 {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                zoomScale = 1
+                                panOffset = .zero
+                            }
+                        }
+                        baseZoomScale = zoomScale
+                        basePanOffset = panOffset
                     }
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                handleDragChanged(value, fitted: fitted)
-                            }
-                            .onEnded { value in
-                                handleDragEnded(value, fitted: fitted)
-                            }
-                    )
-                    .simultaneousGesture(
-                        MagnificationGesture()
-                            .onChanged { value in
-                                zoomScale = min(3.5, max(1.0, baseZoomScale * value))
-                                if zoomScale <= 1.02 { panOffset = .zero }
-                            }
-                            .onEnded { _ in
-                                if zoomScale <= 1.05 {
-                                    withAnimation(.easeOut(duration: 0.15)) {
-                                        zoomScale = 1
-                                        panOffset = .zero
-                                    }
-                                }
-                                baseZoomScale = zoomScale
-                                basePanOffset = panOffset
-                            }
-                    )
-                }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 if zoomScale > 1.05 {
                     VStack {
@@ -997,13 +945,13 @@ struct MobileAgentBrowserView: View {
             guard !Task.isCancelled, isRunning else { return }
             lastSentViewport = key
             viewportSize = CGSize(width: spec.width, height: spec.height)
-            cursorCDP = CGPoint(
-                x: min(max(0, cursorCDP.x), viewportSize.width),
-                y: min(max(0, cursorCDP.y), viewportSize.height)
+            canvas.cursorCDP = CGPoint(
+                x: min(max(0, canvas.cursorCDP.x), viewportSize.width),
+                y: min(max(0, canvas.cursorCDP.y), viewportSize.height)
             )
             do {
                 let resp = try await store.browserSetViewport(spec)
-                if let next = resp.status { status = next }
+                if let next = resp.status, next != status { status = next }
             } catch {
                 lastSentViewport = nil
             }
@@ -1281,7 +1229,7 @@ struct MobileAgentBrowserView: View {
     private func mobileRestorableGroupRow(_ group: Companion.BrowserTabGroup, overlay: Bool) -> some View {
         let title = displayName(for: group)
         return Button {
-            frameImage = nil
+            canvas.frameImage = nil
             frameSeq = 0
             sendAction(.init(kind: "restoreGroup", groupID: group.id))
             if overlay { tabsExpanded = false }
@@ -1438,12 +1386,12 @@ struct MobileAgentBrowserView: View {
     private func selectBrowserTab(_ tab: Companion.BrowserTab) {
         pendingTabID = tab.id
         if !tab.url.isEmpty { urlDraft = tab.url }
-        frameImage = nil
+        canvas.frameImage = nil
         frameSeq = 0
         Task {
             do {
                 let resp = try await store.browserAction(.init(kind: "selectTab", tabID: tab.id))
-                if let next = resp.status { status = next }
+                if let next = resp.status, next != status { status = next }
                 if pendingTabID == tab.id { pendingTabID = nil }
                 frameSeq = 0
             } catch {
@@ -1455,7 +1403,7 @@ struct MobileAgentBrowserView: View {
 
     private func openNewBrowserTab(inGroup explicitGroupID: String? = nil) {
         pendingTabID = "__new__"
-        frameImage = nil
+        canvas.frameImage = nil
         frameSeq = 0
         let targetGroupID: String? = {
             if let explicitGroupID { return explicitGroupID }
@@ -1475,7 +1423,7 @@ struct MobileAgentBrowserView: View {
                     sessionID: targetSessionID,
                     name: targetSessionID != nil ? sessionTitle : nil
                 ))
-                if let next = resp.status { status = next }
+                if let next = resp.status, next != status { status = next }
                 if pendingTabID == "__new__" { pendingTabID = nil }
                 frameSeq = 0
             } catch {
@@ -1486,7 +1434,7 @@ struct MobileAgentBrowserView: View {
     }
 
     private func closeBrowserTab(_ id: String) {
-        if id == activeTabID { frameImage = nil; frameSeq = 0 }
+        if id == activeTabID { canvas.frameImage = nil; frameSeq = 0 }
         sendAction(.init(kind: "closeTab", tabID: id))
     }
 
@@ -1558,22 +1506,22 @@ struct MobileAgentBrowserView: View {
     private func handleTrackpadMove(_ delta: CGSize) {
         guard isRunning else { return }
         if !trackpadHintDismissed { trackpadHintDismissed = true }
-        if !cursorVisible {
-            cursorVisible = true
-            if cursorCDP == .zero {
-                cursorCDP = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
+        if !canvas.cursorVisible {
+            canvas.cursorVisible = true
+            if canvas.cursorCDP == .zero {
+                canvas.cursorCDP = CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
             }
         }
         // Subtle velocity-based pointer acceleration so slow moves are pixel-precise and fast flicks cross the page.
         let speed = hypot(delta.width, delta.height)
         let gain: CGFloat = speed < 3 ? 1.55 : min(3.2, 1.55 + (speed - 3) * 0.08)
-        let nx = min(max(0, cursorCDP.x + delta.width * gain), viewportSize.width)
-        let ny = min(max(0, cursorCDP.y + delta.height * gain), viewportSize.height)
-        cursorCDP = CGPoint(x: nx, y: ny)
+        let nx = min(max(0, canvas.cursorCDP.x + delta.width * gain), viewportSize.width)
+        let ny = min(max(0, canvas.cursorCDP.y + delta.height * gain), viewportSize.height)
+        canvas.cursorCDP = CGPoint(x: nx, y: ny)
 
         let now = Date()
-        if now.timeIntervalSince(lastMoveSend) >= 0.035 {
-            lastMoveSend = now
+        if now.timeIntervalSince(gestureScratch.lastMoveSend) >= 0.035 {
+            gestureScratch.lastMoveSend = now
             sendAction(.init(
                 kind: "move",
                 tabID: status?.selectedTabID,
@@ -1587,13 +1535,13 @@ struct MobileAgentBrowserView: View {
     private func handleTrackpadTap(clickCount: Int) {
         guard isRunning else { return }
         if !trackpadHintDismissed { trackpadHintDismissed = true }
-        cursorVisible = true
+        canvas.cursorVisible = true
         pulseCursor()
         sendAction(.init(
             kind: "tap",
             tabID: status?.selectedTabID,
-            x: Double(cursorCDP.x),
-            y: Double(cursorCDP.y),
+            x: Double(canvas.cursorCDP.x),
+            y: Double(canvas.cursorCDP.y),
             clickCount: clickCount
         ))
     }
@@ -1601,27 +1549,27 @@ struct MobileAgentBrowserView: View {
     private func handleTrackpadRightClick() {
         guard isRunning else { return }
         if !trackpadHintDismissed { trackpadHintDismissed = true }
-        cursorVisible = true
+        canvas.cursorVisible = true
         pulseCursor()
         sendAction(.init(
             kind: "rightClick",
             tabID: status?.selectedTabID,
-            x: Double(cursorCDP.x),
-            y: Double(cursorCDP.y)
+            x: Double(canvas.cursorCDP.x),
+            y: Double(canvas.cursorCDP.y)
         ))
     }
 
     private func handleTrackpadLeftButton(down: Bool) {
         guard isRunning else { return }
         if !trackpadHintDismissed { trackpadHintDismissed = true }
-        cursorVisible = true
+        canvas.cursorVisible = true
         leftMouseHeld = down
         if down { pulseCursor() }
         sendAction(.init(
             kind: down ? "mouseDown" : "mouseUp",
             tabID: status?.selectedTabID,
-            x: Double(cursorCDP.x),
-            y: Double(cursorCDP.y),
+            x: Double(canvas.cursorCDP.x),
+            y: Double(canvas.cursorCDP.y),
             clickCount: 1,
             button: "left"
         ))
@@ -1630,20 +1578,20 @@ struct MobileAgentBrowserView: View {
     private func handleTrackpadScroll(_ delta: CGSize) {
         guard isRunning else { return }
         if !trackpadHintDismissed { trackpadHintDismissed = true }
-        cursorVisible = true
-        trackpadScrollAccum.width += delta.width
-        trackpadScrollAccum.height += delta.height
+        canvas.cursorVisible = true
+        gestureScratch.trackpadScrollAccum.width += delta.width
+        gestureScratch.trackpadScrollAccum.height += delta.height
         let now = Date()
-        if now.timeIntervalSince(lastTrackpadScrollSend) >= 0.05 {
-            let sendDX = -Double(trackpadScrollAccum.width * 2.2)
-            let sendDY = -Double(trackpadScrollAccum.height * 2.2)
-            trackpadScrollAccum = .zero
-            lastTrackpadScrollSend = now
+        if now.timeIntervalSince(gestureScratch.lastTrackpadScrollSend) >= 0.05 {
+            let sendDX = -Double(gestureScratch.trackpadScrollAccum.width * 2.2)
+            let sendDY = -Double(gestureScratch.trackpadScrollAccum.height * 2.2)
+            gestureScratch.trackpadScrollAccum = .zero
+            gestureScratch.lastTrackpadScrollSend = now
             sendAction(.init(
                 kind: "scroll",
                 tabID: status?.selectedTabID,
-                x: Double(cursorCDP.x),
-                y: Double(cursorCDP.y),
+                x: Double(canvas.cursorCDP.x),
+                y: Double(canvas.cursorCDP.y),
                 deltaX: sendDX,
                 deltaY: sendDY
             ))
@@ -1651,10 +1599,10 @@ struct MobileAgentBrowserView: View {
     }
 
     private func pulseCursor() {
-        cursorClicking = true
+        canvas.cursorClicking = true
         Task {
             try? await Task.sleep(for: .milliseconds(160))
-            cursorClicking = false
+            canvas.cursorClicking = false
         }
     }
 
@@ -1725,28 +1673,28 @@ struct MobileAgentBrowserView: View {
                                height: basePanOffset.height + value.translation.height)
             return
         }
-        let prev = lastDragLocation ?? value.startLocation
+        let prev = gestureScratch.lastDragLocation ?? value.startLocation
         let dx = value.location.x - prev.x
         let dy = value.location.y - prev.y
-        lastDragLocation = value.location
-        scrollAccumulator.width += dx
-        scrollAccumulator.height += dy
+        gestureScratch.lastDragLocation = value.location
+        gestureScratch.scrollAccumulator.width += dx
+        gestureScratch.scrollAccumulator.height += dy
         let now = Date()
-        if now.timeIntervalSince(lastScrollSend) >= 0.08,
+        if now.timeIntervalSince(gestureScratch.lastScrollSend) >= 0.08,
            let pt = cdpPoint(from: value.location, fitted: fitted) {
             let scaleX = viewportSize.width / max(1, fitted.width)
             let scaleY = viewportSize.height / max(1, fitted.height)
-            let sendDX = -Double(scrollAccumulator.width * scaleX)
-            let sendDY = -Double(scrollAccumulator.height * scaleY)
-            scrollAccumulator = .zero
-            lastScrollSend = now
+            let sendDX = -Double(gestureScratch.scrollAccumulator.width * scaleX)
+            let sendDY = -Double(gestureScratch.scrollAccumulator.height * scaleY)
+            gestureScratch.scrollAccumulator = .zero
+            gestureScratch.lastScrollSend = now
             sendAction(.init(kind: "scroll", tabID: status?.selectedTabID, x: Double(pt.x), y: Double(pt.y), deltaX: sendDX, deltaY: sendDY))
         }
     }
 
     private func handleDragEnded(_ value: DragGesture.Value, fitted: CGRect) {
-        lastDragLocation = nil
-        scrollAccumulator = .zero
+        gestureScratch.lastDragLocation = nil
+        gestureScratch.scrollAccumulator = .zero
         let distance = hypot(value.translation.width, value.translation.height)
         if zoomScale > 1.05, distance > 8 {
             basePanOffset = panOffset
@@ -1754,11 +1702,11 @@ struct MobileAgentBrowserView: View {
         }
         if distance <= 10, let pt = cdpPoint(from: value.location, fitted: fitted) {
             urlFocused = false
-            cursorCDP = pt
-            tapRipple = value.location
+            canvas.cursorCDP = pt
+            canvas.tapRipple = value.location
             Task {
                 try? await Task.sleep(for: .milliseconds(260))
-                tapRipple = nil
+                canvas.tapRipple = nil
             }
             sendAction(.init(kind: "tap", tabID: status?.selectedTabID, x: Double(pt.x), y: Double(pt.y), clickCount: 1))
         }
@@ -1792,10 +1740,11 @@ struct MobileAgentBrowserView: View {
                         if let returnedTab = result.tabID, let current = activeTabID, returnedTab != current {
                             continue
                         }
-                        if let img = result.image { frameImage = img }
+                        if let img = result.image { canvas.frameImage = img }
                         frameSeq = result.seq
                         if result.viewportWidth > 0, result.viewportHeight > 0 {
-                            viewportSize = CGSize(width: result.viewportWidth, height: result.viewportHeight)
+                            let nextSize = CGSize(width: result.viewportWidth, height: result.viewportHeight)
+                            if viewportSize != nextSize { viewportSize = nextSize }
                         }
                         if errorMessage != nil { errorMessage = nil }
                     } catch is CancellationError {
@@ -1822,13 +1771,14 @@ struct MobileAgentBrowserView: View {
             if let pending = pendingTabID, next.selectedTabID != pending {
                 return
             }
-            status = next
-            errorMessage = nil
+            if next != status { status = next }
+            if errorMessage != nil { errorMessage = nil }
             if !next.isRunning {
-                frameImage = nil
+                canvas.frameImage = nil
                 frameSeq = 0
             } else if next.viewportWidth > 0, next.viewportHeight > 0 {
-                viewportSize = CGSize(width: next.viewportWidth, height: next.viewportHeight)
+                let nextSize = CGSize(width: next.viewportWidth, height: next.viewportHeight)
+                if viewportSize != nextSize { viewportSize = nextSize }
             }
         } catch is CancellationError {
             return
@@ -1897,10 +1847,10 @@ struct MobileAgentBrowserView: View {
     }
 
     private func sendAction(_ action: Companion.BrowserActionRequest) {
-        Task {
+        gestureScratch.enqueue(action) { [store] req in
             do {
-                let resp = try await store.browserAction(action)
-                if let next = resp.status { status = next }
+                let resp = try await store.browserAction(req)
+                if let next = resp.status, next != status { status = next }
             } catch {
                 showToast(error.localizedDescription)
             }
@@ -1912,6 +1862,173 @@ struct MobileAgentBrowserView: View {
         Task {
             try? await Task.sleep(for: .seconds(1.6))
             if toastText == text { toastText = nil }
+        }
+    }
+}
+
+@MainActor
+@Observable
+private final class BrowserLiveCanvasState {
+    var frameImage: UIImage?
+    var cursorCDP = CGPoint(x: 720, y: 480)
+    var cursorVisible = false
+    var cursorClicking = false
+    var tapRipple: CGPoint?
+}
+
+@MainActor
+private final class BrowserGestureScratch {
+    var lastMoveSend = Date.distantPast
+    var lastTrackpadScrollSend = Date.distantPast
+    var trackpadScrollAccum = CGSize.zero
+    var scrollAccumulator = CGSize.zero
+    var lastScrollSend = Date.distantPast
+    var lastDragLocation: CGPoint?
+
+    private var actionTask: Task<Void, Never>?
+    private var pendingMove: Companion.BrowserActionRequest?
+    private var pendingScroll: Companion.BrowserActionRequest?
+    private var queue: [Companion.BrowserActionRequest] = []
+
+    /// Serializes browser actions so keystrokes never arrive out-of-order over Tailscale/relay,
+    /// while coalescing high-frequency `move` and `scroll` events into the latest value.
+    func enqueue(
+        _ action: Companion.BrowserActionRequest,
+        perform: @escaping @MainActor (Companion.BrowserActionRequest) async -> Void
+    ) {
+        if action.kind == "move" {
+            pendingMove = action
+        } else if action.kind == "scroll" {
+            if var existing = pendingScroll, existing.tabID == action.tabID {
+                existing.deltaX = (existing.deltaX ?? 0) + (action.deltaX ?? 0)
+                existing.deltaY = (existing.deltaY ?? 0) + (action.deltaY ?? 0)
+                existing.x = action.x
+                existing.y = action.y
+                pendingScroll = existing
+            } else {
+                pendingScroll = action
+            }
+        } else {
+            // Flush any coalesced pointer move before discrete clicks/keys so clicks hit the right spot.
+            if let move = pendingMove {
+                pendingMove = nil
+                queue.append(move)
+            }
+            queue.append(action)
+        }
+        guard actionTask == nil else { return }
+        actionTask = Task { @MainActor [weak self] in
+            defer { self?.actionTask = nil }
+            while let self {
+                let next: Companion.BrowserActionRequest?
+                if !self.queue.isEmpty {
+                    next = self.queue.removeFirst()
+                } else if let scroll = self.pendingScroll {
+                    self.pendingScroll = nil
+                    next = scroll
+                } else if let move = self.pendingMove {
+                    self.pendingMove = nil
+                    next = move
+                } else {
+                    next = nil
+                }
+                guard let req = next else { break }
+                await perform(req)
+            }
+        }
+    }
+}
+
+private struct BrowserLiveCanvas: View {
+    let canvas: BrowserLiveCanvasState
+    let viewportSize: CGSize
+    let alignTop: Bool
+    let zoomScale: CGFloat
+    let panOffset: CGSize
+    let leftMouseHeld: Bool
+    let isRunning: Bool
+    let onContainerSizeChange: (CGSize) -> Void
+    let onRunningChanged: (Bool) -> Void
+    let onDragChanged: (DragGesture.Value, CGRect) -> Void
+    let onDragEnded: (DragGesture.Value, CGRect) -> Void
+    let onPinchChanged: (CGFloat) -> Void
+    let onPinchEnded: () -> Void
+
+    private func aspectFitRect(imageSize: CGSize, in container: CGSize) -> CGRect {
+        guard container.width > 0, container.height > 0, imageSize.width > 0, imageSize.height > 0 else {
+            return CGRect(origin: .zero, size: container)
+        }
+        let scale = min(container.width / imageSize.width, container.height / imageSize.height)
+        let w = imageSize.width * scale
+        let h = imageSize.height * scale
+        let y = alignTop ? 0 : (container.height - h) / 2
+        return CGRect(x: (container.width - w) / 2, y: y, width: w, height: h)
+    }
+
+    private func screenPoint(from cdp: CGPoint, fitted: CGRect) -> CGPoint {
+        let nx = cdp.x / max(1, viewportSize.width)
+        let ny = cdp.y / max(1, viewportSize.height)
+        let baseX = fitted.minX + nx * fitted.width
+        let baseY = fitted.minY + ny * fitted.height
+        let sx = fitted.midX + (baseX - fitted.midX) * zoomScale + panOffset.width
+        let sy = fitted.midY + (baseY - fitted.midY) * zoomScale + panOffset.height
+        return CGPoint(x: sx, y: sy)
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let fitted = aspectFitRect(imageSize: canvas.frameImage?.size ?? viewportSize, in: geo.size)
+            ZStack {
+                if let image = canvas.frameImage {
+                    Image(uiImage: image)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: fitted.width, height: fitted.height)
+                        .scaleEffect(zoomScale)
+                        .offset(panOffset)
+                        .position(x: fitted.midX, y: fitted.midY)
+                } else {
+                    VStack(spacing: 10) {
+                        ProgressView().tint(.white)
+                        Text("Connecting to Mac browser…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                }
+
+                if canvas.cursorVisible, canvas.frameImage != nil {
+                    let pt = screenPoint(from: canvas.cursorCDP, fitted: fitted)
+                    BrowserPointerView(clicking: canvas.cursorClicking, dragging: leftMouseHeld)
+                        .position(x: pt.x, y: pt.y)
+                        .allowsHitTesting(false)
+                }
+
+                if let ripple = canvas.tapRipple {
+                    Circle()
+                        .stroke(Color.accentColor, lineWidth: 2)
+                        .fill(Color.accentColor.opacity(0.22))
+                        .frame(width: 28, height: 28)
+                        .position(ripple)
+                        .allowsHitTesting(false)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .clipped()
+            .onAppear { onContainerSizeChange(geo.size) }
+            .onChange(of: geo.size) { _, next in onContainerSizeChange(next) }
+            .onChange(of: isRunning) { _, running in onRunningChanged(running) }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in onDragChanged(value, fitted) }
+                    .onEnded { value in onDragEnded(value, fitted) }
+            )
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .onChanged { value in onPinchChanged(value) }
+                    .onEnded { _ in onPinchEnded() }
+            )
         }
     }
 }
