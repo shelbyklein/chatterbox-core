@@ -56,6 +56,8 @@ struct MobileDeskView: View {
     var onBack: (() -> Void)? = nil
     /// True when shown inside ChatListView's split-view detail pane (already inside a NavigationStack).
     var embedded = false
+    /// Optional host-aware chat opener (used by inline split-view Desk to open directly on the chat's owner Mac).
+    var onOpenChat: ((UUID, MobileStore) -> Void)? = nil
     @Environment(MobileStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     private var isAppActive: Bool {
@@ -74,10 +76,11 @@ struct MobileDeskView: View {
     @State private var pickingAskPlace = false
     @State private var tagFilter: Companion.DeskTagFilter
 
-    init(initialFilter: Companion.DeskTagFilter = .all, onBack: (() -> Void)? = nil, embedded: Bool = false) {
+    init(initialFilter: Companion.DeskTagFilter = .all, onBack: (() -> Void)? = nil, embedded: Bool = false, onOpenChat: ((UUID, MobileStore) -> Void)? = nil) {
         self.initialFilter = initialFilter
         self.onBack = onBack
         self.embedded = embedded
+        self.onOpenChat = onOpenChat
         _tagFilter = State(initialValue: initialFilter)
     }
     @State private var cachedPlaces: [Companion.DeskPlace] = []
@@ -1063,13 +1066,28 @@ struct MobileDeskView: View {
         await chats
     }
 
-    /// Opens a session in its own tab, as a tapped notification does: on iPhone over that
-    /// tab's list, on iPad beside it.
+    /// Opens a session on whichever paired Mac owns it (e.g. a Studio-hosted agent or a MacBook-hosted work thread).
     private func open(_ chat: UUID) {
         Task {
-            // The tab is chosen from the chat list; a new session may not be in it yet.
-            if store.chatList?.groups.contains(where: { $0.chats.contains { $0.id == chat } }) != true { await store.loadChats() }
-            store.pendingChat = chat
+            var owner = store.hosts?.hostOwning(chatID: chat, preferring: store)
+            if owner == nil {
+                if let hosts = store.hosts, hosts.paired.count > 1 {
+                    await hosts.refreshAll()
+                    owner = hosts.hostOwning(chatID: chat, preferring: store)
+                } else {
+                    await store.loadChats()
+                }
+            }
+            let target = owner ?? store
+            if let onOpenChat {
+                onOpenChat(chat, target)
+            } else {
+                if let hosts = store.hosts, target !== hosts.active {
+                    hosts.select(target)
+                }
+                target.pendingChat = chat
+                onBack?()
+            }
         }
     }
 

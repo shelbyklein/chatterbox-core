@@ -724,6 +724,45 @@ struct MobileAgentsList: View {
     var onOpenDesk: ((Companion.DeskTagFilter) -> Void)? = nil
     let open: (Companion.ChatSummary) -> Void
     let openByID: (UUID) -> Void
+    var openOnHost: ((Companion.ChatSummary, MobileStore) -> Void)? = nil
+    var openByIDOnHost: ((UUID, MobileStore) -> Void)? = nil
+
+    private struct HostedDeskAgent: Identifiable {
+        let agent: Companion.DeskAgent
+        let owner: MobileStore
+        var id: String { "\(owner.computerKey)-\(agent.id.uuidString)" }
+    }
+
+    private struct HostedFallbackChat: Identifiable {
+        let chat: Companion.ChatSummary
+        let owner: MobileStore
+        var id: String { "\(owner.computerKey)-\(chat.id.uuidString)" }
+    }
+
+    private var pairedStores: [MobileStore] {
+        let paired = store.hosts?.paired ?? []
+        return paired.isEmpty ? [store] : paired
+    }
+
+    private var isMultiHost: Bool { pairedStores.count > 1 }
+    private var deskHost: MobileStore { store.hosts?.deskHost ?? store }
+
+    private var orderedStores: [MobileStore] {
+        let preferred = deskHost
+        return pairedStores.sorted { a, b in
+            let pa = a === preferred ? 0 : (a === store ? 1 : 2)
+            let pb = b === preferred ? 0 : (b === store ? 1 : 2)
+            return pa < pb
+        }
+    }
+
+    private func openChat(_ chat: Companion.ChatSummary, on owner: MobileStore) {
+        if let openOnHost { openOnHost(chat, owner) } else { open(chat) }
+    }
+
+    private func openSession(_ id: UUID, on owner: MobileStore) {
+        if let openByIDOnHost { openByIDOnHost(id, owner) } else { openByID(id) }
+    }
 
     private struct DeskCounts {
         let needsYou: Int
@@ -750,8 +789,8 @@ struct MobileAgentsList: View {
         Companion.DeskTagFilter.forAgent(agent)
     }
 
-    private func deskCounts(for filter: Companion.DeskTagFilter) -> DeskCounts {
-        guard let desk = store.latestDesk else {
+    private func deskCounts(for filter: Companion.DeskTagFilter, on owner: MobileStore) -> DeskCounts {
+        guard let desk = owner.latestDesk ?? deskHost.latestDesk else {
             return DeskCounts(needsYou: 0, todo: 0, working: 0, onHold: 0, ready: 0)
         }
         return DeskCounts(
@@ -763,26 +802,44 @@ struct MobileAgentsList: View {
         )
     }
 
-    @State private var cachedPlaces: [Companion.DeskPlace] = []
-    @State private var editing: Companion.DeskAgent?
-    @State private var viewingMemoryFor: Companion.DeskAgent?
+    @State private var cachedPlacesByHost: [String: [Companion.DeskPlace]] = [:]
+    @State private var editing: HostedDeskAgent?
+    @State private var viewingMemoryFor: HostedDeskAgent?
     @State private var runningIDs: Set<UUID> = []
     @State private var migrating = false
     @State private var actionProblem: String?
 
-    private var agents: [Companion.DeskAgent] {
-        store.latestDesk?.agents ?? []
+    private var hostedAgents: [HostedDeskAgent] {
+        var result: [HostedDeskAgent] = []
+        var seenAgentIDs = Set<UUID>()
+        var seenSessionIDs = Set<UUID>()
+        for owner in orderedStores {
+            for agent in owner.latestDesk?.agents ?? [] {
+                guard seenAgentIDs.insert(agent.id).inserted,
+                      seenSessionIDs.insert(agent.sessionID).inserted else { continue }
+                result.append(HostedDeskAgent(agent: agent, owner: owner))
+            }
+        }
+        return result
+    }
+
+    private func ownerAgentChats(for owner: MobileStore) -> [Companion.ChatSummary] {
+        if !isMultiHost && owner === store { return agentChats }
+        return (owner.chatList?.groups ?? [])
+            .filter { $0.kind == .agents }
+            .flatMap(\.chats)
     }
 
     private var needle: String {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func childChats(for agent: Companion.DeskAgent) -> [Companion.ChatSummary] {
-        let all = (store.chatList?.groups ?? []).flatMap(\.chats)
+    private func childChats(for agent: Companion.DeskAgent, on owner: MobileStore) -> [Companion.ChatSummary] {
+        let all = (owner.chatList?.groups ?? []).flatMap(\.chats)
+        let ownAgents = ownerAgentChats(for: owner)
         var seen = Set<UUID>([agent.sessionID])
         var kids: [Companion.ChatSummary] = []
-        for chat in agentChats + all where chat.id != agent.sessionID && chat.workOf == nil {
+        for chat in ownAgents + all where chat.id != agent.sessionID && chat.workOf == nil {
             let belongs = chat.sidechatOf == agent.sessionID
                 || chat.sidequestOf == agent.sessionID
                 || chat.agentID == agent.id
@@ -796,33 +853,62 @@ struct MobileAgentsList: View {
         }
     }
 
-    private var filteredAgents: [Companion.DeskAgent] {
-        guard !needle.isEmpty else { return agents }
-        return agents.filter { agent in
-            let summaryTitle = agentChats.first(where: { $0.id == agent.sessionID })?.title ?? ""
-            let childMatch = childChats(for: agent).contains { $0.title.localizedCaseInsensitiveContains(needle) }
+    private var filteredAgents: [HostedDeskAgent] {
+        guard !needle.isEmpty else { return hostedAgents }
+        return hostedAgents.filter { item in
+            let agent = item.agent
+            let summaryTitle = ownerAgentChats(for: item.owner).first(where: { $0.id == agent.sessionID })?.title ?? ""
+            let childMatch = childChats(for: agent, on: item.owner).contains { $0.title.localizedCaseInsensitiveContains(needle) }
             return agent.name.localizedCaseInsensitiveContains(needle)
                 || agent.allScopesLabel.localizedCaseInsensitiveContains(needle)
                 || (agent.lastSummary?.localizedCaseInsensitiveContains(needle) ?? false)
                 || summaryTitle.localizedCaseInsensitiveContains(needle)
+                || (isMultiHost && item.owner.computerLabel.localizedCaseInsensitiveContains(needle))
                 || childMatch
         }
     }
 
-    private var fallbackChats: [Companion.ChatSummary] {
-        let knownSessions = Set(agents.map(\.sessionID))
-        let knownAgentIDs = Set(agents.map(\.id))
-        return agentChats.filter { chat in
-            guard !knownSessions.contains(chat.id) else { return false }
-            if let aid = chat.agentID, knownAgentIDs.contains(aid) { return false }
-            if let parent = chat.sidechatOf ?? chat.workOf ?? chat.sidequestOf, knownSessions.contains(parent) { return false }
-            guard !needle.isEmpty else { return true }
-            return chat.title.localizedCaseInsensitiveContains(needle)
+    private var fallbackChats: [HostedFallbackChat] {
+        let knownSessions = Set(hostedAgents.map(\.agent.sessionID))
+        let knownAgentIDs = Set(hostedAgents.map(\.agent.id))
+        var result: [HostedFallbackChat] = []
+        var seenSessions = knownSessions
+        for owner in orderedStores {
+            for chat in ownerAgentChats(for: owner) {
+                guard !seenSessions.contains(chat.id) else { continue }
+                if let aid = chat.agentID, knownAgentIDs.contains(aid) { continue }
+                if let parent = chat.sidechatOf ?? chat.workOf ?? chat.sidequestOf, knownSessions.contains(parent) { continue }
+                if !needle.isEmpty,
+                   !chat.title.localizedCaseInsensitiveContains(needle),
+                   !(isMultiHost && owner.computerLabel.localizedCaseInsensitiveContains(needle)) {
+                    continue
+                }
+                seenSessions.insert(chat.id)
+                result.append(HostedFallbackChat(chat: chat, owner: owner))
+            }
         }
+        return result
     }
 
     private var scopeColors: [String: Color] {
-        DeskScopeColor.assign(agents.map(\.primaryScopeColorKey))
+        DeskScopeColor.assign(hostedAgents.map(\.agent.primaryScopeColorKey))
+    }
+
+    private func refreshAllHosts(force: Bool = false) async {
+        await withTaskGroup(of: Void.self) { group in
+            for mac in pairedStores {
+                group.addTask { @MainActor in
+                    if force { await mac.loadChats(force: true) }
+                    _ = try? await mac.desk()
+                    if let places = try? await mac.deskPlaces() {
+                        cachedPlacesByHost[mac.computerKey] = places
+                    }
+                    if force || mac.skills.isEmpty {
+                        await mac.loadSkills()
+                    }
+                }
+            }
+        }
     }
 
     var body: some View {
@@ -831,20 +917,22 @@ struct MobileAgentsList: View {
                 if let listSearchField {
                     listSearchField
                 }
-                if let problem = store.problem {
-                    MobileProblemCard(problem, updated: store.chatsUpdatedAt) {
-                        await store.loadChats(force: true)
-                        _ = try? await store.desk()
+                ForEach(orderedStores, id: \.computerKey) { mac in
+                    if let problem = mac.problem {
+                        MobileProblemCard(isMultiHost ? "\(mac.computerLabel): \(problem)" : problem, updated: mac.chatsUpdatedAt) {
+                            await mac.loadChats(force: true)
+                            _ = try? await mac.desk()
+                        }
                     }
                 }
                 if filteredAgents.isEmpty && fallbackChats.isEmpty {
                     emptyView
                 } else {
-                    ForEach(filteredAgents) { agent in
-                        agentCard(agent)
+                    ForEach(filteredAgents) { item in
+                        agentCard(item)
                     }
-                    ForEach(fallbackChats) { chat in
-                        fallbackChatCard(chat)
+                    ForEach(fallbackChats) { item in
+                        fallbackChatCard(item)
                     }
                 }
             }
@@ -856,31 +944,22 @@ struct MobileAgentsList: View {
         .environment(\.deskScopeColors, scopeColors)
         .accessibilityIdentifier("agents-page")
         .task {
-            _ = try? await store.desk()
-            if cachedPlaces.isEmpty, let places = try? await store.deskPlaces() {
-                cachedPlaces = places
-            }
-            if store.skills.isEmpty {
-                await store.loadSkills()
-            }
+            await refreshAllHosts(force: false)
         }
         .refreshable {
-            await store.loadChats(force: true)
-            _ = try? await store.desk()
-            if let places = try? await store.deskPlaces() { cachedPlaces = places }
-            await store.loadSkills()
+            await refreshAllHosts(force: true)
         }
         .sheet(isPresented: $adding) {
-            MobileDeskAgentEditorSheet(existing: nil, initialPlace: nil, places: cachedPlaces) { actionProblem = $0 }
-                .environment(store)
+            MobileDeskAgentEditorSheet(existing: nil, initialPlace: nil, places: cachedPlacesByHost[deskHost.computerKey] ?? []) { actionProblem = $0 }
+                .environment(deskHost)
         }
-        .sheet(item: $editing) { agent in
-            MobileDeskAgentEditorSheet(existing: agent, initialPlace: nil, places: cachedPlaces) { actionProblem = $0 }
-                .environment(store)
+        .sheet(item: $editing) { item in
+            MobileDeskAgentEditorSheet(existing: item.agent, initialPlace: nil, places: cachedPlacesByHost[item.owner.computerKey] ?? []) { actionProblem = $0 }
+                .environment(item.owner)
         }
-        .sheet(item: $viewingMemoryFor) { agent in
-            MobileAgentMemorySheet(agent: agent)
-                .environment(store)
+        .sheet(item: $viewingMemoryFor) { item in
+            MobileAgentMemorySheet(agent: item.agent)
+                .environment(item.owner)
         }
         .alert("Couldn't Update Agent", isPresented: Binding(get: { actionProblem != nil }, set: { if !$0 { actionProblem = nil } })) {
             Button("OK", role: .cancel) { actionProblem = nil }
@@ -906,7 +985,7 @@ struct MobileAgentsList: View {
                     migrating = true
                     Task { @MainActor in
                         defer { migrating = false }
-                        do { _ = try await store.migrateDeskUSAA() }
+                        do { _ = try await deskHost.migrateDeskUSAA() }
                         catch { actionProblem = error.localizedDescription }
                     }
                 } label: {
@@ -938,40 +1017,44 @@ struct MobileAgentsList: View {
         }
     }
 
-    private func inlineFinding(for agent: Companion.DeskAgent, waiting: Bool) -> String? {
+    private func inlineFinding(for agent: Companion.DeskAgent, on owner: MobileStore, waiting: Bool) -> String? {
         if !agent.enabled { return "Paused" }
         if let problem = (agent.watchers ?? []).first(where: { $0.enabled && !($0.lastProblem ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.lastProblem {
             return problem.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if waiting, let waitingItem = store.latestDesk?.needsYou.first(where: { $0.chatID == agent.sessionID }) {
+        if waiting, let waitingItem = owner.latestDesk?.needsYou.first(where: { $0.chatID == agent.sessionID }) {
             let trimmed = waitingItem.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
         return nil
     }
 
-    private func agentCard(_ agent: Companion.DeskAgent) -> some View {
-        let summary = agentChats.first(where: { $0.id == agent.sessionID })
+    private func agentCard(_ item: HostedDeskAgent) -> some View {
+        let agent = item.agent
+        let owner = item.owner
+        let summary = ownerAgentChats(for: owner).first(where: { $0.id == agent.sessionID })
+            ?? owner.directoryChats.first(where: { $0.id == agent.sessionID })
         let isSelected = selectedID == agent.sessionID
         let running = agent.isRunning == true || runningIDs.contains(agent.id) || summary?.isRunning == true
         let waiting = summary?.isWaitingOnYou == true
         let scopeFilter = deskFilter(for: agent)
-        let scopeCounts = deskCounts(for: scopeFilter)
+        let scopeCounts = deskCounts(for: scopeFilter, on: owner)
         let scopeTint = scopeColors[agent.primaryScopeColorKey.lowercased()] ?? Color.accentColor
         let deskTint = scopeCounts.needsYou > 0 ? Color.orange : scopeTint
         let displayScope = agent.displayScopeLabel
         let showScopeSubtitle = !displayScope.isEmpty
             && displayScope.caseInsensitiveCompare(agent.name) != .orderedSame
-        let finding = inlineFinding(for: agent, waiting: waiting)
+        let finding = inlineFinding(for: agent, on: owner, waiting: waiting)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 Button {
-                    if let summary { open(summary) } else { openByID(agent.sessionID) }
+                    if let summary { openChat(summary, on: owner) } else { openSession(agent.sessionID, on: owner) }
                 } label: {
                     HStack(spacing: 10) {
                         ZStack(alignment: .bottomTrailing) {
                             MobileAgentAvatar(agent: agent, size: 40)
+                                .environment(owner)
                             if waiting {
                                 Circle()
                                     .fill(Color.orange)
@@ -981,10 +1064,15 @@ struct MobileAgentsList: View {
                             }
                         }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(agent.name)
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
+                            HStack(spacing: 5) {
+                                Text(agent.name)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                if isMultiHost {
+                                    ComputerIcon(owner.defaultComputerLabel, displayName: owner.computerLabel)
+                                }
+                            }
                             if showScopeSubtitle || finding != nil {
                                 HStack(spacing: 4) {
                                     if showScopeSubtitle {
@@ -1017,7 +1105,7 @@ struct MobileAgentsList: View {
                 // and an assigned Quick Skill runs that skill on tap. Otherwise hidden (no Check Now clutter).
                 if waiting {
                     Button {
-                        if let summary { open(summary) } else { openByID(agent.sessionID) }
+                        if let summary { openChat(summary, on: owner) } else { openSession(agent.sessionID, on: owner) }
                     } label: {
                         Text("Needs you")
                             .font(.caption2.weight(.semibold))
@@ -1052,7 +1140,7 @@ struct MobileAgentsList: View {
                         runningIDs.insert(agent.id)
                         Task { @MainActor in
                             defer { runningIDs.remove(agent.id) }
-                            do { _ = try await store.runDeskAgent(agent.id, skillID: skillID) }
+                            do { _ = try await owner.runDeskAgent(agent.id, skillID: skillID) }
                             catch { actionProblem = error.localizedDescription }
                         }
                     } label: {
@@ -1076,12 +1164,12 @@ struct MobileAgentsList: View {
                 }
 
                 Menu {
-                    quickSkillMenu(for: agent)
+                    quickSkillMenu(for: item)
                     Divider()
-                    Button { viewingMemoryFor = agent } label: {
+                    Button { viewingMemoryFor = item } label: {
                         Label("Memory", systemImage: "brain")
                     }
-                    Button { editing = agent } label: {
+                    Button { editing = item } label: {
                         Label("Edit", systemImage: "slider.horizontal.3")
                     }
                 } label: {
@@ -1125,11 +1213,11 @@ struct MobileAgentsList: View {
                 .accessibilityIdentifier("agent-desk-\(agent.id.uuidString)")
             }
 
-            let children = childChats(for: agent)
+            let children = childChats(for: agent, on: owner)
             if !children.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(children) { child in
-                        agentChildRow(child)
+                        agentChildRow(child, on: owner)
                     }
                 }
                 .padding(.top, 2)
@@ -1146,11 +1234,11 @@ struct MobileAgentsList: View {
                 .strokeBorder(waiting ? Color.orange.opacity(0.6) : isSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: waiting || isSelected ? 1.5 : 1)
         )
         .contextMenu {
-            quickSkillMenu(for: agent)
-            Button { viewingMemoryFor = agent } label: {
+            quickSkillMenu(for: item)
+            Button { viewingMemoryFor = item } label: {
                 Label("Memory", systemImage: "brain")
             }
-            Button { editing = agent } label: {
+            Button { editing = item } label: {
                 Label("Edit", systemImage: "slider.horizontal.3")
             }
         }
@@ -1159,8 +1247,10 @@ struct MobileAgentsList: View {
     }
 
     @ViewBuilder
-    private func quickSkillMenu(for agent: Companion.DeskAgent) -> some View {
-        let allSkills = store.skills
+    private func quickSkillMenu(for item: HostedDeskAgent) -> some View {
+        let agent = item.agent
+        let owner = item.owner
+        let allSkills = owner.skills.isEmpty ? store.skills : owner.skills
         let categories: [String] = {
             var seen: [String] = []
             for s in allSkills {
@@ -1170,7 +1260,7 @@ struct MobileAgentsList: View {
         }()
         Menu {
             Button {
-                assignQuickSkill("", to: agent)
+                assignQuickSkill("", to: item)
             } label: {
                 if agent.quickSkillID == nil {
                     Label("None (hide button)", systemImage: "checkmark")
@@ -1186,7 +1276,7 @@ struct MobileAgentsList: View {
                         if !inCat.isEmpty {
                             Menu(category) {
                                 ForEach(inCat) { skill in
-                                    quickSkillMenuItem(skill, agent: agent)
+                                    quickSkillMenuItem(skill, item: item)
                                 }
                             }
                         }
@@ -1195,13 +1285,13 @@ struct MobileAgentsList: View {
                     if !uncategorized.isEmpty {
                         Menu("Other") {
                             ForEach(uncategorized) { skill in
-                                quickSkillMenuItem(skill, agent: agent)
+                                quickSkillMenuItem(skill, item: item)
                             }
                         }
                     }
                 } else {
                     ForEach(allSkills) { skill in
-                        quickSkillMenuItem(skill, agent: agent)
+                        quickSkillMenuItem(skill, item: item)
                     }
                 }
             }
@@ -1214,11 +1304,11 @@ struct MobileAgentsList: View {
     }
 
     @ViewBuilder
-    private func quickSkillMenuItem(_ skill: Companion.SkillSummary, agent: Companion.DeskAgent) -> some View {
+    private func quickSkillMenuItem(_ skill: Companion.SkillSummary, item: HostedDeskAgent) -> some View {
         Button {
-            assignQuickSkill(skill.id, to: agent)
+            assignQuickSkill(skill.id, to: item)
         } label: {
-            if agent.quickSkillID == skill.id {
+            if item.agent.quickSkillID == skill.id {
                 Label(skill.name, systemImage: "checkmark")
             } else {
                 Text(skill.name)
@@ -1226,23 +1316,23 @@ struct MobileAgentsList: View {
         }
     }
 
-    private func assignQuickSkill(_ skillID: String, to agent: Companion.DeskAgent) {
+    private func assignQuickSkill(_ skillID: String, to item: HostedDeskAgent) {
         Task { @MainActor in
             do {
-                _ = try await store.updateDeskAgent(agent.id, .init(quickSkillID: skillID))
+                _ = try await item.owner.updateDeskAgent(item.agent.id, .init(quickSkillID: skillID))
             } catch {
                 actionProblem = error.localizedDescription
             }
         }
     }
 
-    private func agentChildRow(_ child: Companion.ChatSummary) -> some View {
+    private func agentChildRow(_ child: Companion.ChatSummary, on owner: MobileStore) -> some View {
         let isChildSelected = selectedID == child.id
         let glyph = child.workOf != nil ? "arrow.turn.down.right"
             : child.sidequestOf != nil ? "point.topleft.down.to.point.bottomright.curvepath"
             : "bubble.left.and.bubble.right"
         let tag: String? = child.workOf != nil ? "Work" : child.sidechatOf != nil ? "Temp" : nil
-        return Button { open(child) } label: {
+        return Button { openChat(child, on: owner) } label: {
             HStack(spacing: 8) {
                 Image(systemName: glyph)
                     .font(.caption2.weight(.semibold))
@@ -1270,7 +1360,7 @@ struct MobileAgentsList: View {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(Color.orange)
-                } else if !store.isStale && child.isRunning {
+                } else if !owner.isStale && child.isRunning {
                     ProgressView().controlSize(.mini)
                 }
             }
@@ -1287,20 +1377,27 @@ struct MobileAgentsList: View {
         .accessibilityIdentifier("agent-child-\(child.id.uuidString)")
     }
 
-    private func fallbackChatCard(_ chat: Companion.ChatSummary) -> some View {
+    private func fallbackChatCard(_ item: HostedFallbackChat) -> some View {
+        let chat = item.chat
+        let owner = item.owner
         let isSelected = selectedID == chat.id
-        return Button { open(chat) } label: {
+        return Button { openChat(chat, on: owner) } label: {
             HStack(spacing: 10) {
                 Image(systemName: store.viewIcon(.agents))
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(chat.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
+                    HStack(spacing: 5) {
+                        Text(chat.title).font(.headline).foregroundStyle(.primary).lineLimit(2)
+                        if isMultiHost {
+                            ComputerIcon(owner.defaultComputerLabel, displayName: owner.computerLabel)
+                        }
+                    }
                     if let sub = chat.subtitle, !sub.isEmpty {
                         Text(sub).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 0)
-                if chat.isRunning { ProgressView().controlSize(.mini) }
+                if !owner.isStale && chat.isRunning { ProgressView().controlSize(.mini) }
             }
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)

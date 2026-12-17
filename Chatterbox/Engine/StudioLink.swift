@@ -157,7 +157,7 @@ struct StudioSnapshot {
 }
 
 enum StudioLinkError: LocalizedError {
-    case disconnected, incompatible, wrongHost, unavailable, rejected, uncertain
+    case disconnected, incompatible, wrongHost, unavailable, rejected, uncertain, remote(String)
     var errorDescription: String? {
         switch self {
         case .disconnected: "Can’t reach \(Flavor.otherComputer). Check that it’s awake and online."
@@ -166,6 +166,7 @@ enum StudioLinkError: LocalizedError {
         case .unavailable: "This thread is busy, waiting for input, or no longer available."
         case .rejected: "\(Flavor.otherComputer) declined this request. Check the thread before trying again."
         case .uncertain: "Delivery is uncertain. Check this conversation before sending again."
+        case .remote(let message): message
         }
     }
 }
@@ -198,7 +199,14 @@ protocol StudioTransport: Sendable {
     func create(_ request: StudioCreation, operation: UUID) async throws -> StudioThread
     func snapshot(selected: UUID?, knownRevision: Int?, limit: Int) async throws -> StudioSnapshot
     func send(_ text: String, to id: UUID, operation: UUID) async throws
+    func desk(_ body: JSON, timeout: Duration) async throws -> JSON
     func close() async
+}
+
+extension StudioTransport {
+    func desk(_ body: JSON, timeout: Duration) async throws -> JSON {
+        throw StudioLinkError.incompatible
+    }
 }
 
 /// One fixed, encrypted connection per visit. Only this type can issue RPCs.
@@ -303,16 +311,21 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
         catalog = Data(base64Encoded: line).flatMap { try? decoder.decode(StudioCatalog.self, from: $0) }
         if catalog?.version != 1 { catalog = nil }
         connectedAt = Date()
-        let hello: Hello = try call("hello", ["role":"agent"])
-        guard hello.role == "agent", hello.version == 1, hello.navigationSummaries == true else {
-            throw StudioLinkError.incompatible
+        if let hello: Hello = try? call("hello", ["role":"desk-ui"]),
+           hello.role == "desk-ui", hello.version == 1, hello.navigationSummaries == true {
+            // Authenticated MacBook StudioLink peer with scoped Desk management permission.
+        } else {
+            let hello: Hello = try call("hello", ["role":"agent"])
+            guard hello.role == "agent", hello.version == 1, hello.navigationSummaries == true else {
+                throw StudioLinkError.incompatible
+            }
         }
         let health: Health = try call("health")
         guard health.state == "ready" else { throw StudioLinkError.disconnected }
     }
 
-    private func readReply(_ fd: Int32) throws -> Data {
-        let deadline = ProcessInfo.processInfo.systemUptime + 10
+    private func readReply(_ fd: Int32, timeoutSeconds: TimeInterval = 10) throws -> Data {
+        let deadline = ProcessInfo.processInfo.systemUptime + timeoutSeconds
         var bytes = [UInt8](repeating: 0, count: 65536)
         var offset = buffer.startIndex
         while true {
@@ -425,6 +438,42 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
                     self.disconnect()
                     if attempted { continuation.resume(throwing: StudioLinkError.uncertain) }
                     else { continuation.resume(throwing: error) }
+                }
+            }
+        }
+    }
+
+    func desk(_ body: JSON, timeout: Duration) async throws -> JSON {
+        try Task.checkCancellation()
+        let comps = timeout.components
+        let timeoutSeconds = max(5, TimeInterval(comps.seconds) + TimeInterval(comps.attoseconds) / 1e18)
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async { [weak self] in
+                guard let self else { continuation.resume(throwing: StudioLinkError.disconnected); return }
+                do {
+                    try self.connect()
+                    guard let channel = self.channel else { throw StudioLinkError.disconnected }
+                    let id = UUID().uuidString
+                    let req = JSON.object([
+                        "version": .number(1),
+                        "id": .string(id),
+                        "operation": .string("desk"),
+                        "body": body
+                    ])
+                    var data = try req.encoded()
+                    data.append(10)
+                    try channel.write(contentsOf: data)
+                    let line = try self.readReply(channel.fileDescriptor, timeoutSeconds: timeoutSeconds)
+                    let reply = try JSONDecoder().decode(Response<JSON>.self, from: line)
+                    guard reply.id == id else { throw StudioLinkError.incompatible }
+                    if let err = reply.error {
+                        continuation.resume(throwing: StudioLinkError.remote(err))
+                        return
+                    }
+                    continuation.resume(returning: reply.result ?? .null)
+                } catch {
+                    self.disconnect()
+                    continuation.resume(throwing: error)
                 }
             }
         }

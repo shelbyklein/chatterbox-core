@@ -285,21 +285,14 @@ struct MobileNewReplies: View {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var items: [ActivityAgentItem] = []
 
-        func normalizedName(_ name: String) -> String {
-            name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        }
-
         func isActive(_ item: ActivityAgentItem) -> Bool {
             guard !item.owner.isStale else { return false }
             return item.chat?.isWaitingOnYou == true || item.chat?.isRunning == true || item.agent?.isRunning == true
         }
 
         func upsert(_ candidate: ActivityAgentItem) {
-            let keyName = normalizedName(candidate.name)
             if let idx = items.firstIndex(where: { existing in
-                existing.agentID == candidate.agentID
-                    || existing.sessionID == candidate.sessionID
-                    || (!keyName.isEmpty && normalizedName(existing.name) == keyName)
+                existing.agentID == candidate.agentID || existing.sessionID == candidate.sessionID
             }) {
                 let existing = items[idx]
                 let candidateBetter = (isActive(candidate) && !isActive(existing))
@@ -310,10 +303,11 @@ struct MobileNewReplies: View {
             items.append(candidate)
         }
 
-        // Prefer the primary/active Mac first so shared Desk agents stay in stable order.
+        // Prefer the Desk host (Mac Studio) first so authoritative Desk agents stay in stable order.
+        let deskHost = store.hosts?.deskHost
         let orderedStores = activeStores.sorted { a, b in
-            let pa = a.hostID == nil ? 0 : (a === store ? 1 : 2)
-            let pb = b.hostID == nil ? 0 : (b === store ? 1 : 2)
+            let pa = a === deskHost ? 0 : (a.hostID == nil ? 1 : (a === store ? 2 : 3))
+            let pb = b === deskHost ? 0 : (b.hostID == nil ? 1 : (b === store ? 2 : 3))
             return pa < pb
         }
 

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-17", changes: [
+            "Mac Studio now hosts your single shared Desk and all Agents, with MacBook and iPhone/Duo viewing and managing them seamlessly without duplicates.",
             "Moved the Mac filter on iPhone and Duo to a compact filter button next to the search bar and removed the redundant Switch Mac menu item.",
             "Nested chats on iPhone and Duo cards now collapse into a compact pill by default and expand into a full-width two-column card.",
             "Activity cards on Mac and iPhone/Duo now show each Hub thread's Hub › Space below the title and a color-coded Desk status row when linked to an open Desk card.",

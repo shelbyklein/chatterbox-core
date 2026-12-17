@@ -931,6 +931,9 @@ struct AgentsSidebar: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
+                if desk.usesStudioDesk {
+                    ComputerIcon(Flavor.otherComputer)
+                }
                 Spacer()
                 Button { adding = true } label: { Image(systemName: "plus") }
                     .buttonStyle(.borderless)
@@ -943,6 +946,19 @@ struct AgentsSidebar: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
+                    if desk.studioOffline {
+                        HStack(spacing: 6) {
+                            Image(systemName: "wifi.slash").foregroundStyle(.secondary)
+                            Text("\(Flavor.otherComputer) offline · Last known Agents")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer(minLength: 4)
+                            Button("Retry") { desk.refresh() }
+                                .buttonStyle(.link)
+                                .font(.caption)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+                    }
                     if canMigrateLegacyUSAA {
                         migrationBanner
                     }
@@ -1038,6 +1054,7 @@ struct AgentsSidebar: View {
     private func agentCard(_ agent: Companion.DeskAgent) -> some View {
         let session = model.sessions.first(where: { $0.id == agent.sessionID })
         let selected = model.selectedID == agent.sessionID
+            || (StudioClient.shared.active && StudioClient.shared.selected == agent.sessionID)
         let running = agent.isRunning == true || desk.runningAgents.contains(agent.id) || session?.isRunning == true
         let waiting = session?.isWaitingOnYou == true
         let unread = Attention.shared.unread.contains(agent.sessionID) && !running
@@ -1053,11 +1070,7 @@ struct AgentsSidebar: View {
                 waiting: waiting,
                 unread: unread,
                 onOpen: {
-                    if model.sessions.contains(where: { $0.id == agent.sessionID }) {
-                        model.selectedID = agent.sessionID
-                    } else {
-                        Task { await desk.openWhenListed(agent.sessionID, in: model) }
-                    }
+                    desk.open(agent.sessionID, in: model)
                 },
                 onRunSkill: { skillID in Task { await desk.runAgent(agent.id, skillID: skillID) } },
                 onMemory: { viewingMemoryFor = agent },

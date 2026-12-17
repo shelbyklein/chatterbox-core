@@ -711,18 +711,28 @@ struct ChatListView: View {
             onOpenDesk: effectiveOnOpenDesk,
             open: open,
             openByID: { sessionID in
-                if let chat = allChats.first(where: { $0.id == sessionID }) {
-                    open(chat)
-                } else {
-                    Task {
-                        if let result = try? await store.detail(sessionID, since: nil), case .detail(let detail) = result {
-                            open(detail.summary)
-                        }
-                    }
-                }
+                openChatByID(sessionID, on: store)
+            },
+            openOnHost: { chat, owner in
+                open(chat, on: owner)
+            },
+            openByIDOnHost: { sessionID, owner in
+                openChatByID(sessionID, on: owner)
             }
         )
         .environment(store)
+    }
+
+    private func openChatByID(_ sessionID: UUID, on owner: MobileStore) {
+        if let chat = owner.directoryChats.first(where: { $0.id == sessionID }) {
+            open(chat, on: owner)
+        } else {
+            Task {
+                if let result = try? await owner.detail(sessionID, since: nil), case .detail(let detail) = result {
+                    open(detail.summary, on: owner)
+                }
+            }
+        }
     }
 
     /// The page's groups; a search looks through every page.
@@ -1525,10 +1535,13 @@ struct ChatListView: View {
                     if MobilePushNotifications.shared.readingChat == chat.id { MobilePushNotifications.shared.readingChat = nil }
                 }
         } else if showsInlineDesk {
-            MobileDeskView(initialFilter: inlineDeskFilter, onBack: nil, embedded: true)
-                .environment(store)
-                .onAppear { if initialDeskFilter != .all && inlineDeskFilter == .all { inlineDeskFilter = initialDeskFilter } }
-                .onChange(of: initialDeskFilter) { _, next in inlineDeskFilter = next }
+            let deskStore = store.hosts?.deskHost ?? store
+            MobileDeskView(initialFilter: inlineDeskFilter, onBack: nil, embedded: true, onOpenChat: { chatID, owner in
+                openChatByID(chatID, on: owner)
+            })
+            .environment(deskStore)
+            .onAppear { if initialDeskFilter != .all && inlineDeskFilter == .all { inlineDeskFilter = initialDeskFilter } }
+            .onChange(of: initialDeskFilter) { _, next in inlineDeskFilter = next }
         } else {
             ContentUnavailableView {
                 Label("Choose a Session", systemImage: "bubble.left.and.bubble.right")

@@ -271,6 +271,8 @@ final class DeskModel {
     var startedNote: (name: String, chat: UUID, continued: Bool)?
     /// The service is older than the Desk: no requests until it restarts.
     private(set) var unsupported = false
+    /// True on MacBook when Mac Studio (the Desk host) is currently unreachable over StudioLink.
+    private(set) var studioOffline = false
     /// Approvals and plans answered here, hidden while the session catches up.
     private var answered: [UUID: Date] = [:]
 
@@ -280,12 +282,33 @@ final class DeskModel {
     @ObservationIgnored private var refreshing: Task<Void, Never>?
     @ObservationIgnored private var refreshAgain = false
     @ObservationIgnored private var soon: Task<Void, Never>?
+    @ObservationIgnored private var studioPollTask: Task<Void, Never>?
+
+    /// True when this MacBook app routes Desk & Agents directly to Mac Studio over StudioLink.
+    var usesStudioDesk: Bool {
+        #if os(macOS) && !CHATTERBOX_HEADLESS
+        transport == nil && Flavor.studioConfigured && !Flavor.onStudio
+        #else
+        false
+        #endif
+    }
+
+    private static var studioCacheURL: URL {
+        Flavor.current.dataDirectory.appendingPathComponent("studio-desk-cache.json")
+    }
 
     init(snapshot: Companion.Desk? = nil, places: [Companion.DeskPlace] = [], transport: Transport? = nil) {
         self.snapshot = snapshot
         self.places = places
         self.transport = transport
-        syncAgentIndex(from: snapshot?.agents ?? [])
+        #if os(macOS) && !CHATTERBOX_HEADLESS
+        if self.snapshot == nil, transport == nil, Flavor.studioConfigured, !Flavor.onStudio,
+           let data = try? Data(contentsOf: Self.studioCacheURL),
+           let cached = try? Companion.decoder.decode(Companion.Desk.self, from: data) {
+            self.snapshot = cached
+        }
+        #endif
+        syncAgentIndex(from: self.snapshot?.agents ?? [])
         #if !CHATTERBOX_HEADLESS
         DeskMemory.hubFolderResolver = { [weak self] agentID in
             guard let agent = self?.agents.first(where: { $0.id == agentID }) else { return nil }
@@ -540,6 +563,15 @@ final class DeskModel {
     func load(_ desk: Companion.Desk) {
         let previous = snapshot
         snapshot = desk
+        if studioOffline { studioOffline = false }
+        if usesStudioDesk {
+            let url = Self.studioCacheURL
+            Task.detached(priority: .utility) {
+                guard let data = try? Companion.encoder.encode(desk) else { return }
+                try? data.write(to: url, options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+            }
+        }
         if transport == nil {
             ToolScopes.agentParentScopesLookup = { [weak self] id in
                 self?.agents.first { $0.id == id }.map { ToolScopes.agentParentScopes(for: $0) } ?? []
@@ -555,7 +587,7 @@ final class DeskModel {
         }
     }
 
-    private var canReachService: Bool { transport != nil || (RuntimeClient.usesDaemon && RuntimeClient.shared.connected) }
+    private var canReachService: Bool { transport != nil || usesStudioDesk || (RuntimeClient.usesDaemon && RuntimeClient.shared.connected) }
 
     /// Asks the service for its Desk; one request at a time, again once if asked meanwhile.
     func refresh() {
@@ -575,11 +607,36 @@ final class DeskModel {
     }
 
     /// While the Desk shows, a changed session can change what it asks (a reply's question).
-    func appeared() { watchers += 1; refresh() }
-    func disappeared() { watchers = max(0, watchers - 1) }
+    func appeared() {
+        watchers += 1
+        refresh()
+        if usesStudioDesk, studioPollTask == nil {
+            studioPollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(8))
+                    guard !Task.isCancelled, let self, self.watchers > 0 else { break }
+                    self.refresh()
+                }
+                self?.studioPollTask = nil
+            }
+        }
+    }
+    func disappeared() {
+        watchers = max(0, watchers - 1)
+        if watchers == 0 {
+            studioPollTask?.cancel()
+            studioPollTask = nil
+        }
+    }
 
     /// From AppModel.runtimeEvent: every event the service sends the app.
     func runtimeEvent(_ event: RuntimeEvent) {
+        if usesStudioDesk {
+            if event.kind == "runtime.resync" || (watchers > 0 && ["chat.changed", "chat.created", "chat.deleted"].contains(event.kind)) {
+                refreshSoon()
+            }
+            return
+        }
         switch event.kind {
         case "desk.changed":
             if let desk = try? event.payload?.decode(Companion.Desk.self) { load(desk) } else { refresh() }
@@ -605,10 +662,31 @@ final class DeskModel {
 
     private func send(_ body: [String: JSON], timeout: Duration = .seconds(15)) async throws -> JSON {
         if let transport { return try await transport(.object(body), timeout) }
+        #if os(macOS) && !CHATTERBOX_HEADLESS
+        if usesStudioDesk {
+            do {
+                let reply = try await StudioClient.shared.desk(.object(body), timeout: timeout)
+                if studioOffline { studioOffline = false }
+                return reply
+            } catch {
+                if let linkErr = error as? StudioLinkError {
+                    if case .remote = linkErr {} else { studioOffline = true }
+                }
+                throw error
+            }
+        }
+        #endif
         return try await RuntimeClient.shared.request("desk", body: .object(body), timeout: timeout)
     }
 
     private func note(_ error: Error, _ doing: String) {
+        if usesStudioDesk, let linkErr = error as? StudioLinkError {
+            if case .remote = linkErr {} else {
+                studioOffline = true
+                // When we have a cached Studio Desk snapshot, show the quiet offline banner instead of an error toast.
+                if snapshot != nil && doing == "load the Desk" { return }
+            }
+        }
         let text = error.localizedDescription
         if text.contains("unsupported_operation") {
             unsupported = true
@@ -657,6 +735,7 @@ final class DeskModel {
             }
         }
         // The service decides which replies ask you something, as it does for the phone.
+        let localByID = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         if let replies = snapshot?.needsYou.filter({ $0.kind == "reply" }), !replies.isEmpty {
             let byID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for var reply in replies {
@@ -672,6 +751,18 @@ final class DeskModel {
                 let need = DeskNeed(waiting: reply)
                 guard !silencing.contains(need.silenceKey) else { continue }
                 needs.append((session.lastActivity, need))
+            }
+        }
+        // Remote Desk needs (e.g. Mac Studio sessions when viewing Studio's Desk from MacBook).
+        if usesStudioDesk {
+            let remoteItems = snapshot?.needsYou ?? []
+            for (idx, item) in remoteItems.enumerated() where localByID[item.chatID] == nil {
+                guard !heldChats.contains(item.chatID), !waiting.contains(item.chatID) else { continue }
+                let need = DeskNeed(waiting: item)
+                guard !silencing.contains(need.silenceKey), !recentlyAnswered(item.id, now: now) else { continue }
+                waiting.insert(item.chatID)
+                // Preserve the Desk host's newest-first ordering among remote items.
+                needs.append((now.addingTimeInterval(-Double(idx + 1)), need))
             }
         }
         needs.sort { $0.date == $1.date ? $0.need.id.uuidString < $1.need.id.uuidString : $0.date > $1.date }
@@ -789,7 +880,8 @@ final class DeskModel {
         let active = model.activeSessions
         let replies = snap?.needsYou.filter { $0.kind == "reply" } ?? []
         let hasPendingCandidate = active.contains { !$0.pendingRequests.isEmpty }
-        guard hasPendingCandidate || !replies.isEmpty else { return count }
+        let hasRemoteNeeds = !(snap?.needsYou.isEmpty ?? true)
+        guard hasPendingCandidate || !replies.isEmpty || hasRemoteNeeds else { return count }
 
         let followedSet: Set<UUID>? = snap?.followed.map(Set.init)
         let carryingSet: Set<UUID> = {
@@ -848,6 +940,17 @@ final class DeskModel {
                 waiting.insert(session.id)
                 let key = DeskNeed.silenceKey(chatID: reply.chatID, id: reply.id, reply: reply.text)
                 guard !silencing.contains(key) else { continue }
+                count += 1
+            }
+        }
+
+        if usesStudioDesk, let remoteNeeds = snap?.needsYou, !remoteNeeds.isEmpty {
+            let localIDs = Set(model.sessions.map(\.id))
+            for item in remoteNeeds where !localIDs.contains(item.chatID) {
+                guard !heldChats.contains(item.chatID), !waiting.contains(item.chatID) else { continue }
+                let key = DeskNeed.silenceKey(chatID: item.chatID, id: item.id, reply: item.kind == "reply" ? item.text : nil)
+                guard !silencing.contains(key), !recentlyAnswered(item.id, now: now) else { continue }
+                waiting.insert(item.chatID)
                 count += 1
             }
         }
@@ -1038,9 +1141,30 @@ final class DeskModel {
     }
 
     func open(_ chatID: UUID, in model: AppModel) {
-        guard model.sessions.contains(where: { $0.id == chatID }) else { return }
-        model.showingSettings = false
-        model.selectedID = chatID
+        if model.sessions.contains(where: { $0.id == chatID }) {
+            #if os(macOS) && !CHATTERBOX_HEADLESS
+            if StudioClient.shared.inChats { StudioClient.shared.leave() }
+            #endif
+            model.showingHome = false
+            model.showingSettings = false
+            model.selectedID = chatID
+            return
+        }
+        #if os(macOS) && !CHATTERBOX_HEADLESS
+        let isRemote = usesStudioDesk
+            || StudioClient.shared.directory.contains(where: { $0.chat == chatID })
+            || agentsBySessionID[chatID] != nil
+        if isRemote {
+            model.showingHome = false
+            model.showingSettings = false
+            model.showingArchive = false
+            model.selectedID = nil
+            if !model.showingAgentsSidebar && !model.showingChatsSidebar {
+                model.showView(agentsBySessionID[chatID] != nil ? .agents : .chats)
+            }
+            StudioClient.shared.openRemoteThread(chatID)
+        }
+        #endif
     }
 
     func openWorking(_ chatID: UUID, in model: AppModel) {
@@ -1250,6 +1374,10 @@ final class DeskModel {
 
     /// Opens the session once the app has it (a new one arrives with the next list update).
     func openWhenListed(_ id: UUID, in model: AppModel, timeout: Duration = .seconds(15)) async {
+        if usesStudioDesk, !model.sessions.contains(where: { $0.id == id }) {
+            open(id, in: model)
+            return
+        }
         let clock = ContinuousClock()
         let deadline = clock.now + timeout
         while !model.sessions.contains(where: { $0.id == id }), clock.now < deadline {

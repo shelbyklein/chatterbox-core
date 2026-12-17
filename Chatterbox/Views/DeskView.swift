@@ -140,6 +140,15 @@ struct DeskView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("Desk").font(.largeTitle.weight(.bold)).lineLimit(1)
+                if desk.usesStudioDesk {
+                    HStack(spacing: 4) {
+                        ComputerIcon(Flavor.otherComputer)
+                        Text(ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer))
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                }
                 Text(sections.summary).font(.title3).foregroundStyle(Color.metadata).lineLimit(1)
                     .deskFrame("summary")
                 Spacer()
@@ -168,6 +177,18 @@ struct DeskView: View {
                 .deskFrame("checkSources")
             }
             askField.frame(maxWidth: 760, alignment: .leading)
+            if desk.studioOffline {
+                HStack(spacing: 8) {
+                    Image(systemName: "wifi.slash").foregroundStyle(.orange)
+                    Text("\(ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer)) is offline — showing last known Desk.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button("Retry") { desk.refresh() }
+                        .controlSize(.small)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.10)))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.25), lineWidth: 1))
+            }
             if !tagsInfo.tags.isEmpty || tagsInfo.untaggedTotal > 0 || tagFilter != .all {
                 filterBar(tagsInfo)
             }

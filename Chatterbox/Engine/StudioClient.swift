@@ -21,7 +21,8 @@ final class StudioClient {
         let entries = rows.map { row in
             ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer,
                           chat: row.id, title: row.title, backend: row.backend, date: row.record.updatedAt,
-                          running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags)
+                          running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags,
+                          agentID: row.record.assistantID)
         }
         await saveDirectory(entries)
     }
@@ -68,6 +69,12 @@ final class StudioClient {
 
     func openFromDirectory(_ id: UUID) {
         guard directory.contains(where: { $0.chat == id }) else { return }
+        openRemoteThread(id)
+    }
+
+    /// Opens a thread hosted on the peer Mac (e.g. a Studio-owned Agent or Desk task session)
+    /// directly in the embedded StudioWorkspace beside the current sidebar.
+    func openRemoteThread(_ id: UUID) {
         if !inChats { showDetails = false }
         inChats = true
         if active, selected == id { return }
@@ -75,6 +82,16 @@ final class StudioClient {
         // A cached title may be offline or no longer exist. Never open a
         // different thread in its place, including one with the same local ID.
         assignSelection(id)
+        if !threads.contains(where: { $0.id == id }) {
+            Task { await refresh(force: true) }
+        }
+    }
+
+    /// Sends one Desk RPC directly to Mac Studio over the existing pinned StudioLink tunnel.
+    func desk(_ body: JSON, timeout: Duration = .seconds(15)) async throws -> JSON {
+        let connection = link ?? makeLink()
+        link = connection
+        return try await connection.desk(body, timeout: timeout)
     }
     struct Draft: Codable, Equatable {
         var text = ""
@@ -290,7 +307,8 @@ final class StudioClient {
         threads.insert(row, at: 0)
         let entry = ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer, chat: row.id,
                                   title: row.title, backend: row.backend, date: row.record.updatedAt,
-                                  running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags)
+                                  running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags,
+                                  agentID: row.record.assistantID)
         await saveDirectory([entry] + directory.filter { $0.chat != row.id })
         directoryError = nil
         select(row.id)

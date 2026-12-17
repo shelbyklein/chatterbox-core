@@ -45,6 +45,25 @@ final class MobileHosts {
         return matched.isEmpty ? paired : matched
     }
 
+    /// The single authoritative Desk host when multiple Macs are paired: prefers Mac Studio,
+    /// falling back to whichever paired Mac has Desk agents/tasks, else the active store.
+    var deskHost: MobileStore {
+        guard paired.count > 1 else { return active }
+        if let studio = paired.first(where: {
+            $0.defaultComputerLabel.localizedCaseInsensitiveContains("studio")
+                || $0.computerLabel.localizedCaseInsensitiveContains("studio")
+        }) {
+            return studio
+        }
+        if let populated = paired.first(where: { mac in
+            guard let desk = mac.latestDesk else { return false }
+            return !(desk.agents ?? []).isEmpty || !desk.incoming.isEmpty || !(desk.linked ?? []).isEmpty
+        }) {
+            return populated
+        }
+        return active
+    }
+
     /// Keep every paired Mac connected and up to date simultaneously.
     func refreshAll(force: Bool = false) async {
         let targets = paired
@@ -58,7 +77,21 @@ final class MobileHosts {
         }
     }
 
-    func hostOwning(chatID: UUID) -> MobileStore? {
+    /// Fetch the latest Desk snapshot from every paired Mac in parallel.
+    func refreshDesks() async {
+        let targets = paired
+        guard !targets.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for mac in targets {
+                group.addTask { @MainActor in
+                    _ = try? await mac.desk()
+                }
+            }
+        }
+    }
+
+    func hostOwning(chatID: UUID, preferring preferred: MobileStore? = nil) -> MobileStore? {
+        if let preferred, preferred.directoryChats.contains(where: { $0.id == chatID }) { return preferred }
         if active.directoryChats.contains(where: { $0.id == chatID }) { return active }
         return paired.first { $0.directoryChats.contains(where: { $0.id == chatID }) }
     }

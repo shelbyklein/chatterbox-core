@@ -1243,6 +1243,8 @@ enum Companion {
         var id: UUID
         var text: String
         var chatID: UUID
+        /// Host computer where `chatID` runs when different from the Desk host (e.g. "MacBook").
+        var chatHost: String? = nil
         /// Combined goal for this task (what done looks like together).
         var goal: String? = nil
         /// When it was marked complete (its thread archived); nil while open.
@@ -1630,6 +1632,8 @@ enum Companion {
         var origin: String? = nil
         var originTitle: String? = nil
         var originURL: String? = nil
+        /// Host computer where `chatID` runs when forwarded from a peer Mac (e.g. "MacBook").
+        var chatHost: String? = nil
     }
 
     /// POST /v1/desk/<task id>/goal (socket: action "setGoal", with `id`): sets or clears the

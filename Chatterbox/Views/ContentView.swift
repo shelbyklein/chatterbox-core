@@ -254,7 +254,7 @@ struct ContentView: View {
     }
 
     private var showingPeerChat: Bool {
-        StudioClient.shared.active && StudioClient.shared.inChats && model.showingChatsSidebar &&
+        StudioClient.shared.active && StudioClient.shared.inChats && (model.showingChatsSidebar || model.showingAgentsSidebar) &&
         model.selectedID == nil && !model.showingArchive && !model.showingSettings && !model.showingHome &&
         !model.showingAgentBrowser && !model.showingAutomations && !model.showingCommandCenter && model.webPage == nil
     }
@@ -1057,6 +1057,7 @@ extension ContentView {
     private var peerChats: [ThreadListing] {
         guard Flavor.studioConfigured, computerFilter != Flavor.localComputer else { return [] }
         return StudioClient.shared.directory.filter { row in
+            guard row.agentID == nil else { return false }
             let tags = row.tags ?? []
             if !activeTags.isEmpty && !tags.contains(where: isActive) { return false }
             let age = Date().timeIntervalSince(row.date)

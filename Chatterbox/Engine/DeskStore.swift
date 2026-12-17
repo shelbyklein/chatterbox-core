@@ -114,6 +114,8 @@ final class DeskStore {
             heldReason = "response"
         }
         var linkedAt: Date? = nil
+        /// Host computer where `chatID` runs when linked to a peer Mac (e.g. "MacBook").
+        var chatHost: String? = nil
         /// When it was marked complete (its thread archived).
         var completedAt: Date? = nil
         /// Dismissed from Done by Shelby before the 7-day window expires (kept in `tasks` until
@@ -143,7 +145,7 @@ final class DeskStore {
         var suggestedDoneReason: String? = nil
 
         enum CodingKeys: String, CodingKey {
-            case id, text, source, createdAt, proposed, note, goal, chatID, linkedAt, completedAt, dismissedAt
+            case id, text, source, createdAt, proposed, note, goal, chatID, chatHost, linkedAt, completedAt, dismissedAt
             case followsThread, origin, confidence, autoStarted, heldAt, heldReason, suggested, suggestedDoneReason, draftReview, sentDraftTurn
             case agentID, lastUpdatedByAgentAt, lastAgentNote
             case assistantID, lastUpdatedByAssistantAt, lastAssistantNote
@@ -159,6 +161,7 @@ final class DeskStore {
             note = try c.decodeIfPresent(String.self, forKey: .note)
             goal = try c.decodeIfPresent(String.self, forKey: .goal)
             chatID = try c.decodeIfPresent(UUID.self, forKey: .chatID)
+            chatHost = try c.decodeIfPresent(String.self, forKey: .chatHost)
             linkedAt = try c.decodeIfPresent(Date.self, forKey: .linkedAt)
             draftReview = try c.decodeIfPresent(DraftReview.self, forKey: .draftReview)
             sentDraftTurn = try c.decodeIfPresent(UUID.self, forKey: .sentDraftTurn)
@@ -187,6 +190,7 @@ final class DeskStore {
             try c.encodeIfPresent(note, forKey: .note)
             try c.encodeIfPresent(goal, forKey: .goal)
             try c.encodeIfPresent(chatID, forKey: .chatID)
+            try c.encodeIfPresent(chatHost, forKey: .chatHost)
             try c.encodeIfPresent(linkedAt, forKey: .linkedAt)
             try c.encodeIfPresent(draftReview, forKey: .draftReview)
             try c.encodeIfPresent(sentDraftTurn, forKey: .sentDraftTurn)
@@ -1177,12 +1181,23 @@ final class DeskStore {
     /// thread's title, in `body.place` or else the thread's place. Never spawns a new thread.
     @discardableResult
     func makeTask(_ body: Companion.DeskTaskRequest, source: String = "you") throws -> UUID {
-        guard let session = model?.sessions.first(where: { $0.id == body.chatID }), session.record.archivedAt == nil else {
+        let localSession = model?.sessions.first(where: { $0.id == body.chatID && $0.record.archivedAt == nil })
+        let remoteHost = localSession == nil ? Self.clean(body.chatHost) : nil
+        if let session = localSession {
+            try canCarry(session, replacing: false)
+        } else if remoteHost != nil {
+            if let other = openTask(for: body.chatID) {
+                if other.heldAt != nil {
+                    throw Failure(status: 409, message: "That thread carries a task on hold. Resume it before replacing its task.")
+                }
+                throw Failure(status: 409, message: "That thread already carries a task: \u{201C}\(Self.short(other.text, limit: 80))\u{201D}.")
+            }
+        } else {
             throw Failure(status: 404, message: "That session is gone.")
         }
-        try canCarry(session, replacing: false)
         let follow = body.follow == true
-        let text = Self.clean(body.text).map { String($0.prefix(4_000)) } ?? (follow ? Self.threadName(session) : nil) ?? session.title
+        let fallbackTitle = localSession.map { (follow ? Self.threadName($0) : nil) ?? $0.title } ?? "Untitled chat"
+        let text = Self.clean(body.text).map { String($0.prefix(4_000)) } ?? fallbackTitle
         let note = Self.clean(body.note).map { String($0.prefix(4_000)) }
         let goal = Self.clean(body.goal).map { String($0.prefix(4_000)) }
         let proposed: Companion.DeskPlace?
@@ -1191,11 +1206,13 @@ final class DeskStore {
                 proposed = Self.loose
             } else if let match = PlaceSuggestion.named(name, among: choices()) {
                 proposed = Self.place(match)
+            } else if remoteHost != nil {
+                proposed = Companion.DeskPlace(kind: "project", id: nil, name: name, detail: nil)
             } else {
                 throw Failure(status: 404, message: "No single Studio or project is called \(name).")
             }
         } else {
-            proposed = place(of: session)
+            proposed = localSession.flatMap { place(of: $0) }
         }
         var origin: Companion.DeskOrigin?
         if let ref = Self.clean(body.origin) {
@@ -1212,7 +1229,8 @@ final class DeskStore {
             origin?.url = try DeskOriginRules.sourceURL(url)
         }
         var task = TaskRecord(.init(id: UUID(), text: text, source: source, createdAt: Self.wholeSeconds(), proposed: proposed, note: note, goal: goal, origin: origin))
-        task.chatID = session.id
+        task.chatID = body.chatID
+        task.chatHost = remoteHost
         task.linkedAt = task.createdAt
         if follow { task.followsThread = true }
         tasks.insert(task, at: 0)
@@ -1220,9 +1238,12 @@ final class DeskStore {
         return task.id
     }
 
-    /// To do: open, and not linked (or linked to a thread that's gone).
+    /// To do: open, and not linked (or linked to a local thread that's gone; peer-hosted threads stay linked).
     func isToDo(_ task: TaskRecord) -> Bool {
-        task.isOpen && task.heldAt == nil && (task.chatID.map { id in model?.sessions.contains { $0.id == id } != true } ?? true)
+        guard task.isOpen, task.heldAt == nil else { return false }
+        guard let id = task.chatID else { return true }
+        if task.chatHost != nil { return false }
+        return model?.sessions.contains { $0.id == id } != true
     }
 
     /// Holding never interrupts a reply. Only an explicit resume clears this saved pause.
@@ -1304,7 +1325,8 @@ final class DeskStore {
         tasks.filter { $0.isOpen && $0.heldAt != nil }.map { task in
             let session = task.chatID.flatMap { id in model?.sessions.first { $0.id == id } }
             return Companion.DeskHeld(id: task.id, text: task.text, heldAt: task.heldAt!,
-                place: session.flatMap { placeName($0) } ?? task.proposed?.name, chatID: session?.id, note: task.note,
+                place: session.flatMap { placeName($0) } ?? task.proposed?.name,
+                chatID: session?.id ?? (task.chatHost != nil ? task.chatID : nil), note: task.note,
                 goal: task.goal, reason: task.heldReason,
                 agentID: task.agentID, agentName: agentName(for: task.agentID),
                 lastUpdatedByAgentAt: task.lastUpdatedByAgentAt, lastAgentNote: task.lastAgentNote,
@@ -1865,6 +1887,32 @@ final class DeskStore {
         }
         live.formUnion(silences.filter { carried[$0.chatID]?.heldAt != nil })
         if live.count < silences.count { silences.removeAll { !live.contains($0) } }
+        // Remote peer-hosted linked tasks (e.g. a MacBook session tracked on Studio's Desk).
+        for task in tasks where task.isOpen && task.heldAt == nil {
+            guard let chat = task.chatID, let host = task.chatHost, byID[chat] == nil else { continue }
+            let since = task.linkedAt ?? task.createdAt
+            let item = Companion.DeskReady(
+                id: chat,
+                title: task.text,
+                place: task.proposed?.name,
+                subtitle: "On \(host)",
+                text: task.lastAgentNote ?? task.note ?? "Tracked from \(host)",
+                finishedAt: since,
+                task: task.id,
+                taskText: task.text,
+                goal: task.goal,
+                origin: task.origin,
+                check: DeskOriginRules.check(task.origin, column: .review, since: since),
+                autoStarted: task.autoStarted,
+                agentID: task.agentID,
+                agentName: agentName(for: task.agentID),
+                lastUpdatedByAgentAt: task.lastUpdatedByAgentAt,
+                lastAgentNote: task.lastAgentNote,
+                suggestedDoneReason: task.suggestedDoneReason,
+                draftTitle: task.draftReview?.ready == true ? task.draftReview?.subject : nil
+            )
+            ready.append((since, item))
+        }
         // Done: tasks completed this week whose threads are still archived (and not dismissed).
         var done: [Companion.DeskDone] = []
         for task in tasks where task.dismissedAt == nil {
@@ -1875,17 +1923,25 @@ final class DeskStore {
                                   check: DeskOriginRules.check(task.origin, column: .done, since: completed)))
                 continue
             }
+            if let completed = task.completedAt, let chat = task.chatID, let host = task.chatHost, byID[chat] == nil {
+                done.append(.init(id: chat, title: task.text, place: task.proposed?.name, subtitle: "On \(host)", completedAt: completed,
+                                  task: task.id, taskText: task.text, goal: task.goal, origin: task.origin,
+                                  check: DeskOriginRules.check(task.origin, column: .done, since: completed), autoStarted: task.autoStarted))
+                continue
+            }
             guard let completed = task.completedAt, let chat = task.chatID, let session = byID[chat], session.record.archivedAt != nil else { continue }
             let name = CompanionMapper.heading(session)
             done.append(.init(id: session.id, title: name.title, place: placeName(session), subtitle: name.subtitle, completedAt: completed,
                               task: task.id, taskText: task.text, goal: task.goal, origin: task.origin,
                               check: DeskOriginRules.check(task.origin, column: .done, since: completed), autoStarted: task.autoStarted))
         }
-        // To do: not linked, or linked to a thread that's gone (until its deletion unlinks it).
-        let incoming = tasks.filter { $0.isOpen && $0.heldAt == nil && ($0.chatID.map { byID[$0] == nil } ?? true) }.map { request(for: $0) }
+        // To do: not linked, or linked to a local thread that's gone (peer-hosted threads stay linked).
+        let incoming = tasks.filter { task in
+            task.isOpen && task.heldAt == nil && (task.chatID.map { byID[$0] == nil && task.chatHost == nil } ?? true)
+        }.map { request(for: $0) }
         let linked = tasks.compactMap { task -> Companion.DeskTask? in
-            guard let chat = task.chatID, byID[chat] != nil else { return nil }
-            return .init(id: task.id, text: task.text, chatID: chat, goal: task.goal, completedAt: task.completedAt)
+            guard let chat = task.chatID, byID[chat] != nil || task.chatHost != nil else { return nil }
+            return .init(id: task.id, text: task.text, chatID: chat, chatHost: task.chatHost, goal: task.goal, completedAt: task.completedAt)
         }
         func newestFirst<T: Identifiable>(_ a: (date: Date, item: T), _ b: (date: Date, item: T)) -> Bool where T.ID == UUID {
             a.date != b.date ? a.date > b.date : a.item.id.uuidString < b.item.id.uuidString
@@ -2358,7 +2414,7 @@ final class DeskStore {
     }
 
     /// A session's Studio or project, or its parent's for a Sidechat, sidequest or work thread.
-    private func placeName(_ session: ChatSession, depth: Int = 0) -> String? {
+    func placeName(_ session: ChatSession, depth: Int = 0) -> String? {
         guard let model else { return nil }
         if let id = session.record.studioID, let studio = model.studio(id) { return studio.name }
         if let id = session.record.hubID, let hub = model.hub(id) { return hub.name }
@@ -2738,8 +2794,14 @@ final class DeskStore {
         catch { agents[index].watchers = previous; revision -= 1; throw error }
     }
 
-    /// Only one explicitly assigned mailbox may run automatically on the Studio.
-    func automaticWatcherAgents(studio: Bool, assignment: MailHandoff?) -> [Companion.DeskAgent] {
+    /// When Mac Studio is the single Desk host (`studioOwnsDesk == true`), Studio runs every
+    /// enabled agent and watcher automatically while MacBook stays idle (no duplicate runs).
+    /// When `studioOwnsDesk == false` (single-Mac or legacy mail-handoff tests), falls back to
+    /// the original host-local / explicit-mailbox behavior.
+    func automaticWatcherAgents(studio: Bool, assignment: MailHandoff?, studioOwnsDesk: Bool = false) -> [Companion.DeskAgent] {
+        if studioOwnsDesk {
+            return studio ? agents : []
+        }
         guard studio else { return agents }
         guard let assignment, assignment.studio, var agent = agent(id: assignment.agentID),
               let mailbox = agent.watchers?.first(where: {

@@ -84,4 +84,51 @@ enum RuntimePeerIdentity {
         guard let info = verify(fd), info.valid, info.teamID == Flavor.teamID else { return false }
         return info.bundleID == Flavor.current.appBundleID || (allowDaemon && info.bundleID == Flavor.current.daemonBundleID)
     }
+
+    /// Scoped Desk management role for the signed Mac app OR the authenticated MacBook
+    /// StudioLink / Desk-forwarding SSH peer on Mac Studio (which connects via `sshd` → `/usr/bin/nc`).
+    /// Never grants session approval, answer, shell, or preference privileges.
+    static func permitsDeskUIRole(_ fd: Int32, root: URL) -> Bool {
+        if trustedUI(fd, root: root, allowDaemon: true) { return true }
+        guard ProcessInfo.processInfo.environment[Flavor.current.studioServiceMarker] == "1" else { return false }
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size) == 0, pid > 1 else { return false }
+        return isSSHNetcatPeer(pid)
+    }
+
+    private static func processBSDInfo(_ pid: pid_t) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let expected = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, expected)
+        return got == expected ? info : nil
+    }
+
+    private static func processComm(_ info: proc_bsdinfo) -> String {
+        withUnsafeBytes(of: info.pbi_comm) { raw in
+            let bytes = raw.prefix { $0 != 0 }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+    }
+
+    private static func isSSHNetcatPeer(_ pid: pid_t) -> Bool {
+        guard let first = processBSDInfo(pid) else { return false }
+        guard processComm(first) == "nc" else { return false }
+        var current = pid_t(first.pbi_ppid)
+        var sawSSH = false
+        for _ in 0..<10 {
+            guard current > 1, let info = processBSDInfo(current) else { break }
+            let comm = processComm(info).lowercased()
+            if comm.contains("chatterboxhost") || comm == "claude" || comm == "codex" || comm == "gemini" || comm == "agy" {
+                return false
+            }
+            if comm == "sshd" || comm.hasPrefix("sshd-") {
+                sawSSH = true
+            }
+            let parent = pid_t(info.pbi_ppid)
+            if parent == current { break }
+            current = parent
+        }
+        return sawSSH
+    }
 }

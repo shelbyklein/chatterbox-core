@@ -18,6 +18,8 @@ struct ThreadListing: Codable, Identifiable, Equatable {
     let waiting: Bool
     var category: UUID? = nil
     var tags: [String]? = nil
+    /// Non-nil when this peer thread is an Agent's main conversation (excluded from Chats sidebar).
+    var agentID: UUID? = nil
     var id: ID { ID(computer: computer, chat: chat) }
 
     static func sorted(_ lists: [[Self]], matching query: String) -> [Self] {
