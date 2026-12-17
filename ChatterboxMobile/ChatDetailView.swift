@@ -674,6 +674,7 @@ struct ChatDetailView: View {
                             // turn also has the spinner row and a second gap.
                             jumpHeight: max(0, chatHeight - 31 - (summary.isRunning ? 36 : 0))
                         )
+                        .equatable()
                         if let offer = detail.rateLimitRetry, !summary.isRunning {
                             rateLimitRetry(offer)
                         }
@@ -777,7 +778,7 @@ struct ChatDetailView: View {
             .onChange(of: detail?.revision) {
                 guard !scrollWork.covered else { return }
                 prefetchNewestGridMedia()
-                if followingNewest { pin(proxy, for: 1.0) }
+                if followingNewest { scrollOnce(proxy, to: "bottom", anchor: .bottom) }
             }
             .onChange(of: followingNewest) { history.keepReadingPosition = !followingNewest }
             .onChange(of: history.isCached) { _, cached in
@@ -990,6 +991,23 @@ struct ChatDetailView: View {
         guard !scrollWork.covered else { return }
         resumeFollowing()
         scroll(proxy, to: "bottom", anchor: .bottom, for: seconds)
+    }
+
+    /// Single-pass scroll used on incremental streaming revisions when already following,
+    /// avoiding 5–6 redundant `asyncAfter` layout passes every 1.2s tick.
+    private func scrollOnce<ID: Hashable>(_ proxy: ScrollViewProxy, to target: ID, anchor: UnitPoint) {
+        guard !scrollWork.covered else { return }
+        scrollWork.request += 1
+        let work = scrollWork, generation = work.generation
+        let request = work.request
+        DispatchQueue.main.async {
+            guard work.generation == generation, work.request == request else { return }
+            var instant = Transaction()
+            instant.disablesAnimations = true
+            withTransaction(instant) {
+                proxy.scrollTo(target, anchor: anchor)
+            }
+        }
     }
 
     /// Repeat during initial layout. A reader drag or newer request cancels all retries.

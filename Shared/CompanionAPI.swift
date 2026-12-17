@@ -2053,17 +2053,20 @@ enum Companion {
         var error: String
     }
 
-    static let encoder: JSONEncoder = {
+    static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         return encoder
-    }()
+    }
 
-    static let decoder: JSONDecoder = {
+    static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
-    }()
+    }
+
+    static let encoder: JSONEncoder = makeEncoder()
+    static let decoder: JSONDecoder = makeDecoder()
 }
 
 extension Companion.SettingsRequest {

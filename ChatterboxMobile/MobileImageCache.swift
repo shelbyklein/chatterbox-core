@@ -57,14 +57,23 @@ actor MobileImageGate {
 @MainActor
 final class MobileImageCache {
     static let shared = MobileImageCache()
-    private let memory = NSCache<NSString, UIImage>()
+    /// Shared across all paired Macs so total decoded image RAM stays capped at 96 MB
+    /// instead of N × 96 MB, with per-host key prefixing.
+    private static let sharedMemory: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = 96 * 1024 * 1024
+        return cache
+    }()
+    private let memory: NSCache<NSString, UIImage>
+    private let memoryPrefix: String
     private let folder: URL
     /// Disk use is kept under this; the least recently used images go first.
     nonisolated static let diskLimit: Int64 = 400 * 1024 * 1024
 
-    init(folder: URL = MobileSharedMedia.imageCacheFolder) {
+    init(folder: URL = MobileSharedMedia.imageCacheFolder, hostID: UUID? = nil) {
         self.folder = folder
-        memory.totalCostLimit = 96 * 1024 * 1024
+        self.memory = Self.sharedMemory
+        self.memoryPrefix = hostID.map { "\($0.uuidString)|" } ?? ""
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         Task.detached(priority: .background) { [folder] in Self.prune(folder) }
     }
@@ -89,17 +98,21 @@ final class MobileImageCache {
         }
     }
 
+    private func memoryKey(for key: String, maxPixels: Int?) -> String {
+        let sized = maxPixels.map { "\(key)|fit:\($0)" } ?? key
+        return memoryPrefix.isEmpty ? sized : memoryPrefix + sized
+    }
+
     /// Fast, non-blocking RAM cache check (never touches disk).
     func memoryImage(_ key: String, maxPixels: Int? = nil) -> UIImage? {
-        let memKey = maxPixels.map { "\(key)|fit:\($0)" } ?? key
-        return memory.object(forKey: memKey as NSString)
+        memory.object(forKey: memoryKey(for: key, maxPixels: maxPixels) as NSString)
     }
 
     /// Reads from RAM, or decodes from the on-disk cache off the main thread.
     /// When `maxPixels` is given, downsamples directly via ImageIO so a cached original never
     /// inflates to full resolution just for an inline display slot.
     func loadImage(_ key: String, maxPixels: Int? = nil) async -> UIImage? {
-        let memKey = maxPixels.map { "\(key)|fit:\($0)" } ?? key
+        let memKey = memoryKey(for: key, maxPixels: maxPixels)
         if let image = memory.object(forKey: memKey as NSString) { return image }
         let url = Self.path(for: key, in: folder)
         let decoded = await Task.detached(priority: .userInitiated) { () -> UIImage? in
@@ -122,7 +135,7 @@ final class MobileImageCache {
             return image
         }.value
         guard let decoded else { return nil }
-        let memKey = maxPixels.map { "\(key)|fit:\($0)" } ?? key
+        let memKey = memoryKey(for: key, maxPixels: maxPixels)
         remember(decoded, memKey)
         return decoded
     }

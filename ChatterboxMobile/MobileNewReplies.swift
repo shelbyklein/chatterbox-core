@@ -593,8 +593,14 @@ struct MobileNewReplies: View {
             for owner in activeStores { owner.dismissals.reconcile(ownerChats(owner)) }
         }
         .task(id: activeStores.map(\.computerKey).joined(separator: ",")) {
-            for owner in activeStores where owner.latestDesk == nil {
-                _ = try? await owner.desk()
+            let pending = activeStores.filter { $0.latestDesk == nil }
+            guard !pending.isEmpty else { return }
+            await withTaskGroup(of: Void.self) { group in
+                for owner in pending {
+                    group.addTask { @MainActor in
+                        _ = try? await owner.desk()
+                    }
+                }
             }
         }
         .sheet(isPresented: Binding(get: { shownPressure != nil }, set: { if !$0 { shownPressure = nil } })) {

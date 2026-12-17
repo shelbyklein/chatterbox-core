@@ -118,7 +118,7 @@ struct MobileReplyTarget {
 }
 
 /// Isolates transcript layout from the screen's navigation and attachment presentation.
-struct MobileTranscriptRows: View {
+struct MobileTranscriptRows: View, Equatable {
     let items: [Companion.Item]
     let chat: UUID
     let backend: String
@@ -126,6 +126,15 @@ struct MobileTranscriptRows: View {
     let replyJumpID: UUID?
     let scrollWork: ScrollWork
     let jumpHeight: CGFloat
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.chat == rhs.chat
+            && lhs.backend == rhs.backend
+            && lhs.replyJumpID == rhs.replyJumpID
+            && lhs.jumpHeight == rhs.jumpHeight
+            && lhs.actions.context == rhs.actions.context
+            && lhs.items == rhs.items
+    }
 
     var body: some View {
         let start = replyJumpID.flatMap { id in items.lastIndex { $0.id == id } } ?? items.endIndex
@@ -150,6 +159,7 @@ struct MobileTranscriptRows: View {
         ItemRow(item: item, chat: chat, backend: backend, actions: actions,
                 replyActions: (item.kind == .assistant || item.kind == .notice) && ReplyActions.containsInteractiveBlock(item.text) ? replyActions(for: item.id) : nil,
                 isRecent: index >= items.count - 4)
+        .equatable()
         .padding(.top, item.id == replyJumpID ? 8 : 0)
         .id(item.id)
         .onGeometryChange(for: CGRect.self) { geo in
@@ -178,7 +188,7 @@ struct MobileTranscriptRows: View {
         )
     }
 }
-struct ItemRow: View {
+struct ItemRow: View, Equatable {
     @Environment(\.horizontalSizeClass) private var sizeClass
     let item: Companion.Item
     let chat: UUID
@@ -188,6 +198,15 @@ struct ItemRow: View {
     /// True for the newest few rows at the bottom of the chat so their images never stall on a
     /// missed SwiftUI visibility callback.
     var isRecent: Bool = false
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.item == rhs.item
+            && lhs.chat == rhs.chat
+            && lhs.backend == rhs.backend
+            && lhs.actions.context == rhs.actions.context
+            && lhs.replyActions?.state == rhs.replyActions?.state
+            && lhs.isRecent == rhs.isRecent
+    }
 
     var body: some View {
         switch item.kind {

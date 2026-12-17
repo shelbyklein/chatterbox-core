@@ -2157,12 +2157,21 @@ private struct MobileGlobalSearch: View {
             do {
                 try await Task.sleep(for: .milliseconds(300))
                 let targets = searchedStores
+                let query = current
                 var collected: [ArchivedMatch] = []
                 var anySuccess = false
-                for owner in targets {
-                    if let results = try? await owner.archivedChats(matching: current) {
-                        anySuccess = true
-                        collected.append(contentsOf: results.map { ArchivedMatch(owner: owner, chat: $0) })
+                await withTaskGroup(of: (Int, [Companion.ChatSummary]?).self) { group in
+                    for (idx, owner) in targets.enumerated() {
+                        group.addTask { @MainActor in
+                            (idx, try? await owner.archivedChats(matching: query))
+                        }
+                    }
+                    for await (idx, results) in group {
+                        if let results {
+                            anySuccess = true
+                            let owner = targets[idx]
+                            collected.append(contentsOf: results.map { ArchivedMatch(owner: owner, chat: $0) })
+                        }
                     }
                 }
                 try Task.checkCancellation()

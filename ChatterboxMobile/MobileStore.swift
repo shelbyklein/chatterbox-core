@@ -155,11 +155,40 @@ final class MobileStore {
         var hosts: [String]
     }
 
+    struct TabWaitingCounts: Equatable, Sendable {
+        var activity = 0
+        var hubs = 0
+        var chats = 0
+        var all = 0
+        var projects = 0
+        var agents = 0
+
+        static func compute(from list: Companion.ChatList?) -> TabWaitingCounts {
+            var counts = TabWaitingCounts()
+            for group in list?.groups ?? [] {
+                let n = group.chats.reduce(0) { $0 + ($1.isWaitingOnYou ? 1 : 0) }
+                guard n > 0 else { continue }
+                if group.kind != .projects && group.kind != .agents { counts.activity += n }
+                if group.kind != .agents { counts.all += n }
+                switch group.kind {
+                case .projects: counts.projects += n
+                case .studio: counts.hubs += n
+                case .agents: counts.agents += n
+                case .chats: counts.chats += n
+                }
+            }
+            return counts
+        }
+    }
+
     private(set) var connection: Connection?
     private(set) var chatListRevision = 0
+    private(set) var waitingCounts = TabWaitingCounts()
     private(set) var chatList: Companion.ChatList? {
         didSet {
             chatListRevision &+= 1
+            let nextWaiting = TabWaitingCounts.compute(from: chatList)
+            if nextWaiting != waitingCounts { waitingCounts = nextWaiting }
             // Widget and notification links carry no host ID. Keep them on the original Mac.
             if hostID == nil { MobileWidgetSync.update(chatList, macName: connection?.macName ?? "") }
         }
@@ -547,7 +576,7 @@ final class MobileStore {
         transcripts = MobileTranscriptCache(hostID: hostID)
         if let hostID {
             let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            imageCache = MobileImageCache(folder: base.appendingPathComponent(hostID.uuidString).appendingPathComponent("Images"))
+            imageCache = MobileImageCache(folder: base.appendingPathComponent(hostID.uuidString).appendingPathComponent("Images"), hostID: hostID)
             seenReplies = MobileSeenReplies(hostID: hostID)
             dismissals = MobileActivityDismissals(hostID: hostID)
         } else {
@@ -941,7 +970,15 @@ final class MobileStore {
             let path = "/v1/chats" + (since.map { "?since=\($0)" } ?? "")
             let data = try await raw(path)
             guard !Task.isCancelled, isPaired else { return }
-            if let unchanged = try? Companion.decoder.decode(Companion.Unchanged.self, from: data), unchanged.unchanged {
+            let decoded: Companion.ChatList? = try await Task.detached(priority: .userInitiated) {
+                let decoder = Companion.makeDecoder()
+                if let unchanged = try? decoder.decode(Companion.Unchanged.self, from: data), unchanged.unchanged {
+                    return nil
+                }
+                return try decoder.decode(Companion.ChatList.self, from: data)
+            }.value
+            guard !Task.isCancelled, isPaired else { return }
+            guard let fresh = decoded else {
                 let now = Date()
                 if chatsUpdatedAt.map({ now.timeIntervalSince($0) >= 30 }) ?? true {
                     chatsUpdatedAt = now
@@ -954,7 +991,6 @@ final class MobileStore {
                 if now.timeIntervalSince(addressesChecked) > 60 { await refreshAddresses() }
                 return
             }
-            let fresh = try Companion.decoder.decode(Companion.ChatList.self, from: data)
             hostColors = fresh.modelColors
             syncModelColors()
             chatList = fresh
@@ -1078,7 +1114,7 @@ final class MobileStore {
         CompanionRetry.prunedHosts(hosts, current: current, isTailscale: isTailscale)
     }
 
-    enum DetailResult {
+    enum DetailResult: Sendable {
         case unchanged
         case detail(Companion.ChatDetail)
     }
@@ -1086,10 +1122,13 @@ final class MobileStore {
     func detail(_ id: UUID, since revision: Int?) async throws -> DetailResult {
         let path = "/v1/chats/\(id.uuidString)" + (revision.map { "?since=\($0)" } ?? "")
         let data = try await raw(path)
-        if let unchanged = try? Companion.decoder.decode(Companion.Unchanged.self, from: data), unchanged.unchanged {
-            return .unchanged
-        }
-        return .detail(try Companion.decoder.decode(Companion.ChatDetail.self, from: data))
+        return try await Task.detached(priority: .userInitiated) {
+            let decoder = Companion.makeDecoder()
+            if let unchanged = try? decoder.decode(Companion.Unchanged.self, from: data), unchanged.unchanged {
+                return .unchanged
+            }
+            return .detail(try decoder.decode(Companion.ChatDetail.self, from: data))
+        }.value
     }
 
     func stageDelayedPrompt(for chatID: UUID, text: String, images: [PendingImage], seconds: Int,
@@ -2125,8 +2164,9 @@ final class MobileStore {
 
     // MARK: - Plumbing
 
-    private func call<T: Decodable>(_ path: String, method: String = "GET", body: Data? = nil) async throws -> T {
-        try CompanionRetry.decode(T.self, data: try await raw(path, method: method, body: body), method: method)
+    private func call<T: Decodable & Sendable>(_ path: String, method: String = "GET", body: Data? = nil) async throws -> T {
+        let data = try await raw(path, method: method, body: body)
+        return try await CompanionRetry.decodeOffMain(T.self, data: data, method: method)
     }
 
     /// Tries each known address until one answers, and remembers the one that did.

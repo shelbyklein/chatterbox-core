@@ -16,13 +16,19 @@ enum CompanionRetry {
         var errorDescription: String? { message }
     }
 
-    @MainActor static func decode<T: Decodable>(_ type: T.Type, data: Data, method: String) throws -> T {
-        do { return try Companion.decoder.decode(type, from: data) }
+    nonisolated static func decode<T: Decodable>(_ type: T.Type, data: Data, method: String) throws -> T {
+        do { return try Companion.makeDecoder().decode(type, from: data) }
         catch {
             // A 200 with an unreadable body still may represent an applied mutation.
             if method != "GET" && method != "HEAD" { throw Failure(message: uncertain) }
             throw error
         }
+    }
+
+    nonisolated static func decodeOffMain<T: Decodable & Sendable>(_ type: T.Type, data: Data, method: String) async throws -> T {
+        try await Task.detached(priority: .userInitiated) {
+            try Self.decode(type, data: data, method: method)
+        }.value
     }
 
     /// Preflight each endpoint before a mutation. A fallback must support the protocol and

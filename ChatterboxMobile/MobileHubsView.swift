@@ -98,7 +98,8 @@ struct MobileHubsView: View {
     // MARK: - Hub Index
 
     private var hubIndex: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        let byID = chatByID
+        return VStack(alignment: .leading, spacing: 20) {
             if !verticalHubs.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("HUBS")
@@ -107,7 +108,7 @@ struct MobileHubsView: View {
                         .padding(.horizontal, 4)
                     LazyVGrid(columns: cardColumns, spacing: 10) {
                         ForEach(verticalHubs) { hub in
-                            hubIndexCard(hub)
+                            hubIndexCard(hub, byID: byID)
                         }
                     }
                 }
@@ -120,7 +121,7 @@ struct MobileHubsView: View {
                         .padding(.horizontal, 4)
                     LazyVGrid(columns: cardColumns, spacing: 10) {
                         ForEach(playbookHubs) { hub in
-                            hubIndexCard(hub)
+                            hubIndexCard(hub, byID: byID)
                         }
                     }
                 }
@@ -128,8 +129,8 @@ struct MobileHubsView: View {
         }
     }
 
-    private func hubIndexCard(_ hub: Companion.HubSummary) -> some View {
-        let threads = resolvedThreads(for: hub)
+    private func hubIndexCard(_ hub: Companion.HubSummary, byID: [UUID: Companion.ChatSummary]) -> some View {
+        let threads = resolvedThreads(for: hub, byID: byID)
         let waiting = threads.filter(\.isWaitingOnYou).count
         let working = threads.filter(\.isRunning).count
         let newCount = threads.filter(isNewReply).count
@@ -614,12 +615,13 @@ struct MobileHubsView: View {
             return words.allSatisfy(hay.contains)
         }.sorted { $0.updatedAt > $1.updatedAt }
 
+        let byID = chatByID
         return VStack(alignment: .leading, spacing: 16) {
             if !matchedHubs.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("HUBS").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 4)
                     LazyVGrid(columns: cardColumns, spacing: 10) {
-                        ForEach(matchedHubs) { hub in hubIndexCard(hub) }
+                        ForEach(matchedHubs) { hub in hubIndexCard(hub, byID: byID) }
                     }
                 }
             }
@@ -638,11 +640,12 @@ struct MobileHubsView: View {
 
     // MARK: - Helpers
 
-    private func resolvedThreads(for hub: Companion.HubSummary) -> [Companion.ChatSummary] {
+    private func resolvedThreads(for hub: Companion.HubSummary, byID: [UUID: Companion.ChatSummary]? = nil) -> [Companion.ChatSummary] {
+        let lookup = byID ?? chatByID
         var result: [Companion.ChatSummary] = []
         var seen: Set<UUID> = []
         for id in hub.threadIDs where seen.insert(id).inserted {
-            if let chat = chatByID[id] { result.append(chat) }
+            if let chat = lookup[id] { result.append(chat) }
         }
         // Also catch any newly created threads whose hubID matches before /v1/hubs catches up.
         if !hub.isPlaybookView {
@@ -735,13 +738,23 @@ private struct MobileHubSpaceIcon: View {
         }
         .task(id: cacheKey) {
             guard let folder, let key = cacheKey else { image = nil; return }
-            if let hit = store.imageCache.memoryImage(key) {
+            if let hit = store.imageCache.memoryImage(key, maxPixels: 96) {
                 image = hit
                 return
             }
+            if let cached = await store.imageCache.loadImage(key, maxPixels: 96) {
+                image = cached
+                return
+            }
+            do {
+                try await MobileImageGate.shared.acquire()
+            } catch {
+                return
+            }
+            defer { Task { await MobileImageGate.shared.release() } }
+            guard !Task.isCancelled else { return }
             if let data = await store.spaceIconData(folder: folder) {
-                store.imageCache.storeRaw(data, as: key)
-                image = UIImage(data: data)
+                image = await store.imageCache.store(data, as: key, maxPixels: 96)
             }
         }
     }

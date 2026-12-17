@@ -61,9 +61,9 @@ struct MobileTranscriptCache: Sendable {
     }
 
     func saveList(_ list: Companion.ChatList) {
-        guard let data = try? Companion.encoder.encode(list) else { return }
         let url = listFile
         Self.queue.async {
+            guard let data = try? Companion.makeEncoder().encode(list) else { return }
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
@@ -75,9 +75,9 @@ struct MobileTranscriptCache: Sendable {
     }
 
     func saveHubs(_ list: Companion.HubList) {
-        guard let data = try? Companion.encoder.encode(list) else { return }
         let url = hubsFile
         Self.queue.async {
+            guard let data = try? Companion.makeEncoder().encode(list) else { return }
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         }
@@ -97,13 +97,15 @@ struct MobileTranscriptCache: Sendable {
             guard !fm.fileExists(atPath: marker.path),
                   let files = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
             var finished = true
+            let decoder = Companion.makeDecoder()
+            let encoder = Companion.makeEncoder()
             for url in files where url.pathExtension == "json" && UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {
                 do {
-                    let old = try Companion.decoder.decode(Companion.ChatDetail.self, from: Data(contentsOf: url))
+                    let old = try decoder.decode(Companion.ChatDetail.self, from: Data(contentsOf: url))
                     let recent = old.keepingRecentTurns()
                     guard old.items.count != recent.items.count else { continue }
                     let date = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-                    try Companion.encoder.encode(recent).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                    try encoder.encode(recent).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
                     if let date { try fm.setAttributes([.modificationDate: date], ofItemAtPath: url.path) }
                 } catch { finished = false }
             }
@@ -112,14 +114,15 @@ struct MobileTranscriptCache: Sendable {
     }
 
     func save(_ detail: Companion.ChatDetail) {
-        guard let data = try? Companion.encoder.encode(detail.keepingRecentTurns()) else { return }
+        let dir = directory
         let url = file(detail.summary.id)
         Self.queue.async {
+            guard let data = try? Companion.makeEncoder().encode(detail.keepingRecentTurns()) else { return }
             let fm = FileManager.default
-            try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             // Newest first; past the limit, the oldest go.
-            let files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles)) ?? []
+            let files = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles)) ?? []
             guard files.count > Self.limit else { return }
             let dated = files.map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
             for (old, _) in dated.sorted(by: { $0.1 > $1.1 }).dropFirst(Self.limit) { try? fm.removeItem(at: old) }
