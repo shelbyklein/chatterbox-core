@@ -238,10 +238,28 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
 
     // MARK: - Keeping it current
 
+    private var pendingApply: Task<Void, Never>?
+    private var lastApplyAt: ContinuousClock.Instant?
+
     /// Re-applies the title, the Home icon and which chat items show whenever what they read changes.
+    /// Coalesces rapid bursts (e.g. streaming text chunks) to at most once every 200 ms while
+    /// keeping isolated user interactions immediate.
     private func track() {
+        lastApplyAt = .now
         withObservationTracking { apply() } onChange: { [weak self] in
-            Task { @MainActor in self?.track() }
+            Task { @MainActor in self?.scheduleTrack() }
+        }
+    }
+
+    private func scheduleTrack() {
+        guard pendingApply == nil else { return }
+        let elapsed = lastApplyAt.map { $0.duration(to: .now) } ?? .milliseconds(200)
+        let delay = elapsed >= .milliseconds(200) ? Duration.zero : (.milliseconds(200) - elapsed)
+        pendingApply = Task { @MainActor [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard let self, !Task.isCancelled else { return }
+            self.pendingApply = nil
+            self.track()
         }
     }
 

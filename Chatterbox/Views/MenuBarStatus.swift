@@ -8,9 +8,10 @@ struct MenuBarLabel: View {
     let model: AppModel
 
     var body: some View {
-        let waiting = model.activeSessions.contains { $0.isWaitingOnYou }
-        let replies = !Attention.shared.activityFinished(in: model).isEmpty
-        let working = !Attention.shared.activityWorking(in: model).isEmpty
+        let state = Attention.shared.currentMenuBarState(for: model)
+        let waiting = state.waiting
+        let replies = state.replies
+        let working = state.working
         let name = Flavor.current.appName
         let icon = Image(systemName: waiting ? "exclamationmark.bubble.fill"
               : replies ? "bubble.left.and.bubble.right.fill"

@@ -235,30 +235,8 @@ final class CodexAppServer {
         }
     }
 
-    static func locateBinary() -> String? {
-        let fm = FileManager.default
-        if let custom = AppPreferences.defaults.string(forKey: "codexPath")?.trimmingCharacters(in: .whitespaces),
-           !custom.isEmpty {
-            return fm.isExecutableFile(atPath: custom) ? custom : nil
-        }
-        let home = NSHomeDirectory()
-        let candidates = ["\(home)/.local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
-                          "\(home)/.npm-global/bin/codex", "\(home)/.bun/bin/codex", "\(home)/.cargo/bin/codex"]
-        if let found = candidates.first(where: fm.isExecutableFile(atPath:)) { return found }
-
-        // Fall back to asking the user's shell, which knows their PATH.
-        let shell = Process()
-        shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        shell.arguments = ["-lic", "command -v codex"]
-        let out = Pipe()
-        shell.standardOutput = out
-        shell.standardError = FileHandle.nullDevice
-        guard (try? shell.run()) != nil else { return nil }
-        let output = out.fileHandleForReading.readDataToEndOfFile()
-        shell.waitUntilExit()
-        let path = String(decoding: output, as: UTF8.self)
-            .split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
-        return fm.isExecutableFile(atPath: path) ? path : nil
+    nonisolated static func locateBinary() -> String? {
+        BinaryLocator.find("codex", customPathKey: "codexPath")
     }
 
     // MARK: - Messaging

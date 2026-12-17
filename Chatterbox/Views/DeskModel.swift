@@ -748,8 +748,80 @@ final class DeskModel {
         return session.record.sidechatProjectFolder.map { ($0 as NSString).lastPathComponent }
     }
 
-    /// The toolbar's Desk badge.
-    func badgeCount(in model: AppModel) -> Int { sections(in: model).actionCount }
+    /// The toolbar's Desk badge: counts what needs acting on (pending requests, replies asking
+    /// you something, and incoming requests) without building all five DeskSections or sorting.
+    func badgeCount(in model: AppModel, now: Date = Date()) -> Int {
+        let snap = snapshot
+        var count = snap?.incoming.count ?? 0
+
+        let active = model.activeSessions
+        let replies = snap?.needsYou.filter { $0.kind == "reply" } ?? []
+        let hasPendingCandidate = active.contains { !$0.pendingRequests.isEmpty }
+        guard hasPendingCandidate || !replies.isEmpty else { return count }
+
+        let followedSet: Set<UUID>? = snap?.followed.map(Set.init)
+        let carryingSet: Set<UUID> = {
+            guard followedSet != nil, let linked = snap?.linked else { return [] }
+            var ids = Set<UUID>()
+            for task in linked where task.completedAt == nil && !unlinking.contains(task.id) {
+                ids.insert(task.chatID)
+            }
+            return ids
+        }()
+        var sessionByID: [UUID: ChatSession]?
+        func isOnDesk(_ session: ChatSession) -> Bool {
+            guard let followedSet else { return true }
+            var current: ChatSession? = session
+            for _ in 0..<4 {
+                guard let here = current else { return false }
+                if carryingSet.contains(here.id) || followedSet.contains(here.id) { return true }
+                guard let parent = here.record.sidequestOf ?? here.record.workOf ?? here.record.sidechatOf,
+                      parent != here.id else { return false }
+                if sessionByID == nil {
+                    sessionByID = Dictionary(model.sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                }
+                current = sessionByID?[parent]
+            }
+            return false
+        }
+
+        let heldChats = Set((snap?.onHold ?? []).compactMap(\.chatID))
+        let silenced = Set((snap?.silenced ?? []).filter { $0.kind != "reply" }.map(\.id))
+        var waiting = Set<UUID>()
+
+        if hasPendingCandidate {
+            for session in active where !heldChats.contains(session.id) {
+                let pending = session.pendingRequests
+                guard !pending.isEmpty, isOnDesk(session) else { continue }
+                waiting.insert(session.id)
+                if pending.contains(where: { item in
+                    !recentlyAnswered(item.id, now: now) && !silenced.contains(item.id)
+                        && !silencing.contains(DeskNeed.silenceKey(chatID: session.id, id: item.id))
+                }) {
+                    count += 1
+                }
+            }
+        }
+
+        if !replies.isEmpty {
+            let activeByID: [UUID: ChatSession]? = replies.count > 4
+                ? Dictionary(active.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                : nil
+            for reply in replies {
+                let session = activeByID?[reply.chatID] ?? active.first { $0.id == reply.chatID }
+                guard let session,
+                      !session.isRunning,
+                      !waiting.contains(session.id),
+                      isOnDesk(session) else { continue }
+                waiting.insert(session.id)
+                let key = DeskNeed.silenceKey(chatID: reply.chatID, id: reply.id, reply: reply.text)
+                guard !silencing.contains(key) else { continue }
+                count += 1
+            }
+        }
+
+        return count
+    }
 
     // MARK: Actions
 

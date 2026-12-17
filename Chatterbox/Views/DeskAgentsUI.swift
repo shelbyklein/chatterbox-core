@@ -952,6 +952,11 @@ struct AgentsSidebar: View {
             desk.appeared()
             Task { await desk.loadPlaces() }
         }
+        .task {
+            if SkillCatalogModel.shared.entries.isEmpty {
+                SkillCatalogModel.shared.reload()
+            }
+        }
         .onDisappear { desk.disappeared() }
         .sheet(isPresented: $adding) {
             DeskAgentEditorSheet(existing: nil, initialPlace: nil, places: knownPlaces, desk: desk)
@@ -1068,8 +1073,8 @@ struct AgentsSidebar: View {
 
     @ViewBuilder
     private func quickSkillMenu(for agent: Companion.DeskAgent) -> some View {
-        let entries = SkillCatalog.list()
-        let categories = SkillCatalog.allCategories(entries: entries)
+        let entries = SkillCatalogModel.shared.entries
+        let categories = SkillCatalogModel.shared.categories
         Menu {
             Button {
                 Task { await desk.updateAgent(agent.id, .init(quickSkillID: "")) }

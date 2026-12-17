@@ -29,7 +29,7 @@ final class GeminiACPProcess {
     var isRunning: Bool { running }
     var canReleaseIdleProcess: Bool { pending.isEmpty }
 
-    static func locateBinary() -> String? { BinaryLocator.find("agy", customPathKey: "agyPath") }
+    nonisolated static func locateBinary() -> String? { BinaryLocator.find("agy", customPathKey: "agyPath") }
 
     /// Starts `agy acp` in the host under `id`. Extra `addDirs` are passed as `--add-dir`
     /// so Gemini discovers scoped skills staged for this session.

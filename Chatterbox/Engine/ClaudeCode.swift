@@ -8,31 +8,54 @@ struct ClaudeCodeError: LocalizedError {
 /// Finds command-line tools the way a terminal would, since apps launched from Finder
 /// get a minimal PATH.
 enum BinaryLocator {
+    private static let cacheLock = NSLock()
+    private static var cache: [String: (path: String?, checkedAt: Date)] = [:]
+
     static func find(_ name: String, customPathKey: String) -> String? {
         let fm = FileManager.default
-        if let custom = AppPreferences.defaults.string(forKey: customPathKey)?.trimmingCharacters(in: .whitespaces),
-           !custom.isEmpty {
-            return fm.isExecutableFile(atPath: custom) ? custom : nil
-        }
-        let home = NSHomeDirectory()
-        let candidates = ["\(home)/.local/bin/\(name)", "/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)",
-                          "\(home)/.npm-global/bin/\(name)", "\(home)/.bun/bin/\(name)", "\(home)/.cargo/bin/\(name)",
-                          "\(home)/.claude/local/\(name)"]
-        if let found = candidates.first(where: fm.isExecutableFile(atPath:)) { return found }
+        let custom = AppPreferences.defaults.string(forKey: customPathKey)?.trimmingCharacters(in: .whitespaces) ?? ""
+        let cacheKey = "\(name)|\(custom)"
 
-        // Fall back to asking the user's shell, which knows their PATH.
-        let shell = Process()
-        shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        shell.arguments = ["-lic", "command -v \(name)"]
-        let out = Pipe()
-        shell.standardOutput = out
-        shell.standardError = FileHandle.nullDevice
-        guard (try? shell.run()) != nil else { return nil }
-        let output = out.fileHandleForReading.readDataToEndOfFile()
-        shell.waitUntilExit()
-        let path = String(decoding: output, as: UTF8.self)
-            .split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
-        return fm.isExecutableFile(atPath: path) ? path : nil
+        cacheLock.lock()
+        let cached = cache[cacheKey]
+        cacheLock.unlock()
+        if let cached {
+            if let path = cached.path {
+                if fm.isExecutableFile(atPath: path) { return path }
+            } else if Date().timeIntervalSince(cached.checkedAt) < 30 {
+                return nil
+            }
+        }
+
+        let resolved: String? = {
+            if !custom.isEmpty {
+                return fm.isExecutableFile(atPath: custom) ? custom : nil
+            }
+            let home = NSHomeDirectory()
+            let candidates = ["\(home)/.local/bin/\(name)", "/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)",
+                              "\(home)/.npm-global/bin/\(name)", "\(home)/.bun/bin/\(name)", "\(home)/.cargo/bin/\(name)",
+                              "\(home)/.claude/local/\(name)"]
+            if let found = candidates.first(where: fm.isExecutableFile(atPath:)) { return found }
+
+            // Fall back to asking the user's shell, which knows their PATH.
+            let shell = Process()
+            shell.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            shell.arguments = ["-lic", "command -v \(name)"]
+            let out = Pipe()
+            shell.standardOutput = out
+            shell.standardError = FileHandle.nullDevice
+            guard (try? shell.run()) != nil else { return nil }
+            let output = out.fileHandleForReading.readDataToEndOfFile()
+            shell.waitUntilExit()
+            let path = String(decoding: output, as: UTF8.self)
+                .split(separator: "\n").last.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+            return fm.isExecutableFile(atPath: path) ? path : nil
+        }()
+
+        cacheLock.lock()
+        cache[cacheKey] = (resolved, Date())
+        cacheLock.unlock()
+        return resolved
     }
 
     /// The app's environment with the usual tool folders added to PATH. Chatterbox Dev's chats
@@ -95,7 +118,7 @@ final class ClaudeCodeProcess {
     var isRunning: Bool { running }
     var canReleaseIdleProcess: Bool { pending.isEmpty }
 
-    static func locateBinary() -> String? { BinaryLocator.find("claude", customPathKey: "claudePath") }
+    nonisolated static func locateBinary() -> String? { BinaryLocator.find("claude", customPathKey: "claudePath") }
 
     static func arguments(_ config: Config) -> [String] {
         var args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",

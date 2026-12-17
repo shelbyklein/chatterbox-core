@@ -13,6 +13,19 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         didSet { AppPreferences.defaults.set(unread.map(\.uuidString).sorted(), forKey: "macUnreadFinishedChats") }
     }
 
+    /// Cached 3-bool menu bar status, updated via coalesced observation tracking so
+    /// streaming text deltas don't re-evaluate `MenuBarLabel.body` or sort sessions.
+    struct MenuBarState: Equatable {
+        var waiting = false
+        var replies = false
+        var working = false
+    }
+
+    private(set) var menuBarState = MenuBarState()
+    @ObservationIgnored private weak var menuBarModel: AppModel?
+    @ObservationIgnored private var menuBarTrackTask: Task<Void, Never>?
+    @ObservationIgnored private var lastMenuBarTrackAt: ContinuousClock.Instant?
+
     @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private var wasRunning: [UUID: Bool] = [:]
     @ObservationIgnored private var notified: Set<UUID> = []
@@ -31,6 +44,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
 
     /// Sets up the notification center once; called when the app starts.
     func start(model: AppModel) {
+        trackMenuBar(in: model)
         guard self.model == nil else { return }
         self.model = model
         // Notifications need a real app bundle; test harnesses run without one.
@@ -132,6 +146,69 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     /// it replies or works. One waiting on you shows as its front thread's row (workNeedingYou).
     func activityFinished(in model: AppModel) -> [ChatSession] { finishedChats(in: model).filter { $0.record.workOf == nil || model.isAgentWork($0) } }
     func activityWorking(in model: AppModel) -> [ChatSession] { workingChats(in: model).filter { $0.record.workOf == nil || model.isAgentWork($0) } }
+
+    /// Early-exit checks for the menu bar icon (no sorting or array allocation).
+    func hasActivityFinished(in model: AppModel) -> Bool {
+        model.sessions.contains {
+            unread.contains($0.id) && !$0.isRunning && $0.record.archivedAt == nil
+                && ($0.record.workOf == nil || model.isAgentWork($0))
+        }
+    }
+
+    func hasActivityWorking(in model: AppModel) -> Bool {
+        model.sessions.contains {
+            $0.isRunning && $0.record.archivedAt == nil
+                && ($0.record.workOf == nil || model.isAgentWork($0))
+        }
+    }
+
+    /// Ensures coalesced observation tracking for `MenuBarLabel` is active for `model`.
+    func trackMenuBar(in model: AppModel) {
+        guard menuBarModel !== model else { return }
+        menuBarModel = model
+        menuBarTrackTask?.cancel()
+        menuBarTrackTask = nil
+        trackMenuBarState()
+    }
+
+    /// Reads the cached menu bar flags without registering per-token `session.items`
+    /// observation inside `MenuBarLabel.body`.
+    func currentMenuBarState(for model: AppModel) -> MenuBarState {
+        if menuBarModel !== model {
+            Task { @MainActor [weak self, weak model] in
+                guard let self, let model else { return }
+                self.trackMenuBar(in: model)
+            }
+        }
+        return menuBarState
+    }
+
+    private func trackMenuBarState() {
+        guard let model = menuBarModel else { return }
+        lastMenuBarTrackAt = .now
+        withObservationTracking {
+            let next = MenuBarState(
+                waiting: model.activeSessions.contains { $0.isWaitingOnYou },
+                replies: hasActivityFinished(in: model),
+                working: hasActivityWorking(in: model)
+            )
+            if menuBarState != next { menuBarState = next }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.scheduleMenuBarTrack() }
+        }
+    }
+
+    private func scheduleMenuBarTrack() {
+        guard menuBarTrackTask == nil else { return }
+        let elapsed = lastMenuBarTrackAt.map { $0.duration(to: .now) } ?? .milliseconds(200)
+        let delay = elapsed >= .milliseconds(200) ? Duration.zero : (.milliseconds(200) - elapsed)
+        menuBarTrackTask = Task { @MainActor [weak self] in
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard let self, !Task.isCancelled else { return }
+            self.menuBarTrackTask = nil
+            self.trackMenuBarState()
+        }
+    }
     /// Work threads waiting on you (an approval or a question), newest first.
     func workNeedingYou(in model: AppModel) -> [ChatSession] {
         model.activeSessions.filter { $0.record.workOf != nil && !model.isAgentWork($0) && $0.isWaitingOnYou }.sorted { $0.record.updatedAt > $1.record.updatedAt }

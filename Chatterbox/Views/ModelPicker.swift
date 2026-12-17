@@ -172,6 +172,7 @@ struct ModelPopover: View {
     @State private var searching = false
     @State private var query = ""
     @State private var hovered: Row.ID?
+    @State private var geminiInstalled = true
     @FocusState private var focus: Focus?
     private enum Focus { case picker, search, name }
     private let appearance = ReaderStyleSettings()
@@ -329,6 +330,7 @@ struct ModelPopover: View {
         .task { await catalog.refresh() }
         .task { await CodexAppServer.shared.refreshModelsIfStale() }
         .task { await GeminiModels.shared.refresh() }
+        .task { geminiInstalled = await Task.detached(priority: .utility) { GeminiACPProcess.locateBinary() != nil }.value }
         .task { await PCModels.shared.refresh() }
         .task { await BedrockModels.shared.refresh() }
         .task { await refreshUsage() }
@@ -725,7 +727,7 @@ struct ModelPopover: View {
             if let error = BedrockModels.shared.lastError, !BedrockModels.shared.loadedLive {
                 Text(error).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
-        } else if provider == .gemini, GeminiACPProcess.locateBinary() == nil {
+        } else if provider == .gemini, !geminiInstalled {
             Text("Install Antigravity CLI (agy) to use Gemini.").font(.caption).foregroundStyle(.secondary)
         } else if provider == .open {
             Text(PCModels.shared.reachable == false ? "PC unavailable" : "Runs on \(RemoteMachine.pc.name)")

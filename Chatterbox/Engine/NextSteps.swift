@@ -111,9 +111,6 @@ final class NextSteps {
     /// One short request to a small model (Haiku, or GPT-6-Luna for Codex) with no tools, files
     /// or saved session: Next Steps' suggestions, and the Desk's confidence pass.
     static func quick(_ prompt: String, system: String, backend: Backend, timeout: TimeInterval = 60) async -> String? {
-        let claude = ClaudeCodeProcess.locateBinary()
-        let codex = CodexAppServer.locateBinary()
-        let agy = GeminiACPProcess.locateBinary()
         // An unattended agy run must not open a browser sign-in (GeminiBackground).
         let environment = backend == .gemini ? GeminiBackground.environment() : BinaryLocator.environment
         return await Task.detached(priority: .utility) { () -> String? in
@@ -123,18 +120,18 @@ final class NextSteps {
             let process = Process()
             switch backend {
             case .claude:
-                guard let claude else { return nil }
+                guard let claude = ClaudeCodeProcess.locateBinary() else { return nil }
                 process.executableURL = URL(fileURLWithPath: claude)
                 // No user settings: your hooks and plugins shouldn't run for a background suggestion.
                 process.arguments = ["-p", "--model", "haiku", "--no-session-persistence", "--strict-mcp-config",
                                      "--disable-slash-commands", "--setting-sources", "project", "--system-prompt", system]
             case .codex:
-                guard let codex else { return nil }
+                guard let codex = CodexAppServer.locateBinary() else { return nil }
                 process.executableURL = URL(fileURLWithPath: codex)
                 process.arguments = ["exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-m", "gpt-6-luna",
                                      "-c", "model_reasoning_effort=low", system + "\n\n" + prompt]
             case .gemini:
-                guard let agy else { return nil }
+                guard let agy = GeminiACPProcess.locateBinary() else { return nil }
                 process.executableURL = URL(fileURLWithPath: agy)
                 process.arguments = ["-p", system + "\n\n" + prompt, "--model", "gemini-3.8-flash-low", "--mode", "plan"]
             }

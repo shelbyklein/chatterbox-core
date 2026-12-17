@@ -439,14 +439,25 @@ struct SettingsView: View {
         }
         .formStyle(WideFormStyle())
         .frame(maxWidth: .infinity)
-        .task(id: codexPath) { detectedCodex = CodexAppServer.locateBinary() }
-        .task(id: agyPath) { detectedAgy = GeminiACPProcess.locateBinary() }
+        .task(id: codexPath) {
+            if detectedCodex != nil || !codexPath.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            guard !Task.isCancelled else { return }
+            detectedCodex = await Task.detached(priority: .utility) { CodexAppServer.locateBinary() }.value
+        }
+        .task(id: agyPath) {
+            if detectedAgy != nil || !agyPath.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            guard !Task.isCancelled else { return }
+            detectedAgy = await Task.detached(priority: .utility) { GeminiACPProcess.locateBinary() }.value
+        }
         .task {
-            detectedAWS = BedrockModels.locateAWSBinary()
+            detectedAWS = await Task.detached(priority: .utility) { BedrockModels.locateAWSBinary() }.value
             await BedrockModels.shared.refresh()
         }
         .task(id: claudePath) {
-            detectedClaude = ClaudeCodeProcess.locateBinary()
+            if detectedClaude != nil || !claudePath.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            guard !Task.isCancelled else { return }
+            detectedClaude = await Task.detached(priority: .utility) { ClaudeCodeProcess.locateBinary() }.value
+            guard !Task.isCancelled else { return }
             await ClaudeModels.shared.refresh(force: !claudePath.isEmpty)
         }
     }
