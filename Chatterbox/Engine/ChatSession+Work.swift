@@ -12,33 +12,55 @@ extension ChatSession {
 
     /// A work thread of `front`, under `anchor` like any Sidechat of it, on the front thread's
     /// agent and model. Its brief is its first message; the framing goes with it.
+    /// When `front` is an Agent (Archie, SKD, etc.), the new thread is completely independent in
+    /// its destination Hub, Space, or folder: no `workOf`, no `sidechatOf`, no work-thread handoff,
+    /// and no automatic completion report back to the agent.
     static func workThreadRecord(of front: ChatSession, anchor: ChatSession, title: String,
                                  destination: WorkDestination? = nil) -> ConversationRecord {
         var record = sidechatRecord(of: front, anchor: anchor, number: 1)
         record.title = title
-        record.workOf = front.id
-        // An agent is the recipient of reports, not the parent in navigation.
-        // Without an explicit Space the new thread belongs to the agent's Hub.
-        if front.record.agentID != nil {
+        let delegatedByAgent = front.record.agentID != nil
+        if delegatedByAgent {
+            record.workOf = nil
             record.sidechatOf = nil
+            record.sidechatFolder = nil
+            record.sidechatProjectFolder = nil
             record.hubID = front.record.hubID
             record.hubFolder = front.record.hubFolder
             record.studioWorkingFolder = front.record.studioWorkingFolder
-        }
-        if let destination {
-            record.hubID = destination.hub.id
-            record.hubFolder = destination.hub.folder
-            record.studioID = nil
-            record.studioFolder = nil
-            record.studioWorkingFolder = destination.folder
-            record.sidechatFolder = destination.folder
-            record.sidechatProjectFolder = nil
-            record.codex?.folder = destination.folder
+            if let destination {
+                record.hubID = destination.hub.id
+                record.hubFolder = destination.hub.folder
+                record.studioID = nil
+                record.studioFolder = nil
+                record.studioWorkingFolder = destination.folder
+            } else if record.hubID == nil, record.studioID == nil {
+                record.chatFolder = front.workingFolder
+            }
+            let folder = destination?.folder ?? record.studioWorkingFolder ?? record.hubFolder ?? record.studioFolder ?? front.workingFolder
+            PermissionModes.applyNewStudioDefaults(to: &record, folder: folder)
+            record.codex?.folder = folder
+        } else {
+            record.workOf = front.id
+            if let destination {
+                record.hubID = destination.hub.id
+                record.hubFolder = destination.hub.folder
+                record.studioID = nil
+                record.studioFolder = nil
+                record.studioWorkingFolder = destination.folder
+                record.sidechatFolder = destination.folder
+                record.sidechatProjectFolder = nil
+                record.codex?.folder = destination.folder
+            }
         }
         // What it's for, not the front thread's transcript.
         record.parentContext = nil
-        let project = destination?.name ?? (front.record.projectFolder != nil ? front.projectName : nil)
-        record.pendingHandoff = Prompts.workStart(front: front.title, project: project, agent: front.record.backend.label)
+        if delegatedByAgent {
+            record.pendingHandoff = nil
+        } else {
+            let project = destination?.name ?? (front.record.projectFolder != nil ? front.projectName : nil)
+            record.pendingHandoff = Prompts.workStart(front: front.title, project: project, agent: front.record.backend.label)
+        }
         return record
     }
 
@@ -184,10 +206,13 @@ extension ChatSession {
         onChange?(self)
     }
 
-    /// In the front thread: a work thread started from it, with a way to open it.
+    /// In the front thread: a thread started from it, with a way to open it.
     func noteWorkStarted(_ work: ChatSession) {
         ensureHistory()
-        record.items.append(DisplayItem(kind: .notice, text: "Started work thread \u{201C}\(work.title)\u{201D} with \(work.record.backend.label). Its result comes back here when it finishes.",
+        let text = work.record.workOf == nil
+            ? "Started thread \u{201C}\(work.title)\u{201D} with \(work.record.backend.label)."
+            : "Started work thread \u{201C}\(work.title)\u{201D} with \(work.record.backend.label). Its result comes back here when it finishes."
+        record.items.append(DisplayItem(kind: .notice, text: text,
                                         sidequest: work.id))
         onChange?(self)
     }

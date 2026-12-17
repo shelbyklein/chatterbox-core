@@ -169,7 +169,7 @@ struct ThreadCard: View {
     }
     private var relation: String? {
         if session.record.automationID != nil { return "Automation" }
-        if session.record.workOf != nil { return "Work" }
+        if session.record.workOf != nil && !model.isAgentWork(session) { return "Work" }
         if let branch = session.record.worktreeBranch { return branch }
         return nil
     }
@@ -525,7 +525,7 @@ struct ThreadCard: View {
                                         .help("\(today) turn\(today == 1 ? "" : "s") started in the last 24 hours")
                                         .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
                                 } else if let relation {
-                                    Label(relation, systemImage: session.record.workOf != nil ? "arrow.turn.down.right" : session.record.sidechatOf != nil ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
+                                    Label(relation, systemImage: relation == "Work" ? "arrow.turn.down.right" : session.record.sidechatOf != nil && !model.isAgentWork(session) ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
                                         .font(.caption2).foregroundStyle(Color.metadata).lineLimit(1)
                                 }
                                 Spacer(minLength: 0)

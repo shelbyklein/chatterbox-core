@@ -477,7 +477,7 @@ struct SidebarRow: View {
             if session.record.automationID != nil {
                 Label("Automation", systemImage: "clock.arrow.circlepath").font(.caption2).foregroundStyle(.secondary)
                     .help("This project's Automation thread: its scheduled runs report and ask here.")
-            } else if session.record.workOf != nil {
+            } else if session.record.workOf != nil && !model.isAgentWork(session) {
                 Text("Work").font(.caption2).foregroundStyle(.secondary)
                     .help("A work thread: it reports back to its front thread when it's done.")
             }
