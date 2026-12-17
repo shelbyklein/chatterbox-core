@@ -259,21 +259,17 @@ final class CompanionServer {
             return
         }
         connection.start(queue: .main)
-        receive(on: connection, buffer: RequestBuffer())
+        receive(on: connection, buffer: HTTPRequestBuffer())
     }
 
-    // One owner per connection. Capturing a Data value by copy in every 64 KB callback
-    // would copy the whole partially received upload on every append.
-    private final class RequestBuffer { var bytes = Data() }
-
     /// Reads one request (headers, then a body up to its Content-Length), answers it, and closes.
-    private func receive(on connection: NWConnection, buffer: RequestBuffer) {
+    private func receive(on connection: NWConnection, buffer: HTTPRequestBuffer) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             Task { @MainActor in
                 guard let self else { return connection.cancel() }
-                if let data { buffer.bytes.append(data) }
-                if buffer.bytes.count > Companion.maxRequestBytes || error != nil { return connection.cancel() }
-                switch HTTPRequest.parse(buffer.bytes) {
+                if let data { buffer.append(data) }
+                if buffer.count > Companion.maxRequestBytes || error != nil { return connection.cancel() }
+                switch buffer.parse() {
                 case .request(let request):
                     #if CHATTERBOX_RELAY && CHATTERBOX_HEADLESS
                     guard self.isEnabled else { connection.cancel(); return }
@@ -2575,6 +2571,48 @@ struct HTTPRequest {
             method: String(start[0]), path: components?.path ?? target,
             query: Dictionary((components?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 }),
             headers: headers, body: Data(data[bodyStart..<(bodyStart + length)])))
+    }
+}
+
+/// Incremental HTTP/1.1 request buffer: avoids copying partially received uploads across 64 KB
+/// callbacks and parses headers only once when `\r\n\r\n` arrives.
+final class HTTPRequestBuffer {
+    private var bytes = Data()
+    private var parsedHead: (method: String, path: String, query: [String: String], headers: [String: String], bodyStart: Int, contentLength: Int)?
+    private static let headerSeparator = Data("\r\n\r\n".utf8)
+
+    var count: Int { bytes.count }
+
+    func append(_ data: Data) {
+        bytes.append(data)
+    }
+
+    func parse() -> HTTPRequest.Parse {
+        if parsedHead == nil {
+            guard let end = bytes.range(of: Self.headerSeparator) else { return .incomplete }
+            let head = String(decoding: bytes[..<end.lowerBound], as: UTF8.self)
+            var lines = head.components(separatedBy: "\r\n")
+            let start = lines.removeFirst().split(separator: " ")
+            guard start.count >= 2 else { return .invalid }
+            var headers: [String: String] = [:]
+            for line in lines {
+                guard let colon = line.firstIndex(of: ":") else { continue }
+                headers[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            }
+            let lengthText = headers["content-length"] ?? "0"
+            guard !lengthText.isEmpty, lengthText.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let length = Int(lengthText), length <= Companion.maxRequestBytes else { return .invalid }
+            let target = String(start[1])
+            let components = URLComponents(string: target)
+            let query = Dictionary((components?.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
+            parsedHead = (String(start[0]), components?.path ?? target, query, headers, end.upperBound, length)
+        }
+        guard let head = parsedHead else { return .incomplete }
+        guard bytes.count - head.bodyStart >= head.contentLength else { return .incomplete }
+        return .request(HTTPRequest(
+            method: head.method, path: head.path, query: head.query, headers: head.headers,
+            body: Data(bytes[head.bodyStart..<(head.bodyStart + head.contentLength)])
+        ))
     }
 }
 

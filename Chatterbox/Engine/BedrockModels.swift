@@ -731,41 +731,62 @@ enum BedrockConverseCodec {
     }
 
     struct EventStreamDecoder {
-        private var buffer = Data()
+        private var buffer: [UInt8] = []
+        private var readOffset = 0
+
+        mutating func appendByte(_ byte: UInt8) -> EventStreamFrame? {
+            buffer.append(byte)
+            return decodeNextFrame()
+        }
 
         mutating func append(_ chunk: Data) -> [EventStreamFrame] {
-            buffer.append(chunk)
+            buffer.append(contentsOf: chunk)
             var frames: [EventStreamFrame] = []
-            while buffer.count >= 16 {
-                let totalLen = Int(readUInt32BE(buffer, at: 0))
-                let headersLen = Int(readUInt32BE(buffer, at: 4))
-                guard totalLen >= 16, headersLen >= 0, 12 + headersLen + 4 <= totalLen else {
-                    buffer.removeAll()
-                    break
-                }
-                guard buffer.count >= totalLen else { break }
-                let frameData = Data(buffer.prefix(totalLen))
-                buffer.removeFirst(totalLen)
-
-                let headersData = frameData.subdata(in: 12..<(12 + headersLen))
-                let payloadEnd = totalLen - 4
-                let payload = frameData.subdata(in: (12 + headersLen)..<payloadEnd)
-                let headers = parseHeaders(headersData)
-                frames.append(EventStreamFrame(
-                    messageType: headers[":message-type"] ?? "event",
-                    eventType: headers[":event-type"] ?? headers[":exception-type"] ?? "",
-                    payload: payload
-                ))
+            while let frame = decodeNextFrame() {
+                frames.append(frame)
             }
             return frames
         }
 
-        private func readUInt32BE(_ data: Data, at offset: Int) -> UInt32 {
-            let i = data.startIndex + offset
-            return (UInt32(data[i]) << 24) | (UInt32(data[i + 1]) << 16) | (UInt32(data[i + 2]) << 8) | UInt32(data[i + 3])
+        private mutating func decodeNextFrame() -> EventStreamFrame? {
+            let available = buffer.count - readOffset
+            guard available >= 16 else { return nil }
+            let totalLen = Int(readUInt32BE(at: readOffset))
+            let headersLen = Int(readUInt32BE(at: readOffset + 4))
+            guard totalLen >= 16, headersLen >= 0, 12 + headersLen + 4 <= totalLen else {
+                buffer.removeAll(keepingCapacity: true)
+                readOffset = 0
+                return nil
+            }
+            guard available >= totalLen else { return nil }
+            let frameStart = readOffset
+            readOffset += totalLen
+
+            let headersSlice = buffer[(frameStart + 12)..<(frameStart + 12 + headersLen)]
+            let payloadEnd = frameStart + totalLen - 4
+            let payload = Data(buffer[(frameStart + 12 + headersLen)..<payloadEnd])
+            let headers = parseHeaders(headersSlice)
+
+            if readOffset == buffer.count {
+                buffer.removeAll(keepingCapacity: true)
+                readOffset = 0
+            } else if readOffset >= 4096 {
+                buffer.removeFirst(readOffset)
+                readOffset = 0
+            }
+
+            return EventStreamFrame(
+                messageType: headers[":message-type"] ?? "event",
+                eventType: headers[":event-type"] ?? headers[":exception-type"] ?? "",
+                payload: payload
+            )
         }
 
-        private func parseHeaders(_ data: Data) -> [String: String] {
+        private func readUInt32BE(at i: Int) -> UInt32 {
+            (UInt32(buffer[i]) << 24) | (UInt32(buffer[i + 1]) << 16) | (UInt32(buffer[i + 2]) << 8) | UInt32(buffer[i + 3])
+        }
+
+        private func parseHeaders(_ data: ArraySlice<UInt8>) -> [String: String] {
             var result: [String: String] = [:]
             var pos = data.startIndex
             let end = data.endIndex
@@ -1026,7 +1047,7 @@ final class BedrockBridge: @unchecked Sendable {
 
     private func handle(connection: NWConnection) {
         connection.start(queue: queue)
-        readHTTPRequest(from: connection, buffer: Data()) { [weak self] request in
+        readHTTPRequest(from: connection, buffer: RequestBuffer()) { [weak self] request in
             guard let self else { connection.cancel(); return }
             guard let request else {
                 self.sendJSON(connection, status: 400, object: ["type": "error", "error": ["type": "invalid_request_error", "message": "Malformed HTTP request"]])
@@ -1095,7 +1116,7 @@ final class BedrockBridge: @unchecked Sendable {
                 var decoder = BedrockConverseCodec.EventStreamDecoder()
                 var translator = BedrockConverseCodec.StreamTranslator(modelID: modelID)
                 for try await byte in bytes {
-                    for frame in decoder.append(Data([byte])) {
+                    if let frame = decoder.appendByte(byte) {
                         for sse in translator.handle(frame) { await sendRaw(connection, Data(sse.utf8)) }
                     }
                 }
@@ -1164,16 +1185,25 @@ final class BedrockBridge: @unchecked Sendable {
         var body: Data
     }
 
-    private func readHTTPRequest(from connection: NWConnection, buffer: Data, completion: @escaping (HTTPRequest?) -> Void) {
+    private final class RequestBuffer {
+        static let maxBytes = 64 * 1024 * 1024
+        var data = Data()
+        var parsedHead: (method: String, path: String, headers: [String: String], bodyStart: Int, expectedLength: Int?, chunked: Bool)?
+    }
+
+    private func readHTTPRequest(from connection: NWConnection, buffer: RequestBuffer, completion: @escaping (HTTPRequest?) -> Void) {
         if let parsed = parseHTTP(buffer) {
             completion(parsed)
             return
         }
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             guard let self else { completion(nil); return }
-            var next = buffer
-            if let data { next.append(data) }
-            if let parsed = self.parseHTTP(next) {
+            if let data { buffer.data.append(data) }
+            if buffer.data.count > RequestBuffer.maxBytes {
+                completion(nil)
+                return
+            }
+            if let parsed = self.parseHTTP(buffer) {
                 completion(parsed)
                 return
             }
@@ -1181,37 +1211,43 @@ final class BedrockBridge: @unchecked Sendable {
                 completion(nil)
                 return
             }
-            self.readHTTPRequest(from: connection, buffer: next, completion: completion)
+            self.readHTTPRequest(from: connection, buffer: buffer, completion: completion)
         }
     }
 
-    private func parseHTTP(_ data: Data) -> HTTPRequest? {
-        guard let sep = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
-        let headText = String(decoding: data[..<sep.lowerBound], as: UTF8.self)
-        let lines = headText.components(separatedBy: "\r\n")
-        guard let requestLine = lines.first else { return nil }
-        let parts = requestLine.split(separator: " ")
-        guard parts.count >= 2 else { return nil }
-        let method = String(parts[0])
-        let path = String(parts[1])
-        var headers: [String: String] = [:]
-        for line in lines.dropFirst() {
-            guard let colon = line.firstIndex(of: ":") else { continue }
-            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-            let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            headers[key] = value
+    private func parseHTTP(_ buffer: RequestBuffer) -> HTTPRequest? {
+        if buffer.parsedHead == nil {
+            guard let sep = buffer.data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+            let headText = String(decoding: buffer.data[..<sep.lowerBound], as: UTF8.self)
+            let lines = headText.components(separatedBy: "\r\n")
+            guard let requestLine = lines.first else { return nil }
+            let parts = requestLine.split(separator: " ")
+            guard parts.count >= 2 else { return nil }
+            let method = String(parts[0])
+            let path = String(parts[1])
+            var headers: [String: String] = [:]
+            for line in lines.dropFirst() {
+                guard let colon = line.firstIndex(of: ":") else { continue }
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[key] = value
+            }
+            let chunked = headers["transfer-encoding"]?.lowercased().contains("chunked") == true
+            let expectedLength: Int? = chunked ? nil : (Int(headers["content-length"] ?? "0") ?? 0)
+            buffer.parsedHead = (method, path, headers, sep.upperBound, expectedLength, chunked)
         }
-        let remainder = Data(data[sep.upperBound...])
-        if headers["transfer-encoding"]?.lowercased().contains("chunked") == true {
-            guard let decoded = decodeChunked(remainder) else { return nil }
-            return HTTPRequest(method: method, path: path, headers: headers, body: decoded)
+        guard let head = buffer.parsedHead else { return nil }
+        if head.chunked {
+            guard let decoded = decodeChunked(buffer.data[head.bodyStart...]) else { return nil }
+            return HTTPRequest(method: head.method, path: head.path, headers: head.headers, body: decoded)
         }
-        let expected = Int(headers["content-length"] ?? "0") ?? 0
-        guard remainder.count >= expected else { return nil }
-        return HTTPRequest(method: method, path: path, headers: headers, body: Data(remainder.prefix(expected)))
+        let expected = head.expectedLength ?? 0
+        guard buffer.data.count - head.bodyStart >= expected else { return nil }
+        return HTTPRequest(method: head.method, path: head.path, headers: head.headers,
+                           body: Data(buffer.data[head.bodyStart..<(head.bodyStart + expected)]))
     }
 
-    private func decodeChunked(_ data: Data) -> Data? {
+    private func decodeChunked(_ data: Data.SubSequence) -> Data? {
         var out = Data()
         var pos = data.startIndex
         while true {

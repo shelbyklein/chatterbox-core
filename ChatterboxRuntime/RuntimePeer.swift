@@ -3,22 +3,32 @@ import Darwin
 
 final class RuntimePeer: @unchecked Sendable {
     let fd:Int32
-    let isTrustedUI:Bool
+    var isTrustedUI:Bool
     let id=UUID()
     private let writes=DispatchQueue(label:"chatterboxd.peer.write")
     private let lock=NSLock()
     private var closed=false
     private var pendingBytes=0
-    init(fd:Int32,trustedUI:Bool){self.fd=fd;isTrustedUI=trustedUI}
-    func send(_ reply:RuntimeReply){
+    init(fd:Int32,trustedUI:Bool=false){self.fd=fd;isTrustedUI=trustedUI}
+
+    static func encode(_ reply:RuntimeReply) -> Data? {
         let e=JSONEncoder();e.dateEncodingStrategy = .iso8601
-        guard var data=try? e.encode(reply) else{return};data.append(10)
+        guard var data=try? e.encode(reply) else{return nil}
+        data.append(10)
+        return data
+    }
+
+    func send(_ reply:RuntimeReply){
+        guard let bytes=Self.encode(reply) else{return}
+        sendEncoded(bytes)
+    }
+
+    func sendEncoded(_ bytes:Data){
         lock.lock()
         guard !closed else {lock.unlock();return}
-        pendingBytes += data.count
+        pendingBytes += bytes.count
         if pendingBytes>8*1024*1024 {lock.unlock();stop();return}
         lock.unlock()
-        let bytes=data
         writes.async { [self] in
             bytes.withUnsafeBytes { raw in
                 var offset=0

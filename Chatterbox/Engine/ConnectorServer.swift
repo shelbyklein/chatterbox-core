@@ -70,17 +70,16 @@ final class ConnectorServer {
 
     private func accept(_ connection: NWConnection) {
         connection.start(queue: .main)
-        receive(on: connection, buffer: Data())
+        receive(on: connection, buffer: HTTPRequestBuffer())
     }
 
-    private func receive(on connection: NWConnection, buffer: Data) {
+    private func receive(on connection: NWConnection, buffer: HTTPRequestBuffer) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
             Task { @MainActor in
                 guard let self else { return connection.cancel() }
-                var buffer = buffer
                 if let data { buffer.append(data) }
                 if buffer.count > Companion.maxRequestBytes || error != nil { return connection.cancel() }
-                switch HTTPRequest.parse(buffer) {
+                switch buffer.parse() {
                 case .request(let request):
                     let response = await self.respond(to: request)
                     if let file = response.fileURL {
