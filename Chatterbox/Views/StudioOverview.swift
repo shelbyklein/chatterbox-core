@@ -28,7 +28,7 @@ struct StudioSessionSummary {
     let lastActivity: Date
     let imageDate: Date?
 
-    init(_ session: ChatSession, unread: Bool? = nil) {
+    init(_ session: ChatSession, unread: Bool? = nil, includeImageDate: Bool = true) {
         let unread = unread ?? Attention.shared.unread.contains(session.id)
         if session.isWaitingOnYou { status = .needsYou }
         else if session.isRunning || session.hasBackgroundWork { status = .working }
@@ -36,7 +36,7 @@ struct StudioSessionSummary {
         else { status = .idle }
         note = Self.note(session, limit: 120)
         lastActivity = session.lastActivity
-        imageDate = Self.imageDate(session)
+        imageDate = includeImageDate ? Self.imageDate(session) : nil
     }
 
     /// The first sentence of the latest finished reply.
@@ -264,7 +264,7 @@ private struct StudioColumn: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     // Home's first page: what needs you, work to place, and what's working.
-                    let desk = DeskModel.shared.sections(in: model).actionCount
+                    let desk = DeskModel.shared.badgeCount(in: model)
                     entry(.desk, title: "Desk", count: nil, attention: desk, icon: "lamp.desk",
                           badgeHelp: "\(desk) waiting on you or to be placed")
                         .padding(.bottom, 12)
@@ -276,10 +276,11 @@ private struct StudioColumn: View {
                     }
                     .padding(.horizontal, 10).padding(.bottom, 6)
                     let pinned = model.pinnedThreads.filter { $0.record.agentID == nil && $0.record.studioID != nil }
+                    let attentionByStudio = Self.attentionCounts(in: model)
                     entry(.pinned, title: "Pinned", count: pinned.count, attention: pinned.filter(Attention.shared.needsAttention).count, icon: "pin")
                     ForEach(model.activeStudios) { studio in
                         entry(.studio(studio.id), title: studio.name, count: model.chats(in: studio).count,
-                              attention: attention(in: studio), icon: "paintpalette")
+                              attention: attentionByStudio[studio.id, default: 0], icon: "paintpalette")
                             .opacity(draggingID == studio.id ? 0.35 : 1.0)
                             .onDrag {
                                 draggingID = studio.id
@@ -299,9 +300,14 @@ private struct StudioColumn: View {
         #endif
     }
 
-    /// The Studio's sessions (Sidechats and sidequests too) the toolbar's Studios badge counts.
-    private func attention(in studio: Studio) -> Int {
-        model.activeSessions.filter { $0.record.studioID == studio.id && Attention.shared.needsAttention($0) }.count
+    /// Single-pass count of sessions needing attention per Studio.
+    private static func attentionCounts(in model: AppModel) -> [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        for session in model.activeSessions {
+            guard let sid = session.record.studioID, Attention.shared.needsAttention(session) else { continue }
+            counts[sid, default: 0] += 1
+        }
+        return counts
     }
 
     private func entry(_ value: StudioSelection, title: String, count: Int?, attention: Int, icon: String, badgeHelp: String? = nil) -> some View {
@@ -374,7 +380,7 @@ private struct PinnedSheet: View {
     }
 
     private func counts(_ threads: [ChatSession]) -> String {
-        let statuses = threads.map { StudioSessionSummary($0).status }
+        let statuses = threads.map { StudioSessionSummary($0, includeImageDate: false).status }
         var parts = ["\(threads.count) pinned"]
         let needs = statuses.filter { $0 == .needsYou }.count
         let working = statuses.filter { $0 == .working }.count
@@ -392,7 +398,7 @@ private struct StudioPreviewCard: View {
     @State private var hovered = false
 
     var body: some View {
-        let summary = StudioSessionSummary(session)
+        let summary = StudioSessionSummary(session, includeImageDate: false)
         let isProject = session.record.projectFolder != nil
         let displayTitle = isProject ? session.projectName : session.title
         Button { StudioClicks.handle(inspect: inspect, open: open) } label: { VStack(alignment: .leading, spacing: 8) {
@@ -524,7 +530,7 @@ private struct InspectorRow: View {
     @State private var hovered = false
 
     var body: some View {
-        let summary = StudioSessionSummary(session)
+        let summary = StudioSessionSummary(session, includeImageDate: false)
         let isProject = session.record.projectFolder != nil
         let displayTitle = isProject ? session.projectName : session.title
         Button { StudioClicks.handle(inspect: inspect, open: open) } label: { HStack(alignment: .top, spacing: 12) {
@@ -570,6 +576,7 @@ private struct InspectorDetail: View {
     /// The session's newest image, or a grid of all of them.
     /// "latest", "images" or "files".
     @AppStorage("macStudioInspectorShows") private var shows = "latest"
+    @State private var hasLoadedImage = false
 
     var body: some View {
         let summary = StudioSessionSummary(session)
@@ -583,7 +590,7 @@ private struct InspectorDetail: View {
                     .alignmentGuide(.firstTextBaseline, computeValue: SidebarRow.centerOnTextLine)
             }
             // Without an image, a short placeholder rather than an empty stage.
-            let hasImage = ThreadThumbnails.shared.images[session.id] != nil || ThreadThumbnails.shared.largeImages[session.id] != nil
+            let hasImage = hasLoadedImage || ThreadThumbnails.shared.images[session.id] != nil || ThreadThumbnails.shared.largeImages[session.id] != nil
             if hasImage {
             }
             Picker("Show", selection: $shows) {
@@ -634,6 +641,9 @@ private struct InspectorDetail: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .task(id: ThreadThumbnails.key(session)) {
+            hasLoadedImage = await ThreadThumbnails.shared.load(session) != nil
+        }
     }
 }
 
@@ -653,11 +663,14 @@ private struct StudioPreviewImage: View {
     var small = false
     /// Show the whole image rather than filling the frame.
     var fit = false
-    private let appearance = ReaderStyleSettings()
+    @State private var loadedSmall: NSImage?
+    @State private var loadedLarge: NSImage?
     private var thumbnails: ThreadThumbnails { .shared }
 
     var body: some View {
-        let image = small ? thumbnails.images[session.id] : (thumbnails.largeImages[session.id] ?? thumbnails.images[session.id])
+        let smallImg = thumbnails.images[session.id] ?? loadedSmall
+        let largeImg = thumbnails.largeImages[session.id] ?? loadedLarge
+        let image = small ? smallImg : (largeImg ?? smallImg)
         // The panel takes the offered size; the image fills or fits inside it, never past it.
         Color.primary.opacity(0.07).overlay {
             if let image {
@@ -674,14 +687,15 @@ private struct StudioPreviewImage: View {
         }
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: ThreadThumbnails.key(session)) {
-            if small { thumbnails.refresh(session) } else { thumbnails.refreshLarge(session) }
+        .task(id: "\(small)|\(ThreadThumbnails.key(session))") {
+            loadedSmall = await thumbnails.load(session)
+            if !small {
+                loadedLarge = await thumbnails.loadLarge(session)
+                #if DEBUG
+                if fit, let size = loadedLarge?.size { MacHomeDebug.previewPixels = size }
+                #endif
+            }
         }
-        #if DEBUG
-        .onChange(of: thumbnails.largeImages[session.id]?.size, initial: true) {
-            if fit, let size = thumbnails.largeImages[session.id]?.size { MacHomeDebug.previewPixels = size }
-        }
-        #endif
     }
 }
 

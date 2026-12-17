@@ -1737,13 +1737,14 @@ private struct HubSpacePill: View {
     let onSelect: () -> Void
 
     @State private var hovered = false
+    @State private var loadedFolderImage: NSImage?
 
     private var customSymbol: String? {
         SpaceIcons.shared.symbol(forKey: iconKey)
     }
 
     private var folderImage: NSImage? {
-        iconFolder.flatMap { ProjectIcons.shared.icons[$0] }
+        iconFolder.flatMap { ProjectIcons.shared.icons[$0] } ?? loadedFolderImage
     }
 
     private var fill: Color {
@@ -1789,6 +1790,9 @@ private struct HubSpacePill: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
+        .task(id: "\(iconFolder ?? "")|\(ProjectIcons.shared.editRevision)") {
+            loadedFolderImage = await ProjectIcons.shared.loadIcon(iconFolder)
+        }
         .help("Filter threads by \(name) (right-click for CONTEXT.md, New Thread, Playbooks, or Rename)")
     }
 }
@@ -1808,13 +1812,14 @@ private struct HubSpaceCard: View {
     let onNewThread: () -> Void
 
     @State private var hovered = false
+    @State private var loadedFolderImage: NSImage?
 
     private var customSymbol: String? {
         SpaceIcons.shared.symbol(forKey: iconKey)
     }
 
     private var folderImage: NSImage? {
-        iconFolder.flatMap { ProjectIcons.shared.icons[$0] }
+        iconFolder.flatMap { ProjectIcons.shared.icons[$0] } ?? loadedFolderImage
     }
 
     private var subtitle: String {
@@ -1906,7 +1911,9 @@ private struct HubSpaceCard: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .task(id: iconFolder) { ProjectIcons.shared.load(iconFolder) }
+        .task(id: "\(iconFolder ?? "")|\(ProjectIcons.shared.editRevision)") {
+        loadedFolderImage = await ProjectIcons.shared.loadIcon(iconFolder)
+    }
     }
 }
 
@@ -2011,12 +2018,14 @@ private struct SpaceIconPickerSheet: View {
         "archivebox", "gearshape", "cloud", "network", "printer", "lightbulb"
     ]
 
+    @State private var loadedActiveImage: NSImage?
+
     private var activeSymbol: String? {
         SpaceIcons.shared.symbol(forKey: target.iconKey)
     }
 
     private var activeImage: NSImage? {
-        target.iconFolder.flatMap { ProjectIcons.shared.icons[$0] }
+        target.iconFolder.flatMap { ProjectIcons.shared.icons[$0] } ?? loadedActiveImage
     }
 
     private var hasCustomIcon: Bool {
@@ -2151,7 +2160,9 @@ private struct SpaceIconPickerSheet: View {
             .padding(.vertical, 12)
         }
         .frame(width: 440, height: 430)
-        .task(id: target.iconFolder) { ProjectIcons.shared.load(target.iconFolder) }
+        .task(id: "\(target.iconFolder ?? "")|\(ProjectIcons.shared.editRevision)") {
+            loadedActiveImage = await ProjectIcons.shared.loadIcon(target.iconFolder)
+        }
     }
 }
 

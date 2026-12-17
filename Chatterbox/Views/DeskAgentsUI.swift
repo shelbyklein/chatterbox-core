@@ -761,8 +761,19 @@ struct DeskAgentWatcherEditorSheet: View {
 struct DeskAgentAvatar: View {
     let agent: Companion.DeskAgent
     var size: CGFloat = 32
+    @State private var loadedImage: NSImage?
 
-    @MainActor private static var imageCache: [UUID: (updatedAt: Date?, image: NSImage?)] = [:]
+    private static let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 64
+        c.totalCostLimit = 16 * 1024 * 1024
+        return c
+    }()
+
+    private var cacheKey: String? {
+        guard let updatedAt = agent.avatarUpdatedAt else { return nil }
+        return "\(agent.id.uuidString)-\(updatedAt.timeIntervalSince1970)"
+    }
 
     private var iconName: String {
         if agent.effectiveScopes.count > 1 { return "square.stack" }
@@ -774,19 +785,26 @@ struct DeskAgentAvatar: View {
         }
     }
 
-    private var image: NSImage? {
-        guard let updatedAt = agent.avatarUpdatedAt else { return nil }
-        if let cached = Self.imageCache[agent.id], cached.updatedAt == updatedAt {
-            return cached.image
+    private var displayImage: NSImage? {
+        guard let key = cacheKey else { return nil }
+        return Self.cache.object(forKey: key as NSString) ?? loadedImage
+    }
+
+    nonisolated private static func decodeDownsampled(_ data: Data, maxPixels: Int = 192) -> NSImage? {
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceCreateThumbnailWithTransform: true,
+               kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+           ] as CFDictionary) {
+            return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
         }
-        let loaded = DeskMemory.forAgent(agent.id).readAvatar().flatMap(NSImage.init(data:))
-        Self.imageCache[agent.id] = (updatedAt, loaded)
-        return loaded
+        return NSImage(data: data)
     }
 
     var body: some View {
         ZStack {
-            if let image {
+            if let image = displayImage {
                 Image(nsImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
@@ -801,7 +819,24 @@ struct DeskAgentAvatar: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75))
-        .id("\(agent.id.uuidString)-\(agent.avatarUpdatedAt?.timeIntervalSince1970 ?? 0)")
+        .task(id: cacheKey) {
+            guard let key = cacheKey else { loadedImage = nil; return }
+            if let cached = Self.cache.object(forKey: key as NSString) {
+                loadedImage = cached
+                return
+            }
+            let agentID = agent.id
+            let decoded = await Task.detached(priority: .utility) { () -> NSImage? in
+                guard let data = DeskMemory.forAgent(agentID).readAvatar() else { return nil }
+                return Self.decodeDownsampled(data)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let decoded {
+                let cost = max(1, Int(decoded.size.width * decoded.size.height * 4))
+                Self.cache.setObject(decoded, forKey: key as NSString, cost: cost)
+            }
+            loadedImage = decoded
+        }
     }
 }
 

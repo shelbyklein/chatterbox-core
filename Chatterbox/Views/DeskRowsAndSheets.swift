@@ -1005,7 +1005,7 @@ struct DeskWorkingCard: View {
     @State private var hovered = false
 
     var body: some View {
-        let session = model.sessions.first { $0.id == item.id }
+        let session = model.session(id: item.id)
         let displayTitle = Companion.deskTitle(item.title, task: item.taskText)
         let age = ShortAge.string(since: item.since ?? session?.record.updatedAt ?? Date())
         VStack(alignment: .leading, spacing: 8) {
@@ -1071,7 +1071,7 @@ struct DeskReadyRow: View {
     @State private var hovered = false
 
     var body: some View {
-        let session = model.sessions.first { $0.id == item.id }
+        let session = model.session(id: item.id)
         let displayTitle = Companion.deskTitle(item.title, task: item.taskText)
         let age = ShortAge.string(since: session?.record.updatedAt ?? item.finishedAt)
         let summary = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1445,7 +1445,7 @@ struct DeskHeldRow: View {
     @State private var hovered = false
 
     var body: some View {
-        let session = item.chatID.flatMap { chat in model.sessions.first { $0.id == chat } }
+        let session = item.chatID.flatMap { model.session(id: $0) }
         let age = ShortAge.string(since: session?.record.updatedAt ?? item.heldAt)
         let note = item.note?.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(alignment: .leading, spacing: 8) {

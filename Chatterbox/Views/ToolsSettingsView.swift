@@ -496,7 +496,7 @@ struct ToolsPanel: View {
         case .studio(let id): return model.studio(id)?.name ?? "Studio"
         case .project(let folder): return URL(fileURLWithPath: folder).lastPathComponent
         case .chats: return "All Standalone Chats"
-        case .agent(let id): return DeskModel.shared.agents.first(where: { $0.id == id })?.name ?? "Agent"
+        case .agent(let id): return DeskModel.shared.agent(id: id)?.name ?? "Agent"
         case .chat(let id): return model.sessions.first(where: { $0.id == id })?.title ?? "Chat"
         }
     }
@@ -1170,7 +1170,7 @@ struct SessionToolsSummary: View {
 
     private var deskAgent: Companion.DeskAgent? {
         guard let aid = session.record.agentID else { return nil }
-        return DeskModel.shared.agents.first(where: { $0.id == aid })
+        return DeskModel.shared.agent(id: aid)
     }
 
     var body: some View {

@@ -372,21 +372,23 @@ struct SidebarRow: View {
     /// Settings → Appearance → Sidebar: room between a row's lines.
     @AppStorage("sidebarLineSpacing") private var lineSpacing = 2.0
     @AppStorage(ProjectSort.key) private var projectSort = ProjectSort.recent.rawValue
+    @State private var loadedProjectIcon: NSImage?
+    @State private var loadedThumbnail: NSImage?
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if Flavor.studioConfigured && !compact { ComputerIcon(Flavor.localComputer) }
-            if let agent = DeskModel.shared.agents.first(where: { $0.id == session.record.agentID || $0.sessionID == session.id }) {
+            if let agent = DeskModel.shared.agent(for: session) {
                 DeskAgentAvatar(agent: agent, size: 17)
                     .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 4 }
-            } else if let folder = session.record.projectFolder, let icon = ProjectIcons.shared.icons[folder] {
+            } else if let folder = session.record.projectFolder, let icon = ProjectIcons.shared.icons[folder] ?? loadedProjectIcon {
                 Image(nsImage: icon).resizable().scaledToFit().frame(width: 15, height: 15)
                     .clipShape(RoundedRectangle(cornerRadius: 3.5, style: .continuous))
                     .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 4 }
                     .accessibilityLabel(session.projectName)
             }
             // A Studio chat shows its latest image, as its card on the Studios page does.
-            if session.record.studioID != nil, let thumbnail = ThreadThumbnails.shared.images[session.id] {
+            if session.record.studioID != nil, let thumbnail = ThreadThumbnails.shared.images[session.id] ?? loadedThumbnail {
                 Image(nsImage: thumbnail).resizable().scaledToFill().frame(width: 30, height: 30)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
@@ -443,7 +445,9 @@ struct SidebarRow: View {
                     }
                 }
                 .help(session.record.projectFolder ?? "")
-                .task(id: session.record.projectFolder) { ProjectIcons.shared.load(session.record.projectFolder) }
+                .task(id: "\(session.record.projectFolder ?? "")|\(ProjectIcons.shared.editRevision)") {
+                    loadedProjectIcon = await ProjectIcons.shared.loadIcon(session.record.projectFolder)
+                }
             } else {
                 VStack(alignment: .leading, spacing: lineSpacing) {
                     HStack(spacing: 4) {
@@ -521,7 +525,7 @@ struct SidebarRow: View {
             }
         }
         .task(id: session.record.studioID == nil ? "" : ThreadThumbnails.key(session)) {
-            if session.record.studioID != nil { ThreadThumbnails.shared.refresh(session) }
+            if session.record.studioID != nil { loadedThumbnail = await ThreadThumbnails.shared.load(session) }
         }
     }
 }

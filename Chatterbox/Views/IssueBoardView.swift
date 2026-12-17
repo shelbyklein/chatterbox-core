@@ -183,8 +183,10 @@ struct IssueBoardView: View {
     private func gameSection(_ group: Group, _ current: Companion.IssueBoard) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                if let image = group.image, let picture = NSImage(contentsOfFile: image) {
-                    Image(nsImage: picture).resizable().scaledToFill().frame(width: 28, height: 28).clipShape(RoundedRectangle(cornerRadius: 6))
+                if let image = group.image {
+                    IssueThumbnail(path: image, maxPixels: 96, fallbackSymbol: group.id == "general" ? "tray" : "gamecontroller")
+                        .frame(width: 28, height: 28)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
                 } else {
                     Image(systemName: group.id == "general" ? "tray" : "gamecontroller").frame(width: 28, height: 28)
                         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
@@ -236,8 +238,9 @@ struct IssueCard: View {
                     if issue.needsYou == true { Circle().fill(Color.attention).frame(width: 8, height: 8).help("Its thread needs you") }
                 }
                 Text(issue.title).font(.callout.weight(.medium)).multilineTextAlignment(.leading).lineLimit(3)
-                if let image = issue.attachments.first(where: { $0.mediaType.hasPrefix("image/") }), let picture = NSImage(contentsOfFile: image.path) {
-                    Image(nsImage: picture).resizable().scaledToFill().frame(height: 70).frame(maxWidth: .infinity).clipped()
+                if let image = issue.attachments.first(where: { $0.mediaType.hasPrefix("image/") }) {
+                    IssueThumbnail(path: image.path, maxPixels: 420)
+                        .frame(height: 70).frame(maxWidth: .infinity).clipped()
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
                 if let thread = issue.chatTitle {
@@ -254,6 +257,44 @@ struct IssueCard: View {
         .onHover { hovered = $0 }
         .accessibilityLabel("#\(issue.number) \(issue.title), \(IssueText.type(issue.type)), \(IssueText.status(issue.status))")
         .accessibilityIdentifier("issue-\(issue.number)")
+    }
+}
+
+/// Async downsampled thumbnail for IssueBoardView, avoiding synchronous NSImage(contentsOfFile:) in body.
+private struct IssueThumbnail: View {
+    let path: String
+    let maxPixels: Int
+    var fallbackSymbol: String? = nil
+    @State private var image: NSImage?
+
+    private var url: URL { URL(fileURLWithPath: path) }
+
+    init(path: String, maxPixels: Int, fallbackSymbol: String? = nil) {
+        self.path = path
+        self.maxPixels = maxPixels
+        self.fallbackSymbol = fallbackSymbol
+        _image = State(initialValue: TranscriptImages.cachedThumbnail(URL(fileURLWithPath: path), maxPixels: maxPixels))
+    }
+
+    var body: some View {
+        Group {
+            if let image = image ?? TranscriptImages.cachedThumbnail(url, maxPixels: maxPixels) {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else if let fallbackSymbol {
+                Image(systemName: fallbackSymbol)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.primary.opacity(0.06))
+            } else {
+                Color.primary.opacity(0.05)
+            }
+        }
+        .task(id: "\(maxPixels)|\(path)") {
+            if let cached = TranscriptImages.cachedThumbnail(url, maxPixels: maxPixels) {
+                image = cached
+                return
+            }
+            image = await TranscriptImages.thumbnail(url, maxPixels: maxPixels)
+        }
     }
 }
 

@@ -14,9 +14,29 @@ import UniformTypeIdentifiers
 @Observable
 final class ProjectIcons {
     static let shared = ProjectIcons()
-    private(set) var icons: [String: NSImage] = [:]
+
+    /// Subscript-compatible view over the cost-bounded NSCache (does not subscribe SwiftUI to
+    /// whole-dictionary mutations when unrelated project icons finish loading).
+    struct IconCacheView {
+        fileprivate let cache: NSCache<NSString, NSImage>
+        subscript(_ folder: String) -> NSImage? {
+            cache.object(forKey: folder as NSString)
+        }
+    }
+
+    /// Incremented only when the user explicitly sets or removes a custom project icon.
+    private(set) var editRevision = 0
+    @ObservationIgnored private let cache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 128
+        c.totalCostLimit = 16 * 1024 * 1024
+        return c
+    }()
     @ObservationIgnored private var looked: Set<String> = []
+    @ObservationIgnored private var inFlight: [String: Task<NSImage?, Never>] = [:]
     @ObservationIgnored private var customExistsCache: [String: Bool] = [:]
+
+    var icons: IconCacheView { IconCacheView(cache: cache) }
 
     /// Where chosen icons are kept, beside the conversations (tests keep theirs apart).
     private static var directory: URL { ProjectIconLookup.directory }
@@ -25,20 +45,40 @@ final class ProjectIcons {
         ProjectIconLookup.customFile(for: folder, in: directory)
     }
 
-    /// Finds the folder's icon the first time it's asked for.
+    private func store(_ image: NSImage, for folder: String) {
+        let cost = max(1, Int(image.size.width * image.size.height * 4))
+        cache.setObject(image, forKey: folder as NSString, cost: cost)
+    }
+
+    /// Finds the folder's icon the first time it's asked for (fire-and-forget wrapper).
     func load(_ folder: String?) {
-        guard let folder, looked.insert(folder).inserted else { return }
+        guard let folder else { return }
+        Task { _ = await loadIcon(folder) }
+    }
+
+    /// Returns a cached project icon immediately or loads & caches it off-main.
+    func loadIcon(_ folder: String?) async -> NSImage? {
+        guard let folder else { return nil }
+        if let existing = cache.object(forKey: folder as NSString) { return existing }
+        if let task = inFlight[folder] { return await task.value }
+        if looked.contains(folder) { return nil }
+        looked.insert(folder)
         let directory = Self.directory
-        Task.detached(priority: .utility) {
-            let custom = Self.customFile(for: folder, in: directory)
-            let hasCustomFile = FileManager.default.fileExists(atPath: custom.path)
-            let source = hasCustomFile ? custom : Self.detect(in: folder)
-            let image = source.flatMap { Self.thumbnail($0, side: 128) }
-            await MainActor.run {
-                self.customExistsCache[folder] = hasCustomFile
-                if let image { self.icons[folder] = image }
-            }
+        let task = Task<NSImage?, Never> {
+            let result = await Task.detached(priority: .utility) { () -> (Bool, NSImage?) in
+                let custom = Self.customFile(for: folder, in: directory)
+                let hasCustomFile = FileManager.default.fileExists(atPath: custom.path)
+                let source = hasCustomFile ? custom : Self.detect(in: folder)
+                let image = source.flatMap { Self.thumbnail($0, side: 128) }
+                return (hasCustomFile, image)
+            }.value
+            self.customExistsCache[folder] = result.0
+            if let image = result.1 { self.store(image, for: folder) }
+            self.inFlight[folder] = nil
+            return result.1
         }
+        inFlight[folder] = task
+        return await task.value
     }
 
     /// Asks for an image and keeps a copy of it as the project's icon.
@@ -55,15 +95,23 @@ final class ProjectIcons {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? png.write(to: Self.customFile(for: folder, in: directory), options: .atomic)
         customExistsCache[folder] = true
-        icons[folder] = Self.thumbnail(Self.customFile(for: folder, in: directory), side: 128) ?? image
+        looked.insert(folder)
+        inFlight[folder]?.cancel()
+        inFlight[folder] = nil
+        let saved = Self.thumbnail(Self.customFile(for: folder, in: directory), side: 128) ?? image
+        store(saved, for: folder)
+        editRevision += 1
     }
 
     /// Back to the folder's own logo, or none.
     func remove(for folder: String) {
         try? FileManager.default.removeItem(at: Self.customFile(for: folder, in: Self.directory))
         customExistsCache[folder] = false
-        icons[folder] = nil
+        cache.removeObject(forKey: folder as NSString)
         looked.remove(folder)
+        inFlight[folder]?.cancel()
+        inFlight[folder] = nil
+        editRevision += 1
         load(folder)
     }
 

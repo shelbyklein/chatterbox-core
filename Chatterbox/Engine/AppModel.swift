@@ -252,6 +252,7 @@ final class AppModel {
     /// the Mac was busy). Rebuilt when the session list changes or a session's place does:
     /// ChatSession reports the latter through `placeChanged` (see ConversationRecord.Place).
     struct SessionIndex {
+        var allByID: [UUID: ChatSession] = [:]
         var active: [ChatSession] = []
         var activeByID: [UUID: ChatSession] = [:]
         var agentSessions = Set<UUID>()
@@ -301,6 +302,7 @@ final class AppModel {
         // (15% and 5% of the main thread during a reply, with 647 sessions): once per change here.
         var archived: [(Date, ChatSession)] = [], tagsSeen: [String: String] = [:]
         for session in sessions {
+            index.allByID[session.id] = session
             let record = session.record
             if record.agentID != nil { index.agentSessions.insert(session.id) }
             if let date = record.archivedAt { archived.append((date, session)) }
@@ -1309,6 +1311,11 @@ final class AppModel {
         }
         let session = newChat(backend: backend, kind: .projects)
         session.bindProject(Self.normalize(folder))
+    }
+
+    /// O(1) session lookup by UUID via `SessionIndex` (includes active and archived sessions).
+    func session(id: UUID) -> ChatSession? {
+        sessionIndex.allByID[id]
     }
 
     /// The chat whose project folder is a clone of `repo` ("owner/name").

@@ -28,31 +28,52 @@ struct ChatImageGallery: View {
 
     /// Images in the chat, found by scanning its replies. Files that are gone are skipped.
     static func collect(_ session: ChatSession) -> [GalleryImage] {
-        let fm = FileManager.default
-        var seen = Set<String>()
-        var found: [GalleryImage] = []
-        func add(_ url: URL) {
-            guard MediaKind.isStillImage(url.path) || url.pathExtension.lowercased() == "gif",
-                  seen.insert(url.path).inserted, fm.fileExists(atPath: url.path) else { return }
-            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            found.append(GalleryImage(url: url, date: date))
-        }
+        let candidates = extractCandidateURLs(from: session)
+        return resolveAndDedupe(candidates)
+    }
+
+    /// Extracts candidate URLs on `@MainActor`, then runs disk stats and SHA-256 deduplication off-main.
+    static func collectAsync(_ session: ChatSession) async -> [GalleryImage] {
+        let candidates = extractCandidateURLs(from: session)
+        return await Task.detached(priority: .userInitiated) {
+            Self.resolveAndDedupe(candidates)
+        }.value
+    }
+
+    private static func extractCandidateURLs(from session: ChatSession) -> [URL] {
+        var candidates: [URL] = []
+        let folder = session.workingFolder
         for item in session.items {
             switch item.kind {
             case .image:
-                item.attachments?.forEach { add($0.url) }
+                if let attachments = item.attachments {
+                    for attachment in attachments { candidates.append(attachment.url) }
+                }
             case .assistant where item.phase == .final:
-                ChatSession.referencedImages(in: item.text, folder: session.workingFolder).forEach(add)
+                candidates.append(contentsOf: ChatSession.referencedImages(in: item.text, folder: folder))
             default:
                 break
             }
+        }
+        return candidates
+    }
+
+    nonisolated private static func resolveAndDedupe(_ candidates: [URL]) -> [GalleryImage] {
+        let fm = FileManager.default
+        var seen = Set<String>()
+        var found: [GalleryImage] = []
+        for url in candidates {
+            guard MediaKind.isStillImage(url.path) || url.pathExtension.lowercased() == "gif",
+                  seen.insert(url.path).inserted, fm.fileExists(atPath: url.path) else { continue }
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            found.append(GalleryImage(url: url, date: date))
         }
         return dedupe(found.reversed())
     }
 
     /// The generator's raw output and the copy the agent saved under a real name are often
     /// the same picture: keep one, preferring the named file. Only same-size files are hashed.
-    private static func dedupe(_ images: [GalleryImage]) -> [GalleryImage] {
+    nonisolated private static func dedupe(_ images: [GalleryImage]) -> [GalleryImage] {
         func size(_ url: URL) -> Int { (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1 }
         func generated(_ url: URL) -> Bool { url.lastPathComponent.hasPrefix("exec-") }
         let sizes = images.map { size($0.url) }
@@ -119,7 +140,7 @@ struct ChatImageGallery: View {
         .frame(minWidth: 720, idealWidth: 960, minHeight: 520, idealHeight: 720)
         .task {
             await model.prepareLibraryTranscript(session)
-            images = Self.collect(session)
+            images = await Self.collectAsync(session)
             loaded = true
         }
     }

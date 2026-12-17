@@ -207,7 +207,9 @@ final class DeskModel {
     typealias Transport = @MainActor (_ body: JSON, _ timeout: Duration) async throws -> JSON
 
     /// The service's Desk: requests to place, and replies that ask you something.
-    private(set) var snapshot: Companion.Desk?
+    private(set) var snapshot: Companion.Desk? {
+        didSet { syncAgentIndex(from: snapshot?.agents ?? []) }
+    }
     /// Where requests can go (the "places" action), loaded when a place is being chosen.
     private(set) var places: [Companion.DeskPlace] = []
     private(set) var loadingPlaces = false
@@ -234,6 +236,35 @@ final class DeskModel {
     private(set) var checkingSources = false
     private(set) var runningAgents: Set<UUID> = []
     var agents: [Companion.DeskAgent] { snapshot?.agents ?? [] }
+    /// Indexed agents updated only when the agents list actually changes, so unrelated Desk
+    /// snapshot refreshes don't invalidate every sidebar row or thread card.
+    private(set) var agentsByID: [UUID: Companion.DeskAgent] = [:]
+    private(set) var agentsBySessionID: [UUID: Companion.DeskAgent] = [:]
+    @ObservationIgnored private var indexedAgents: [Companion.DeskAgent] = []
+
+    private func syncAgentIndex(from list: [Companion.DeskAgent]) {
+        guard list != indexedAgents else { return }
+        indexedAgents = list
+        var byID: [UUID: Companion.DeskAgent] = [:]
+        var bySession: [UUID: Companion.DeskAgent] = [:]
+        byID.reserveCapacity(list.count)
+        bySession.reserveCapacity(list.count)
+        for agent in list {
+            byID[agent.id] = agent
+            bySession[agent.sessionID] = agent
+        }
+        agentsByID = byID
+        agentsBySessionID = bySession
+    }
+
+    func agent(id: UUID) -> Companion.DeskAgent? {
+        agentsByID[id]
+    }
+
+    func agent(for session: ChatSession) -> Companion.DeskAgent? {
+        if let aid = session.record.agentID, let match = agentsByID[aid] { return match }
+        return agentsBySessionID[session.id]
+    }
     /// What last went wrong, shown under the header.
     var problem: String?
     /// The last request started (or continued) here: it runs in the background, with a note to open it.
@@ -254,6 +285,7 @@ final class DeskModel {
         self.snapshot = snapshot
         self.places = places
         self.transport = transport
+        syncAgentIndex(from: snapshot?.agents ?? [])
         #if !CHATTERBOX_HEADLESS
         DeskMemory.hubFolderResolver = { [weak self] agentID in
             guard let agent = self?.agents.first(where: { $0.id == agentID }) else { return nil }

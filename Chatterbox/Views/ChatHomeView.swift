@@ -87,11 +87,15 @@ struct ThreadCard: View {
         if count == 1 { return 22 * scale }
         return 0
     }
-    private var projectIcon: NSImage? { session.record.projectFolder.flatMap { ProjectIcons.shared.icons[$0] } }
+    @State private var loadedProjectIcon: NSImage?
+    @State private var loadedThumbnail: NSImage?
+
+    private var projectIcon: NSImage? {
+        guard let folder = session.record.projectFolder else { return nil }
+        return ProjectIcons.shared.icons[folder] ?? loadedProjectIcon
+    }
     private var deskAgent: Companion.DeskAgent? {
-        let agents = DeskModel.shared.agents
-        if let aid = session.record.agentID, let match = agents.first(where: { $0.id == aid }) { return match }
-        return agents.first(where: { $0.sessionID == session.id })
+        DeskModel.shared.agent(for: session)
     }
     private var gitDrift: (text: String, behind: Int)? {
         guard let status = GitStatusStore.shared.status(for: session.record.projectFolder),
@@ -278,14 +282,16 @@ struct ThreadCard: View {
         HStack(spacing: 5) {
             if let agent = deskAgent {
                 DeskAgentAvatar(agent: agent, size: (expanded ? 24 : 16) * scale)
-            } else if let folder = session.record.projectFolder, let icon = ProjectIcons.shared.icons[folder] {
+            } else if let icon = projectIcon {
                 Image(nsImage: icon).resizable().scaledToFit()
                     .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
                     .clipShape(RoundedRectangle(cornerRadius: expanded ? 5 : 3.5, style: .continuous))
             }
             SessionProviderIcon(session: session, size: (expanded ? 19 : 13) * scale)
         }
-        .task(id: session.record.projectFolder) { ProjectIcons.shared.load(session.record.projectFolder) }
+        .task(id: "\(session.record.projectFolder ?? "")|\(ProjectIcons.shared.editRevision)") {
+            loadedProjectIcon = await ProjectIcons.shared.loadIcon(session.record.projectFolder)
+        }
     }
 
     private var agentBadge: some View {
@@ -299,14 +305,14 @@ struct ThreadCard: View {
 
     /// The project's logo, else the thread's newest image, with its agent in the corner; else the agent.
     @ViewBuilder private var tileFace: some View {
-        if let folder = session.record.projectFolder, let icon = ProjectIcons.shared.icons[folder] {
+        if let icon = projectIcon {
             // A project's logo comes first: it says which project at a glance.
             Image(nsImage: icon).resizable().scaledToFit()
                 .frame(width: 44 * scale, height: 44 * scale)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .frame(width: 64 * scale, height: 64 * scale)
                 .overlay(alignment: .bottomTrailing) { agentBadge }
-        } else if let thumbnail = ThreadThumbnails.shared.images[session.id] {
+        } else if let thumbnail = ThreadThumbnails.shared.images[session.id] ?? loadedThumbnail {
             Image(nsImage: thumbnail).resizable().scaledToFill()
                 .frame(width: 64 * scale, height: 64 * scale)
                 .overlay(alignment: .bottomTrailing) { agentBadge }
@@ -337,7 +343,7 @@ struct ThreadCard: View {
                     .background(selected ? SessionMarks.selectedFill : Color.clear, in: RoundedRectangle(cornerRadius: 14))
                     .contentShape(Rectangle())
             } else {
-            let thumbnailImage = (showsThumbnail && !compactPinnedCard) ? ThreadThumbnails.shared.images[session.id] : nil
+            let thumbnailImage = (showsThumbnail && !compactPinnedCard) ? (ThreadThumbnails.shared.images[session.id] ?? loadedThumbnail) : nil
             let subagents = activeSubagents
             let children = effectiveChildren
             VStack(alignment: .leading, spacing: expanded ? 10 : showsStudioStage ? 5 : 6) {
@@ -514,7 +520,10 @@ struct ThreadCard: View {
         }
         .buttonStyle(.plain)
         .task(id: (iconOnly || showsThumbnail) ? ThreadThumbnails.key(session) : "") {
-            if iconOnly || showsThumbnail { ThreadThumbnails.shared.refresh(session) }
+            if iconOnly || showsThumbnail { loadedThumbnail = await ThreadThumbnails.shared.load(session) }
+        }
+        .task(id: "\(session.record.projectFolder ?? "")|\(ProjectIcons.shared.editRevision)") {
+            loadedProjectIcon = await ProjectIcons.shared.loadIcon(session.record.projectFolder)
         }
         .overlayPreferenceValue(TitleRowBoundsKey.self) { anchor in
             GeometryReader { proxy in
@@ -763,18 +772,41 @@ struct DesktopOverviewControls: View {
 
 
 /// Each thread's newest image, as a small thumbnail for its Home tile: one it generated, one a
-/// reply pointed to, or one you attached. Found from the end of the chat, only when the chat
-/// has changed, and decoded small off the main thread.
+/// reply pointed to, or one you attached. Backed by cost-bounded NSCaches so memory stays
+/// capped and loading one thumbnail never invalidates unrelated cards.
 @MainActor
-@Observable
 final class ThreadThumbnails {
     static let shared = ThreadThumbnails()
-    private(set) var images: [UUID: NSImage] = [:]
+
+    struct CacheView {
+        fileprivate let cache: NSCache<NSUUID, NSImage>
+        subscript(_ id: UUID) -> NSImage? {
+            cache.object(forKey: id as NSUUID)
+        }
+    }
+
+    private let smallCache: NSCache<NSUUID, NSImage> = {
+        let c = NSCache<NSUUID, NSImage>()
+        c.countLimit = 80
+        c.totalCostLimit = 32 * 1024 * 1024
+        return c
+    }()
+    private let largeCache: NSCache<NSUUID, NSImage> = {
+        let c = NSCache<NSUUID, NSImage>()
+        c.countLimit = 12
+        c.totalCostLimit = 64 * 1024 * 1024
+        return c
+    }()
+
+    var images: CacheView { CacheView(cache: smallCache) }
     /// The same newest image decoded large, for Studios' preview cards and inspector.
-    private(set) var largeImages: [UUID: NSImage] = [:]
-    @ObservationIgnored private var keys: [UUID: String] = [:]
-    @ObservationIgnored private var sources: [UUID: URL] = [:]
-    @ObservationIgnored private var largeSources: [UUID: URL] = [:]
+    var largeImages: CacheView { CacheView(cache: largeCache) }
+
+    private var keys: [UUID: String] = [:]
+    private var sources: [UUID: URL] = [:]
+    private var largeSources: [UUID: URL] = [:]
+    private var smallInFlight: [UUID: Task<NSImage?, Never>] = [:]
+    private var largeInFlight: [UUID: Task<NSImage?, Never>] = [:]
     static let largeSide = 1600
 
     /// Changes when the chat gains a row, not while a reply streams into the last one.
@@ -782,43 +814,85 @@ final class ThreadThumbnails {
         "\(session.id)|\(session.listSummary?.thumbnailPath ?? "")|\(session.items.count)|\(session.items.last?.id.uuidString ?? "")|\(session.items.last?.phase.rawValue ?? "")"
     }
 
+    private func storeSmall(_ image: NSImage, for id: UUID) {
+        let cost = max(1, Int(image.size.width * image.size.height * 4))
+        smallCache.setObject(image, forKey: id as NSUUID, cost: cost)
+    }
+
+    private func storeLarge(_ image: NSImage, for id: UUID) {
+        let cost = max(1, Int(image.size.width * image.size.height * 4))
+        largeCache.setObject(image, forKey: id as NSUUID, cost: cost)
+    }
+
     func refresh(_ session: ChatSession) {
+        Task { _ = await load(session) }
+    }
+
+    /// Loads or returns the cached small thumbnail for `session`.
+    func load(_ session: ChatSession) async -> NSImage? {
         let key = Self.key(session)
-        guard keys[session.id] != key else { return }
-        keys[session.id] = key
         let id = session.id
+        if keys[id] == key {
+            if let existing = smallCache.object(forKey: id as NSUUID) { return existing }
+            if let task = smallInFlight[id] { return await task.value }
+            if sources[id] == nil { return nil }
+        }
+        keys[id] = key
         guard let url = session.latestThumbnailURL() else {
             sources[id] = nil
             largeSources[id] = nil
-            if images[id] != nil { images[id] = nil }
-            if largeImages[id] != nil { largeImages[id] = nil }
-            return
+            smallCache.removeObject(forKey: id as NSUUID)
+            largeCache.removeObject(forKey: id as NSUUID)
+            smallInFlight[id]?.cancel(); smallInFlight[id] = nil
+            largeInFlight[id]?.cancel(); largeInFlight[id] = nil
+            return nil
         }
-        guard sources[id] != url else { return }
+        if sources[id] == url, let existing = smallCache.object(forKey: id as NSUUID) {
+            return existing
+        }
+        if sources[id] == url, let task = smallInFlight[id] {
+            return await task.value
+        }
         sources[id] = url
-        Task.detached(priority: .utility) {
+        smallInFlight[id]?.cancel()
+        let task = Task<NSImage?, Never> {
             // Wide enough for a card's full width on a Retina screen.
-            let image = Self.thumbnail(url, side: 480)
-            await MainActor.run {
-                guard self.sources[id] == url else { return }
-                self.images[id] = image
-            }
+            let image = await Task.detached(priority: .utility) { Self.thumbnail(url, side: 480) }.value
+            guard self.sources[id] == url else { return nil }
+            if let image { self.storeSmall(image, for: id) }
+            self.smallInFlight[id] = nil
+            return image
         }
+        smallInFlight[id] = task
+        return await task.value
     }
 
     /// Decodes the newest image large, on demand: only cards and the inspector ask for it.
     func refreshLarge(_ session: ChatSession) {
-        refresh(session)
+        Task { _ = await loadLarge(session) }
+    }
+
+    func loadLarge(_ session: ChatSession) async -> NSImage? {
+        _ = await load(session)
         let id = session.id
-        guard let url = sources[id], largeSources[id] != url else { return }
-        largeSources[id] = url
-        Task.detached(priority: .utility) {
-            let image = Self.thumbnail(url, side: Self.largeSide)
-            await MainActor.run {
-                guard self.largeSources[id] == url else { return }
-                self.largeImages[id] = image
-            }
+        guard let url = sources[id] else { return nil }
+        if largeSources[id] == url, let existing = largeCache.object(forKey: id as NSUUID) {
+            return existing
         }
+        if largeSources[id] == url, let task = largeInFlight[id] {
+            return await task.value
+        }
+        largeSources[id] = url
+        largeInFlight[id]?.cancel()
+        let task = Task<NSImage?, Never> {
+            let image = await Task.detached(priority: .utility) { Self.thumbnail(url, side: Self.largeSide) }.value
+            guard self.largeSources[id] == url else { return nil }
+            if let image { self.storeLarge(image, for: id) }
+            self.largeInFlight[id] = nil
+            return image
+        }
+        largeInFlight[id] = task
+        return await task.value
     }
 
     nonisolated static func thumbnail(_ url: URL, side: Int) -> NSImage? {

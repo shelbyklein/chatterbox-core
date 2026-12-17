@@ -15,8 +15,8 @@ struct MediaPreview: View {
             switch kind {
             case .animatedImage: AnimatedImage(url: url)
             case .video: LoopingVideo(url: url)
-            case .lottie: lottie { (try? String(contentsOf: url, encoding: .utf8)).map(MediaKind.lottiePage(json:)) }
-            case .dotLottie: lottie { (try? Data(contentsOf: url)).map { MediaKind.dotLottiePage(base64: $0.base64EncodedString()) } }
+            case .lottie: LottiePreview(url: url, isDotLottie: false)
+            case .dotLottie: LottiePreview(url: url, isDotLottie: true)
             case .model3D: ModelPreview(url: url)
             case .usdz: USDZPreview(url: url)
             }
@@ -43,13 +43,41 @@ struct MediaPreview: View {
         }
     }
 
-    @ViewBuilder
-    private func lottie(_ page: () -> String?) -> some View {
-        if let page = page() {
-            // Near the animation's own size, not the reply's full width.
-            HTMLPreview(source: .html(page), maxHeight: 400).frame(maxWidth: 420)
-        } else {
-            Text("Couldn't read \(url.lastPathComponent).").foregroundStyle(.secondary)
+}
+
+/// Loads and base64-encodes `.lottie`/`.dotLottie` files off the main thread so `MediaPreview.body`
+/// never blocks `@MainActor` with synchronous file reads or encoding.
+private struct LottiePreview: View {
+    let url: URL
+    let isDotLottie: Bool
+    @State private var pageHTML: String?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let pageHTML {
+                // Near the animation's own size, not the reply's full width.
+                HTMLPreview(source: .html(pageHTML), maxHeight: 400).frame(maxWidth: 420)
+            } else if failed {
+                Text("Couldn't read \(url.lastPathComponent).").foregroundStyle(.secondary)
+            } else {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.primary.opacity(0.04))
+                    .frame(maxWidth: 420, minHeight: 160, maxHeight: 240)
+            }
+        }
+        .task(id: url) {
+            let fileURL = url
+            let dot = isDotLottie
+            let built = await Task.detached(priority: .utility) { () -> String? in
+                if dot {
+                    return (try? Data(contentsOf: fileURL)).map { MediaKind.dotLottiePage(base64: $0.base64EncodedString()) }
+                }
+                return (try? String(contentsOf: fileURL, encoding: .utf8)).map(MediaKind.lottiePage(json:))
+            }.value
+            guard !Task.isCancelled else { return }
+            pageHTML = built
+            failed = built == nil
         }
     }
 }

@@ -147,19 +147,29 @@ struct ImageReviewView: View {
 
     /// The picture to mark up: the image file, or the PDF page drawn as one.
     @MainActor private func load() async {
-        guard attachment.isPDF else { image = NSImage(contentsOf: attachment.url); return }
-        if pdf == nil {
-            let url = attachment.url
-            let data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: url) }.value
+        let url = attachment.url
+        if !attachment.isPDF {
+            let loaded = await Task.detached(priority: .userInitiated) { NSImage(contentsOf: url) }.value
             guard !Task.isCancelled else { return }
-            pdf = data.flatMap(PDFDocument.init(data:))
+            image = loaded
+            return
+        }
+        if pdf == nil {
+            let loadedDoc = await Task.detached(priority: .userInitiated) { () -> PDFDocument? in
+                guard let data = try? Data(contentsOf: url) else { return nil }
+                return PDFDocument(data: data)
+            }.value
+            guard !Task.isCancelled else { return }
+            pdf = loadedDoc
         }
         guard let pdf else { error = "This file isn't a readable PDF."; return }
         guard !pdf.isLocked else { error = "This PDF is locked. Open it in the viewer, unlock it, then comment."; return }
         guard pdf.pageCount > 0 else { error = "This PDF has no pages."; return }
         // Past the end (the PDF got shorter): show its last page, which runs this again.
         guard let shown = pdf.page(at: page), page < pdf.pageCount else { page = pdf.pageCount - 1; return }
-        image = Self.render(shown)
+        let rendered = await Task.detached(priority: .userInitiated) { Self.render(shown) }.value
+        guard !Task.isCancelled else { return }
+        image = rendered
     }
 
     // MARK: - Browsing
@@ -547,7 +557,7 @@ struct ImageReviewView: View {
 
     /// A PDF page as a picture 2000 pixels on its long side, white behind: what the review
     /// shows, and what a page's marked-up copy is drawn on. Follows the page's rotation and crop.
-    static func render(_ page: PDFPage, longSide: CGFloat = 2000) -> NSImage {
+    nonisolated static func render(_ page: PDFPage, longSide: CGFloat = 2000) -> NSImage {
         let box = page.bounds(for: .cropBox)
         let size = page.rotation % 180 == 0 ? box.size : CGSize(width: box.height, height: box.width)
         let scale = longSide / max(size.width, size.height, 1)

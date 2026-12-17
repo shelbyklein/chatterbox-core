@@ -1,5 +1,6 @@
 #if canImport(SwiftUI)
 import Charts
+import ImageIO
 import SwiftUI
 #if canImport(AppKit)
 import AppKit
@@ -1198,6 +1199,22 @@ private struct A2UIImageView: View {
     let alt: String
     let fit: String?
     let variant: String?
+    @State private var loadedLocal: Image?
+
+    #if canImport(AppKit)
+    private typealias PlatformImage = NSImage
+    #elseif canImport(UIKit)
+    private typealias PlatformImage = UIImage
+    #endif
+
+    #if canImport(AppKit) || canImport(UIKit)
+    private static let localCache: NSCache<NSString, PlatformImage> = {
+        let c = NSCache<NSString, PlatformImage>()
+        c.countLimit = 48
+        c.totalCostLimit = 24 * 1024 * 1024
+        return c
+    }()
+    #endif
 
     private var contentMode: ContentMode {
         (fit ?? "contain").lowercased() == "cover" ? .fill : .fit
@@ -1213,15 +1230,90 @@ private struct A2UIImageView: View {
         }
     }
 
+    private var resolvedLocalPath: String? {
+        let path = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if path.hasPrefix("file://"), let url = URL(string: path) {
+            return url.path
+        } else if path.hasPrefix("/") {
+            return path
+        } else if path.hasPrefix("~/") {
+            return (path as NSString).expandingTildeInPath
+        }
+        return nil
+    }
+
+    private var cachedLocalImage: Image? {
+        #if canImport(AppKit)
+        guard let path = resolvedLocalPath, let img = Self.localCache.object(forKey: path as NSString) else { return nil }
+        return Image(nsImage: img)
+        #elseif canImport(UIKit)
+        guard let path = resolvedLocalPath, let img = Self.localCache.object(forKey: path as NSString) else { return nil }
+        return Image(uiImage: img)
+        #else
+        return nil
+        #endif
+    }
+
     var body: some View {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let local = localImage(for: trimmed) {
-            local
-                .resizable()
-                .aspectRatio(contentMode: contentMode)
-                .frame(maxWidth: variant?.lowercased() == "avatar" ? 44 : .infinity, maxHeight: maxHeight)
-                .clipShape(RoundedRectangle(cornerRadius: variant?.lowercased() == "avatar" ? 22 : 8))
-                .accessibilityLabel(alt)
+        if let localPath = resolvedLocalPath {
+            Group {
+                if let local = cachedLocalImage ?? loadedLocal {
+                    local
+                        .resizable()
+                        .aspectRatio(contentMode: contentMode)
+                        .frame(maxWidth: variant?.lowercased() == "avatar" ? 44 : .infinity, maxHeight: maxHeight)
+                        .clipShape(RoundedRectangle(cornerRadius: variant?.lowercased() == "avatar" ? 22 : 8))
+                        .accessibilityLabel(alt)
+                } else {
+                    placeholder
+                }
+            }
+            .task(id: localPath) {
+                #if canImport(AppKit) || canImport(UIKit)
+                if let cached = Self.localCache.object(forKey: localPath as NSString) {
+                    #if canImport(AppKit)
+                    loadedLocal = Image(nsImage: cached)
+                    #else
+                    loadedLocal = Image(uiImage: cached)
+                    #endif
+                    return
+                }
+                let maxPx = Int(maxHeight * 3)
+                let decoded = await Task.detached(priority: .utility) { () -> PlatformImage? in
+                    let url = URL(fileURLWithPath: localPath)
+                    if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                       let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                           kCGImageSourceCreateThumbnailFromImageAlways: true,
+                           kCGImageSourceCreateThumbnailWithTransform: true,
+                           kCGImageSourceThumbnailMaxPixelSize: max(128, maxPx),
+                       ] as CFDictionary) {
+                        #if canImport(AppKit)
+                        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                        #else
+                        return UIImage(cgImage: cg)
+                        #endif
+                    }
+                    #if canImport(AppKit)
+                    return NSImage(contentsOfFile: localPath)
+                    #else
+                    return UIImage(contentsOfFile: localPath)
+                    #endif
+                }.value
+                guard !Task.isCancelled else { return }
+                if let decoded {
+                    let cost = max(1, Int(decoded.size.width * decoded.size.height * 4))
+                    Self.localCache.setObject(decoded, forKey: localPath as NSString, cost: cost)
+                    #if canImport(AppKit)
+                    loadedLocal = Image(nsImage: decoded)
+                    #else
+                    loadedLocal = Image(uiImage: decoded)
+                    #endif
+                } else {
+                    loadedLocal = nil
+                }
+                #endif
+            }
         } else if let url = URL(string: trimmed), url.scheme?.lowercased() == "https" {
             AsyncImage(url: url) { phase in
                 switch phase {
@@ -1252,28 +1344,6 @@ private struct A2UIImageView: View {
         .foregroundStyle(.tertiary)
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
-    }
-
-    private func localImage(for path: String) -> Image? {
-        let resolved: String
-        if path.hasPrefix("file://"), let url = URL(string: path) {
-            resolved = url.path
-        } else if path.hasPrefix("/") {
-            resolved = path
-        } else if path.hasPrefix("~/") {
-            resolved = (path as NSString).expandingTildeInPath
-        } else {
-            return nil
-        }
-        #if canImport(AppKit)
-        guard let nsImage = NSImage(contentsOfFile: resolved) else { return nil }
-        return Image(nsImage: nsImage)
-        #elseif canImport(UIKit)
-        guard let uiImage = UIImage(contentsOfFile: resolved) else { return nil }
-        return Image(uiImage: uiImage)
-        #else
-        return nil
-        #endif
     }
 }
 

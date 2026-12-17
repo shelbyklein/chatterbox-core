@@ -1263,7 +1263,7 @@ struct ChatView: View {
     /// The thread's name, large, with its Studio or project and its agent's color.
     private var titleHeader: some View {
         let headerAgent = session.record.agentID.flatMap { aid in
-            DeskModel.shared.agents.first(where: { $0.id == aid })
+            DeskModel.shared.agent(id: aid)
         }
         return HStack(alignment: .center, spacing: 10) {
             if let headerAgent {
