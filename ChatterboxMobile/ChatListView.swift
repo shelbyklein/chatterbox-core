@@ -92,9 +92,18 @@ struct ChatListView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.railTab) private var railTab
     /// The list's own search field, at the top of what scrolls so it aligns cleanly with the cards.
+    private var selectedComputerLabel: String? {
+        guard showsComputerFilter, let hosts = store.hosts, !hosts.chatComputerFilter.isEmpty else { return nil }
+        return hosts.paired.first { $0.computerKey == hosts.chatComputerFilter }?.computerLabel
+    }
+
     private var listSearchField: AnyView? {
         let cards = page == .hubs ? Binding(get: { !studioListMode }, set: { studioListMode = !$0 }) : $showsCards
-        return AnyView(HStack(spacing: 10) {
+        let prompt = selectedComputerLabel.map { "Search \($0)" }
+            ?? (page == .projects ? "Search projects"
+                : allComputers ? "Search Chats"
+                : fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
+        return AnyView(HStack(spacing: 8) {
             if browsingProjects {
                 Button {
                     search = ""
@@ -107,8 +116,10 @@ struct ChatListView: View {
                 .accessibilityLabel("Return to Chatterbox")
                 .accessibilityIdentifier("chatterbox-browse")
             }
-            ListSearchField(text: $search, prompt: page == .projects ? "Search projects" :
-                            allComputers ? "Search Chats" : fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
+            ListSearchField(text: $search, prompt: prompt)
+            if showsComputerFilter, let hosts = store.hosts {
+                ComputerFilterButton(hosts: hosts)
+            }
             if (sizeClass == .regular || allComputers), page != .agents {
                 // Keep layout next to search even on compact displays with two Macs.
                 ListLayoutToggle(cards: cards)
@@ -502,10 +513,13 @@ struct ChatListView: View {
     private var showsComputerFilter: Bool { (page == .all || page == .activity) && multiHost }
 
     private func configuredSidebar(railWidth: CGFloat? = nil) -> some View {
-        sidebar
+        let searchPrompt = selectedComputerLabel.map { "Search \($0)" }
+            ?? (showsComputerFilter ? "Search all Macs" : fixedPage.map { "Search \($0.title)" } ?? "Search sessions")
+        return sidebar
             .safeAreaInset(edge: .top, spacing: 0) {
-                if showsComputerFilter, let hosts = store.hosts { computerPicker(hosts) }
-                else if fixedPage == nil { pagePicker } else if scopes.count > 1, scope != nil { scopePicker }
+                if !showsComputerFilter {
+                    if fixedPage == nil { pagePicker } else if scopes.count > 1, scope != nil { scopePicker }
+                }
             }
             .navigationTitle(allComputers ? "Chats" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
             .navigationBarTitleDisplayMode(.inline)
@@ -513,7 +527,12 @@ struct ChatListView: View {
                 if let hosts = store.hosts, hosts.paired.count > 1 { await hosts.refreshAll(force: true) }
                 else { await store.loadChats(force: true) }
             }
-            .modifier(ListSearch(wide: sizeClass == .regular, text: $search, prompt: showsComputerFilter ? "Search all Macs" : fixedPage.map { "Search \($0.title)" } ?? "Search sessions"))
+            .modifier(ListSearch(
+                wide: sizeClass == .regular,
+                text: $search,
+                prompt: searchPrompt,
+                trailing: showsComputerFilter ? store.hosts.map { AnyView(ComputerFilterButton(hosts: $0)) } : nil
+            ))
             .modifier(WideListHeader(on: railWidth == nil) {
                 pageHeader(showMenu: !MobileRail.shared.isDrawn)
             })
@@ -852,19 +871,6 @@ struct ChatListView: View {
         .padding(.vertical, 8)
         .background(.bar)
         .accessibilityIdentifier("home-pages")
-    }
-
-    private func computerPicker(_ hosts: MobileHosts) -> some View {
-        @Bindable var hosts = hosts
-        return Picker("Computer", selection: $hosts.chatComputerFilter) {
-            Text("All").tag("")
-            ForEach(hosts.paired, id: \.computerKey) { mac in
-                Text(mac.computerLabel).tag(mac.computerKey)
-            }
-        }
-        .pickerStyle(.segmented)
-        .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
-        .accessibilityIdentifier("chat-computers")
     }
 
     private func open(_ chat: Companion.ChatSummary, on owner: MobileStore) {
@@ -1437,13 +1443,6 @@ struct ChatListView: View {
         } else if store.connection != nil {
             Text("Connected to \(store.computerFullDisplayName)")
         }
-        #if CHATTERBOX_RELAY
-        if let hosts = store.hosts, hosts.paired.count > 1 {
-            Menu { MobileHostChoices(hosts: hosts) } label: {
-                Label("Switch Mac", systemImage: "arrow.left.arrow.right")
-            }.accessibilityIdentifier("switch-mac-menu")
-        }
-        #endif
         if enabled.contains(.agentBrowser) {
             Button { store.openAgentBrowser(for: selectedChat?.id) } label: { Label("Agent Browser", systemImage: "globe") }
                 .accessibilityIdentifier("menu-browser")

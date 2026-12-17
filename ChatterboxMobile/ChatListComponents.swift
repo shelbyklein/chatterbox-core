@@ -1369,11 +1369,72 @@ struct ListSearch: ViewModifier {
     let wide: Bool
     @Binding var text: String
     let prompt: String
+    var trailing: AnyView? = nil
 
     func body(content: Content) -> some View {
         // Always place the search field inside the list itself (\.listSearchField) so it aligns
         // cleanly with the cards' left and right edges (including beside the Duo's side rail).
-        content.environment(\.listSearchField, AnyView(ListSearchField(text: $text, prompt: prompt)))
+        content.environment(\.listSearchField, AnyView(
+            HStack(spacing: 8) {
+                ListSearchField(text: $text, prompt: prompt)
+                if let trailing { trailing }
+            }
+        ))
+    }
+}
+
+/// Compact menu button placed to the right of the search field when multiple Macs are paired,
+/// letting the user filter between All Macs and any individual Mac.
+struct ComputerFilterButton: View {
+    @Bindable var hosts: MobileHosts
+
+    private var selectedMac: MobileStore? {
+        guard !hosts.chatComputerFilter.isEmpty else { return nil }
+        return hosts.paired.first { $0.computerKey == hosts.chatComputerFilter }
+    }
+
+    private func symbol(for mac: MobileStore) -> String {
+        UserDefaults.standard.string(forKey: "chatMachineIcon." + mac.defaultComputerLabel)
+            ?? ComputerSymbols.standard(mac.defaultComputerLabel)
+    }
+
+    var body: some View {
+        let active = selectedMac
+        Menu {
+            Picker("Filter by Mac", selection: $hosts.chatComputerFilter) {
+                Text("All").tag("")
+                ForEach(hosts.paired, id: \.computerKey) { mac in
+                    Label(mac.computerLabel, systemImage: symbol(for: mac))
+                        .tag(mac.computerKey)
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "line.3.horizontal.decrease")
+                    .font(.system(size: 14, weight: .medium))
+                if let active {
+                    Text(active.computerLabel)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(active != nil ? Color.accentColor : Color.secondary)
+            .padding(.horizontal, active != nil ? 12 : 11)
+            .padding(.vertical, 9)
+            .frame(minWidth: 38, minHeight: 38)
+            .background(
+                Capsule().fill(
+                    active != nil
+                        ? Color.accentColor.opacity(0.16)
+                        : Color(uiColor: .tertiarySystemFill)
+                )
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Filter by Mac")
+        .accessibilityValue(active?.computerLabel ?? "All")
+        .accessibilityIdentifier("chat-computers")
     }
 }
 
