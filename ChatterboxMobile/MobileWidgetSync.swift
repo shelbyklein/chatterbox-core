@@ -7,6 +7,11 @@ enum MobileWidgetSync {
     private static var lastList: Companion.ChatList?
     private static var lastMac = ""
     private static var lastUsage = WidgetSnapshot.load().usage
+    private static var lastSaved: WidgetSnapshot?
+    private static let writeQueue = DispatchQueue(label: "com.shelbyklein.chatterbox.widget-sync", qos: .utility)
+    private static var pendingWork: DispatchWorkItem?
+    /// Debounce interval for normal background writes; tests set this to `0` for synchronous checks.
+    static var debounceInterval: TimeInterval = 1.5
 
     static func updateUsage(_ usage: Companion.Usage, at date: Date) {
         func windows(_ source: [Companion.Usage.Window]) -> [WidgetSnapshot.Usage.Window] {
@@ -22,7 +27,18 @@ enum MobileWidgetSync {
         lastList = nil
         lastMac = ""
         lastUsage = nil
-        if WidgetSnapshot.empty.save() { WidgetCenter.shared.reloadAllTimelines() }
+        lastSaved = .empty
+        pendingWork?.cancel()
+        pendingWork = nil
+        if debounceInterval <= 0 {
+            if WidgetSnapshot.empty.save() { WidgetCenter.shared.reloadAllTimelines() }
+        } else {
+            writeQueue.async {
+                if WidgetSnapshot.empty.save() {
+                    DispatchQueue.main.async { WidgetCenter.shared.reloadAllTimelines() }
+                }
+            }
+        }
     }
 
     static func update(_ list: Companion.ChatList?, macName: String) {
@@ -47,6 +63,23 @@ enum MobileWidgetSync {
         replies.forEach { seen.insert($0.chatID) }
         let working = chats.filter { $0.isRunning && seen.insert($0.id).inserted }.map { item($0, $0.updatedAt) }
         let snapshot = WidgetSnapshot(updatedAt: Date(), macName: lastMac, waiting: waiting, newReplies: replies, working: working, usage: lastUsage)
-        if snapshot.save() { WidgetCenter.shared.reloadAllTimelines() }
+        if var previous = lastSaved {
+            previous.updatedAt = snapshot.updatedAt
+            if previous == snapshot { return }
+        }
+        lastSaved = snapshot
+        pendingWork?.cancel()
+        if debounceInterval <= 0 {
+            pendingWork = nil
+            if snapshot.save() { WidgetCenter.shared.reloadAllTimelines() }
+            return
+        }
+        let work = DispatchWorkItem {
+            if snapshot.save() {
+                DispatchQueue.main.async { WidgetCenter.shared.reloadAllTimelines() }
+            }
+        }
+        pendingWork = work
+        writeQueue.asyncAfter(deadline: .now() + debounceInterval, execute: work)
     }
 }

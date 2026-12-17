@@ -29,6 +29,10 @@ struct MultiTouchKeyboardView: UIViewRepresentable {
         uiView.isUserInteractionEnabled = enabled
         uiView.alpha = enabled ? 1.0 : 0.45
     }
+
+    static func dismantleUIView(_ uiView: KeyboardSurfaceView, coordinator: ()) {
+        uiView.stopAutoRepeat()
+    }
 }
 
 final class KeyboardSurfaceView: UIView {
@@ -385,7 +389,17 @@ final class KeyboardSurfaceView: UIView {
         }
     }
 
-    private func stopAutoRepeat() {
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil { stopAutoRepeat() }
+    }
+
+    deinit {
+        repeatDelayTimer?.invalidate()
+        repeatTimer?.invalidate()
+    }
+
+    func stopAutoRepeat() {
         repeatDelayTimer?.invalidate()
         repeatDelayTimer = nil
         repeatTimer?.invalidate()

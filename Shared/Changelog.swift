@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-17", changes: [
+            "Made iPhone and Duo Activity scrolling smoother, cut background polling and battery use with multiple paired Macs, and fixed agent avatar flicker.",
+        ]),
         Day(id: "2026-12-16", changes: [
             "Fixed stalls when hovering in the model picker, opening the Agents sidebar, or streaming replies with the menu bar icon on.",
             "Made background sync, idle Codex cleanup, and two-Mac connections noticeably lighter on memory, disk writes, and battery.",

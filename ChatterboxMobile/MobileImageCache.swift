@@ -90,8 +90,9 @@ final class MobileImageCache {
     }
 
     /// Fast, non-blocking RAM cache check (never touches disk).
-    func memoryImage(_ key: String) -> UIImage? {
-        memory.object(forKey: key as NSString)
+    func memoryImage(_ key: String, maxPixels: Int? = nil) -> UIImage? {
+        let memKey = maxPixels.map { "\(key)|fit:\($0)" } ?? key
+        return memory.object(forKey: memKey as NSString)
     }
 
     /// Reads from RAM, or decodes from the on-disk cache off the main thread.
@@ -121,7 +122,8 @@ final class MobileImageCache {
             return image
         }.value
         guard let decoded else { return nil }
-        remember(decoded, key)
+        let memKey = maxPixels.map { "\(key)|fit:\($0)" } ?? key
+        remember(decoded, memKey)
         return decoded
     }
 

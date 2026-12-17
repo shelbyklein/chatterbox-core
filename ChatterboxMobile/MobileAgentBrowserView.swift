@@ -47,8 +47,8 @@ struct MobileAgentBrowserView: View {
     @State private var textInput = ""
     @FocusState private var inputFocused: Bool
 
-    // Portrait Duo laptop deck state
-    @State private var division: CGRect?
+    // Portrait Duo laptop deck state (division comes from the single root-window probe)
+    @Environment(\.foldDivision) private var division
     @State private var deckEnabled = true
     @State private var showingSystemInput = false
     @State private var cursorCDP = CGPoint(x: 720, y: 480)
@@ -191,7 +191,6 @@ struct MobileAgentBrowserView: View {
             .offset(y: dismissDragY)
             .background(Color.black.opacity(max(0, 1 - Double(dismissDragY / 420))).ignoresSafeArea())
         }
-        .background { BrowserDivisionProbe(division: $division).allowsHitTesting(false) }
         .ignoresSafeArea(.container, edges: .all)
         .statusBarHidden(true)
         .task(id: scenePhase == .active) {
@@ -1955,50 +1954,6 @@ private struct PointerArrowShape: Shape {
         p.addLine(to: CGPoint(x: rect.width * 0.85, y: rect.height * 0.57))
         p.closeSubpath()
         return p
-    }
-}
-
-// MARK: - Fold Division Probe
-
-/// Reads an active physical hinge on iPhone Duo so bent laptop posture aligns browser & deck to the fold.
-private struct BrowserDivisionProbe: UIViewRepresentable {
-    @Binding var division: CGRect?
-
-    func makeUIView(context: Context) -> Probe {
-        let probe = Probe()
-        probe.report = { frame in if division != frame { division = frame } }
-        return probe
-    }
-
-    func updateUIView(_ probe: Probe, context: Context) {
-        probe.report = { frame in if division != frame { division = frame } }
-    }
-
-    final class Probe: UIView {
-        var report: (CGRect?) -> Void = { _ in }
-        private var timer: Timer?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            timer?.invalidate()
-            guard window != nil else { return }
-            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.check() }
-            }
-        }
-
-        override func layoutSubviews() { super.layoutSubviews(); check() }
-
-        private func check() {
-            var frame: CGRect?
-            var margins = UIEdgeInsets.zero
-            if #available(iOS 27.1, *), let region = reservedRegions(kind: .division).first(where: \.isActive) {
-                frame = region.frame
-                margins = region.margins
-            }
-            let value = frame.map { $0.inset(by: margins) }
-            DispatchQueue.main.async { [weak self] in self?.report(value) }
-        }
     }
 }
 

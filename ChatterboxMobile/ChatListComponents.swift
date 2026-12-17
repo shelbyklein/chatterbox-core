@@ -551,8 +551,20 @@ struct MobileProblemCard: View {
     }
 }
 
-/// The active fold in session-list coordinates. Observe layout and posture changes even
-/// when the window's overall size stays unchanged (flat → partially folded).
+private struct FoldDivisionKey: EnvironmentKey {
+    static let defaultValue: CGRect? = nil
+}
+
+extension EnvironmentValues {
+    /// Active physical fold division rect from the single root-window `SessionDivisionProbe`.
+    var foldDivision: CGRect? {
+        get { self[FoldDivisionKey.self] }
+        set { self[FoldDivisionKey.self] = newValue }
+    }
+}
+
+/// The active fold in window coordinates. Mounted once at the root window to observe layout
+/// and posture changes even when the window's overall size stays unchanged (flat → partially folded).
 struct SessionDivisionProbe: UIViewRepresentable {
     @Binding var division: CGRect?
 
@@ -566,16 +578,40 @@ struct SessionDivisionProbe: UIViewRepresentable {
         probe.report = { frame in if division != frame { division = frame } }
     }
 
+    static func dismantleUIView(_ probe: Probe, coordinator: ()) {
+        probe.stop()
+    }
+
     final class Probe: UIView {
         var report: (CGRect?) -> Void = { _ in }
         private var timer: Timer?
+        private var lastValue: CGRect?
+        private var hasReported = false
+
+        func stop() {
+            timer?.invalidate()
+            timer = nil
+        }
+
+        deinit {
+            timer?.invalidate()
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            timer?.invalidate()
+            stop()
             guard window != nil else { return }
-            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.check() }
+            check()
+            // Only iOS 27.1+ reports live foldable division regions; avoid polling on other devices.
+            if #available(iOS 27.1, *) {
+                let t = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard MobileAppState.shared.isActive else { return }
+                        self?.check()
+                    }
+                }
+                t.tolerance = 0.25
+                timer = t
             }
         }
 
@@ -602,6 +638,9 @@ struct SessionDivisionProbe: UIViewRepresentable {
             // UIKit includes touch-clearance margins in the region. They are not an
             // empty strip between screens; divide at the physical hinge instead.
             let value = frame.map { $0.inset(by: margins) }
+            guard !hasReported || value != lastValue else { return }
+            hasReported = true
+            lastValue = value
             // Defer the binding write until UIKit has finished its layout callback.
             DispatchQueue.main.async { [weak self] in self?.report(value) }
         }

@@ -134,8 +134,8 @@ struct ChatListView: View {
     /// Requests outlive transient detail views during split-view navigation.
     @State private var history: MobileChatHistory?
     @State private var historyOwnerKey: String?
-    /// The active fold in this list's coordinates; nil while the device is flat.
-    @State private var division: CGRect?
+    /// The active fold in window coordinates (provided once by the root observer); nil while flat.
+    @Environment(\.foldDivision) private var division
     /// Native collapse/navigation state is used only by the closed-phone layout.
     @State private var columns = NavigationSplitViewVisibility.all
     @State private var compactColumn = NavigationSplitViewColumn.sidebar
@@ -223,7 +223,6 @@ struct ChatListView: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
-        .background { SessionDivisionProbe(division: $division).allowsHitTesting(false) }
         .sheet(isPresented: $showingAutomations, onDismiss: {
             if let id = automationPick { automationPick = nil; store.pendingChat = id }
         }) { MobileAutomationsView { automationPick = $0 }.environment(store) }
@@ -317,14 +316,12 @@ struct ChatListView: View {
         } message: { Text(managementError ?? "") }
         .onChange(of: isAppActive) { _, active in
             if active {
-                if fixedPage == nil || isSelected {
-                    Task {
-                        if let hosts = store.hosts, hosts.paired.count > 1 { await hosts.refreshAll(force: true) }
-                        else { await store.loadChats(force: true) }
-                    }
+                // App-level foreground refresh runs once in ChatterboxMobileApp; only fall back
+                // when mounted standalone without MobileHosts (e.g. isolated tests).
+                if store.hosts == nil, fixedPage == nil || isSelected {
+                    Task { await store.loadChats(force: true) }
                 }
                 history?.refresh(in: detailOwner, force: true)
-                Task { await MobilePushNotifications.shared.refreshPermission() }
             } else if let selection, MobilePushNotifications.shared.readingChat == selection {
                 MobilePushNotifications.shared.readingChat = nil
             }
@@ -345,19 +342,13 @@ struct ChatListView: View {
                 catch { return }
             }
         }
-        // Keeps the list current while it's on screen.
-        .task(id: isAppActive) {
-            guard isAppActive else { return }
-            while !Task.isCancelled {
-                await store.loadChats()
-                #if DEBUG
-                // Simulator tests: open the first chat.
-                if selection == nil, ProcessInfo.processInfo.environment["CHATTERBOX_TEST_OPEN"] != nil,
-                   let first = allChats.first { open(first) }
-                #endif
-                try? await Task.sleep(for: .seconds(4))
-            }
+        #if DEBUG
+        // Simulator tests: open the first chat once the list arrives.
+        .onChange(of: store.chatList?.revision, initial: true) { _, _ in
+            if selection == nil, ProcessInfo.processInfo.environment["CHATTERBOX_TEST_OPEN"] != nil,
+               let first = allChats.first { open(first) }
         }
+        #endif
     }
 
     /// Upright and wide: the conversation across the whole width, and the session list as a

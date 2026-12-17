@@ -179,6 +179,7 @@ final class MobileStore {
     var isStale: Bool { problem != nil }
     @ObservationIgnored private var listRefresh: Task<Void, Never>?
     @ObservationIgnored private var listRefreshID = UUID()
+    @ObservationIgnored private var listRefreshForced = false
     @ObservationIgnored private var pairingID = UUID()
     @ObservationIgnored private var widgetUsageTask: Task<Void, Never>?
     @ObservationIgnored private var widgetUsageChecked = Date.distantPast
@@ -830,6 +831,7 @@ final class MobileStore {
         listRefresh?.cancel()
         listRefresh = nil
         listRefreshID = UUID()
+        listRefreshForced = false
         hasRefreshedChats = false
         transcripts.clear()
         imageCache.clear()
@@ -883,18 +885,23 @@ final class MobileStore {
     }
 
     func loadChats(force: Bool = false) async {
-        // The iPad can show several tabs/navigation columns sharing this store.
+        // The iPad/Duo can show several tabs/navigation columns sharing this store.
         // Await one in-flight refresh instead of sending overlapping list requests.
         if let listRefresh {
+            let wasForced = listRefreshForced
             await listRefresh.value
-            if !force { return }
+            if !force || wasForced { return }
         }
         let id = UUID()
         listRefreshID = id
+        listRefreshForced = force
         let task = Task { await fetchChats(force: force) }
         listRefresh = task
         await task.value
-        if listRefreshID == id { listRefresh = nil }
+        if listRefreshID == id {
+            listRefresh = nil
+            listRefreshForced = false
+        }
     }
 
     // Only send to a Mac that advertised palette support in a live response.
@@ -956,8 +963,10 @@ final class MobileStore {
             AppPreferences.defaults.set(chatsUpdatedAt, forKey: scoped("chatsUpdatedAt"))
             hasRefreshedChats = true
             transcripts.saveList(fresh)
-            Task { await loadHubs() }
-            if hosts == nil || hosts?.active === self { prefetchRecent() }
+            if hosts == nil || hosts?.active === self {
+                Task { await loadHubs() }
+                prefetchRecent()
+            }
             refreshWidgetUsage()
             await syncPushRegistration()
             if Date().timeIntervalSince(addressesChecked) > 60 { await refreshAddresses() }
@@ -1270,8 +1279,10 @@ final class MobileStore {
         var updated = false
         for g in list.groups.indices {
             if let idx = list.groups[g].chats.firstIndex(where: { $0.id == summary.id }) {
-                list.groups[g].chats[idx] = summary
-                updated = true
+                if list.groups[g].chats[idx] != summary {
+                    list.groups[g].chats[idx] = summary
+                    updated = true
+                }
             }
         }
         if updated { chatList = list }

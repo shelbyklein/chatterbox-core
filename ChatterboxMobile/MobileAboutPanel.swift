@@ -150,10 +150,15 @@ struct MobileAboutPanel: View {
     @State private var showingImages = false
     /// The project's issue board (MobileIssueBoard.swift).
     @State private var showingIssues = false
+    @State private var cachedOutputs: [MobileAboutOutputs.Output] = []
+    @State private var cachedImages: [Companion.File] = []
 
     private struct ViewedImage: Identifiable { let id = UUID(); var fileID: UUID; var image: UIImage; var name: String }
-    private var outputs: [MobileAboutOutputs.Output] { MobileAboutOutputs.collect(detail?.items ?? []) }
-    private var images: [Companion.File] { outputs.compactMap { if case .image(let file) = $0.kind { file } else { nil } } }
+    private var outputs: [MobileAboutOutputs.Output] { cachedOutputs }
+    private var images: [Companion.File] { cachedImages }
+    private var outputsRevisionKey: String {
+        "\(summary.id.uuidString)|\(detail?.revision ?? -1)|\(detail?.items.count ?? 0)"
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -167,6 +172,11 @@ struct MobileAboutPanel: View {
             runs
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
+        .onChange(of: outputsRevisionKey, initial: true) { _, _ in
+            let collected = MobileAboutOutputs.collect(detail?.items ?? [])
+            cachedOutputs = collected
+            cachedImages = collected.compactMap { if case .image(let file) = $0.kind { file } else { nil } }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("aboutPanel")
         .fullScreenCover(item: $viewing) { shown in

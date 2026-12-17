@@ -219,9 +219,10 @@ struct MobileNewReplies: View {
         return owner.chatList?.activity ?? []
     }
 
-    private func ownerSummary(for id: UUID, on owner: MobileStore, in ownerList: [Companion.ChatSummary]) -> Companion.ChatSummary? {
+    private func ownerSummary(for id: UUID, on owner: MobileStore, byID: [UUID: Companion.ChatSummary]) -> Companion.ChatSummary? {
+        if let found = byID[id] { return found }
         if stores == nil && owner === store { return summary(id) }
-        return ownerList.first { $0.id == id }
+        return nil
     }
 
     private struct ManagementAction: Identifiable {
@@ -276,7 +277,10 @@ struct MobileNewReplies: View {
         return haystack.contains { $0.localizedCaseInsensitiveContains(needle) }
     }
 
-    private func agentItems(chatsByHost: [String: [Companion.ChatSummary]]) -> [ActivityAgentItem] {
+    private func agentItems(
+        chatsByHost: [String: [Companion.ChatSummary]],
+        byIDByHost: [String: [UUID: Companion.ChatSummary]]
+    ) -> [ActivityAgentItem] {
         guard dedicated else { return [] }
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         var items: [ActivityAgentItem] = []
@@ -315,7 +319,7 @@ struct MobileNewReplies: View {
 
         for owner in orderedStores {
             let list = chatsByHost[owner.computerKey] ?? []
-            let byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let byID = byIDByHost[owner.computerKey] ?? [:]
             let studios = studioNames(for: owner)
             var seenSessions = Set<UUID>()
 
@@ -357,10 +361,14 @@ struct MobileNewReplies: View {
 
     private struct ActivitySnapshot {
         let chatsByHost: [String: [Companion.ChatSummary]]
+        let childrenByHostParent: [String: [UUID: [Companion.ChatSummary]]]
         let agents: [ActivityAgentItem]
         let workingEntries: [MobileActivityEntry]
         let replyEntries: [MobileActivityEntry]
         let queuedEntries: [MobileActivityEntry]
+        let workingSegments: [MobileActivityGroup]
+        let replySegments: [MobileActivityGroup]
+        let queuedSegments: [MobileActivityGroup]
         let pinned: [HostedActivityChat]
         let recentChats: [HostedActivityChat]
         let pressures: [HostedPressure]
@@ -369,8 +377,29 @@ struct MobileNewReplies: View {
 
     private func buildSnapshot() -> ActivitySnapshot {
         let storesList = activeStores
-        let chatsByHost = Dictionary(uniqueKeysWithValues: storesList.map { ($0.computerKey, ownerChats($0)) })
-        let agents = agentItems(chatsByHost: chatsByHost)
+        var chatsByHost: [String: [Companion.ChatSummary]] = [:]
+        var byIDByHost: [String: [UUID: Companion.ChatSummary]] = [:]
+        var childrenByHostParent: [String: [UUID: [Companion.ChatSummary]]] = [:]
+        chatsByHost.reserveCapacity(storesList.count)
+        byIDByHost.reserveCapacity(storesList.count)
+        childrenByHostParent.reserveCapacity(storesList.count)
+
+        for owner in storesList {
+            let host = owner.computerKey
+            let list = ownerChats(owner)
+            let byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var childrenByParent: [UUID: [Companion.ChatSummary]] = [:]
+            for chat in list {
+                if let parentID = ChatListView.nestingParent(chat, in: byID) {
+                    childrenByParent[parentID, default: []].append(chat)
+                }
+            }
+            chatsByHost[host] = list
+            byIDByHost[host] = byID
+            childrenByHostParent[host] = childrenByParent
+        }
+
+        let agents = agentItems(chatsByHost: chatsByHost, byIDByHost: byIDByHost)
 
         var workingEntries: [MobileActivityEntry] = []
         var replyEntries: [MobileActivityEntry] = []
@@ -379,18 +408,25 @@ struct MobileNewReplies: View {
         var recentChats: [HostedActivityChat] = []
 
         for owner in storesList {
-            let list = chatsByHost[owner.computerKey] ?? []
+            let host = owner.computerKey
+            let list = chatsByHost[host] ?? []
+            let byID = byIDByHost[host] ?? [:]
             let ownerAct = ownerActivity(owner)
             let studios = studioNames(for: owner)
+            let ownerAgentSessionIDs = Set((owner.latestDesk?.agents ?? []).map(\.sessionID))
+                .union(list.filter { $0.agentID != nil }.map(\.id))
+            func isAgent(_ chat: Companion.ChatSummary) -> Bool {
+                chat.agentID != nil || ownerAgentSessionIDs.contains(chat.id)
+            }
 
             let ownerReplies = owner.seenReplies.newest(in: ownerAct.filter { completion in
-                guard let chat = ownerSummary(for: completion.chatID, on: owner, in: list) else { return false }
-                if dedicated, isAgentSession(chat, on: owner) { return false }
+                guard let chat = ownerSummary(for: completion.chatID, on: owner, byID: byID) else { return false }
+                if dedicated, isAgent(chat) { return false }
                 return matches(chat, on: owner, studioNames: studios) && !owner.dismissals.hides(completion)
             }, limit: dedicated ? .max : 3)
 
             let ownerWorking = list.filter { chat in
-                if dedicated, isAgentSession(chat, on: owner) { return false }
+                if dedicated, isAgent(chat) { return false }
                 let hasWork = chat.isWaitingOnYou || chat.isRunning || !(chat.activeSubagents?.isEmpty ?? true)
                 return hasWork && matches(chat, on: owner, studioNames: studios) && !owner.dismissals.hides(chat, activity: ownerAct)
             }
@@ -400,7 +436,7 @@ struct MobileNewReplies: View {
             }
 
             let ownerQueued: [Companion.ChatSummary] = dedicated ? list.filter { chat in
-                !isAgentSession(chat, on: owner)
+                !isAgent(chat)
                     && !chat.isRunning && !chat.isWaitingOnYou
                     && (chat.queuedCount ?? 0) > 0
                     && matches(chat, on: owner, studioNames: studios)
@@ -408,39 +444,44 @@ struct MobileNewReplies: View {
             }.sorted { $0.updatedAt > $1.updatedAt } : []
 
             func familyRootID(_ entry: MobileActivityEntry) -> UUID {
-                MobileActivityGroup.parent(of: entry, in: list)?.id ?? entry.chat.id
+                MobileActivityGroup.parent(of: entry, byID: byID)?.id ?? entry.chat.id
             }
 
-            let wEntries = ownerWorking.map { entry($0, reply: nil, on: owner, in: list) }
+            let wEntries = ownerWorking.map { entry($0, reply: nil, on: owner, byID: byID) }
             let wRoots = Set(wEntries.map(familyRootID))
             let wChatIDs = Set(ownerWorking.map(\.id))
 
             let rEntries = ownerReplies
-                .filter { !dedicated || (!wChatIDs.contains($0.chatID) && ownerSummary(for: $0.chatID, on: owner, in: list).map { !wRoots.contains(familyRootID(entry($0, reply: nil, on: owner, in: list))) } ?? true) }
-                .compactMap { reply in ownerSummary(for: reply.chatID, on: owner, in: list).map { entry($0, reply: reply, on: owner, in: list) } }
+                .compactMap { reply -> MobileActivityEntry? in
+                    guard let chat = ownerSummary(for: reply.chatID, on: owner, byID: byID) else { return nil }
+                    let candidate = entry(chat, reply: reply, on: owner, byID: byID)
+                    if dedicated, wChatIDs.contains(chat.id) || wRoots.contains(familyRootID(candidate)) { return nil }
+                    return candidate
+                }
             let activeAndReplyRoots = wRoots.union(rEntries.map(familyRootID))
             let activeAndReplyIDs = wChatIDs.union(rEntries.map(\.chat.id))
 
-            let qEntries = ownerQueued
-                .filter { !activeAndReplyIDs.contains($0.id) && !activeAndReplyRoots.contains(familyRootID(entry($0, reply: nil, on: owner, in: list))) }
-                .map { entry($0, reply: nil, on: owner, in: list) }
+            let qEntries = ownerQueued.compactMap { chat -> MobileActivityEntry? in
+                guard !activeAndReplyIDs.contains(chat.id) else { return nil }
+                let candidate = entry(chat, reply: nil, on: owner, byID: byID)
+                guard !activeAndReplyRoots.contains(familyRootID(candidate)) else { return nil }
+                return candidate
+            }
 
             let ownerEntries = wEntries + rEntries + qEntries
             let activeFamilyIDs = Set(ownerEntries.map(\.chat.id))
-                .union(ownerEntries.compactMap { MobileActivityGroup.parent(of: $0, in: list)?.id })
-            let ownerAgentSessionIDs = Set((owner.latestDesk?.agents ?? []).map(\.sessionID))
-                .union(list.filter { $0.agentID != nil }.map(\.id))
+                .union(ownerEntries.compactMap { MobileActivityGroup.parent(of: $0, byID: byID)?.id })
 
             let ownerPinned: [Companion.ChatSummary] = dedicated ? list.filter {
                 $0.pinnedRank != nil
-                    && !isAgentSession($0, on: owner)
+                    && !isAgent($0)
                     && !activeFamilyIDs.contains($0.id)
                     && matches($0, on: owner, studioNames: studios)
             }.sorted { ($0.pinnedRank ?? 0) < ($1.pinnedRank ?? 0) } : []
 
             let excludedFromRecent = activeFamilyIDs.union(ownerPinned.map(\.id)).union(ownerAgentSessionIDs)
             let ownerRecent = dedicated ? owner.seenReplies.recent(
-                in: list.filter { !isAgentSession($0, on: owner) && matches($0, on: owner, studioNames: studios) },
+                in: list.filter { !isAgent($0) && matches($0, on: owner, studioNames: studios) },
                 excluding: excludedFromRecent
             ) : []
 
@@ -466,16 +507,24 @@ struct MobileNewReplies: View {
             recentChats.sort { $0.chat.updatedAt > $1.chat.updatedAt }
         }
 
+        let workingSegments = dedicated ? MobileActivityGroup.segments(workingEntries, byIDByHost: byIDByHost, childrenByHostParent: childrenByHostParent) : []
+        let replySegments = dedicated ? MobileActivityGroup.segments(replyEntries, byIDByHost: byIDByHost, childrenByHostParent: childrenByHostParent) : []
+        let queuedSegments = dedicated ? MobileActivityGroup.segments(queuedEntries, byIDByHost: byIDByHost, childrenByHostParent: childrenByHostParent) : []
+
         let pressures = storesList.compactMap { owner -> HostedPressure? in
             guard let p = owner.chatList?.pressure, !p.isOK else { return nil }
             return HostedPressure(owner: owner, pressure: p)
         }
         return ActivitySnapshot(
             chatsByHost: chatsByHost,
+            childrenByHostParent: childrenByHostParent,
             agents: agents,
             workingEntries: workingEntries,
             replyEntries: replyEntries,
             queuedEntries: queuedEntries,
+            workingSegments: workingSegments,
+            replySegments: replySegments,
+            queuedSegments: queuedSegments,
             pinned: pinned,
             recentChats: recentChats,
             pressures: pressures,
@@ -485,29 +534,15 @@ struct MobileNewReplies: View {
 
     var body: some View {
         let snapshot = buildSnapshot()
-        let chatsByHost = snapshot.chatsByHost
-        let agents = snapshot.agents
         let workingEntries = snapshot.workingEntries
         let replyEntries = snapshot.replyEntries
         let queuedEntries = snapshot.queuedEntries
-        let pinned = snapshot.pinned
-        let recentChats = snapshot.recentChats
         let pressures = snapshot.pressures
         let allStale = snapshot.allStale
         let entries = workingEntries + replyEntries + queuedEntries
         Group {
             if dedicated {
-                dedicatedContent(
-                    agents: agents,
-                    workingEntries: workingEntries,
-                    replyEntries: replyEntries,
-                    queuedEntries: queuedEntries,
-                    pinned: pinned,
-                    recent: recentChats,
-                    pressures: pressures,
-                    chatsByHost: chatsByHost,
-                    allStale: allStale
-                )
+                dedicatedContent(snapshot: snapshot)
             } else if !entries.isEmpty || !pressures.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {
@@ -747,9 +782,9 @@ struct MobileNewReplies: View {
     }
 
     @ViewBuilder
-    private func cardGrid(for entries: [MobileActivityEntry], chatsByHost: [String: [Companion.ChatSummary]]) -> some View {
+    private func cardGrid(for segments: [MobileActivityGroup]) -> some View {
         LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-            ForEach(MobileActivityGroup.segments(entries, chatsByHost: chatsByHost)) { segment in
+            ForEach(segments) { segment in
                 switch segment {
                 case .grid(let run):
                     ForEach(run) { entry in expandedEntry(entry, card: true) }
@@ -761,8 +796,8 @@ struct MobileNewReplies: View {
     }
 
     @ViewBuilder
-    private func listRows(for entries: [MobileActivityEntry], chatsByHost: [String: [Companion.ChatSummary]]) -> some View {
-        ForEach(MobileActivityGroup.flattened(entries, chatsByHost: chatsByHost)) { row in
+    private func listRows(for segments: [MobileActivityGroup]) -> some View {
+        ForEach(MobileActivityGroup.rows(from: segments)) { row in
             let entry = row.entry
             VStack(alignment: .leading, spacing: 6) {
                 if row.plain {
@@ -787,20 +822,21 @@ struct MobileNewReplies: View {
     /// The dedicated Activity page mirrors Mac's Activity sidebar: Agents circle grid at top,
     /// then separated Working, New replies (+ Mark read), Queued, Pinned, and cross-device Recent.
     @ViewBuilder
-    private func dedicatedContent(
-        agents: [ActivityAgentItem],
-        workingEntries: [MobileActivityEntry],
-        replyEntries: [MobileActivityEntry],
-        queuedEntries: [MobileActivityEntry],
-        pinned: [HostedActivityChat],
-        recent: [HostedActivityChat],
-        pressures: [HostedPressure],
-        chatsByHost: [String: [Companion.ChatSummary]],
-        allStale: Bool
-    ) -> some View {
-        let workingCount = MobileActivityGroup.flattened(workingEntries, chatsByHost: chatsByHost).count
-        let replyCount = MobileActivityGroup.flattened(replyEntries, chatsByHost: chatsByHost).count
-        let queuedCount = MobileActivityGroup.flattened(queuedEntries, chatsByHost: chatsByHost).count
+    private func dedicatedContent(snapshot: ActivitySnapshot) -> some View {
+        let agents = snapshot.agents
+        let workingSegments = snapshot.workingSegments
+        let replySegments = snapshot.replySegments
+        let queuedSegments = snapshot.queuedSegments
+        let replyEntries = snapshot.replyEntries
+        let pinned = snapshot.pinned
+        let recent = snapshot.recentChats
+        let pressures = snapshot.pressures
+        let childrenByHostParent = snapshot.childrenByHostParent
+        let allStale = snapshot.allStale
+
+        let workingCount = MobileActivityGroup.rowCount(of: workingSegments)
+        let replyCount = MobileActivityGroup.rowCount(of: replySegments)
+        let queuedCount = MobileActivityGroup.rowCount(of: queuedSegments)
         let activeCount = workingCount + replyCount + queuedCount
         let hasAnything = !agents.isEmpty || activeCount > 0 || !pinned.isEmpty || !recent.isEmpty
         if !hasAnything {
@@ -835,13 +871,13 @@ struct MobileNewReplies: View {
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 16) {
-                            if !workingEntries.isEmpty {
+                            if !workingSegments.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
                                     sectionHeader(title: "Working", count: workingCount, spinning: !allStale, icon: allStale ? "clock" : nil)
-                                    cardGrid(for: workingEntries, chatsByHost: chatsByHost)
+                                    cardGrid(for: workingSegments)
                                 }
                             }
-                            if !replyEntries.isEmpty {
+                            if !replySegments.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
                                     sectionHeader(
                                         title: "New replies",
@@ -849,13 +885,13 @@ struct MobileNewReplies: View {
                                         dotColor: .blue,
                                         trailingAction: ("Mark read", "activity-mark-all-read", { markAllRead(replyEntries) })
                                     )
-                                    cardGrid(for: replyEntries, chatsByHost: chatsByHost)
+                                    cardGrid(for: replySegments)
                                 }
                             }
-                            if !queuedEntries.isEmpty {
+                            if !queuedSegments.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
                                     sectionHeader(title: "Queued", count: queuedCount, icon: "clock", iconColor: .blue)
-                                    cardGrid(for: queuedEntries, chatsByHost: chatsByHost)
+                                    cardGrid(for: queuedSegments)
                                 }
                             }
                         }
@@ -869,7 +905,7 @@ struct MobileNewReplies: View {
                             sectionHeader(title: "Pinned", count: pinned.count, icon: "pin.fill", iconColor: .orange)
                             LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
                                 ForEach(pinned) { item in
-                                    secondaryThread(item, chats: chatsByHost[item.owner.computerKey] ?? [], card: true, idPrefix: "activity-pinned-")
+                                    secondaryThread(item, children: childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? [], card: true, idPrefix: "activity-pinned-")
                                 }
                             }
                             .accessibilityIdentifier("activity-pinned-cards")
@@ -882,7 +918,7 @@ struct MobileNewReplies: View {
                             sectionHeader(title: "Recent", count: recent.count, dotColor: .secondary.opacity(0.45))
                             LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
                                 ForEach(recent) { item in
-                                    secondaryThread(item, chats: chatsByHost[item.owner.computerKey] ?? [], card: true, idPrefix: "activity-recent-")
+                                    secondaryThread(item, children: childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? [], card: true, idPrefix: "activity-recent-")
                                 }
                             }
                             .accessibilityIdentifier("activity-recent-cards")
@@ -917,18 +953,18 @@ struct MobileNewReplies: View {
                     }
                 }
 
-                if !workingEntries.isEmpty {
+                if !workingSegments.isEmpty {
                     Section {
-                        listRows(for: workingEntries, chatsByHost: chatsByHost)
+                        listRows(for: workingSegments)
                     } header: {
                         sectionHeader(title: "Working", count: workingCount, spinning: !allStale, icon: allStale ? "clock" : nil)
                             .textCase(nil)
                     }
                 }
 
-                if !replyEntries.isEmpty {
+                if !replySegments.isEmpty {
                     Section {
-                        listRows(for: replyEntries, chatsByHost: chatsByHost)
+                        listRows(for: replySegments)
                     } header: {
                         sectionHeader(
                             title: "New replies",
@@ -940,9 +976,9 @@ struct MobileNewReplies: View {
                     }
                 }
 
-                if !queuedEntries.isEmpty {
+                if !queuedSegments.isEmpty {
                     Section {
-                        listRows(for: queuedEntries, chatsByHost: chatsByHost)
+                        listRows(for: queuedSegments)
                     } header: {
                         sectionHeader(title: "Queued", count: queuedCount, icon: "clock", iconColor: .blue)
                             .textCase(nil)
@@ -952,7 +988,7 @@ struct MobileNewReplies: View {
                 if !pinned.isEmpty {
                     Section {
                         ForEach(pinned) { item in
-                            secondaryThread(item, chats: chatsByHost[item.owner.computerKey] ?? [], card: false, idPrefix: "activity-pinned-").padding(.vertical, 8)
+                            secondaryThread(item, children: childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? [], card: false, idPrefix: "activity-pinned-").padding(.vertical, 8)
                                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                     Button { manage(item.chat, on: item.owner, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
                                     Button(role: .destructive) { manage(item.chat, on: item.owner, deleting: true) } label: { Label("Delete", systemImage: "trash") }
@@ -967,7 +1003,7 @@ struct MobileNewReplies: View {
                 if !recent.isEmpty {
                     Section {
                         ForEach(recent) { item in
-                            secondaryThread(item, chats: chatsByHost[item.owner.computerKey] ?? [], card: false, idPrefix: "activity-recent-").padding(.vertical, 8)
+                            secondaryThread(item, children: childrenByHostParent[item.owner.computerKey]?[item.chat.id] ?? [], card: false, idPrefix: "activity-recent-").padding(.vertical, 8)
                                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
                                     Button { manage(item.chat, on: item.owner, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
                                     Button(role: .destructive) { manage(item.chat, on: item.owner, deleting: true) } label: { Label("Delete", systemImage: "trash") }
@@ -1043,12 +1079,11 @@ struct MobileNewReplies: View {
         }
     }
 
-    private func secondaryThread(_ item: HostedActivityChat, chats ownerChats: [Companion.ChatSummary], card: Bool, idPrefix: String) -> some View {
+    private func secondaryThread(_ item: HostedActivityChat, children: [Companion.ChatSummary], card: Bool, idPrefix: String) -> some View {
         let owner = item.owner
         let chat = item.chat
         var display = chat
         if owner.isStale { display.isRunning = false }
-        let children = MobileActivityGroup.allChildren(of: chat.id, in: ownerChats)
         return Group {
             if card {
                 if children.isEmpty {
@@ -1210,8 +1245,8 @@ struct MobileNewReplies: View {
         }
     }
 
-    private func entry(_ chat: Companion.ChatSummary, reply: Companion.TurnCompletion?, on owner: MobileStore, in ownerChats: [Companion.ChatSummary]) -> MobileActivityEntry {
-        let parent = chat.sidequestOf.flatMap { parentID in ownerChats.first { $0.id == parentID } }
+    private func entry(_ chat: Companion.ChatSummary, reply: Companion.TurnCompletion?, on owner: MobileStore, byID: [UUID: Companion.ChatSummary]) -> MobileActivityEntry {
+        let parent = chat.sidequestOf.flatMap { byID[$0] }
         return MobileActivityEntry(owner: owner, chat: chat, reply: reply, source: parent.map { $0.project ?? $0.title })
     }
 
@@ -1254,66 +1289,52 @@ private enum MobileActivityGroup: Identifiable {
 
     /// The top-level session an entry sits under: worktrees, work threads, sidequests, and
     /// Sidechats (walking up so a worktree's child also folds into the project card).
-    static func parent(of entry: MobileActivityEntry, in chats: [Companion.ChatSummary]) -> Companion.ChatSummary? {
+    static func parent(of entry: MobileActivityEntry, byID: [UUID: Companion.ChatSummary]) -> Companion.ChatSummary? {
         guard entry.needsYouIn == nil else { return nil }
-        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         return ChatListView.nestingParent(entry.chat, in: byID).flatMap { byID[$0] }
-    }
-
-    /// All nested children (worktrees, work threads, sidequests, Sidechats) belonging to `parentID`
-    /// in `chats`, whether currently active or idle, so subchats are available on every card.
-    static func allChildren(of parentID: UUID, in chats: [Companion.ChatSummary]) -> [Companion.ChatSummary] {
-        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return chats.filter { ChatListView.nestingParent($0, in: byID) == parentID }
     }
 
     /// Families in the order their first entry comes, each the session (its own entry, if it
     /// has one) and its children (active ones first, followed by any idle subchats/worktrees/etc.
     /// so nested threads are always reachable from the card); the rest in runs that share rows.
     /// Grouping stays strictly within each Mac so identical UUIDs on different Macs never mix.
-    @MainActor static func segments(_ entries: [MobileActivityEntry], chatsByHost: [String: [Companion.ChatSummary]]) -> [MobileActivityGroup] {
+    @MainActor static func segments(
+        _ entries: [MobileActivityEntry],
+        byIDByHost: [String: [UUID: Companion.ChatSummary]],
+        childrenByHostParent: [String: [UUID: [Companion.ChatSummary]]]
+    ) -> [MobileActivityGroup] {
+        guard !entries.isEmpty else { return [] }
         struct HostChatKey: Hashable {
             let host: String
             let id: UUID
-        }
-        var childrenByParent: [HostChatKey: [Companion.ChatSummary]] = [:]
-        for (host, chats) in chatsByHost {
-            let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            for chat in chats {
-                if let parentID = ChatListView.nestingParent(chat, in: byID) {
-                    childrenByParent[HostChatKey(host: host, id: parentID), default: []].append(chat)
-                }
-            }
         }
         var activeChildren: [HostChatKey: [MobileActivityEntry]] = [:]
         var parents: [HostChatKey: (MobileStore, Companion.ChatSummary)] = [:]
         for entry in entries {
             let host = entry.owner.computerKey
-            let hostChats = chatsByHost[host] ?? []
-            if let parent = parent(of: entry, in: hostChats) {
+            let byID = byIDByHost[host] ?? [:]
+            if let parent = parent(of: entry, byID: byID) {
                 let key = HostChatKey(host: host, id: parent.id)
                 activeChildren[key, default: []].append(entry)
                 parents[key] = (entry.owner, parent)
-            } else {
+            } else if childrenByHostParent[host]?[entry.chat.id] != nil {
                 let key = HostChatKey(host: host, id: entry.chat.id)
-                if childrenByParent[key] != nil {
-                    parents[key] = (entry.owner, entry.chat)
-                }
+                parents[key] = (entry.owner, entry.chat)
             }
         }
         var heads: [HostChatKey: MobileActivityEntry] = [:]
         for entry in entries {
             let host = entry.owner.computerKey
-            let hostChats = chatsByHost[host] ?? []
+            let byID = byIDByHost[host] ?? [:]
             let key = HostChatKey(host: host, id: entry.chat.id)
-            if parent(of: entry, in: hostChats) == nil && parents[key] != nil && heads[key] == nil {
+            if parent(of: entry, byID: byID) == nil && parents[key] != nil && heads[key] == nil {
                 heads[key] = entry
             }
         }
         func mergedChildren(for key: HostChatKey, owner: MobileStore) -> [MobileActivityEntry] {
             let active = activeChildren[key] ?? []
             let activeIDs = Set(active.map(\.chat.id))
-            let idle = (childrenByParent[key] ?? [])
+            let idle = (childrenByHostParent[key.host]?[key.id] ?? [])
                 .filter { !activeIDs.contains($0.id) }
                 .map { MobileActivityEntry(owner: owner, chat: $0, reply: nil, source: nil) }
             return active + idle
@@ -1322,9 +1343,9 @@ private enum MobileActivityGroup: Identifiable {
         func flush() { if !run.isEmpty { result.append(.grid(run)); run = [] } }
         for entry in entries {
             let host = entry.owner.computerKey
-            let hostChats = chatsByHost[host] ?? []
+            let byID = byIDByHost[host] ?? [:]
             let selfKey = HostChatKey(host: host, id: entry.chat.id)
-            let familyKey: HostChatKey? = parent(of: entry, in: hostChats).map { HostChatKey(host: host, id: $0.id) }
+            let familyKey: HostChatKey? = parent(of: entry, byID: byID).map { HostChatKey(host: host, id: $0.id) }
                 ?? (parents[selfKey] != nil ? selfKey : nil)
             if let familyKey {
                 guard placed.insert(familyKey).inserted, let (owner, parent) = parents[familyKey] else { continue }
@@ -1334,6 +1355,15 @@ private enum MobileActivityGroup: Identifiable {
         }
         flush()
         return result
+    }
+
+    static func rowCount(of segments: [MobileActivityGroup]) -> Int {
+        segments.reduce(0) { total, segment in
+            switch segment {
+            case .grid(let run): total + run.count
+            case .family: total + 1
+            }
+        }
     }
 
     /// The list's rows: each session's children as icons on its row (the session's own name
@@ -1346,8 +1376,8 @@ private enum MobileActivityGroup: Identifiable {
         var plain = false
         var id: String { (plain ? "plain:" : "") + entry.id }
     }
-    @MainActor static func flattened(_ entries: [MobileActivityEntry], chatsByHost: [String: [Companion.ChatSummary]]) -> [Row] {
-        segments(entries, chatsByHost: chatsByHost).flatMap { segment -> [Row] in
+    static func rows(from segments: [MobileActivityGroup]) -> [Row] {
+        segments.flatMap { segment -> [Row] in
             switch segment {
             case .grid(let run): return run.map { Row(entry: $0) }
             case .family(let owner, let parent, let head, let children):

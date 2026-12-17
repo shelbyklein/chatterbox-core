@@ -140,14 +140,32 @@ struct WidgetSnapshot: Codable, Equatable {
     @discardableResult
     func save(to file: URL?) -> Bool {
         guard let file else { return false }
-        var unchanged = Self.load(from: file)
+        let path = file.path
+        Self.cacheLock.lock()
+        let cached = Self.lastSavedByPath[path]
+        Self.cacheLock.unlock()
+
+        var unchanged = cached ?? Self.load(from: file)
         unchanged.updatedAt = updatedAt
-        if unchanged == self { return false }
+        if unchanged == self {
+            if cached == nil {
+                Self.cacheLock.lock()
+                Self.lastSavedByPath[path] = self
+                Self.cacheLock.unlock()
+            }
+            return false
+        }
         guard let data = try? Self.encoder.encode(self) else { return false }
         // Readable by the widget while the phone is locked after its first unlock.
-        return (try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil
+        guard (try? data.write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])) != nil else { return false }
+        Self.cacheLock.lock()
+        Self.lastSavedByPath[path] = self
+        Self.cacheLock.unlock()
+        return true
     }
 
+    private static let cacheLock = NSLock()
+    private static var lastSavedByPath: [String: WidgetSnapshot] = [:]
     private static let encoder: JSONEncoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e }()
     private static let decoder: JSONDecoder = { let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d }()
 }
