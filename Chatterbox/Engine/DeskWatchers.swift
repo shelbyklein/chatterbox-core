@@ -1381,9 +1381,10 @@ enum AgentBrowserEmailScraper {
             let errPipe = Pipe()
             proc.standardError = errPipe
             try proc.run()
+            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
             if proc.terminationStatus != 0 {
-                let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                let errText = String(data: errData, encoding: .utf8)?
                     .trimmingCharacters(in: .whitespacesAndNewlines) ?? "Exit code \(proc.terminationStatus)"
                 throw RuntimeFailure(errText)
             }

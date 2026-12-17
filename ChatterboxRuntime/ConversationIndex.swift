@@ -111,6 +111,9 @@ final class ConversationIndexStore: @unchecked Sendable {
     private let encoder: JSONEncoder = { let e = JSONEncoder(); e.dateEncodingStrategy = .iso8601; return e }()
     private let fileURL: URL
     private var index: ConversationIndex
+    private var writePending = false
+    private var scheduledWrite: DispatchWorkItem?
+    private static let debounceInterval: TimeInterval = 15
 
     init(root: URL, initial: ConversationIndex) {
         self.fileURL = ConversationIndex.fileURL(in: root)
@@ -119,29 +122,63 @@ final class ConversationIndexStore: @unchecked Sendable {
 
     func upsert(_ entries: [ConversationIndex.Entry], sync: Bool) {
         guard !entries.isEmpty else { return }
-        let work = {
-            for entry in entries {
-                self.index.entries[entry.id.uuidString] = entry
+        if sync {
+            queue.sync {
+                for entry in entries {
+                    self.index.entries[entry.id.uuidString] = entry
+                }
+                self.flushLocked()
             }
-            self.writeLocked()
+        } else {
+            queue.async {
+                for entry in entries {
+                    self.index.entries[entry.id.uuidString] = entry
+                }
+                self.writePending = true
+                self.scheduleWriteLocked()
+            }
         }
-        if sync { queue.sync(execute: work) } else { queue.async(execute: work) }
     }
 
     func remove(_ id: UUID) {
         queue.sync {
             if self.index.entries.removeValue(forKey: id.uuidString) != nil {
-                self.writeLocked()
+                self.flushLocked()
             }
         }
     }
 
     func saveNow() {
-        queue.sync { self.writeLocked() }
+        queue.sync { self.flushLocked() }
     }
 
     func wait() {
-        queue.sync {}
+        queue.sync {
+            if self.writePending {
+                self.flushLocked()
+            }
+        }
+    }
+
+    private func scheduleWriteLocked() {
+        guard scheduledWrite == nil else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.scheduledWrite = nil
+            if self.writePending {
+                self.writePending = false
+                self.writeLocked()
+            }
+        }
+        scheduledWrite = item
+        queue.asyncAfter(deadline: .now() + Self.debounceInterval, execute: item)
+    }
+
+    private func flushLocked() {
+        scheduledWrite?.cancel()
+        scheduledWrite = nil
+        writePending = false
+        writeLocked()
     }
 
     private func writeLocked() {

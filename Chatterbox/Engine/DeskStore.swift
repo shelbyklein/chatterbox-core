@@ -2148,7 +2148,7 @@ final class DeskStore {
         reply.attachments?.forEach { addFile($0.url.path) }
         ChatSession.referencedImages(in: reply.text, folder: folder).forEach { addFile($0.path) }
         PathLinks.referencedFiles(in: reply.text, folder: folder).forEach(addFile)
-        if let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) {
+        if let detector = Self.linkDetector {
             let text = reply.text
             for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
                 guard found.count < limit, let url = match.url, ["http", "https"].contains(url.scheme ?? ""), seen.insert(url.absoluteString).inserted else { continue }
@@ -2798,13 +2798,16 @@ final class DeskStore {
         return false
     }
 
-    func sessionMatchesAgent(_ session: ChatSession, agent deskAgent: Companion.DeskAgent) -> Bool {
+    private static let linkDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    func sessionMatchesAgent(_ session: ChatSession, agent deskAgent: Companion.DeskAgent, tagRegistry: ContextTagRegistry? = nil) -> Bool {
         guard session.id != deskAgent.sessionID,
               session.record.automationID == nil,
               session.record.agentID == nil else { return false }
         if deskAgent.isGeneralScope { return true }
         // A thread carrying any Desk task in this Agent's scope always counts as in-scope.
-        if tasks.contains(where: { $0.chatID == session.id && taskMatchesAgent($0, agent: deskAgent) }) {
+        let tags = tagRegistry ?? ContextTags.load()
+        if tasks.contains(where: { $0.chatID == session.id && taskMatchesAgent($0, agent: deskAgent, tagRegistry: tags) }) {
             return true
         }
         let pName = placeName(session)
@@ -2822,7 +2825,7 @@ final class DeskStore {
                         }
                         return nil
                     }()
-                    if hub.matches(studio: sessionStudio, projectFolder: sessionProject, tagRegistry: ContextTags.load()) {
+                    if hub.matches(studio: sessionStudio, projectFolder: sessionProject, tagRegistry: tags) {
                         return true
                     }
                 }
@@ -2849,12 +2852,13 @@ final class DeskStore {
     /// work threads, which already report back to their parent thread), with place and Desk task ID.
     func matchingSessions(for deskAgent: Companion.DeskAgent, archivedLimit: Int = 40) -> [(session: ChatSession, place: String?, taskID: UUID?)] {
         guard let model else { return [] }
+        let tags = ContextTags.load()
         var taskByChat: [UUID: UUID] = [:]
         for task in tasks {
             if let chat = task.chatID, taskByChat[chat] == nil { taskByChat[chat] = task.id }
         }
         let matching = model.sessions.filter {
-            $0.record.sidequestOf == nil && $0.record.workOf == nil && sessionMatchesAgent($0, agent: deskAgent)
+            $0.record.sidequestOf == nil && $0.record.workOf == nil && sessionMatchesAgent($0, agent: deskAgent, tagRegistry: tags)
         }.sorted { $0.record.updatedAt > $1.record.updatedAt }
         let active = matching.filter { $0.record.archivedAt == nil }
         let archived = matching.filter { $0.record.archivedAt != nil }.prefix(archivedLimit)
@@ -2864,11 +2868,12 @@ final class DeskStore {
     /// Active threads plus up to 40 recently archived threads in `agent`'s scope, newest first.
     func scopeThreads(for deskAgent: Companion.DeskAgent, archivedLimit: Int = 40) -> [ScopeThread] {
         guard let model else { return [] }
+        let tags = ContextTags.load()
         var taskByChat: [UUID: UUID] = [:]
         for task in tasks {
             if let chat = task.chatID, taskByChat[chat] == nil { taskByChat[chat] = task.id }
         }
-        let matching = model.sessions.filter { sessionMatchesAgent($0, agent: deskAgent) }
+        let matching = model.sessions.filter { sessionMatchesAgent($0, agent: deskAgent, tagRegistry: tags) }
             .sorted { $0.record.updatedAt > $1.record.updatedAt }
         let active = matching.filter { $0.record.archivedAt == nil }
         let archived = matching.filter { $0.record.archivedAt != nil }.prefix(archivedLimit)
@@ -2905,18 +2910,23 @@ final class DeskStore {
     }
 
     /// Whether `task` falls within any of `agent`'s assigned scopes. General agents see everything.
-    func taskMatchesAgent(_ task: TaskRecord, agent deskAgent: Companion.DeskAgent) -> Bool {
+    func taskMatchesAgent(_ task: TaskRecord, agent deskAgent: Companion.DeskAgent, tagRegistry: ContextTagRegistry? = nil) -> Bool {
         if deskAgent.isGeneralScope { return true }
         if task.agentID == deskAgent.id { return true }
         let pName = taskPlaceName(task)
         let linkedSession = task.chatID.flatMap { cid in model?.sessions.first(where: { $0.id == cid }) }
+        var loadedRegistry = tagRegistry
         for scope in deskAgent.effectiveScopes {
             switch scope.kind {
             case "hub":
                 if let hub = hubForScope(scope) {
                     if task.proposed?.kind == "hub", task.proposed?.id == hub.id { return true }
                     if let linkedSession, linkedToHub(linkedSession,hub:hub,agent:deskAgent) { return true }
-                    let registry = ContextTags.load()
+                    let registry = loadedRegistry ?? {
+                        let loaded = ContextTags.load()
+                        loadedRegistry = loaded
+                        return loaded
+                    }()
                     if let studioID = linkedSession?.record.studioID ?? (task.proposed?.kind == "studio" ? task.proposed?.id : nil),
                        let studio = model?.studio(studioID),
                        hub.matches(studio: studio, projectFolder: nil, tagRegistry: registry) {

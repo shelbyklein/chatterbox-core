@@ -482,7 +482,7 @@ struct CommandReceipt: Codable {
             codexIdleSince[codex.machine ?? ""] = since
             if now.timeIntervalSince(since) >= agentIdleTimeout || (!codexChats.isEmpty && codexChats.allSatisfy { $0.releasesAgentWhenDone }) {
                 codex.terminate()
-                for session in codexChats {
+                for session in codexChats where session.record.codexHost != nil {
                     session.record.codexHost = nil
                     dirty.insert(session.id)
                 }
@@ -637,7 +637,7 @@ struct CommandReceipt: Codable {
     }
     /// Saves changed sessions now, and throws if one can't be written (a command can then
     /// roll back). Waits for any background save first, so writes stay in order.
-    func flush() throws {
+    func flush(persistState shouldPersistState: Bool = true) throws {
         let (snapshots, refused) = takeDirty()
         var failure: Error?
         var entries: [ConversationIndex.Entry] = []
@@ -659,7 +659,7 @@ struct CommandReceipt: Codable {
         if !entries.isEmpty { indexStore.upsert(entries, sync: true) }
         for (record, _, _) in snapshots { ackHost(record) }
         finishFlush()
-        try persistState()
+        if shouldPersistState { try persistState() }
         if !refused.isEmpty {
             throw RuntimeFailure("Refused to save unloaded chat(s): history could not be loaded")
         }
@@ -741,7 +741,7 @@ struct CommandReceipt: Codable {
         state.commands[id]=CommandReceipt(operation:operation,fingerprint:fingerprint,state:"dispatching")
         try persistState()
         do {
-            let result=try body();try flush()
+            let result=try body();try flush(persistState: false)
             state.commands[id]?.result=result;state.commands[id]?.state="completed"
             pruneReceipts();try persistState();return result
         } catch {
@@ -759,7 +759,7 @@ struct CommandReceipt: Codable {
         state.commands[id]=CommandReceipt(operation:operation,fingerprint:fingerprint,state:"dispatching")
         try persistState()
         do {
-            let result=try await body();try flush()
+            let result=try await body();try flush(persistState: false)
             state.commands[id]?.result=result;state.commands[id]?.state="completed"
             pruneReceipts();try persistState();return result
         } catch {

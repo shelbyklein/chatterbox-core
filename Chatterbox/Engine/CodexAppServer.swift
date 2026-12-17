@@ -171,21 +171,26 @@ final class CodexAppServer {
 
     // MARK: - Resuming after a relaunch
 
-    private struct ResumeState: Codable {
+    private struct ResumeState: Codable, Equatable {
         var processID: String?
         var offset: Int
         var loadedThreads: [String]
         var unsubscribedThreads: [String]?
     }
 
+    private var lastSavedResumeState: ResumeState?
     private var resumeFile: URL { HostPaths.directory.appendingPathComponent(machine.map { "codex-\($0)-resume.json" } ?? "codex-resume.json") }
 
     /// Remembers which process is ours and how far its output was handled. Saved after the
     /// chats themselves, so every chat's saved state is at least this far along.
     func saveResumeState() {
         let state = ResumeState(processID: hostID, offset: offset, loadedThreads: loadedThreads.sorted(), unsubscribedThreads: unsubscribedThreads.sorted())
-        try? FileManager.default.createDirectory(at: HostPaths.directory, withIntermediateDirectories: true)
-        try? JSONEncoder().encode(state).write(to: resumeFile, options: .atomic)
+        guard state != lastSavedResumeState else { return }
+        do {
+            try FileManager.default.createDirectory(at: HostPaths.directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(state).write(to: resumeFile, options: .atomic)
+            lastSavedResumeState = state
+        } catch {}
         if let hostID, HostClient.shared.isConnected { HostClient.shared.ack(id: hostID, offset: offset) }
     }
 

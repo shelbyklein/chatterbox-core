@@ -190,12 +190,40 @@ struct ContextTagRegistry: Codable, Equatable {
 enum ContextTags {
     static var file: URL { RuntimePaths.data.appendingPathComponent("ContextTags.json") }
 
+    private static let loadLock = NSLock()
+    private static var loadCache: (path: String, inode: UInt64, mtime: TimeInterval, size: UInt64, registry: ContextTagRegistry)?
+
     static func load() -> ContextTagRegistry {
-        guard let data = try? Data(contentsOf: file) else { return ContextTagRegistry() }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        if let decoded = try? decoder.decode(ContextTagRegistry.self, from: data) { return decoded }
-        return (try? JSONDecoder().decode(ContextTagRegistry.self, from: data)) ?? ContextTagRegistry()
+        let url = file
+        let path = url.path
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let inode = (attrs?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        let size = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+
+        loadLock.lock()
+        if let cached = loadCache, cached.path == path, cached.inode == inode, cached.mtime == mtime, cached.size == size {
+            let result = cached.registry
+            loadLock.unlock()
+            return result
+        }
+        loadLock.unlock()
+
+        let decoded: ContextTagRegistry
+        if let data = try? Data(contentsOf: url) {
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            decoded = (try? decoder.decode(ContextTagRegistry.self, from: data))
+                ?? (try? JSONDecoder().decode(ContextTagRegistry.self, from: data))
+                ?? ContextTagRegistry()
+        } else {
+            decoded = ContextTagRegistry()
+        }
+
+        loadLock.lock()
+        loadCache = (path, inode, mtime, size, decoded)
+        loadLock.unlock()
+        return decoded
     }
 
     static func save(_ registry: ContextTagRegistry) throws {
@@ -204,6 +232,9 @@ enum ContextTags {
         encoder.dateEncodingStrategy = .iso8601
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try encoder.encode(registry).write(to: file, options: .atomic)
+        loadLock.lock()
+        loadCache = nil
+        loadLock.unlock()
     }
 
     /// Scans `~/Chatterbox/Tags/` (or isolated test `Tags/`) for existing tag folders that contain

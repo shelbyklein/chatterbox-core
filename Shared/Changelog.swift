@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-16", changes: [
+            "Made background sync, idle Codex cleanup, and two-Mac connections noticeably lighter on memory, disk writes, and battery.",
             "You can now give each connected computer a custom nickname alongside its icon in Settings (Mac and iOS).",
             "On iPhone and Duo, all paired Macs stay connected at the same time across Activity, Chats and search, with live status in Settings and opening threads without switching Macs.",
             "Chats keeps your cards or list when showing both Macs. Filter by computer or pick the icon for each Mac in Settings.",

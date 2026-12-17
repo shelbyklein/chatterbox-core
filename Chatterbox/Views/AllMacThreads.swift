@@ -146,9 +146,18 @@ struct ChatDirectoryRefresh: ViewModifier {
         let client = StudioClient.shared
         content.task(id: "\(visible)-\(phase)-\(client.active)") {
             guard visible, !client.active, !RuntimePaths.isIsolatedDataDir else { return }
+            var offlineDelay = 5
             while !Task.isCancelled && !client.active {
                 await client.refreshDirectory()
-                do { try await Task.sleep(for: .seconds(phase == .active ? 5 : 20)) } catch { return }
+                let delay: Int
+                if client.directoryError != nil {
+                    delay = offlineDelay
+                    offlineDelay = offlineDelay < 15 ? 15 : min(60, offlineDelay * 2)
+                } else {
+                    offlineDelay = 5
+                    delay = phase == .active ? 5 : 20
+                }
+                do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
         }
     }
