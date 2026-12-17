@@ -1167,6 +1167,7 @@ struct SessionToolsSummary: View {
     @State private var editingAgent: Companion.DeskAgent?
     @State private var editingChat = false
     @State private var servers: [ToolDiscovery.LoadedServer]?
+    @State private var scopedSkills: [String] = []
 
     private var deskAgent: Companion.DeskAgent? {
         guard let aid = session.record.agentID else { return nil }
@@ -1176,7 +1177,7 @@ struct SessionToolsSummary: View {
     var body: some View {
         let backend = session.record.backend
         let tools = ToolScopes.effective(for: session)
-        let scopedSkills = ChatSession.activeSkillPaths(tools, for: backend).map(\.0)
+        let loadKey = "\(session.id.uuidString)|\(backend.rawValue)|\(session.record.boundFolder ?? "")|\(tools.skills.count)|\(tools.off.count)|\(tools.servers.count)"
         // Servers are listed above; this is skills, connectors and ChatGPT apps.
         let otherOff = tools.off.filter { !$0.hasPrefix("server:") }.sorted()
         VStack(alignment: .leading, spacing: 6) {
@@ -1244,11 +1245,17 @@ struct SessionToolsSummary: View {
             .buttonStyle(.link).font(.caption)
         }
         .accessibilityElement(children: .contain)
-        .task {
+        .task(id: loadKey) {
             let backend = session.record.backend, folder = session.record.boundFolder, tools = ToolScopes.effective(for: session)
-            servers = await Task.detached(priority: .userInitiated) {
-                ToolDiscovery.loadedServers(backend, projectFolder: folder, tools: tools)
+            let result = await Task.detached(priority: .userInitiated) {
+                (
+                    ToolDiscovery.loadedServers(backend, projectFolder: folder, tools: tools),
+                    ChatSession.activeSkillPaths(tools, for: backend).map(\.0)
+                )
             }.value
+            guard !Task.isCancelled else { return }
+            servers = result.0
+            scopedSkills = result.1
         }
     }
 

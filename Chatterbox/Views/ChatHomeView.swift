@@ -563,7 +563,7 @@ private struct ParentThreadLabel: View {
     @Environment(AppModel.self) private var model
     let parentID: UUID
     var body: some View {
-        if let parent = model.sessions.first(where: { $0.id == parentID }) {
+        if let parent = model.session(id: parentID) {
             Text("In \(parent.record.projectFolder != nil ? parent.projectName : parent.title)")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
@@ -977,7 +977,8 @@ struct CardRows<Item: Identifiable, Card: View>: View {
     var body: some View {
         let rows = stride(from: 0, to: items.count, by: max(1, columns)).map { Array(items[$0..<min($0 + max(1, columns), items.count)]) }
         LazyVStack(alignment: .leading, spacing: spacing) {
-            ForEach(rows, id: \.first?.id) { row in
+            ForEach(rows.indices, id: \.self) { index in
+                let row = rows[index]
                 HStack(alignment: .top, spacing: spacing) {
                     ForEach(row) { item in
                         card(item).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)

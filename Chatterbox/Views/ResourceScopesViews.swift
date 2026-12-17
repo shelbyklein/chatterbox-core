@@ -10,7 +10,7 @@ struct ScopeEnablementView: View {
     let sets: [String: ToolSet]
     let tagRegistry: ContextTagRegistry
     let isEffectiveOn: (_ scope: ToolScope, _ parentScopes: [ToolScope]) -> Bool
-    let statusBadge: (_ scope: ToolScope, _ parentScopes: [ToolScope]) -> ScopeBadgeInfo?
+    let statusBadge: (_ scope: ToolScope, _ parentScopes: [ToolScope], _ hereOn: Bool) -> ScopeBadgeInfo?
     let onToggle: (_ scope: ToolScope, _ parentScopes: [ToolScope], _ newValue: Bool) -> Void
 
     @Environment(AppModel.self) private var model
@@ -225,17 +225,19 @@ struct ScopeEnablementView: View {
     }
 
     @ViewBuilder private var agents: some View {
-        let visible = desk.agents.filter {
-            (matches($0.name) || matches($0.displayScopeLabel))
-                && passesActiveFilter(.agent($0.id), parents: ToolScopes.agentParentScopes(for: $0))
+        let visible: [(agent: Companion.DeskAgent, parents: [ToolScope])] = desk.agents.compactMap { agent in
+            guard matches(agent.name) || matches(agent.displayScopeLabel) else { return nil }
+            let parents = ToolScopes.agentParentScopes(for: agent)
+            guard passesActiveFilter(.agent(agent.id), parents: parents) else { return nil }
+            return (agent, parents)
         }
         if !visible.isEmpty {
             groupSection("Agents") {
                 scopeGrid {
-                    ForEach(visible) { agent in
-                        scopeCell(agent.name, subtitle: agent.displayScopeLabel,
-                                  scope: .agent(agent.id), parents: ToolScopes.agentParentScopes(for: agent)) {
-                            DeskAgentAvatar(agent: agent, size: 22).accessibilityHidden(true)
+                    ForEach(visible, id: \.agent.id) { entry in
+                        scopeCell(entry.agent.name, subtitle: entry.agent.displayScopeLabel,
+                                  scope: .agent(entry.agent.id), parents: entry.parents) {
+                            DeskAgentAvatar(agent: entry.agent, size: 22).accessibilityHidden(true)
                         }
                     }
                 }
@@ -344,8 +346,11 @@ struct ScopeEnablementView: View {
     }
 
     @ViewBuilder private var threads: some View {
-        let matching = cachedRecentThreads.filter { session in
-            matches(session.title) && (!activeOnly || isEffectiveOn(.chat(session.id), threadParents(session)))
+        let matching: [(session: ChatSession, parents: [ToolScope])] = cachedRecentThreads.compactMap { session in
+            guard matches(session.title) else { return nil }
+            let parents = threadParents(session)
+            guard !activeOnly || isEffectiveOn(.chat(session.id), parents) else { return nil }
+            return (session, parents)
         }
         if !matching.isEmpty {
             let expanded = showThreads || !scopeFilter.isEmpty
@@ -366,8 +371,8 @@ struct ScopeEnablementView: View {
                 if expanded {
                     scopeGrid {
                         let visible = scopeFilter.isEmpty ? Array(matching.prefix(20)) : matching
-                        ForEach(visible) { session in
-                            scopeCell(session.title, scope: .chat(session.id), parents: threadParents(session)) {
+                        ForEach(visible, id: \.session.id) { entry in
+                            scopeCell(entry.session.title, scope: .chat(entry.session.id), parents: entry.parents) {
                                 symbol("bubble.left")
                             }
                         }
@@ -446,7 +451,8 @@ struct ScopeEnablementView: View {
         _ title: String, subtitle: String? = nil, path: String? = nil,
         scope: ToolScope, parents: [ToolScope], @ViewBuilder leading: () -> Leading
     ) -> some View {
-        let badge = statusBadge(scope, parents)
+        let hereOn = isEffectiveOn(scope, parents)
+        let badge = statusBadge(scope, parents, hereOn)
         let detail = path ?? subtitle
         return HStack(spacing: 8) {
             leading()
@@ -470,7 +476,7 @@ struct ScopeEnablementView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(detail.map { "\(title)\n\($0)" } ?? title)
             Toggle(title, isOn: Binding(
-                get: { isEffectiveOn(scope, parents) },
+                get: { hereOn },
                 set: { onToggle(scope, parents, $0) }
             ))
             .labelsHidden()
@@ -829,7 +835,7 @@ struct MCPServersSettingsView: View {
                     sets: sets,
                     tagRegistry: tagRegistry,
                     isEffectiveOn: { scope, parents in isEffectiveOn(entry, scope: scope, parents: parents) },
-                    statusBadge: { scope, parents in statusBadge(entry, scope: scope, parents: parents) },
+                    statusBadge: { scope, parents, hereOn in statusBadge(entry, scope: scope, parents: parents, hereOn: hereOn) },
                     onToggle: { scope, parents, on in toggle(entry, scope: scope, parents: parents, on: on) }
                 )
             }
@@ -861,13 +867,12 @@ struct MCPServersSettingsView: View {
         }
     }
 
-    private func statusBadge(_ entry: RepoServer, scope: ToolScope, parents: [ToolScope]) -> ScopeEnablementView.ScopeBadgeInfo? {
+    private func statusBadge(_ entry: RepoServer, scope: ToolScope, parents: [ToolScope], hereOn: Bool) -> ScopeEnablementView.ScopeBadgeInfo? {
         guard !parents.isEmpty else { return nil }
         let parentEff = ToolScopes.effective(parents, sets: sets)
         let parentOn: Bool = entry.managed != nil
             ? parentEff.servers.contains { $0.name == entry.name }
             : !parentEff.isOff(entry.offKey)
-        let hereOn = isEffectiveOn(entry, scope: scope, parents: parents)
         if parentOn && hereOn { return .init(text: "Inherited", accent: false) }
         if parentOn && !hereOn { return .init(text: "Blocked here", accent: false) }
         if !parentOn && hereOn { return .init(text: "Enabled here", accent: true) }
@@ -1203,7 +1208,7 @@ struct ConnectorsSettingsView: View {
                 sets: sets,
                 tagRegistry: tagRegistry,
                 isEffectiveOn: { scope, parents in isEffectiveOn(item, scope: scope, parents: parents) },
-                statusBadge: { scope, parents in statusBadge(item, scope: scope, parents: parents) },
+                statusBadge: { scope, parents, hereOn in statusBadge(item, scope: scope, parents: parents, hereOn: hereOn) },
                 onToggle: { scope, parents, on in toggle(item, scope: scope, parents: parents, on: on) }
             )
         }
@@ -1215,10 +1220,9 @@ struct ConnectorsSettingsView: View {
         return !eff.isOff(item.offKey)
     }
 
-    private func statusBadge(_ item: DiscoveredTool, scope: ToolScope, parents: [ToolScope]) -> ScopeEnablementView.ScopeBadgeInfo? {
+    private func statusBadge(_ item: DiscoveredTool, scope: ToolScope, parents: [ToolScope], hereOn: Bool) -> ScopeEnablementView.ScopeBadgeInfo? {
         guard !parents.isEmpty else { return nil }
         let parentOn = !ToolScopes.effective(parents, sets: sets).isOff(item.offKey)
-        let hereOn = isEffectiveOn(item, scope: scope, parents: parents)
         if parentOn && hereOn { return .init(text: "Inherited", accent: false) }
         if parentOn && !hereOn { return .init(text: "Blocked here", accent: false) }
         if !parentOn && hereOn { return .init(text: "Allowed here", accent: true) }

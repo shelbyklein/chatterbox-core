@@ -155,6 +155,50 @@ enum PreviewSource: Hashable {
     case file(URL)
 }
 
+/// Bounds the number of simultaneously live inline WKWebViews in the Mac app so long
+/// prototype threads don't accumulate dozens of WebContent processes. Offscreen previews
+/// are evicted first (preserving their measured height placeholder) and reload automatically
+/// when scrolled back into view or clicked.
+@MainActor
+private final class LivePreviewPool {
+    static let shared = LivePreviewPool()
+    static let maxLive = 6
+
+    private struct Entry {
+        let id: UUID
+        var offscreen: Bool
+        let evict: () -> Void
+    }
+
+    private var entries: [Entry] = []
+
+    func activate(_ id: UUID, evict: @escaping () -> Void) {
+        entries.removeAll { $0.id == id }
+        entries.append(Entry(id: id, offscreen: false, evict: evict))
+        enforceLimit(protecting: id)
+    }
+
+    func markOffscreen(_ id: UUID) {
+        if let idx = entries.firstIndex(where: { $0.id == id }) {
+            entries[idx].offscreen = true
+        }
+    }
+
+    func deactivate(_ id: UUID) {
+        entries.removeAll { $0.id == id }
+    }
+
+    private func enforceLimit(protecting currentID: UUID) {
+        while entries.count > Self.maxLive {
+            let victimIndex = entries.firstIndex(where: { $0.id != currentID && $0.offscreen })
+                ?? entries.firstIndex(where: { $0.id != currentID })
+            guard let victimIndex else { break }
+            let victim = entries.remove(at: victimIndex)
+            victim.evict()
+        }
+    }
+}
+
 /// A live, sandboxed preview of HTML or SVG inside a reply. It sizes itself to its content
 /// (up to a cap), keeps no cookies or storage, opens links in the browser, and can be
 /// captured as an image for review.
@@ -167,6 +211,8 @@ struct HTMLPreview: View {
     @State private var snapshotter = Snapshotter()
     /// The web view is made once the chat has settled (see `body`), not while it's opening.
     @State private var live = false
+    @State private var evicted = false
+    @State private var poolID = UUID()
 
     /// Heights previews last reported, so switching back to a chat reserves the same room.
     @MainActor private static var knownHeights: [PreviewSource: CGFloat] = [:]
@@ -200,7 +246,17 @@ struct HTMLPreview: View {
                 WebPreview(source: source, height: $height, snapshotter: snapshotter)
             } else {
                 // Same frame as the preview will have, so nothing moves when it arrives.
-                RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04))
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04))
+                    if evicted {
+                        Button { activatePreview() } label: {
+                            Label("Reload preview", systemImage: "arrow.clockwise")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
             }
         }
             .frame(maxWidth: .infinity)
@@ -211,7 +267,18 @@ struct HTMLPreview: View {
                 Self.stagger = (Self.stagger + 1) % 4
                 try? await Task.sleep(for: .milliseconds(250 + Self.stagger * 60))
                 guard !Task.isCancelled else { return }
-                live = true
+                activatePreview()
+            }
+            .onAppear {
+                if evicted { activatePreview() }
+            }
+            .onDisappear {
+                LivePreviewPool.shared.markOffscreen(poolID)
+            }
+            .onChange(of: source) { _, _ in
+                LivePreviewPool.shared.deactivate(poolID)
+                live = false
+                evicted = false
             }
             .onChange(of: height) { _, new in
                 if Self.knownHeights.count > 500 { Self.knownHeights.removeAll() }
@@ -236,6 +303,16 @@ struct HTMLPreview: View {
                 .background(.ultraThinMaterial, in: Capsule())
                 .padding(6)
             }
+    }
+
+    private func activatePreview() {
+        evicted = false
+        live = true
+        let id = poolID
+        LivePreviewPool.shared.activate(id) {
+            live = false
+            evicted = true
+        }
     }
 
     private func capture() {

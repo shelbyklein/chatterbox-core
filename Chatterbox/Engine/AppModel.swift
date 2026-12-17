@@ -264,6 +264,10 @@ final class AppModel {
         var worktreesOf: [String: [ChatSession]] = [:]
         /// Top-level active project sessions by normalized folder, for resolving worktree parents.
         var projectByFolder: [String: ChatSession] = [:]
+        /// Active non-agent project sessions (`projectFolder != nil && worktreeOf == nil`).
+        var sidebarProjects: [ChatSession] = []
+        /// Active non-agent, non-project sessions (candidate pool for standalone sidebar chats).
+        var nonProjectChats: [ChatSession] = []
         /// Active non-agent project sessions (`projectFolder != nil && worktreeOf == nil`) by normalized folder.
         var sidebarProjectByFolder: [String: ChatSession] = [:]
         /// Active non-agent sessions directly owned by a Hub (`record.hubID`).
@@ -322,8 +326,11 @@ final class AppModel {
                 if let hubID = record.hubID { index.sessionsByHubID[hubID, default: []].append(session) }
                 if let studioID = record.studioID { index.sessionsByStudioID[studioID, default: []].append(session) }
                 if let folder = record.projectFolder, record.worktreeOf == nil {
+                    index.sidebarProjects.append(session)
                     let normalized = Self.normalize(folder)
                     if index.sidebarProjectByFolder[normalized] == nil { index.sidebarProjectByFolder[normalized] = session }
+                } else if record.projectFolder == nil {
+                    index.nonProjectChats.append(session)
                 }
                 if record.studioID == nil {
                     let primary = (record.worktreeOf ?? record.projectFolder ?? record.threadFolder).map(Self.normalize)
@@ -487,8 +494,7 @@ final class AppModel {
     /// Projects (by recent activity, staleness, or name), then each open Studio's chats, then other chats by most recent: the
     /// sidebar's order, which Next and Previous Chat follow.
     var sidebarProjects: [ChatSession] {
-        let projects = activeSessions.filter { $0.record.agentID == nil && $0.record.projectFolder != nil && $0.record.worktreeOf == nil }
-        return ordered(projects, by: ProjectSort.current, name: \.projectName)
+        ordered(sessionIndex.sidebarProjects, by: ProjectSort.current, name: \.projectName)
     }
 
     /// Chatterbox itself — the single docked project at the bottom of the Mac sidebar (O(1) via SessionIndex).
@@ -556,8 +562,8 @@ final class AppModel {
     var sidebarChats: [ChatSession] {
         let studioIDs = Set(activeStudios.map(\.id))
         let hubIDs = Set(activeHubs.map(\.id))
-        let chats = activeSessions.filter { session in
-            session.record.agentID == nil && session.record.projectFolder == nil && !hasVisibleSidechatParent(session)
+        let chats = sessionIndex.nonProjectChats.filter { session in
+            !hasVisibleSidechatParent(session)
                 && !(session.record.studioID.map(studioIDs.contains) ?? false)
                 && !(session.record.hubID.map(hubIDs.contains) ?? false)
         }

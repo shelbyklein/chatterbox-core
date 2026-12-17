@@ -134,6 +134,11 @@ private struct AnimatedImageView: NSViewRepresentable {
         if view.image !== image { view.image = image }
     }
 
+    static func dismantleNSView(_ view: NSImageView, coordinator: ()) {
+        view.animates = false
+        view.image = nil
+    }
+
     /// Any size it's offered, at the image's shape, so it never sets a minimum width.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSImageView, context: Context) -> CGSize? {
         let natural = image.size
@@ -155,6 +160,7 @@ private struct LoopingVideo: View {
             .frame(maxWidth: 640, maxHeight: 480)
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .task(id: url) {
+                teardown()
                 let item = AVPlayerItem(url: url)
                 let queue = AVQueuePlayer()
                 queue.isMuted = true
@@ -163,11 +169,20 @@ private struct LoopingVideo: View {
                 queue.play()
                 if let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
                    let natural = try? await track.load(.naturalSize), let transform = try? await track.load(.preferredTransform) {
+                    guard !Task.isCancelled else { return }
                     let shown = natural.applying(transform)
                     if abs(shown.height) > 0 { aspect = abs(shown.width) / abs(shown.height) }
                 }
             }
-            .onDisappear { player?.pause() }
+            .onDisappear { teardown() }
+    }
+
+    private func teardown() {
+        player?.pause()
+        looper?.disableLooping()
+        looper = nil
+        player?.removeAllItems()
+        player = nil
     }
 }
 

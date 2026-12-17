@@ -183,8 +183,7 @@ struct ContentView: View {
                         activeSessionID: model.selected?.id,
                         activeSessionTitle: model.selected?.title,
                         sessionTitleLookup: { id in
-                            (model.sessions.first(where: { $0.id == id })
-                                ?? model.archivedSessions.first(where: { $0.id == id }))?.title
+                            model.session(id: id)?.title
                         },
                         defaultProjectFolder: model.selected?.record.projectFolder,
                         defaultStudioID: model.selected?.record.studioID,
@@ -247,7 +246,7 @@ struct ContentView: View {
                 StudioClient.shared.leave()
                 model.showView(.chats)
             }
-        } else if let id = displayedChatID, let session = model.sessions.first(where: { $0.id == id }) {
+        } else if let id = displayedChatID, let session = model.session(id: id) {
             ChatView(session: session, mainWindow: true).id(session.id)
         } else {
             alternateDetail
@@ -638,7 +637,7 @@ extension ContentView {
     private func drop(_ ids: [String], into studio: Studio) -> Bool {
         dropStudio = nil
         let moved = ids.compactMap(UUID.init(uuidString:))
-            .compactMap { id in model.sessions.first { $0.id == id } }
+            .compactMap { model.session(id: $0) }
             .filter { $0.record.projectFolder == nil && $0.record.studioID != studio.id }
         for session in moved { model.move(session, to: studio) }
         return !moved.isEmpty
@@ -1104,8 +1103,21 @@ extension ContentView {
     /// A list's pinned sessions first (in their pinned order), then the rest as sorted.
     private func pinnedFirst(_ sessions: [ChatSession]) -> [ChatSession] {
         let order = model.pinnedThreadIDs
-        let pinned = sessions.filter { order.contains($0.id) }.sorted { (order.firstIndex(of: $0.id) ?? 0) < (order.firstIndex(of: $1.id) ?? 0) }
-        return pinned + sessions.filter { !order.contains($0.id) }
+        guard !order.isEmpty else { return sessions }
+        var rank: [UUID: Int] = Dictionary(minimumCapacity: order.count)
+        for (index, id) in order.enumerated() {
+            if rank[id] == nil { rank[id] = index }
+        }
+        var pinned: [ChatSession] = []
+        var rest: [ChatSession] = []
+        rest.reserveCapacity(sessions.count)
+        for session in sessions {
+            if rank[session.id] != nil { pinned.append(session) }
+            else { rest.append(session) }
+        }
+        guard !pinned.isEmpty else { return sessions }
+        pinned.sort { (rank[$0.id] ?? 0) < (rank[$1.id] ?? 0) }
+        return pinned + rest
     }
 
     private func cardFamily(_ root: ChatSession) -> [ChatSession] {
@@ -1351,7 +1363,10 @@ extension ContentView {
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 4)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pinnedContentHeight = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+            let rounded = max(1, newHeight.rounded())
+            if abs(pinnedContentHeight - rounded) >= 1 { pinnedContentHeight = rounded }
+        }
     }
 
     private func pinnedFamilyRows(_ root: ChatSession) -> some View {

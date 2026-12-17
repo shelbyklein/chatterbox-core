@@ -596,7 +596,7 @@ struct HubsSidebarView: View {
                     HubAgentSpeechBubble(
                         agent: singleAgent,
                         hub: hub,
-                        session: model.sessions.first { $0.id == singleAgent.sessionID },
+                        session: model.session(id: singleAgent.sessionID),
                         threadSessions: threadSessions,
                         desk: desk
                     ) {
@@ -611,14 +611,17 @@ struct HubsSidebarView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
-                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { agentsWidth = $0 }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    let rounded = width.rounded()
+                    if abs(agentsWidth - rounded) >= 1 { agentsWidth = rounded }
+                }
                 .padding(.horizontal, 4)
             }
         }
     }
 
     private func openAgent(_ agent: Companion.DeskAgent) {
-        if let session = model.sessions.first(where: { $0.id == agent.sessionID }) {
+        if let session = model.session(id: agent.sessionID) {
             Attention.shared.markSeen(session.id)
             model.selectedID = session.id
         } else {

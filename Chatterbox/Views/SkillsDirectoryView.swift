@@ -495,7 +495,7 @@ struct SkillsDirectoryView: View {
                 sets: savedSets,
                 tagRegistry: tagRegistry,
                 isEffectiveOn: { scope, parents in isSkillEffectiveOn(entry.id, scope: scope, parents: parents) },
-                statusBadge: { scope, parents in skillStatusBadge(entry.id, scope: scope, parents: parents) },
+                statusBadge: { scope, parents, hereOn in skillStatusBadge(entry.id, scope: scope, parents: parents, hereOn: hereOn) },
                 onToggle: { scope, parents, on in toggleSkill(entry.id, in: scope, parents: parents, enabled: on) }
             )
         }
@@ -509,11 +509,10 @@ struct SkillsDirectoryView: View {
         return eff.skills.contains(skillID) && !eff.isOff(ToolKey.skill(skillID))
     }
 
-    private func skillStatusBadge(_ skillID: String, scope: ToolScope, parents: [ToolScope]) -> ScopeEnablementView.ScopeBadgeInfo? {
+    private func skillStatusBadge(_ skillID: String, scope: ToolScope, parents: [ToolScope], hereOn: Bool) -> ScopeEnablementView.ScopeBadgeInfo? {
         guard !parents.isEmpty else { return nil }
         let parentEff = ToolScopes.effective(parents, sets: savedSets)
         let parentOn = parentEff.skills.contains(skillID) && !parentEff.isOff(ToolKey.skill(skillID))
-        let hereOn = isSkillEffectiveOn(skillID, scope: scope, parents: parents)
         if parentOn && hereOn { return .init(text: "Inherited", accent: false) }
         if parentOn && !hereOn { return .init(text: "Off here", accent: false) }
         if !parentOn && hereOn { return .init(text: "Enabled here", accent: true) }
