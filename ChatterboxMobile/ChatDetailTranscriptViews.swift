@@ -137,16 +137,27 @@ struct MobileTranscriptRows: View, Equatable {
     }
 
     var body: some View {
-        let start = replyJumpID.flatMap { id in items.lastIndex { $0.id == id } } ?? items.endIndex
-        rows(in: items[..<start])
-        if start < items.endIndex {
-            // Give the entire response one viewport, keeping trailing files
-            // and notices next to the text even when the reply is short.
-            VStack(alignment: .leading, spacing: 14) {
-                rows(in: items[start...])
+        VStack(alignment: .leading, spacing: 14) {
+            rows(in: items[...])
+            if let gap = replyJumpTailPadding, gap > 0 {
+                Color.clear.frame(height: gap)
             }
-            .frame(minHeight: jumpHeight, alignment: .topLeading)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Extra space below a short reply on the first down-arrow tap so its first line sits at the
+    /// top of the viewport, without moving rows between separate ForEach containers.
+    private var replyJumpTailPadding: CGFloat? {
+        guard let replyJumpID,
+              let start = items.lastIndex(where: { $0.id == replyJumpID }),
+              jumpHeight > 14 else { return nil }
+        if let occupied = scrollWork.measuredSpan(from: start, in: items) {
+            // Account for the 8pt top padding added while replyJumpID is active and the 14pt stack gap.
+            let needed = jumpHeight - (occupied + 8) - 14
+            return needed > 0 ? needed : nil
+        }
+        return jumpHeight - 14
     }
 
     private func rows(in slice: ArraySlice<Companion.Item>) -> some View {
@@ -234,7 +245,10 @@ struct ItemRow: View, Equatable {
 
         case .assistant:
             if item.isCommentary {
-                MarkdownText(text: item.text).font(.callout).foregroundStyle(.secondary)
+                MarkdownText(text: item.text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     MarkdownText(text: item.text, isStreaming: item.isStreaming)
@@ -262,6 +276,7 @@ struct ItemRow: View, Equatable {
                     }
                     .font(.caption).foregroundStyle(.secondary)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
         case .thought:
@@ -287,6 +302,7 @@ struct ItemRow: View, Equatable {
                 }
                 if !item.text.isEmpty { Text(item.text).font(.caption).foregroundStyle(.secondary) }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
         case .approval:
             if let approval = item.approval {

@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-17", changes: [
+            "Fixed iPhone and Duo tool rows centering or stacking too tightly, and made tapping the scroll-to-bottom arrow reliably reach the very bottom of every thread.",
             "Threads started by Hub Agents are now fully independent threads with no Work parent badge or automatic report-back.",
             "Starting or linking a task from the Desk no longer offers Hub Agent chats as an option.",
             "Mac Studio now hosts your single shared Desk and all Agents, with MacBook and iPhone/Duo viewing and managing them seamlessly without duplicates.",

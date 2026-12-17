@@ -12,7 +12,7 @@ struct ToolRow: View {
     let item: Companion.Item
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(alignment: .center, spacing: 8) {
             Group {
                 switch item.toolState {
                 case "running": ProgressView().controlSize(.mini)
@@ -21,10 +21,15 @@ struct ToolRow: View {
                 }
             }
             .frame(width: 16)
-            Text(item.text).lineLimit(1).truncationMode(.middle)
+            Text(item.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .lineSpacing(3)
         }
         .font(.footnote)
         .foregroundStyle(.secondary)
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

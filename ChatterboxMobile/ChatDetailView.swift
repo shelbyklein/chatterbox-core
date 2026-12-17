@@ -87,6 +87,8 @@ final class ScrollWork {
     var generation = 0
     var request = 0
     var dragging = false
+    var following = true
+    var pinUntil: Date = .distantPast
     weak var scrollView: UIScrollView?
     var covered = false
     private var frames: [UUID: CGRect] = [:]
@@ -107,11 +109,34 @@ final class ScrollWork {
         return BottomPosition(gap: end - view.contentOffset.y - view.bounds.height)
     }
 
-    /// Compensate only for layout changes entirely above the reader, e.g. a
-    /// thumbnail resolving to a taller image. Never fight a finger or momentum.
+    /// Measured vertical span from `items[start]` through the last measured row in `items[start...]`.
+    @MainActor func measuredSpan(from start: Int, in items: [Companion.Item]) -> CGFloat? {
+        guard start < items.count, let first = frames[items[start].id] else { return nil }
+        var maxY = first.maxY
+        for item in items[start...] {
+            if let frame = frames[item.id] { maxY = max(maxY, frame.maxY) }
+        }
+        let span = maxY - first.minY
+        return span > 0 ? span : nil
+    }
+
+    /// Snap the underlying UIScrollView to its exact bottom when SwiftUI's ScrollViewProxy
+    /// stops short after dynamic layout or safe-area inset updates.
+    @MainActor func snapToBottomIfNeeded() {
+        guard let view = scrollView, !dragging, !view.isTracking, !view.isDragging else { return }
+        view.layoutIfNeeded()
+        let endY = max(-view.adjustedContentInset.top,
+                       view.contentSize.height + view.adjustedContentInset.bottom - view.bounds.height)
+        if endY - view.contentOffset.y > 0.5 {
+            view.setContentOffset(CGPoint(x: view.contentOffset.x, y: endY), animated: false)
+        }
+    }
+
+    /// Compensate only for layout changes entirely above the reader while reading older rows.
+    /// Never fight a finger, momentum, or active bottom-following.
     @MainActor func measured(_ id: UUID, frame new: CGRect) {
         guard let old = frames.updateValue(new, forKey: id),
-              let view = scrollView, !dragging, !view.isTracking, !view.isDragging,
+              let view = scrollView, !following, !dragging, !view.isTracking, !view.isDragging,
               !view.isDecelerating, old.width == new.width, old.height > 0,
               old.maxY <= view.contentOffset.y + view.adjustedContentInset.top,
               abs(new.height - old.height) > 0.5 else { return }
@@ -757,6 +782,8 @@ struct ChatDetailView: View {
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
                 scrollWork.generation += 1
                 scrollWork.dragging = true
+                scrollWork.following = false
+                scrollWork.pinUntil = .distantPast
                 history.keepReadingPosition = true
                 if scrollJump == .end {
                     scrollJump = atBottom ? .hidden : .reply
@@ -780,7 +807,10 @@ struct ChatDetailView: View {
                 prefetchNewestGridMedia()
                 if followingNewest { scrollOnce(proxy, to: "bottom", anchor: .bottom) }
             }
-            .onChange(of: followingNewest) { history.keepReadingPosition = !followingNewest }
+            .onChange(of: followingNewest) {
+                history.keepReadingPosition = !followingNewest
+                scrollWork.following = followingNewest
+            }
             .onChange(of: history.isCached) { _, cached in
                 if !cached && followingNewest { pin(proxy, for: 1.5) }
             }
@@ -953,6 +983,7 @@ struct ChatDetailView: View {
     private func interruptTranscriptScroll() {
         scrollWork.generation += 1
         scrollWork.dragging = false
+        scrollWork.pinUntil = .distantPast
         if let view = scrollWork.scrollView, view.isDecelerating {
             view.setContentOffset(view.contentOffset, animated: false)
         }
@@ -969,11 +1000,12 @@ struct ChatDetailView: View {
     private func jumpInTranscript(_ proxy: ScrollViewProxy) {
         interruptTranscriptScroll()
         guard !jumpToEnd, let reply = MobileReplyTarget(rows: visibleItems).start() else {
-            pin(proxy, for: 0.8)
+            pin(proxy, for: 1.2)
             return
         }
         scrollJump = .end
         followingNewest = false
+        scrollWork.following = false
         history.keepReadingPosition = true
         replyJumpID = reply.id
         scroll(proxy, to: reply.id, anchor: .top, for: 1.5)
@@ -985,27 +1017,42 @@ struct ChatDetailView: View {
         replyJumpID = nil
         history.keepReadingPosition = false
         followingNewest = true
+        scrollWork.following = true
     }
 
     private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
         guard !scrollWork.covered else { return }
         resumeFollowing()
+        scrollWork.pinUntil = Date().addingTimeInterval(seconds)
         scroll(proxy, to: "bottom", anchor: .bottom, for: seconds)
     }
 
-    /// Single-pass scroll used on incremental streaming revisions when already following,
-    /// avoiding 5–6 redundant `asyncAfter` layout passes every 1.2s tick.
+    /// Lightweight scroll used on incremental streaming revisions when already following,
+    /// without cancelling an in-flight `pin()` window.
     private func scrollOnce<ID: Hashable>(_ proxy: ScrollViewProxy, to target: ID, anchor: UnitPoint) {
         guard !scrollWork.covered else { return }
+        let isBottom = (target as? String) == "bottom"
+        if Date() < scrollWork.pinUntil {
+            if isBottom {
+                DispatchQueue.main.async { [work = scrollWork] in
+                    guard work.following, !work.dragging else { return }
+                    work.snapToBottomIfNeeded()
+                }
+            }
+            return
+        }
         scrollWork.request += 1
         let work = scrollWork, generation = work.generation
         let request = work.request
-        DispatchQueue.main.async {
-            guard work.generation == generation, work.request == request else { return }
-            var instant = Transaction()
-            instant.disablesAnimations = true
-            withTransaction(instant) {
-                proxy.scrollTo(target, anchor: anchor)
+        for delay in [0.0, 0.12] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard work.generation == generation, work.request == request else { return }
+                var instant = Transaction()
+                instant.disablesAnimations = true
+                withTransaction(instant) {
+                    proxy.scrollTo(target, anchor: anchor)
+                }
+                if isBottom { work.snapToBottomIfNeeded() }
             }
         }
     }
@@ -1015,6 +1062,7 @@ struct ChatDetailView: View {
         scrollWork.request += 1
         let work = scrollWork, generation = work.generation
         let request = work.request
+        let isBottom = (target as? String) == "bottom"
         for delay in [0, 0.05, 0.15, 0.35, 0.7, 1.1] where delay <= seconds + 0.05 {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 guard work.generation == generation, work.request == request else { return }
@@ -1023,6 +1071,7 @@ struct ChatDetailView: View {
                 withTransaction(instant) {
                     proxy.scrollTo(target, anchor: anchor)
                 }
+                if isBottom { work.snapToBottomIfNeeded() }
             }
         }
     }
