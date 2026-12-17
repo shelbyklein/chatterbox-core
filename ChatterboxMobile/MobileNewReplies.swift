@@ -164,9 +164,13 @@ struct MobileNewReplies: View {
     @AppStorage("mobileChatListCards") private var cardsSetting = false
     let activity: [Companion.TurnCompletion]
     var chats: [Companion.ChatSummary] = []
+    /// When set (simultaneous multi-Mac Activity), entries are aggregated across every store in order.
+    var stores: [MobileStore]? = nil
     let summary: (UUID) -> Companion.ChatSummary?
     let open: (Companion.ChatSummary) -> Void
+    var openOnHost: ((Companion.ChatSummary, MobileStore) -> Void)? = nil
     let rename: (Companion.ChatSummary) -> Void
+    var renameOnHost: ((Companion.ChatSummary, MobileStore) -> Void)? = nil
     var headingInset: CGFloat = 4
     /// The Activity tab shows every unread reply and cannot be collapsed.
     var dedicated = false
@@ -177,159 +181,287 @@ struct MobileNewReplies: View {
     @AppStorage("mobileActivityExpanded") private var expanded = true
     @State private var pending: ManagementAction?
     @State private var problem: String?
-    @State private var busy = Set<UUID>()
-    @State private var showingPressure = false
+    @State private var busy = Set<String>()
+    @State private var shownPressure: Companion.Pressure?
     @State private var agentsWidth: CGFloat = 0
 
+    private var activeStores: [MobileStore] {
+        guard let stores, !stores.isEmpty else { return [store] }
+        return stores
+    }
+    private var isMultiHost: Bool { (store.hosts?.paired.count ?? 0) > 1 }
+    private var hostsRefreshKey: String {
+        activeStores.map { "\($0.computerKey):\($0.chatListRevision)" }.joined(separator: "|")
+    }
+
+    private func busyKey(_ chatID: UUID, on owner: MobileStore) -> String {
+        "\(owner.computerKey)-\(chatID.uuidString)"
+    }
+
+    private func openChat(_ chat: Companion.ChatSummary, on owner: MobileStore) {
+        if let openOnHost { openOnHost(chat, owner) }
+        else { open(chat) }
+    }
+
+    private func renameChat(_ chat: Companion.ChatSummary, on owner: MobileStore) {
+        if let renameOnHost { renameOnHost(chat, owner) }
+        else { rename(chat) }
+    }
+
+    private func ownerChats(_ owner: MobileStore) -> [Companion.ChatSummary] {
+        if stores == nil && owner === store { return chats }
+        var seen = Set<UUID>()
+        return (owner.chatList?.groups.flatMap(\.chats) ?? []).filter { seen.insert($0.id).inserted }
+    }
+
+    private func ownerActivity(_ owner: MobileStore) -> [Companion.TurnCompletion] {
+        if stores == nil && owner === store { return activity }
+        return owner.chatList?.activity ?? []
+    }
+
+    private func ownerSummary(for id: UUID, on owner: MobileStore, in ownerList: [Companion.ChatSummary]) -> Companion.ChatSummary? {
+        if stores == nil && owner === store { return summary(id) }
+        return ownerList.first { $0.id == id }
+    }
+
     private struct ManagementAction: Identifiable {
+        let owner: MobileStore
         let chat: Companion.ChatSummary
         let deleting: Bool
-        var id: UUID { chat.id }
+        var id: String { "\(owner.computerKey)-\(chat.id.uuidString)" }
+    }
+
+    private struct HostedActivityChat: Identifiable {
+        let owner: MobileStore
+        let chat: Companion.ChatSummary
+        var id: String { "\(owner.computerKey)-\(chat.id.uuidString)" }
+    }
+
+    private struct HostedPressure: Identifiable {
+        let owner: MobileStore
+        let pressure: Companion.Pressure
+        var id: String { owner.computerKey }
     }
 
     private struct ActivityAgentItem: Identifiable {
-        let id: UUID
+        let owner: MobileStore
+        let agentID: UUID
         let sessionID: UUID
         let name: String
         let scopeLabel: String
         let agent: Companion.DeskAgent?
         let chat: Companion.ChatSummary?
+        var id: String { "\(owner.computerKey)-\(agentID.uuidString)" }
     }
 
-    private var deskAgents: [Companion.DeskAgent] {
-        store.latestDesk?.agents ?? []
-    }
-
-    private var studioNameByChatID: [UUID: String] {
+    private func studioNames(for owner: MobileStore) -> [UUID: String] {
         var map: [UUID: String] = [:]
-        for group in store.chatList?.groups ?? [] where group.kind == .studio {
+        for group in owner.chatList?.groups ?? [] where group.kind == .studio {
             for chat in group.chats { map[chat.id] = group.title }
         }
         return map
     }
 
-    private func isAgentSession(_ chat: Companion.ChatSummary) -> Bool {
+    private func isAgentSession(_ chat: Companion.ChatSummary, on owner: MobileStore) -> Bool {
         if chat.agentID != nil { return true }
-        return deskAgents.contains { $0.sessionID == chat.id }
+        return (owner.latestDesk?.agents ?? []).contains { $0.sessionID == chat.id }
     }
 
-    private var agentItems: [ActivityAgentItem] {
+    private func matches(_ chat: Companion.ChatSummary, on owner: MobileStore, studioNames: [UUID: String]) -> Bool {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return true }
+        let studio = studioNames[chat.id] ?? ""
+        var haystack = [chat.title, chat.project ?? "", studio, chat.workSpaceLabel ?? "", chat.worktreeBranch ?? "", chat.subtitle ?? ""] + (chat.tags ?? [])
+        if isMultiHost { haystack.append(owner.computerLabel) }
+        return haystack.contains { $0.localizedCaseInsensitiveContains(needle) }
+    }
+
+    private func agentItems(chatsByHost: [String: [Companion.ChatSummary]]) -> [ActivityAgentItem] {
         guard dedicated else { return [] }
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var items: [ActivityAgentItem] = []
-        var seenSessions = Set<UUID>()
 
-        for agent in deskAgents {
-            let chat = byID[agent.sessionID]
-            if !needle.isEmpty {
-                let haystack = [agent.name, agent.allScopesLabel, agent.lastSummary ?? "", chat?.title ?? ""]
-                guard haystack.contains(where: { $0.localizedCaseInsensitiveContains(needle) }) else { continue }
+        for owner in activeStores {
+            let list = chatsByHost[owner.computerKey] ?? []
+            let byID = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let studios = studioNames(for: owner)
+            var seenSessions = Set<UUID>()
+
+            for agent in owner.latestDesk?.agents ?? [] {
+                let chat = byID[agent.sessionID]
+                if !needle.isEmpty {
+                    var haystack = [agent.name, agent.allScopesLabel, agent.lastSummary ?? "", chat?.title ?? ""]
+                    if isMultiHost { haystack.append(owner.computerLabel) }
+                    guard haystack.contains(where: { $0.localizedCaseInsensitiveContains(needle) }) else { continue }
+                }
+                seenSessions.insert(agent.sessionID)
+                items.append(ActivityAgentItem(
+                    owner: owner,
+                    agentID: agent.id,
+                    sessionID: agent.sessionID,
+                    name: agent.name,
+                    scopeLabel: agent.displayScopeLabel,
+                    agent: agent,
+                    chat: chat
+                ))
             }
-            seenSessions.insert(agent.sessionID)
-            items.append(ActivityAgentItem(
-                id: agent.id,
-                sessionID: agent.sessionID,
-                name: agent.name,
-                scopeLabel: agent.displayScopeLabel,
-                agent: agent,
-                chat: chat
-            ))
-        }
 
-        for chat in chats where chat.agentID != nil && !seenSessions.contains(chat.id) {
-            if !needle.isEmpty, !matches(chat) { continue }
-            seenSessions.insert(chat.id)
-            items.append(ActivityAgentItem(
-                id: chat.agentID ?? chat.id,
-                sessionID: chat.id,
-                name: chat.title,
-                scopeLabel: studioNameByChatID[chat.id] ?? chat.project ?? "",
-                agent: nil,
-                chat: chat
-            ))
+            for chat in list where chat.agentID != nil && !seenSessions.contains(chat.id) {
+                if !needle.isEmpty, !matches(chat, on: owner, studioNames: studios) { continue }
+                seenSessions.insert(chat.id)
+                items.append(ActivityAgentItem(
+                    owner: owner,
+                    agentID: chat.agentID ?? chat.id,
+                    sessionID: chat.id,
+                    name: chat.title,
+                    scopeLabel: studios[chat.id] ?? chat.project ?? "",
+                    agent: nil,
+                    chat: chat
+                ))
+            }
         }
         return items
     }
 
-    // Chatterbox and its related threads follow the same Activity rules as every
-    // other mobile project. Agents have their own row in dedicated Activity.
-    private var replies: [Companion.TurnCompletion] {
-        return store.seenReplies.newest(in: activity.filter { completion in
-            guard let chat = summary(completion.chatID) else { return false }
-            if dedicated, isAgentSession(chat) { return false }
-            return matches(chat) && !store.dismissals.hides(completion)
-        }, limit: dedicated ? .max : 3)
-    }
-    private var working: [Companion.ChatSummary] {
-        return chats.filter { chat in
-            if dedicated, isAgentSession(chat) { return false }
-            let hasWork = chat.isWaitingOnYou || chat.isRunning || !(chat.activeSubagents?.isEmpty ?? true)
-            return hasWork && matches(chat) && !store.dismissals.hides(chat, activity: activity)
-        }
-        .sorted { a, b in
-            if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
-            return a.updatedAt > b.updatedAt
-        }
-    }
-    /// Idle sessions that still have queued prompts waiting to be sent (dedicated Activity only;
-    /// never counted as working/turning and never shown with a spinner).
-    private var queuedReady: [Companion.ChatSummary] {
-        guard dedicated else { return [] }
-        return chats.filter { chat in
-            !isAgentSession(chat)
-                && !chat.isRunning && !chat.isWaitingOnYou
-                && (chat.queuedCount ?? 0) > 0
-                && matches(chat)
-                && !store.dismissals.hides(chat, activity: activity)
-        }
-        .sorted { $0.updatedAt > $1.updatedAt }
+    private struct ActivitySnapshot {
+        let chatsByHost: [String: [Companion.ChatSummary]]
+        let agents: [ActivityAgentItem]
+        let workingEntries: [MobileActivityEntry]
+        let replyEntries: [MobileActivityEntry]
+        let queuedEntries: [MobileActivityEntry]
+        let pinned: [HostedActivityChat]
+        let recentChats: [HostedActivityChat]
+        let pressures: [HostedPressure]
+        let allStale: Bool
     }
 
-    private func matches(_ chat: Companion.ChatSummary) -> Bool {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return true }
-        let studio = studioNameByChatID[chat.id] ?? ""
-        let haystack = [chat.title, chat.project ?? "", studio, chat.workSpaceLabel ?? "", chat.worktreeBranch ?? "", chat.subtitle ?? ""] + (chat.tags ?? [])
-        return haystack.contains { $0.localizedCaseInsensitiveContains(needle) }
-    }
+    private func buildSnapshot() -> ActivitySnapshot {
+        let storesList = activeStores
+        let chatsByHost = Dictionary(uniqueKeysWithValues: storesList.map { ($0.computerKey, ownerChats($0)) })
+        let agents = agentItems(chatsByHost: chatsByHost)
 
-    private func familyRootID(of entry: MobileActivityEntry) -> UUID {
-        MobileActivityGroup.parent(of: entry, in: chats)?.id ?? entry.chat.id
+        var workingEntries: [MobileActivityEntry] = []
+        var replyEntries: [MobileActivityEntry] = []
+        var queuedEntries: [MobileActivityEntry] = []
+        var pinned: [HostedActivityChat] = []
+        var recentChats: [HostedActivityChat] = []
+
+        for owner in storesList {
+            let list = chatsByHost[owner.computerKey] ?? []
+            let ownerAct = ownerActivity(owner)
+            let studios = studioNames(for: owner)
+
+            let ownerReplies = owner.seenReplies.newest(in: ownerAct.filter { completion in
+                guard let chat = ownerSummary(for: completion.chatID, on: owner, in: list) else { return false }
+                if dedicated, isAgentSession(chat, on: owner) { return false }
+                return matches(chat, on: owner, studioNames: studios) && !owner.dismissals.hides(completion)
+            }, limit: dedicated ? .max : 3)
+
+            let ownerWorking = list.filter { chat in
+                if dedicated, isAgentSession(chat, on: owner) { return false }
+                let hasWork = chat.isWaitingOnYou || chat.isRunning || !(chat.activeSubagents?.isEmpty ?? true)
+                return hasWork && matches(chat, on: owner, studioNames: studios) && !owner.dismissals.hides(chat, activity: ownerAct)
+            }
+            .sorted { a, b in
+                if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
+                return a.updatedAt > b.updatedAt
+            }
+
+            let ownerQueued: [Companion.ChatSummary] = dedicated ? list.filter { chat in
+                !isAgentSession(chat, on: owner)
+                    && !chat.isRunning && !chat.isWaitingOnYou
+                    && (chat.queuedCount ?? 0) > 0
+                    && matches(chat, on: owner, studioNames: studios)
+                    && !owner.dismissals.hides(chat, activity: ownerAct)
+            }.sorted { $0.updatedAt > $1.updatedAt } : []
+
+            func familyRootID(_ entry: MobileActivityEntry) -> UUID {
+                MobileActivityGroup.parent(of: entry, in: list)?.id ?? entry.chat.id
+            }
+
+            let wEntries = ownerWorking.map { entry($0, reply: nil, on: owner, in: list) }
+            let wRoots = Set(wEntries.map(familyRootID))
+            let wChatIDs = Set(ownerWorking.map(\.id))
+
+            let rEntries = ownerReplies
+                .filter { !dedicated || (!wChatIDs.contains($0.chatID) && ownerSummary(for: $0.chatID, on: owner, in: list).map { !wRoots.contains(familyRootID(entry($0, reply: nil, on: owner, in: list))) } ?? true) }
+                .compactMap { reply in ownerSummary(for: reply.chatID, on: owner, in: list).map { entry($0, reply: reply, on: owner, in: list) } }
+            let activeAndReplyRoots = wRoots.union(rEntries.map(familyRootID))
+            let activeAndReplyIDs = wChatIDs.union(rEntries.map(\.chat.id))
+
+            let qEntries = ownerQueued
+                .filter { !activeAndReplyIDs.contains($0.id) && !activeAndReplyRoots.contains(familyRootID(entry($0, reply: nil, on: owner, in: list))) }
+                .map { entry($0, reply: nil, on: owner, in: list) }
+
+            let ownerEntries = wEntries + rEntries + qEntries
+            let activeFamilyIDs = Set(ownerEntries.map(\.chat.id))
+                .union(ownerEntries.compactMap { MobileActivityGroup.parent(of: $0, in: list)?.id })
+            let ownerAgentSessionIDs = Set(agents.filter { $0.owner === owner }.map(\.sessionID))
+
+            let ownerPinned: [Companion.ChatSummary] = dedicated ? list.filter {
+                $0.pinnedRank != nil
+                    && !isAgentSession($0, on: owner)
+                    && !activeFamilyIDs.contains($0.id)
+                    && matches($0, on: owner, studioNames: studios)
+            }.sorted { ($0.pinnedRank ?? 0) < ($1.pinnedRank ?? 0) } : []
+
+            let excludedFromRecent = activeFamilyIDs.union(ownerPinned.map(\.id)).union(ownerAgentSessionIDs)
+            let ownerRecent = dedicated ? owner.seenReplies.recent(
+                in: list.filter { !isAgentSession($0, on: owner) && matches($0, on: owner, studioNames: studios) },
+                excluding: excludedFromRecent
+            ) : []
+
+            workingEntries.append(contentsOf: wEntries)
+            replyEntries.append(contentsOf: rEntries)
+            queuedEntries.append(contentsOf: qEntries)
+            pinned.append(contentsOf: ownerPinned.map { HostedActivityChat(owner: owner, chat: $0) })
+            recentChats.append(contentsOf: ownerRecent.map { HostedActivityChat(owner: owner, chat: $0) })
+        }
+
+        if storesList.count > 1 {
+            workingEntries.sort { a, b in
+                if a.chat.isWaitingOnYou != b.chat.isWaitingOnYou { return a.chat.isWaitingOnYou }
+                return a.chat.updatedAt > b.chat.updatedAt
+            }
+            replyEntries.sort { ($0.reply?.endedAt ?? $0.chat.updatedAt) > ($1.reply?.endedAt ?? $1.chat.updatedAt) }
+            queuedEntries.sort { $0.chat.updatedAt > $1.chat.updatedAt }
+            pinned.sort { a, b in
+                let ra = a.chat.pinnedRank ?? Int.max, rb = b.chat.pinnedRank ?? Int.max
+                if ra != rb { return ra < rb }
+                return a.chat.updatedAt > b.chat.updatedAt
+            }
+            recentChats.sort { $0.chat.updatedAt > $1.chat.updatedAt }
+        }
+
+        let pressures = storesList.compactMap { owner -> HostedPressure? in
+            guard let p = owner.chatList?.pressure, !p.isOK else { return nil }
+            return HostedPressure(owner: owner, pressure: p)
+        }
+        return ActivitySnapshot(
+            chatsByHost: chatsByHost,
+            agents: agents,
+            workingEntries: workingEntries,
+            replyEntries: replyEntries,
+            queuedEntries: queuedEntries,
+            pinned: pinned,
+            recentChats: recentChats,
+            pressures: pressures,
+            allStale: storesList.allSatisfy(\.isStale)
+        )
     }
 
     var body: some View {
-        let replies = replies
-        let working = working
-        let workingEntries = working.map { entry($0, reply: nil) }
-        let workingRoots = Set(workingEntries.map(familyRootID(of:)))
-        let workingChatIDs = Set(working.map(\.id))
-        let replyEntries = replies
-            .filter { !dedicated || (!workingChatIDs.contains($0.chatID) && summary($0.chatID).map { !workingRoots.contains(familyRootID(of: entry($0, reply: nil))) } ?? true) }
-            .compactMap { reply in summary(reply.chatID).map { entry($0, reply: reply) } }
-        let activeAndReplyRoots = workingRoots.union(replyEntries.map(familyRootID(of:)))
-        let activeAndReplyIDs = workingChatIDs.union(replyEntries.map(\.chat.id))
-        let queuedEntries = queuedReady
-            .filter { !activeAndReplyIDs.contains($0.id) && !activeAndReplyRoots.contains(familyRootID(of: entry($0, reply: nil))) }
-            .map { entry($0, reply: nil) }
+        let snapshot = buildSnapshot()
+        let chatsByHost = snapshot.chatsByHost
+        let agents = snapshot.agents
+        let workingEntries = snapshot.workingEntries
+        let replyEntries = snapshot.replyEntries
+        let queuedEntries = snapshot.queuedEntries
+        let pinned = snapshot.pinned
+        let recentChats = snapshot.recentChats
+        let pressures = snapshot.pressures
+        let allStale = snapshot.allStale
         let entries = workingEntries + replyEntries + queuedEntries
-        let activeFamilyIDs = Set(entries.map(\.chat.id))
-            .union(entries.compactMap { MobileActivityGroup.parent(of: $0, in: chats)?.id })
-        let agents = agentItems
-        let agentSessionIDs = Set(agents.map(\.sessionID))
-        let pinned: [Companion.ChatSummary] = dedicated ? chats.filter {
-            $0.pinnedRank != nil
-                && !isAgentSession($0)
-                && !activeFamilyIDs.contains($0.id)
-                && matches($0)
-        }.sorted { ($0.pinnedRank ?? 0) < ($1.pinnedRank ?? 0) } : []
-        let excludedFromRecent = activeFamilyIDs.union(pinned.map(\.id)).union(agentSessionIDs)
-        let recentChats = dedicated ? store.seenReplies.recent(
-            in: chats.filter { !isAgentSession($0) && matches($0) },
-            excluding: excludedFromRecent
-        ) : []
-        // How hard the Mac is working, when it's under pressure (MobilePressure.swift).
-        let pressure = store.chatList?.pressure.flatMap { $0.isOK ? nil : $0 }
         Group {
             if dedicated {
                 dedicatedContent(
@@ -339,16 +471,13 @@ struct MobileNewReplies: View {
                     queuedEntries: queuedEntries,
                     pinned: pinned,
                     recent: recentChats,
-                    pressure: pressure
+                    pressures: pressures,
+                    chatsByHost: chatsByHost,
+                    allStale: allStale
                 )
-            } else if !entries.isEmpty || pressure != nil {
+            } else if !entries.isEmpty || !pressures.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {
-                        if dedicated {
-                            Text("\(working.count) active · \(replies.count) new")
-                                .font(.subheadline).foregroundStyle(.secondary)
-                            Spacer()
-                        } else {
                         Button { withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() } } label: {
                             HStack(spacing: 6) {
                                 Text("ACTIVITY")
@@ -356,28 +485,31 @@ struct MobileNewReplies: View {
                                     .rotationEffect(.degrees(expanded ? 90 : 0))
                                 Spacer()
                                 // Cached while the Mac can't be reached: as last seen, not live.
-                                if !working.isEmpty { Text(store.isStale ? "\(working.count) last seen working" : "\(working.count) working") }
-                                if !replies.isEmpty { Text("\(replies.count) new").foregroundStyle(.blue) }
+                                if !workingEntries.isEmpty { Text(allStale ? "\(workingEntries.count) last seen working" : "\(workingEntries.count) working") }
+                                if !replyEntries.isEmpty { Text("\(replyEntries.count) new").foregroundStyle(.blue) }
                             }
                             .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                             .textCase(nil).padding(.horizontal, headingInset).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Activity, \(replies.count) new replies, \(working.count) \(store.isStale ? "last seen working" : "working")")
+                        .accessibilityLabel("Activity, \(replyEntries.count) new replies, \(workingEntries.count) \(allStale ? "last seen working" : "working")")
                         .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-                        }
-                        if let pressure {
-                            Button { showingPressure = true } label: { MobilePressurePill(pressure: pressure, stale: store.isStale) }
+                        if let first = pressures.first {
+                            Button { shownPressure = first.pressure } label: { MobilePressurePill(pressure: first.pressure, stale: first.owner.isStale) }
                                 .buttonStyle(.plain)
                                 .padding(.trailing, headingInset)
-                                .accessibilityLabel("\(pressure.label)\(store.isStale ? ", last seen" : ""). Show readings")
+                                .accessibilityLabel("\(first.pressure.label)\(first.owner.isStale ? ", last seen" : ""). Show readings")
                                 .accessibilityIdentifier("mac-pressure")
                         }
                     }
                     if (dedicated || expanded) && !entries.isEmpty {
                         TimelineView(.periodic(from: .now, by: 60)) { context in
-                            MobileActivityRows(entries: entries, busy: busy, now: context.date, stale: store.isStale, open: open, rename: rename, dismiss: dismiss,
-                                               archive: { manage($0, deleting: false) }, delete: { manage($0, deleting: true) })
+                            MobileActivityRows(entries: entries, busy: busy, now: context.date, stale: allStale,
+                                               open: { openChat($0.chat, on: $0.owner) },
+                                               rename: { renameChat($0.chat, on: $0.owner) },
+                                               dismiss: dismiss,
+                                               archive: { manage($0.chat, on: $0.owner, deleting: false) },
+                                               delete: { manage($0.chat, on: $0.owner, deleting: true) })
                                 .fixedSize(horizontal: false, vertical: true)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                         }
@@ -389,12 +521,16 @@ struct MobileNewReplies: View {
                     .accessibilityIdentifier("activity-empty")
             }
         }
-        .onChange(of: chats, initial: true) { _, chats in store.dismissals.reconcile(chats) }
-        .task {
-            if store.latestDesk == nil { _ = try? await store.desk() }
+        .onChange(of: hostsRefreshKey, initial: true) { _, _ in
+            for owner in activeStores { owner.dismissals.reconcile(ownerChats(owner)) }
         }
-        .sheet(isPresented: $showingPressure) {
-            if let pressure = store.chatList?.pressure { MobilePressureSheet(pressure: pressure) }
+        .task(id: activeStores.map(\.computerKey).joined(separator: ",")) {
+            for owner in activeStores where owner.latestDesk == nil {
+                _ = try? await owner.desk()
+            }
+        }
+        .sheet(isPresented: Binding(get: { shownPressure != nil }, set: { if !$0 { shownPressure = nil } })) {
+            if let pressure = shownPressure { MobilePressureSheet(pressure: pressure) }
         }
         .alert(pending?.deleting == true ? "Delete this session?" : "Archive this working session?",
                isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending) { action in
@@ -436,17 +572,18 @@ struct MobileNewReplies: View {
     }
 
     private func agentCircle(_ item: ActivityAgentItem, size: CGFloat) -> some View {
+        let owner = item.owner
         let avatar = max(36, size - 8)
         let chat = item.chat
         let backend = chat?.displayBackend ?? item.agent?.backend ?? "claude"
         let modelColor = MobileConversationStyle.accent(for: backend)
-        let running = !store.isStale && (chat?.isRunning == true || item.agent?.isRunning == true)
+        let running = !owner.isStale && (chat?.isRunning == true || item.agent?.isRunning == true)
         let waiting = chat?.isWaitingOnYou == true
-        let unread = activity.contains { $0.chatID == item.sessionID && store.seenReplies.isNew($0) }
+        let unread = ownerActivity(owner).contains { $0.chatID == item.sessionID && owner.seenReplies.isNew($0) }
         let hasQueued = (chat?.queuedCount ?? 0) > 0
         return Button {
             if let chat {
-                open(chat)
+                openChat(chat, on: owner)
             } else {
                 let placeholder = Companion.ChatSummary(
                     id: item.sessionID,
@@ -457,13 +594,14 @@ struct MobileNewReplies: View {
                     updatedAt: Date(),
                     agentID: item.agent?.id
                 )
-                open(placeholder)
+                openChat(placeholder, on: owner)
             }
         } label: {
             ZStack(alignment: .bottomTrailing) {
                 Group {
                     if let agent = item.agent {
                         MobileAgentAvatar(agent: agent, size: avatar)
+                            .environment(owner)
                     } else {
                         Circle()
                             .fill(modelColor.opacity(0.16))
@@ -509,25 +647,25 @@ struct MobileNewReplies: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(item.name)
-        .accessibilityIdentifier("activity-agent-\(item.id.uuidString)")
+        .accessibilityLabel(isMultiHost ? "\(item.name), \(owner.computerLabel)" : item.name)
+        .accessibilityIdentifier("activity-agent-\(item.agentID.uuidString)")
         .contextMenu {
             if unread {
-                Button { markRead(item.sessionID) } label: { Label("Mark as Read", systemImage: "checkmark.circle") }
+                Button { markRead(item.sessionID, on: owner) } label: { Label("Mark as Read", systemImage: "checkmark.circle") }
             }
             if let agent = item.agent {
                 Button {
-                    Task { _ = try? await store.runDeskAgent(agent.id) }
+                    Task { _ = try? await owner.runDeskAgent(agent.id) }
                 } label: {
                     Label("Check Now", systemImage: "arrow.clockwise")
                 }
                 .disabled(running)
             }
             if let chat {
-                Button { togglePin(chat) } label: {
+                Button { togglePin(chat, on: owner) } label: {
                     Label(chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: chat.pinnedRank == nil ? "pin" : "pin.slash")
                 }
-                Button { rename(chat) } label: { Label("Rename", systemImage: "pencil") }
+                Button { renameChat(chat, on: owner) } label: { Label("Rename", systemImage: "pencil") }
             }
         }
     }
@@ -576,26 +714,30 @@ struct MobileNewReplies: View {
     }
 
     @ViewBuilder
-    private func cardGrid(for entries: [MobileActivityEntry]) -> some View {
+    private func cardGrid(for entries: [MobileActivityEntry], chatsByHost: [String: [Companion.ChatSummary]]) -> some View {
         LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-            ForEach(MobileActivityGroup.segments(entries, chats: chats)) { segment in
+            ForEach(MobileActivityGroup.segments(entries, chatsByHost: chatsByHost)) { segment in
                 switch segment {
                 case .grid(let run):
                     ForEach(run) { entry in expandedEntry(entry, card: true) }
-                case .family(let parent, let head, let children):
-                    familyCard(parent, head: head, children: children)
+                case .family(let owner, let parent, let head, let children):
+                    familyCard(owner: owner, parent, head: head, children: children)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func listRows(for entries: [MobileActivityEntry]) -> some View {
-        ForEach(MobileActivityGroup.flattened(entries, chats: chats)) { row in
+    private func listRows(for entries: [MobileActivityEntry], chatsByHost: [String: [Companion.ChatSummary]]) -> some View {
+        ForEach(MobileActivityGroup.flattened(entries, chatsByHost: chatsByHost)) { row in
             let entry = row.entry
             VStack(alignment: .leading, spacing: 6) {
-                if row.plain { ChatRow(chat: entry.chat) { open(entry.chat) } }
-                else { expandedEntry(entry, card: false) }
+                if row.plain {
+                    ChatRow(chat: entry.chat) { openChat(entry.chat, on: entry.owner) }
+                        .environment(entry.owner)
+                } else {
+                    expandedEntry(entry, card: false)
+                }
                 if !row.quests.isEmpty { questIcons(row.quests).padding(.leading, 26) }
             }
             .padding(.vertical, 8)
@@ -603,8 +745,8 @@ struct MobileNewReplies: View {
                 Button { dismiss(entry) } label: { Label("Dismiss", systemImage: "checkmark") }.tint(.blue)
             }
             .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                Button { manage(entry.chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
-                Button(role: .destructive) { manage(entry.chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
+                Button { manage(entry.chat, on: entry.owner, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
+                Button(role: .destructive) { manage(entry.chat, on: entry.owner, deleting: true) } label: { Label("Delete", systemImage: "trash") }
             }
         }
     }
@@ -617,20 +759,22 @@ struct MobileNewReplies: View {
         workingEntries: [MobileActivityEntry],
         replyEntries: [MobileActivityEntry],
         queuedEntries: [MobileActivityEntry],
-        pinned: [Companion.ChatSummary],
-        recent: [Companion.ChatSummary],
-        pressure: Companion.Pressure?
+        pinned: [HostedActivityChat],
+        recent: [HostedActivityChat],
+        pressures: [HostedPressure],
+        chatsByHost: [String: [Companion.ChatSummary]],
+        allStale: Bool
     ) -> some View {
-        let workingCount = MobileActivityGroup.flattened(workingEntries, chats: chats).count
-        let replyCount = MobileActivityGroup.flattened(replyEntries, chats: chats).count
-        let queuedCount = MobileActivityGroup.flattened(queuedEntries, chats: chats).count
+        let workingCount = MobileActivityGroup.flattened(workingEntries, chatsByHost: chatsByHost).count
+        let replyCount = MobileActivityGroup.flattened(replyEntries, chatsByHost: chatsByHost).count
+        let queuedCount = MobileActivityGroup.flattened(queuedEntries, chatsByHost: chatsByHost).count
         let activeCount = workingCount + replyCount + queuedCount
         let hasAnything = !agents.isEmpty || activeCount > 0 || !pinned.isEmpty || !recent.isEmpty
         if !hasAnything {
             VStack(alignment: .leading, spacing: 16) {
-                pressureRow(pressure).padding(.horizontal, 16)
+                pressureRow(pressures).padding(.horizontal, 16)
                 if let listSearchField { listSearchField.padding(.horizontal, 16) }
-                dedicatedHeader(workingCount: workingCount, replyCount: replyCount, pressure: pressure).padding(.horizontal, 16)
+                dedicatedHeader(workingCount: workingCount, replyCount: replyCount).padding(.horizontal, 16)
                 ContentUnavailableView(query.isEmpty ? "All caught up" : "No matching activity", systemImage: "checkmark.circle",
                     description: Text(query.isEmpty ? "Working sessions, requests for you and new replies appear here." : "Try another session name, Studio, or tag."))
                     .accessibilityIdentifier("activity-empty")
@@ -638,9 +782,9 @@ struct MobileNewReplies: View {
         } else if cards {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    pressureRow(pressure)
+                    pressureRow(pressures)
                     if let listSearchField { listSearchField }
-                    dedicatedHeader(workingCount: workingCount, replyCount: replyCount, pressure: pressure)
+                    dedicatedHeader(workingCount: workingCount, replyCount: replyCount)
 
                     if !agents.isEmpty {
                         agentsSection(agents)
@@ -660,8 +804,8 @@ struct MobileNewReplies: View {
                         VStack(alignment: .leading, spacing: 16) {
                             if !workingEntries.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    sectionHeader(title: "Working", count: workingCount, spinning: !store.isStale, icon: store.isStale ? "clock" : nil)
-                                    cardGrid(for: workingEntries)
+                                    sectionHeader(title: "Working", count: workingCount, spinning: !allStale, icon: allStale ? "clock" : nil)
+                                    cardGrid(for: workingEntries, chatsByHost: chatsByHost)
                                 }
                             }
                             if !replyEntries.isEmpty {
@@ -672,13 +816,13 @@ struct MobileNewReplies: View {
                                         dotColor: .blue,
                                         trailingAction: ("Mark read", "activity-mark-all-read", { markAllRead(replyEntries) })
                                     )
-                                    cardGrid(for: replyEntries)
+                                    cardGrid(for: replyEntries, chatsByHost: chatsByHost)
                                 }
                             }
                             if !queuedEntries.isEmpty {
                                 VStack(alignment: .leading, spacing: 8) {
                                     sectionHeader(title: "Queued", count: queuedCount, icon: "clock", iconColor: .blue)
-                                    cardGrid(for: queuedEntries)
+                                    cardGrid(for: queuedEntries, chatsByHost: chatsByHost)
                                 }
                             }
                         }
@@ -691,7 +835,9 @@ struct MobileNewReplies: View {
                         VStack(alignment: .leading, spacing: 8) {
                             sectionHeader(title: "Pinned", count: pinned.count, icon: "pin.fill", iconColor: .orange)
                             LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-                                ForEach(pinned) { chat in secondaryThread(chat, card: true, idPrefix: "activity-pinned-") }
+                                ForEach(pinned) { item in
+                                    secondaryThread(item, chats: chatsByHost[item.owner.computerKey] ?? [], card: true, idPrefix: "activity-pinned-")
+                                }
                             }
                             .accessibilityIdentifier("activity-pinned-cards")
                         }
@@ -702,7 +848,9 @@ struct MobileNewReplies: View {
                         VStack(alignment: .leading, spacing: 8) {
                             sectionHeader(title: "Recent", count: recent.count, dotColor: .secondary.opacity(0.45))
                             LazyVGrid(columns: cardColumns, alignment: .leading, spacing: 10) {
-                                ForEach(recent) { chat in secondaryThread(chat, card: true, idPrefix: "activity-recent-") }
+                                ForEach(recent) { item in
+                                    secondaryThread(item, chats: chatsByHost[item.owner.computerKey] ?? [], card: true, idPrefix: "activity-recent-")
+                                }
                             }
                             .accessibilityIdentifier("activity-recent-cards")
                         }
@@ -712,7 +860,7 @@ struct MobileNewReplies: View {
             }
         } else {
             List {
-                if pressure != nil || listSearchField != nil || (sizeClass == .regular && listSearchField != nil) || !agents.isEmpty || activeCount == 0 {
+                if !pressures.isEmpty || listSearchField != nil || (sizeClass == .regular && listSearchField != nil) || !agents.isEmpty || activeCount == 0 {
                     Section {
                         if !agents.isEmpty {
                             agentsSection(agents)
@@ -728,9 +876,9 @@ struct MobileNewReplies: View {
                         }
                     } header: {
                         VStack(alignment: .leading, spacing: 10) {
-                            pressureRow(pressure)
+                            pressureRow(pressures)
                             if let listSearchField { listSearchField }
-                            dedicatedHeader(workingCount: workingCount, replyCount: replyCount, pressure: pressure)
+                            dedicatedHeader(workingCount: workingCount, replyCount: replyCount)
                         }
                         .textCase(nil)
                     }
@@ -738,16 +886,16 @@ struct MobileNewReplies: View {
 
                 if !workingEntries.isEmpty {
                     Section {
-                        listRows(for: workingEntries)
+                        listRows(for: workingEntries, chatsByHost: chatsByHost)
                     } header: {
-                        sectionHeader(title: "Working", count: workingCount, spinning: !store.isStale, icon: store.isStale ? "clock" : nil)
+                        sectionHeader(title: "Working", count: workingCount, spinning: !allStale, icon: allStale ? "clock" : nil)
                             .textCase(nil)
                     }
                 }
 
                 if !replyEntries.isEmpty {
                     Section {
-                        listRows(for: replyEntries)
+                        listRows(for: replyEntries, chatsByHost: chatsByHost)
                     } header: {
                         sectionHeader(
                             title: "New replies",
@@ -761,7 +909,7 @@ struct MobileNewReplies: View {
 
                 if !queuedEntries.isEmpty {
                     Section {
-                        listRows(for: queuedEntries)
+                        listRows(for: queuedEntries, chatsByHost: chatsByHost)
                     } header: {
                         sectionHeader(title: "Queued", count: queuedCount, icon: "clock", iconColor: .blue)
                             .textCase(nil)
@@ -770,11 +918,11 @@ struct MobileNewReplies: View {
 
                 if !pinned.isEmpty {
                     Section {
-                        ForEach(pinned) { chat in
-                            secondaryThread(chat, card: false, idPrefix: "activity-pinned-").padding(.vertical, 8)
+                        ForEach(pinned) { item in
+                            secondaryThread(item, chats: chatsByHost[item.owner.computerKey] ?? [], card: false, idPrefix: "activity-pinned-").padding(.vertical, 8)
                                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                    Button { manage(chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
-                                    Button(role: .destructive) { manage(chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
+                                    Button { manage(item.chat, on: item.owner, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
+                                    Button(role: .destructive) { manage(item.chat, on: item.owner, deleting: true) } label: { Label("Delete", systemImage: "trash") }
                                 }
                         }
                     } header: {
@@ -785,11 +933,11 @@ struct MobileNewReplies: View {
 
                 if !recent.isEmpty {
                     Section {
-                        ForEach(recent) { chat in
-                            secondaryThread(chat, card: false, idPrefix: "activity-recent-").padding(.vertical, 8)
+                        ForEach(recent) { item in
+                            secondaryThread(item, chats: chatsByHost[item.owner.computerKey] ?? [], card: false, idPrefix: "activity-recent-").padding(.vertical, 8)
                                 .swipeActions(edge: .leading, allowsFullSwipe: false) {
-                                    Button { manage(chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
-                                    Button(role: .destructive) { manage(chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
+                                    Button { manage(item.chat, on: item.owner, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }.tint(.orange)
+                                    Button(role: .destructive) { manage(item.chat, on: item.owner, deleting: true) } label: { Label("Delete", systemImage: "trash") }
                                 }
                         }
                     } header: {
@@ -814,7 +962,7 @@ struct MobileNewReplies: View {
         return shown
     }
 
-    private func familyCard(_ parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry]) -> some View {
+    private func familyCard(owner: MobileStore, _ parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry]) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let childWaiting = children.contains(where: { $0.reply == nil && $0.chat.isWaitingOnYou })
         let shownHead: MobileActivityEntry? = head.map { entry in
@@ -828,15 +976,16 @@ struct MobileNewReplies: View {
             if let shownHead {
                 expandedEntry(shownHead, card: true, embedded: true)
             } else {
-                ChatCard(chat: Self.familyShown(parent, children, stale: store.isStale), embedded: true) { open(parent) }
+                ChatCard(chat: Self.familyShown(parent, children, stale: owner.isStale), embedded: true) { openChat(parent, on: owner) }
             }
             if !subagents.isEmpty {
-                MobileSubagentPills(tasks: subagents, backend: subagentBackend, stale: store.isStale)
+                MobileSubagentPills(tasks: subagents, backend: subagentBackend, stale: owner.isStale)
                     .padding(.horizontal, 9)
                     .padding(.bottom, 5)
             }
             questIcons(children, fullWidth: true).padding(.horizontal, 9)
         }
+        .environment(owner)
         .padding(.bottom, 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(shape.fill(Color(uiColor: .secondarySystemGroupedBackground)))
@@ -850,33 +999,37 @@ struct MobileNewReplies: View {
     private func questIcons(_ entries: [MobileActivityEntry], fullWidth: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(entries) { entry in
-                MobileQuestIcon(entry: entry, stale: store.isStale, fullWidth: fullWidth, open: { open(entry.chat) },
+                MobileQuestIcon(entry: entry, stale: entry.owner.isStale, fullWidth: fullWidth,
+                                open: { openChat(entry.chat, on: entry.owner) },
                                 dismiss: { dismiss(entry) },
-                                archive: { manage(entry.chat, deleting: false) },
-                                delete: { manage(entry.chat, deleting: true) })
-                    .disabled(busy.contains(entry.chat.id))
+                                archive: { manage(entry.chat, on: entry.owner, deleting: false) },
+                                delete: { manage(entry.chat, on: entry.owner, deleting: true) })
+                    .environment(entry.owner)
+                    .disabled(busy.contains(busyKey(entry.chat.id, on: entry.owner)))
             }
         }
     }
 
-    private func secondaryThread(_ chat: Companion.ChatSummary, card: Bool, idPrefix: String) -> some View {
+    private func secondaryThread(_ item: HostedActivityChat, chats ownerChats: [Companion.ChatSummary], card: Bool, idPrefix: String) -> some View {
+        let owner = item.owner
+        let chat = item.chat
         var display = chat
-        if store.isStale { display.isRunning = false }
-        let children = MobileActivityGroup.allChildren(of: chat.id, in: chats)
+        if owner.isStale { display.isRunning = false }
+        let children = MobileActivityGroup.allChildren(of: chat.id, in: ownerChats)
         return Group {
             if card {
                 if children.isEmpty {
-                    ChatCard(chat: display) { open(chat) }
+                    ChatCard(chat: display) { openChat(chat, on: owner) }
                 } else {
                     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
                     VStack(alignment: .leading, spacing: 0) {
-                        ChatCard(chat: display, embedded: true) { open(chat) }
+                        ChatCard(chat: display, embedded: true) { openChat(chat, on: owner) }
                         if let subagents = display.activeSubagents, !subagents.isEmpty {
-                            MobileSubagentPills(tasks: subagents, backend: display.displayBackend, stale: store.isStale)
+                            MobileSubagentPills(tasks: subagents, backend: display.displayBackend, stale: owner.isStale)
                                 .padding(.horizontal, 9)
                                 .padding(.bottom, 5)
                         }
-                        MobileSidequestIcons(quests: children, fullWidth: true, open: open).padding(.horizontal, 9)
+                        MobileSidequestIcons(quests: children, fullWidth: true, open: { openChat($0, on: owner) }).padding(.horizontal, 9)
                     }
                     .padding(.bottom, 9)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -886,34 +1039,44 @@ struct MobileNewReplies: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 6) {
-                    ChatRow(chat: display) { open(chat) }
-                    if !children.isEmpty { MobileSidequestIcons(quests: children, open: open).padding(.leading, 26) }
+                    ChatRow(chat: display) { openChat(chat, on: owner) }
+                    if !children.isEmpty { MobileSidequestIcons(quests: children, open: { openChat($0, on: owner) }).padding(.leading, 26) }
                 }
             }
         }
+        .environment(owner)
         .accessibilityIdentifier(idPrefix + chat.id.uuidString)
         .contextMenu {
-            Button { togglePin(chat) } label: {
+            Button { togglePin(chat, on: owner) } label: {
                 Label(chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: chat.pinnedRank == nil ? "pin" : "pin.slash")
             }
-            Button { rename(chat) } label: { Label("Rename", systemImage: "pencil") }
-            Button { manage(chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }
-            Button(role: .destructive) { manage(chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
+            Button { renameChat(chat, on: owner) } label: { Label("Rename", systemImage: "pencil") }
+            Button { manage(chat, on: owner, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }
+            Button(role: .destructive) { manage(chat, on: owner, deleting: true) } label: { Label("Delete", systemImage: "trash") }
         }
-        .disabled(busy.contains(chat.id))
+        .disabled(busy.contains(busyKey(chat.id, on: owner)))
     }
 
     /// The Mac's pressure, when it's under some: a warning pill on its own row, above search.
-    @ViewBuilder private func pressureRow(_ pressure: Companion.Pressure?) -> some View {
-        if let pressure {
-            Button { showingPressure = true } label: { MobilePressurePill(pressure: pressure, stale: store.isStale) }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(pressure.label)\(store.isStale ? ", last seen" : ""). Show readings")
-                .accessibilityIdentifier("mac-pressure")
+    @ViewBuilder private func pressureRow(_ pressures: [HostedPressure]) -> some View {
+        if !pressures.isEmpty {
+            HStack(spacing: 8) {
+                ForEach(pressures) { item in
+                    Button { shownPressure = item.pressure } label: {
+                        HStack(spacing: 4) {
+                            if isMultiHost { ComputerIcon(item.owner.computerLabel) }
+                            MobilePressurePill(pressure: item.pressure, stale: item.owner.isStale)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(isMultiHost ? item.owner.computerLabel + ": " : "")\(item.pressure.label)\(item.owner.isStale ? ", last seen" : ""). Show readings")
+                    .accessibilityIdentifier("mac-pressure")
+                }
+            }
         }
     }
 
-    private func dedicatedHeader(workingCount: Int, replyCount: Int, pressure: Companion.Pressure?) -> some View {
+    private func dedicatedHeader(workingCount: Int, replyCount: Int) -> some View {
         HStack(spacing: 10) {
             Text("\(workingCount) active · \(replyCount) new").font(.subheadline).foregroundStyle(.secondary)
             Spacer(minLength: 0)
@@ -923,24 +1086,26 @@ struct MobileNewReplies: View {
     }
 
     private func expandedEntry(_ entry: MobileActivityEntry, card: Bool, embedded: Bool = false) -> some View {
+        let owner = entry.owner
         var display = entry.chat
         if let source = entry.source { display.project = source }
         if let needs = entry.needsYouIn {
             display.isWaitingOnYou = true
             display.subtitle = "Needs you in " + needs + (entry.subtitle.map { " · " + $0 } ?? "")
         }
-        if store.isStale { display.isRunning = false }
+        if owner.isStale { display.isRunning = false }
         let needsYou = entry.needsYouIn != nil || (entry.reply == nil && entry.chat.isWaitingOnYou)
         let isWorking = entry.reply == nil && !needsYou && entry.chat.isRunning
         let hasQueued = (entry.chat.queuedCount ?? 0) > 0
         let state = needsYou ? "Needs you"
             : entry.reply != nil ? "New reply"
-            : isWorking ? (store.isStale ? "Last seen working" : "Working")
+            : isWorking ? (owner.isStale ? "Last seen working" : "Working")
             : hasQueued ? "Queued"
             : "Ready"
         let space = entry.chat.workSpaceLabel
-        let label = state + ": " + (entry.reply != nil ? entry.chat.title : entry.title)
+        let baseLabel = state + ": " + (entry.reply != nil ? entry.chat.title : entry.title)
             + (space.map { " · " + $0 } ?? "")
+        let label = isMultiHost ? baseLabel + ", " + owner.computerLabel : baseLabel
         return TimelineView(.periodic(from: .now, by: 60)) { context in
             let relative = entry.reply.map { Self.shortRelativeFormatter.localizedString(for: $0.endedAt, relativeTo: context.date) }
             let rowStatus = [space, relative ?? state].compactMap { $0 }.joined(separator: " · ")
@@ -949,90 +1114,93 @@ struct MobileNewReplies: View {
                 "Needs you in \(needs)"
             } else if needsYou {
                 "Needs you"
-            } else if isWorking, store.isStale {
+            } else if isWorking, owner.isStale {
                 "Last seen working"
             } else {
                 nil
             }
             Group {
                 if card {
-                    ChatCard(chat: display, isNew: entry.reply != nil, status: space ?? cardStatus, embedded: embedded) { open(entry.chat) }
+                    ChatCard(chat: display, isNew: entry.reply != nil, status: space ?? cardStatus, embedded: embedded) { openChat(entry.chat, on: owner) }
                 } else {
-                    ChatRow(chat: display, status: rowStatus, isNew: entry.reply != nil) { open(entry.chat) }
+                    ChatRow(chat: display, status: rowStatus, isNew: entry.reply != nil) { openChat(entry.chat, on: owner) }
                 }
             }
+            .environment(owner)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
             .accessibilityValue([entry.subtitle, accessibilityStatus].compactMap { $0 }.joined(separator: ", "))
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { open(entry.chat) }
+            .accessibilityAction { openChat(entry.chat, on: owner) }
             .accessibilityAction(named: "Dismiss from Activity") { dismiss(entry) }
-            .accessibilityAction(named: "Rename Session") { rename(entry.chat) }
+            .accessibilityAction(named: "Rename Session") { renameChat(entry.chat, on: owner) }
             .contextMenu {
                 if entry.reply != nil {
-                    Button { markRead(entry.chat.id) } label: { Label("Mark as Read", systemImage: "checkmark.circle") }
+                    Button { markRead(entry.chat.id, on: owner) } label: { Label("Mark as Read", systemImage: "checkmark.circle") }
                 }
                 Button { dismiss(entry) } label: { Label("Dismiss from Activity", systemImage: "eye.slash") }
                 Divider()
-                Button { togglePin(entry.chat) } label: {
+                Button { togglePin(entry.chat, on: owner) } label: {
                     Label(entry.chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: entry.chat.pinnedRank == nil ? "pin" : "pin.slash")
                 }
-                Button { rename(entry.chat) } label: { Label("Rename", systemImage: "pencil") }
+                Button { renameChat(entry.chat, on: owner) } label: { Label("Rename", systemImage: "pencil") }
                 if !entry.chat.isMainChatterboxThread {
-                    Button { manage(entry.chat, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }
-                    Button(role: .destructive) { manage(entry.chat, deleting: true) } label: { Label("Delete", systemImage: "trash") }
+                    Button { manage(entry.chat, on: owner, deleting: false) } label: { Label("Archive", systemImage: "archivebox") }
+                    Button(role: .destructive) { manage(entry.chat, on: owner, deleting: true) } label: { Label("Delete", systemImage: "trash") }
                 }
             }
-            .disabled(busy.contains(entry.chat.id))
+            .disabled(busy.contains(busyKey(entry.chat.id, on: owner)))
         }
     }
 
-    private func markRead(_ chatID: UUID) {
-        store.seenReplies.markSeen(chatID)
-        store.markSeen(chatID)
+    private func markRead(_ chatID: UUID, on owner: MobileStore) {
+        owner.seenReplies.markSeen(chatID)
+        owner.markSeen(chatID)
     }
 
     private func markAllRead(_ replyEntries: [MobileActivityEntry]) {
         for entry in replyEntries {
-            markRead(entry.chat.id)
+            markRead(entry.chat.id, on: entry.owner)
         }
     }
 
-    private func togglePin(_ chat: Companion.ChatSummary) {
-        guard busy.insert(chat.id).inserted else { return }
+    private func togglePin(_ chat: Companion.ChatSummary, on owner: MobileStore) {
+        let key = busyKey(chat.id, on: owner)
+        guard busy.insert(key).inserted else { return }
         let next = chat.pinnedRank == nil
         Task { @MainActor in
-            defer { busy.remove(chat.id) }
+            defer { busy.remove(key) }
             do {
-                _ = try await store.setPinned(chat.id, next)
-                await store.loadChats()
+                _ = try await owner.setPinned(chat.id, next)
+                await owner.loadChats()
             } catch { problem = error.localizedDescription }
         }
     }
 
-    private func entry(_ chat: Companion.ChatSummary, reply: Companion.TurnCompletion?) -> MobileActivityEntry {
-        let parent = chat.sidequestOf.flatMap { parentID in chats.first { $0.id == parentID } }
-        return MobileActivityEntry(chat: chat, reply: reply, source: parent.map { $0.project ?? $0.title })
+    private func entry(_ chat: Companion.ChatSummary, reply: Companion.TurnCompletion?, on owner: MobileStore, in ownerChats: [Companion.ChatSummary]) -> MobileActivityEntry {
+        let parent = chat.sidequestOf.flatMap { parentID in ownerChats.first { $0.id == parentID } }
+        return MobileActivityEntry(owner: owner, chat: chat, reply: reply, source: parent.map { $0.project ?? $0.title })
     }
 
     private func dismiss(_ entry: MobileActivityEntry) {
-        store.dismissals.dismiss(entry.chat, reply: entry.reply, activity: activity)
+        entry.owner.dismissals.dismiss(entry.chat, reply: entry.reply, activity: ownerActivity(entry.owner))
     }
 
-    private func manage(_ chat: Companion.ChatSummary, deleting: Bool) {
-        let action = ManagementAction(chat: chat, deleting: deleting)
+    private func manage(_ chat: Companion.ChatSummary, on owner: MobileStore, deleting: Bool) {
+        let action = ManagementAction(owner: owner, chat: chat, deleting: deleting)
         if deleting || chat.isRunning { pending = action }
         else { perform(action) }
     }
 
     private func perform(_ action: ManagementAction) {
-        guard busy.insert(action.chat.id).inserted else { return }
+        let key = busyKey(action.chat.id, on: action.owner)
+        guard busy.insert(key).inserted else { return }
         Task { @MainActor in
-            defer { busy.remove(action.chat.id) }
+            defer { busy.remove(key) }
             do {
-                if action.deleting { try await store.deleteChat(action.chat.id) }
-                else { _ = try await store.setArchived(true, chat: action.chat.id) }
-                await store.loadChats()
+                if action.deleting { try await action.owner.deleteChat(action.chat.id) }
+                else { _ = try await action.owner.setArchived(true, chat: action.chat.id) }
+                await action.owner.loadChats()
             } catch { problem = error.localizedDescription }
         }
     }
@@ -1042,12 +1210,12 @@ struct MobileNewReplies: View {
 /// (when that session is still listed), as the lists nest them.
 private enum MobileActivityGroup: Identifiable {
     case grid([MobileActivityEntry])
-    case family(Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry])
+    case family(owner: MobileStore, parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry])
 
     var id: String {
         switch self {
         case .grid(let run): "grid:" + (run.first?.id ?? "")
-        case .family(let parent, _, _): "family:" + parent.id.uuidString
+        case .family(let owner, let parent, _, _): "family:\(owner.computerKey):\(parent.id.uuidString)"
         }
     }
 
@@ -1069,44 +1237,66 @@ private enum MobileActivityGroup: Identifiable {
     /// Families in the order their first entry comes, each the session (its own entry, if it
     /// has one) and its children (active ones first, followed by any idle subchats/worktrees/etc.
     /// so nested threads are always reachable from the card); the rest in runs that share rows.
-    static func segments(_ entries: [MobileActivityEntry], chats: [Companion.ChatSummary]) -> [MobileActivityGroup] {
-        let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var childrenByParent: [UUID: [Companion.ChatSummary]] = [:]
-        for chat in chats {
-            if let parentID = ChatListView.nestingParent(chat, in: byID) {
-                childrenByParent[parentID, default: []].append(chat)
+    /// Grouping stays strictly within each Mac so identical UUIDs on different Macs never mix.
+    @MainActor static func segments(_ entries: [MobileActivityEntry], chatsByHost: [String: [Companion.ChatSummary]]) -> [MobileActivityGroup] {
+        struct HostChatKey: Hashable {
+            let host: String
+            let id: UUID
+        }
+        var childrenByParent: [HostChatKey: [Companion.ChatSummary]] = [:]
+        for (host, chats) in chatsByHost {
+            let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for chat in chats {
+                if let parentID = ChatListView.nestingParent(chat, in: byID) {
+                    childrenByParent[HostChatKey(host: host, id: parentID), default: []].append(chat)
+                }
             }
         }
-        var activeChildren: [UUID: [MobileActivityEntry]] = [:]
-        var parents: [UUID: Companion.ChatSummary] = [:]
+        var activeChildren: [HostChatKey: [MobileActivityEntry]] = [:]
+        var parents: [HostChatKey: (MobileStore, Companion.ChatSummary)] = [:]
         for entry in entries {
-            if let parent = parent(of: entry, in: chats) {
-                activeChildren[parent.id, default: []].append(entry)
-                parents[parent.id] = parent
-            } else if childrenByParent[entry.chat.id] != nil {
-                parents[entry.chat.id] = entry.chat
+            let host = entry.owner.computerKey
+            let hostChats = chatsByHost[host] ?? []
+            if let parent = parent(of: entry, in: hostChats) {
+                let key = HostChatKey(host: host, id: parent.id)
+                activeChildren[key, default: []].append(entry)
+                parents[key] = (entry.owner, parent)
+            } else {
+                let key = HostChatKey(host: host, id: entry.chat.id)
+                if childrenByParent[key] != nil {
+                    parents[key] = (entry.owner, entry.chat)
+                }
             }
         }
-        var heads: [UUID: MobileActivityEntry] = [:]
-        for entry in entries where parent(of: entry, in: chats) == nil && parents[entry.chat.id] != nil {
-            if heads[entry.chat.id] == nil { heads[entry.chat.id] = entry }
+        var heads: [HostChatKey: MobileActivityEntry] = [:]
+        for entry in entries {
+            let host = entry.owner.computerKey
+            let hostChats = chatsByHost[host] ?? []
+            let key = HostChatKey(host: host, id: entry.chat.id)
+            if parent(of: entry, in: hostChats) == nil && parents[key] != nil && heads[key] == nil {
+                heads[key] = entry
+            }
         }
-        func mergedChildren(for parentID: UUID) -> [MobileActivityEntry] {
-            let active = activeChildren[parentID] ?? []
+        func mergedChildren(for key: HostChatKey, owner: MobileStore) -> [MobileActivityEntry] {
+            let active = activeChildren[key] ?? []
             let activeIDs = Set(active.map(\.chat.id))
-            let idle = (childrenByParent[parentID] ?? [])
+            let idle = (childrenByParent[key] ?? [])
                 .filter { !activeIDs.contains($0.id) }
-                .map { MobileActivityEntry(chat: $0, reply: nil, source: nil) }
+                .map { MobileActivityEntry(owner: owner, chat: $0, reply: nil, source: nil) }
             return active + idle
         }
-        var result: [MobileActivityGroup] = [], run: [MobileActivityEntry] = [], placed = Set<UUID>()
+        var result: [MobileActivityGroup] = [], run: [MobileActivityEntry] = [], placed = Set<HostChatKey>()
         func flush() { if !run.isEmpty { result.append(.grid(run)); run = [] } }
         for entry in entries {
-            let family = parent(of: entry, in: chats)?.id ?? (parents[entry.chat.id] != nil ? entry.chat.id : nil)
-            if let family {
-                guard placed.insert(family).inserted, let parent = parents[family] else { continue }
+            let host = entry.owner.computerKey
+            let hostChats = chatsByHost[host] ?? []
+            let selfKey = HostChatKey(host: host, id: entry.chat.id)
+            let familyKey: HostChatKey? = parent(of: entry, in: hostChats).map { HostChatKey(host: host, id: $0.id) }
+                ?? (parents[selfKey] != nil ? selfKey : nil)
+            if let familyKey {
+                guard placed.insert(familyKey).inserted, let (owner, parent) = parents[familyKey] else { continue }
                 flush()
-                result.append(.family(parent, head: heads[family], children: mergedChildren(for: family)))
+                result.append(.family(owner: owner, parent: parent, head: heads[familyKey], children: mergedChildren(for: familyKey, owner: owner)))
             } else { run.append(entry) }
         }
         flush()
@@ -1123,19 +1313,20 @@ private enum MobileActivityGroup: Identifiable {
         var plain = false
         var id: String { (plain ? "plain:" : "") + entry.id }
     }
-    static func flattened(_ entries: [MobileActivityEntry], chats: [Companion.ChatSummary]) -> [Row] {
-        segments(entries, chats: chats).flatMap { segment -> [Row] in
+    @MainActor static func flattened(_ entries: [MobileActivityEntry], chatsByHost: [String: [Companion.ChatSummary]]) -> [Row] {
+        segments(entries, chatsByHost: chatsByHost).flatMap { segment -> [Row] in
             switch segment {
             case .grid(let run): return run.map { Row(entry: $0) }
-            case .family(let parent, let head, let children):
+            case .family(let owner, let parent, let head, let children):
                 return [head.map { Row(entry: $0, quests: children) }
-                        ?? Row(entry: MobileActivityEntry(chat: parent, reply: nil, source: nil), quests: children, plain: true)]
+                        ?? Row(entry: MobileActivityEntry(owner: owner, chat: parent, reply: nil, source: nil), quests: children, plain: true)]
             }
         }
     }
 }
 
 private struct MobileActivityEntry: Identifiable, Equatable {
+    let owner: MobileStore
     var chat: Companion.ChatSummary
     let reply: Companion.TurnCompletion?
     let source: String?
@@ -1147,25 +1338,34 @@ private struct MobileActivityEntry: Identifiable, Equatable {
     }
     var subtitle: String? { needsYouIn != nil ? chat.subtitle : chat.isSidequest ? chat.sidequestTask ?? chat.subtitle : chat.subtitle }
     var id: String {
-        reply.map { "reply:\($0.id)" }
+        let base = reply.map { "reply:\($0.id)" }
             ?? (needsYouIn != nil ? "needs:\(chat.id)" : chat.isRunning ? "working:\(chat.id)" : "queued:\(chat.id)")
+        return "\(owner.computerKey):\(base)"
     }
     var backend: String { chat.bedrockModel != nil ? "bedrock" : (reply?.backend ?? chat.backend) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.owner === rhs.owner
+            && lhs.chat == rhs.chat
+            && lhs.reply == rhs.reply
+            && lhs.source == rhs.source
+            && lhs.needsYouIn == rhs.needsYouIn
+    }
 }
 
 /// A non-scrolling native table keeps swipe gestures consistent inside both SwiftUI List
 /// and Studio's gallery ScrollView, without stealing vertical scrolling or Back gestures.
 private struct MobileActivityRows: UIViewRepresentable {
     let entries: [MobileActivityEntry]
-    let busy: Set<UUID>
+    let busy: Set<String>
     let now: Date
     /// The Mac can't be reached: working rows show as last seen, not spinning.
     let stale: Bool
-    let open: (Companion.ChatSummary) -> Void
-    let rename: (Companion.ChatSummary) -> Void
+    let open: (MobileActivityEntry) -> Void
+    let rename: (MobileActivityEntry) -> Void
     let dismiss: (MobileActivityEntry) -> Void
-    let archive: (Companion.ChatSummary) -> Void
-    let delete: (Companion.ChatSummary) -> Void
+    let archive: (MobileActivityEntry) -> Void
+    let delete: (MobileActivityEntry) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> ActivityTable {
@@ -1205,6 +1405,7 @@ private struct MobileActivityRows: UIViewRepresentable {
     final class Coordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
         var parent: MobileActivityRows
         init(_ parent: MobileActivityRows) { self.parent = parent }
+        private func busyKey(_ entry: MobileActivityEntry) -> String { "\(entry.owner.computerKey)-\(entry.chat.id.uuidString)" }
         func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { parent.entries.count }
         func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
             let cell = tableView.dequeueReusableCell(withIdentifier: "activity", for: indexPath)
@@ -1213,36 +1414,36 @@ private struct MobileActivityRows: UIViewRepresentable {
         }
         func configure(_ cell: UITableViewCell, at indexPath: IndexPath) {
             let entry = parent.entries[indexPath.row]
-            let busy = parent.busy.contains(entry.chat.id)
-            (cell as? MobileActivityCell)?.configure(entry, busy: busy, now: parent.now, stale: parent.stale)
+            let busy = parent.busy.contains(busyKey(entry))
+            (cell as? MobileActivityCell)?.configure(entry, busy: busy, now: parent.now, stale: entry.owner.isStale)
             var actions = [
-                UIAccessibilityCustomAction(name: "Rename Session") { [weak self] _ in self?.parent.rename(entry.chat); return true },
+                UIAccessibilityCustomAction(name: "Rename Session") { [weak self] _ in self?.parent.rename(entry); return true },
                 UIAccessibilityCustomAction(name: "Dismiss from Activity") { [weak self] _ in self?.parent.dismiss(entry); return true }
             ]
             if !entry.chat.isMainChatterboxThread {
                 actions += [
-                    UIAccessibilityCustomAction(name: "Archive Session") { [weak self] _ in self?.parent.archive(entry.chat); return true },
-                    UIAccessibilityCustomAction(name: "Delete Session") { [weak self] _ in self?.parent.delete(entry.chat); return true }
+                    UIAccessibilityCustomAction(name: "Archive Session") { [weak self] _ in self?.parent.archive(entry); return true },
+                    UIAccessibilityCustomAction(name: "Delete Session") { [weak self] _ in self?.parent.delete(entry); return true }
                 ]
             }
             cell.accessibilityCustomActions = actions
         }
         func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-            let chat = parent.entries[indexPath.row].chat
-            if !parent.busy.contains(chat.id) { parent.open(chat) }
+            let entry = parent.entries[indexPath.row]
+            if !parent.busy.contains(busyKey(entry)) { parent.open(entry) }
         }
         func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
             let entry = parent.entries[indexPath.row]
-            guard !parent.busy.contains(entry.chat.id) else { return nil }
+            guard !parent.busy.contains(busyKey(entry)) else { return nil }
             return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
                 var items: [UIMenuElement] = [
-                    UIAction(title: "Rename", image: UIImage(systemName: "pencil")) { _ in self?.parent.rename(entry.chat) },
+                    UIAction(title: "Rename", image: UIImage(systemName: "pencil")) { _ in self?.parent.rename(entry) },
                     UIAction(title: "Dismiss from Activity", image: UIImage(systemName: "checkmark")) { _ in self?.parent.dismiss(entry) }
                 ]
                 if !entry.chat.isMainChatterboxThread {
                     items += [
-                        UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in self?.parent.archive(entry.chat) },
-                        UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in self?.parent.delete(entry.chat) }
+                        UIAction(title: "Archive", image: UIImage(systemName: "archivebox")) { _ in self?.parent.archive(entry) },
+                        UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { _ in self?.parent.delete(entry) }
                     ]
                 }
                 return UIMenu(children: items)
@@ -1251,7 +1452,7 @@ private struct MobileActivityRows: UIViewRepresentable {
         /// Swiping left clears the row from Activity: all the way, or partway and tap Dismiss.
         func tableView(_ tableView: UITableView, trailingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
             let entry = parent.entries[indexPath.row]
-            guard !parent.busy.contains(entry.chat.id) else { return nil }
+            guard !parent.busy.contains(busyKey(entry)) else { return nil }
             let dismiss = UIContextualAction(style: .normal, title: "Dismiss") { [weak self] _, _, done in
                 done(true)
                 tableView.setEditing(false, animated: false)
@@ -1269,17 +1470,17 @@ private struct MobileActivityRows: UIViewRepresentable {
         /// runs on a full swipe.
         func tableView(_ tableView: UITableView, leadingSwipeActionsConfigurationForRowAt indexPath: IndexPath) -> UISwipeActionsConfiguration? {
             let entry = parent.entries[indexPath.row]
-            guard !parent.busy.contains(entry.chat.id), !entry.chat.isMainChatterboxThread else { return nil }
+            guard !parent.busy.contains(busyKey(entry)), !entry.chat.isMainChatterboxThread else { return nil }
             let archive = UIContextualAction(style: .normal, title: "Archive") { [weak self] _, _, done in
                 done(true)
                 tableView.setEditing(false, animated: false)
-                DispatchQueue.main.async { self?.parent.archive(entry.chat) }
+                DispatchQueue.main.async { self?.parent.archive(entry) }
             }
             archive.backgroundColor = .systemOrange
             let delete = UIContextualAction(style: .normal, title: "Delete") { [weak self] _, _, done in
                 done(true)
                 tableView.setEditing(false, animated: false)
-                DispatchQueue.main.async { self?.parent.delete(entry.chat) }
+                DispatchQueue.main.async { self?.parent.delete(entry) }
             }
             delete.backgroundColor = .systemRed
             let actions = UISwipeActionsConfiguration(actions: [archive, delete])

@@ -666,7 +666,7 @@ struct MobileSettingsSheet: View {
                 #if CHATTERBOX_RELAY
                 if let hosts = store.hosts {
                     Section {
-                        if hosts.paired.count > 1 { MobileHostChoices(hosts: hosts) }
+                        if hosts.paired.count > 1 { MobileHostChoices(hosts: hosts, detailed: true) }
                         Button { addingMac = true } label: {
                             Label("Add Mac", systemImage: "plus")
                         }
@@ -675,7 +675,9 @@ struct MobileSettingsSheet: View {
                     } header: {
                         Text("Macs")
                     } footer: {
-                        Text("Each Mac has its own threads, drafts and queue. Switching keeps your Macs paired.")
+                        Text(hosts.paired.count > 1
+                             ? "All paired Macs stay connected simultaneously. Tap a Mac to inspect its connection settings or unpair it."
+                             : "Add another Mac to stay connected to both at the same time.")
                     }
                 }
                 #endif
@@ -1056,13 +1058,51 @@ struct ListLayoutToggle: View {
 /// The same list is available in Settings and the connection menu.
 struct MobileHostChoices: View {
     let hosts: MobileHosts
+    var detailed = false
+
+    private func connectionSummary(for mac: MobileStore) -> (text: String, online: Bool) {
+        if mac.problem != nil { return ("Offline", false) }
+        if !mac.hasRefreshedChats { return ("Connecting…", false) }
+        if let route = mac.activeRoute, !route.isEmpty { return ("Connected · \(route)", true) }
+        return ("Connected", true)
+    }
 
     var body: some View {
         ForEach(hosts.paired, id: \.hostID) { mac in
             let selected = mac === hosts.active
+            let name = mac.connection?.macName ?? "Mac"
             Button { hosts.select(mac) } label: {
-                Label(mac.connection?.macName ?? "Mac", systemImage: selected ? "checkmark" : "desktopcomputer")
+                if detailed {
+                    let status = connectionSummary(for: mac)
+                    HStack(spacing: 10) {
+                        ComputerIcon(mac.computerLabel)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(name).foregroundStyle(.primary)
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(status.online ? Color.green : Color.secondary.opacity(0.5))
+                                    .frame(width: 7, height: 7)
+                                Text(status.text)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                } else {
+                    Label(name, systemImage: selected ? "checkmark" : "desktopcomputer")
+                }
             }
+            .tint(.primary)
+            .accessibilityLabel(name)
             .accessibilityIdentifier(selected ? "current-mac" : "switch-mac")
             .accessibilityAddTraits(selected ? .isSelected : [])
         }

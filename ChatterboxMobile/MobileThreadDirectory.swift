@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension MobileStore {
-    var computerKey: String { hostID?.uuidString ?? "primary" }
+    nonisolated var computerKey: String { hostID?.uuidString ?? "primary" }
     var computerLabel: String {
         let name = connection?.macName ?? "Mac"
         if name.localizedCaseInsensitiveContains("Mac Studio") { return "Mac Studio" }

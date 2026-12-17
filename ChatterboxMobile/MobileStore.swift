@@ -39,6 +39,29 @@ final class MobileHosts {
     var chatComputerFilter = ""
     var primary: MobileStore? { stores.first { $0.hostID == nil && $0.isPaired } }
     var paired: [MobileStore] { stores.filter(\.isPaired) }
+    var visiblePaired: [MobileStore] {
+        guard paired.count > 1, !chatComputerFilter.isEmpty else { return paired }
+        let matched = paired.filter { $0.computerKey == chatComputerFilter }
+        return matched.isEmpty ? paired : matched
+    }
+
+    /// Keep every paired Mac connected and up to date simultaneously.
+    func refreshAll(force: Bool = false) async {
+        let targets = paired
+        guard !targets.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for mac in targets {
+                group.addTask { @MainActor in
+                    await mac.loadChats(force: force)
+                }
+            }
+        }
+    }
+
+    func hostOwning(chatID: UUID) -> MobileStore? {
+        if active.directoryChats.contains(where: { $0.id == chatID }) { return active }
+        return paired.first { $0.directoryChats.contains(where: { $0.id == chatID }) }
+    }
 
     init() {
         let defaults = AppPreferences.defaults
@@ -852,28 +875,10 @@ final class MobileStore {
 
     // MARK: - Calls
 
-    /// Fetching the other Mac's directory must not launch downloads, flush
-    /// that workspace's drafts, change the widget, or register it for push.
+    /// Refreshes a paired Mac's live chat list, unread state, routes and hubs.
     func refreshDirectory() async {
-        guard isPaired, hosts?.active !== self else { return }
-        let pairing = pairingID
-        do {
-            let since = hasRefreshedChats && problem == nil ? chatList?.revision : nil
-            let data = try await raw("/v1/chats" + (since.map { "?since=\($0)" } ?? ""))
-            guard !Task.isCancelled, pairingID == pairing, isPaired, hosts?.active !== self else { return }
-            if let receipt = try? Companion.decoder.decode(Companion.Unchanged.self, from: data), receipt.unchanged { return }
-            let fresh = try Companion.decoder.decode(Companion.ChatList.self, from: data)
-            hostColors = fresh.modelColors
-            chatList = fresh
-            transcripts.saveList(fresh)
-            hasRefreshedChats = true
-            chatsUpdatedAt = Date()
-            AppPreferences.defaults.set(chatsUpdatedAt, forKey: scoped("chatsUpdatedAt"))
-        } catch {
-            guard !Task.isCancelled, pairingID == pairing, hosts?.active !== self else { return }
-            note(error)
-            if chatList == nil && isPaired { chatList = transcripts.loadList() }
-        }
+        guard isPaired else { return }
+        await loadChats(force: false)
     }
 
     func loadChats(force: Bool = false) async {
@@ -951,7 +956,7 @@ final class MobileStore {
             hasRefreshedChats = true
             transcripts.saveList(fresh)
             Task { await loadHubs() }
-            prefetchRecent()
+            if hosts == nil || hosts?.active === self { prefetchRecent() }
             refreshWidgetUsage()
             await syncPushRegistration()
             if Date().timeIntervalSince(addressesChecked) > 60 { await refreshAddresses() }
@@ -2144,7 +2149,7 @@ final class MobileStore {
             lastAnswered = (result.host, Date())
             if result.host != connection.hosts.first { moveToFront(result.host) }
             if problem != nil { problem = nil }
-            if (hosts == nil || hosts?.active === self), !offlineQueue.isEmpty, !flushingOfflineQueue, !path.hasSuffix("/messages") {
+            if !offlineQueue.isEmpty, !flushingOfflineQueue, !path.hasSuffix("/messages") {
                 Task { @MainActor [weak self] in await self?.flushOfflineQueue() }
             }
             return result.data

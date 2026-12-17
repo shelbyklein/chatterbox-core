@@ -128,10 +128,12 @@ struct ChatListView: View {
     @State private var selectedHubID: UUID?
     @State private var selectedSpaceID: String?
     @State private var selection: UUID?
+    @State private var selectedOwner: MobileStore?
     /// The chat that's open, kept if it drops out of the list (archived on the Mac).
     @State private var opened: Companion.ChatSummary?
     /// Requests outlive transient detail views during split-view navigation.
     @State private var history: MobileChatHistory?
+    @State private var historyOwnerKey: String?
     /// The active fold in this list's coordinates; nil while the device is flat.
     @State private var division: CGRect?
     /// Native collapse/navigation state is used only by the closed-phone layout.
@@ -141,8 +143,18 @@ struct ChatListView: View {
     /// The Studio whose instructions are open.
     @State private var editingStudio: Companion.ChatGroup?
     @State private var selectedStudioID: String?
-    @State private var renaming: Companion.ChatSummary?
-    @State private var promoting: ChatPromotionTarget?
+    private struct OwnedChat: Identifiable {
+        let owner: MobileStore
+        let chat: Companion.ChatSummary
+        var id: String { "\(owner.computerKey)-\(chat.id.uuidString)" }
+    }
+    private struct OwnedPromotion: Identifiable {
+        let owner: MobileStore
+        let target: ChatPromotionTarget
+        var id: String { "\(owner.computerKey)-\(target.id)" }
+    }
+    @State private var renaming: OwnedChat?
+    @State private var promoting: OwnedPromotion?
     @State private var newTitle = ""
     @State private var managementError: String?
     @State private var browsingProjects = false
@@ -155,6 +167,14 @@ struct ChatListView: View {
     @State private var aboutColumn = MobileAboutColumn()
     /// The thread peeked at in that column, kept current like the open one.
     @State private var peekHistory: MobileChatHistory?
+    @State private var peekOwnerKey: String?
+    private var detailOwner: MobileStore { selectedOwner ?? store }
+    private var multiHost: Bool { (store.hosts?.paired.count ?? 0) > 1 }
+    private var railHostsSignature: String {
+        store.hosts?.paired.map {
+            "\($0.computerKey):\($0.problem == nil):\($0.hasRefreshedChats)"
+        }.joined(separator: ",") ?? ""
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -253,9 +273,9 @@ struct ChatListView: View {
             menuSheet = nil
         }
         // This tab's ⋯ menu for the open Duo's rail (MobileRail.swift), kept current as the
-        // page, its Studio, its layout or its menu preferences change.
+        // page, its Studio, its layout, paired Macs or menu preferences change.
         .onAppear { registerRailMenu() }
-        .onChange(of: "\(page)|\(isSelected)|\(showsCards)|\(studioListMode)|\(visibleStudios.first?.id ?? "")|\(menuItemsRaw)|\(showingChatterbox)") { registerRailMenu() }
+        .onChange(of: "\(page)|\(isSelected)|\(showsCards)|\(studioListMode)|\(visibleStudios.first?.id ?? "")|\(menuItemsRaw)|\(showingChatterbox)|\(railHostsSignature)") { registerRailMenu() }
         .sheet(isPresented: $showingArchive, onDismiss: {
             if let chat = archivePick { archivePick = nil; open(chat) }
         }) { MobileArchivedSheet { archivePick = $0 }.environment(store) }
@@ -280,12 +300,15 @@ struct ChatListView: View {
                 open(detail.summary); store.pendingChat = nil
             }
         }
-        .sheet(item: $promoting) { target in
-            ChatPromotionSheet(target: target) { result in open(result.summary); history?.apply(result) }
+        .sheet(item: $promoting) { owned in
+            ChatPromotionSheet(target: owned.target) { result in
+                showChat(result.summary, initial: result, on: owned.owner)
+            }
+            .environment(owned.owner)
         }
-        .alert("Rename Session", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { chat in
+        .alert("Rename Session", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { owned in
             TextField("Name", text: $newTitle)
-            Button("Rename") { rename(chat, to: newTitle.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            Button("Rename") { rename(owned.chat, to: newTitle.trimmingCharacters(in: .whitespacesAndNewlines), on: owned.owner) }
                 .disabled(newTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("Cancel", role: .cancel) { renaming = nil }
         }
@@ -295,9 +318,12 @@ struct ChatListView: View {
         .onChange(of: isAppActive) { _, active in
             if active {
                 if fixedPage == nil || isSelected {
-                    Task { await store.loadChats(force: true) }
+                    Task {
+                        if let hosts = store.hosts, hosts.paired.count > 1 { await hosts.refreshAll(force: true) }
+                        else { await store.loadChats(force: true) }
+                    }
                 }
-                history?.refresh(in: store, force: true)
+                history?.refresh(in: detailOwner, force: true)
                 Task { await MobilePushNotifications.shared.refreshPermission() }
             } else if let selection, MobilePushNotifications.shared.readingChat == selection {
                 MobilePushNotifications.shared.readingChat = nil
@@ -311,10 +337,10 @@ struct ChatListView: View {
         .onChange(of: page) { showThreadList() } // Chats ↔ All on the same tab.
         // Keep request ownership in the stable navigation parent. A detail view can
         // appear without its lifecycle tasks restarting after Back or a column change.
-        .task(id: isAppActive) {
+        .task(id: "\(isAppActive)|\(detailOwner.computerKey)") {
             guard isAppActive else { return }
             while !Task.isCancelled {
-                if selection != nil { await history?.refresh(in: store).value }
+                if selection != nil { await history?.refresh(in: detailOwner).value }
                 do { try await Task.sleep(for: .seconds(history?.detail?.summary.isRunning == true ? 1.2 : 4)) }
                 catch { return }
             }
@@ -407,14 +433,25 @@ struct ChatListView: View {
         .animation(.snappy(duration: 0.25), value: aboutColumn.peek?.id)
         .onChange(of: selection) { aboutColumn.peek = nil }
         .onChange(of: aboutColumn.peek?.id) { _, id in
-            if let id { if peekHistory?.id != id { peekHistory?.cancel(); peekHistory = MobileChatHistory(id: id, cache: store.transcripts) }; peekHistory?.refresh(in: store, force: true) }
-            else { peekHistory?.cancel(); peekHistory = nil }
+            let owner = detailOwner
+            if let id {
+                if peekHistory?.id != id || peekOwnerKey != owner.computerKey {
+                    peekHistory?.cancel()
+                    peekHistory = MobileChatHistory(id: id, cache: owner.transcripts)
+                    peekOwnerKey = owner.computerKey
+                }
+                peekHistory?.refresh(in: owner, force: true)
+            } else {
+                peekHistory?.cancel()
+                peekHistory = nil
+                peekOwnerKey = nil
+            }
         }
         // A peek stays live while it's shown.
-        .task(id: "\(aboutColumn.peek?.id.uuidString ?? "")|\(isAppActive)") {
+        .task(id: "\(aboutColumn.peek?.id.uuidString ?? "")|\(detailOwner.computerKey)|\(isAppActive)") {
             guard aboutColumn.peek != nil, isAppActive else { return }
             while !Task.isCancelled {
-                await peekHistory?.refresh(in: store).value
+                await peekHistory?.refresh(in: detailOwner).value
                 do { try await Task.sleep(for: .seconds(peekHistory?.detail?.summary.isRunning == true ? 1.2 : 4)) } catch { return }
             }
         }
@@ -425,18 +462,20 @@ struct ChatListView: View {
 
     /// The right-hand column: a peeked thread, or About.
     @ViewBuilder private func rightColumn(_ chat: Companion.ChatSummary) -> some View {
+        let owner = detailOwner
         Group {
             if let peek = aboutColumn.peek, let peekHistory, peekHistory.id == peek.id {
                 NavigationStack {
-                    ChatDetailView(chat: peek, open: open, history: peekHistory, closeChat: { aboutColumn.peek = nil })
-                        .id(peek.id)
+                    ChatDetailView(chat: peek, open: { open($0, on: owner) }, history: peekHistory, closeChat: { aboutColumn.peek = nil })
+                        .id("\(owner.computerKey)-\(peek.id.uuidString)")
+                        .environment(owner)
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 Button { aboutColumn.peek = nil } label: { Label("About", systemImage: "chevron.backward") }
                                     .accessibilityIdentifier("peek-back")
                             }
                             ToolbarItem(placement: .topBarTrailing) {
-                                Button { let full = peek; aboutColumn.peek = nil; open(full) } label: {
+                                Button { let full = peek; aboutColumn.peek = nil; open(full, on: owner) } label: {
                                     Label("Open in Full", systemImage: "arrow.up.left.and.arrow.down.right")
                                 }
                                 .accessibilityIdentifier("peek-open-full")
@@ -445,7 +484,7 @@ struct ChatListView: View {
                 }
                 .accessibilityIdentifier("peekColumn")
             } else {
-                NavigationStack { aboutColumnContent(chat) }
+                NavigationStack { aboutColumnContent(chat, owner: owner) }
                     // Swipe right from its left edge to put it away (Shelby, 2026-11-20): a thin
                     // strip, so a swipe never lands on one of its buttons.
                     .overlay(alignment: .leading) {
@@ -468,18 +507,22 @@ struct ChatListView: View {
 
     /// On a closed Duo the system moves bar items into its side rail. Keep the menu
     /// there and give the title and actions the full width above the list.
-    private var allComputers: Bool { page == .all && (store.hosts?.paired.count ?? 0) > 1 }
+    private var allComputers: Bool { page == .all && multiHost }
+    private var showsComputerFilter: Bool { (page == .all || page == .activity) && multiHost }
 
     private func configuredSidebar(railWidth: CGFloat? = nil) -> some View {
         sidebar
             .safeAreaInset(edge: .top, spacing: 0) {
-                if allComputers, let hosts = store.hosts { computerPicker(hosts) }
+                if showsComputerFilter, let hosts = store.hosts { computerPicker(hosts) }
                 else if fixedPage == nil { pagePicker } else if scopes.count > 1, scope != nil { scopePicker }
             }
             .navigationTitle(allComputers ? "Chats" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
             .navigationBarTitleDisplayMode(.inline)
-            .refreshable { await store.loadChats(force: true) }
-            .modifier(ListSearch(wide: sizeClass == .regular, text: $search, prompt: allComputers ? "Search all Macs" : fixedPage.map { "Search \($0.title)" } ?? "Search sessions"))
+            .refreshable {
+                if let hosts = store.hosts, hosts.paired.count > 1 { await hosts.refreshAll(force: true) }
+                else { await store.loadChats(force: true) }
+            }
+            .modifier(ListSearch(wide: sizeClass == .regular, text: $search, prompt: showsComputerFilter ? "Search all Macs" : fixedPage.map { "Search \($0.title)" } ?? "Search sessions"))
             .modifier(WideListHeader(on: railWidth == nil) {
                 pageHeader(showMenu: !MobileRail.shared.isDrawn)
             })
@@ -505,7 +548,7 @@ struct ChatListView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("thread-list-title")
             Spacer(minLength: 4)
-            MobileThreadSearchButton(open: open)
+            MobileThreadSearchButton(open: open, openOnHost: { open($0, on: $1) })
             if let openDeskAction = effectiveOnOpenDesk {
                 Button { openDeskAction(.all) } label: {
                     Image(systemName: store.viewIcon(.desk))
@@ -582,15 +625,45 @@ struct ChatListView: View {
 
     /// Activity is a destination of its own; opening a row uses this page's same detail pane.
     private var activityPage: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            loadingStatus.padding(.horizontal, 16)
-            if let problem = store.problem {
-                MobileProblemCard(problem, updated: store.chatsUpdatedAt) { await store.loadChats() }
-                    .padding(.horizontal, 16).padding(.vertical, 8)
+        let visibleStores = multiHost ? (store.hosts?.visiblePaired ?? [store]) : [store]
+        let hasAnyList = visibleStores.contains { $0.chatList != nil }
+        return VStack(alignment: .leading, spacing: 0) {
+            if !multiHost {
+                loadingStatus.padding(.horizontal, 16)
+                if let problem = store.problem {
+                    MobileProblemCard(problem, updated: store.chatsUpdatedAt) { await store.loadChats() }
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                }
+            } else {
+                ForEach(visibleStores, id: \.computerKey) { mac in
+                    if mac.problem != nil {
+                        Label(mac.computerLabel + " offline · Last known threads", systemImage: "wifi.slash")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .padding(.horizontal, 16).padding(.top, 6)
+                    } else if !mac.hasRefreshedChats {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Connecting to " + mac.computerLabel + "…")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 16).padding(.top, 6)
+                    }
+                }
             }
-            if let list = store.chatList {
-                MobileNewReplies(activity: list.activity ?? [], chats: allChats, summary: summary(for:), open: open,
-                                 rename: beginRename, dedicated: true, query: search, cards: showsCards)
+            if hasAnyList {
+                MobileNewReplies(
+                    activity: store.chatList?.activity ?? [],
+                    chats: allChats,
+                    stores: visibleStores,
+                    summary: summary(for:),
+                    open: open,
+                    openOnHost: { open($0, on: $1) },
+                    rename: { beginRename($0) },
+                    renameOnHost: { beginRename($0, on: $1) },
+                    dedicated: true,
+                    query: search,
+                    cards: showsCards
+                )
             } else { Spacer() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -790,21 +863,10 @@ struct ChatListView: View {
         .pickerStyle(.segmented)
         .padding(.horizontal, 16).padding(.vertical, 8).background(.bar)
         .accessibilityIdentifier("chat-computers")
-        .task(id: isSelected && isAppActive) {
-            guard isSelected && isAppActive else { return }
-            while !Task.isCancelled {
-                for mac in hosts.paired where mac !== hosts.active { await mac.refreshDirectory() }
-                do { try await Task.sleep(for: .seconds(6)) } catch { break }
-            }
-        }
     }
 
     private func open(_ chat: Companion.ChatSummary, on owner: MobileStore) {
-        if owner === store { open(chat); return }
-        guard let hosts = store.hosts, hosts.active === store, owner.isPaired,
-              owner.directoryChats.contains(where: { $0.id == chat.id }) else { return }
-        owner.pendingChat = chat.id
-        hosts.select(owner)
+        showChat(chat, initial: nil, on: owner)
     }
 
     @ViewBuilder private func hostedChats(_ hosts: MobileHosts, cards: Bool) -> some View {
@@ -935,10 +997,10 @@ struct ChatListView: View {
         let owner = hosted?.owner ?? store
         let thumbnail = hosted?.thumbnail ?? (page == .hubs || (page == .all && studioChatIDs.contains(chat.id)))
         return ChatCard(chat: chat, showsThumbnail: thumbnail,
-                        selected: owner === store && sizeClass == .regular && selection == chat.id,
+                        selected: owner === detailOwner && sizeClass == .regular && selection == chat.id,
                         activity: sort == .active ? Self.activityLine(chat) : nil, embedded: embedded) { open(chat, on: owner) }
             .environment(owner)
-            .contextMenu { if owner === store { chatActions(chat) } }
+            .contextMenu { chatActions(chat, on: owner) }
     }
 
     /// A session with its worktrees, work threads, sidequests, and Sidechats: one card with
@@ -946,7 +1008,7 @@ struct ChatListView: View {
     private func familyCard(_ parent: Companion.ChatSummary, _ children: [Companion.ChatSummary], hosted: HostedChatFamily? = nil) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let owner = hosted?.owner ?? store
-        let selected = owner === store && sizeClass == .regular && selection == parent.id
+        let selected = owner === detailOwner && sizeClass == .regular && selection == parent.id
         // A child waiting or working counts for the family; waiting-on-you always wins over the spinner.
         var shown = parent
         if children.contains(where: \.isWaitingOnYou) { shown.isWaitingOnYou = true }
@@ -1302,7 +1364,15 @@ struct ChatListView: View {
     @ViewBuilder
     private var connectionItems: some View {
         let enabled = MobileMenuPreferences.enabledSet(from: menuItemsRaw)
-        if let connection = store.connection { Text("Connected to \(connection.macName)") }
+        if let hosts = store.hosts, hosts.paired.count > 1 {
+            let summary = hosts.paired.map { mac -> String in
+                let state = mac.problem != nil ? "Offline" : mac.hasRefreshedChats ? "Connected" : "Connecting…"
+                return "\(mac.computerLabel) · \(state)"
+            }.joined(separator: "\n")
+            Text(summary)
+        } else if let connection = store.connection {
+            Text("Connected to \(connection.macName)")
+        }
         #if CHATTERBOX_RELAY
         if let hosts = store.hosts, hosts.paired.count > 1 {
             Menu { MobileHostChoices(hosts: hosts) } label: {
@@ -1356,11 +1426,12 @@ struct ChatListView: View {
     }
 
     /// About the open session, as a column on its right: its sections, and Close.
-    private func aboutColumnContent(_ chat: Companion.ChatSummary) -> some View {
+    private func aboutColumnContent(_ chat: Companion.ChatSummary, owner: MobileStore) -> some View {
         let shown = history?.id == chat.id ? history?.detail : nil
         return ScrollView {
-            MobileAboutPanel(summary: shown?.summary ?? chat, detail: shown, chats: store.chatList?.groups.flatMap(\.chats) ?? [],
+            MobileAboutPanel(summary: shown?.summary ?? chat, detail: shown, chats: owner.chatList?.groups.flatMap(\.chats) ?? [],
                              perform: { aboutColumn.send($0) }, sessionActions: true)
+                .environment(owner)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("About")
@@ -1378,12 +1449,14 @@ struct ChatListView: View {
     @ViewBuilder
     private var detail: some View {
         if let chat = selectedChat, let history, history.id == chat.id {
+            let owner = detailOwner
             // NavigationSplitView supplies the detail navigation container. A nested
             // stack can retain the old detail or reset compact-column navigation.
-            ChatDetailView(chat: chat, open: open, history: history, closeChat: closeChat)
-                .id(chat.id)
+            ChatDetailView(chat: chat, open: { open($0, on: owner) }, history: history, closeChat: closeChat)
+                .id("\(owner.computerKey)-\(chat.id.uuidString)")
+                .environment(owner)
                 .onAppear {
-                    if store.hostID == nil && isSelected && isAppActive { MobilePushNotifications.shared.readingChat = chat.id }
+                    if owner.hostID == nil && isSelected && isAppActive { MobilePushNotifications.shared.readingChat = chat.id }
                 }
                 .onDisappear {
                     if MobilePushNotifications.shared.readingChat == chat.id { MobilePushNotifications.shared.readingChat = nil }
@@ -1397,7 +1470,11 @@ struct ChatListView: View {
             ContentUnavailableView {
                 Label("Choose a Session", systemImage: "bubble.left.and.bubble.right")
             } description: {
-                Text("Your sessions from \(store.connection?.macName ?? "your Mac") are in the sidebar.")
+                if let hosts = store.hosts, hosts.paired.count > 1 {
+                    Text("Your sessions from \(hosts.paired.map(\.computerLabel).joined(separator: " and ")) are in the sidebar.")
+                } else {
+                    Text("Your sessions from \(store.connection?.macName ?? "your Mac") are in the sidebar.")
+                }
             } actions: {
                 // The list is a shelf here, and may be put away.
                 if aboutColumn.listShelf, !aboutColumn.listShown {
@@ -1446,12 +1523,13 @@ struct ChatListView: View {
         }
     }
 
-    private func archive(_ chat: Companion.ChatSummary) {
+    private func archive(_ chat: Companion.ChatSummary, on owner: MobileStore? = nil) {
         guard !chat.isMainChatterboxThread else { return }
+        let target = owner ?? store
         Task {
-            _ = try? await store.setArchived(true, chat: chat.id)
-            if selection == chat.id { closeChat() }
-            await store.loadChats()
+            _ = try? await target.setArchived(true, chat: chat.id)
+            if selection == chat.id && detailOwner === target { closeChat() }
+            await target.loadChats()
         }
     }
 
@@ -1461,9 +1539,11 @@ struct ChatListView: View {
             MobilePushNotifications.shared.readingChat = nil
         }
         selection = nil
+        selectedOwner = nil
         opened = nil
         history?.cancel()
         history = nil
+        historyOwnerKey = nil
         compactColumn = .sidebar
     }
 
@@ -1472,25 +1552,30 @@ struct ChatListView: View {
         if aboutColumn.listShelf { aboutColumn.listShown = true }
     }
 
-    private func beginRename(_ chat: Companion.ChatSummary) {
+    private func beginRename(_ chat: Companion.ChatSummary, on owner: MobileStore? = nil) {
         newTitle = chat.title
-        renaming = chat
+        renaming = OwnedChat(owner: owner ?? store, chat: chat)
     }
 
-    private func rename(_ chat: Companion.ChatSummary, to title: String) {
+    private func rename(_ chat: Companion.ChatSummary, to title: String, on owner: MobileStore? = nil) {
         guard !title.isEmpty else { return }
+        let target = owner ?? store
         Task {
             do {
-                let result = try await store.rename(chat.id, to: title)
-                if selection == chat.id { opened = result.summary; history?.refresh(in: store, force: true) }
-                await store.loadChats()
+                let result = try await target.rename(chat.id, to: title)
+                if selection == chat.id && detailOwner === target {
+                    opened = result.summary
+                    history?.refresh(in: target, force: true)
+                }
+                await target.loadChats()
             } catch { managementError = error.localizedDescription }
         }
     }
 
-    private func pin(_ chat: Companion.ChatSummary, _ pinned: Bool) {
+    private func pin(_ chat: Companion.ChatSummary, _ pinned: Bool, on owner: MobileStore? = nil) {
+        let target = owner ?? store
         Task {
-            do { try await store.setPinned(chat.id, pinned) } catch { managementError = error.localizedDescription }
+            do { try await target.setPinned(chat.id, pinned) } catch { managementError = error.localizedDescription }
         }
     }
 
@@ -1498,13 +1583,13 @@ struct ChatListView: View {
     private func listRow(_ content: some View, _ chat: Companion.ChatSummary, owner: MobileStore, top: Bool = true, bottom: Bool = true) -> some View {
         let regular = sizeClass == .regular
         return content.environment(owner)
-            .listRowBackground(regular ? (owner === store && selection == chat.id ? AnyView(Color.primary.opacity(0.08)) : nil)
+            .listRowBackground(regular ? (owner === detailOwner && selection == chat.id ? AnyView(Color.primary.opacity(0.08)) : nil)
                                : AnyView(rowShape(top: top, bottom: bottom, selected: false)))
             .listRowSeparator(regular ? .automatic : .hidden)
-            .contextMenu { if owner === store { chatActions(chat) } }
+            .contextMenu { chatActions(chat, on: owner) }
             .swipeActions(edge: .trailing) {
-                if owner === store && !chat.isMainChatterboxThread {
-                    Button(role: .destructive) { archive(chat) } label: { Label("Archive", systemImage: "archivebox") }
+                if !chat.isMainChatterboxThread {
+                    Button(role: .destructive) { archive(chat, on: owner) } label: { Label("Archive", systemImage: "archivebox") }
                 }
             }
     }
@@ -1526,22 +1611,23 @@ struct ChatListView: View {
         EdgeInsets(top: top ? 12 : 8, leading: 28 + leading, bottom: bottom ? 22 : 8, trailing: 28)
     }
 
-    @ViewBuilder private func chatActions(_ chat: Companion.ChatSummary) -> some View {
+    @ViewBuilder private func chatActions(_ chat: Companion.ChatSummary, on owner: MobileStore? = nil) -> some View {
+        let target = owner ?? store
         // Pins are the Mac's: worktrees, sidechats and work threads stay with their session there.
         if chat.worktreeBranch == nil, chat.sidechatOf == nil, chat.workOf == nil {
-            Button { pin(chat, chat.pinnedRank == nil) } label: {
+            Button { pin(chat, chat.pinnedRank == nil, on: target) } label: {
                 Label(chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: chat.pinnedRank == nil ? "pin" : "pin.slash")
             }
         }
-        Button { beginRename(chat) } label: { Label("Rename", systemImage: "pencil") }
+        Button { beginRename(chat, on: target) } label: { Label("Rename", systemImage: "pencil") }
         if chat.canPromote == true {
-            Button { promoting = .init(chat: chat, kind: .studio) } label: { Label("Move to Studio…", systemImage: "paintpalette") }
+            Button { promoting = OwnedPromotion(owner: target, target: .init(chat: chat, kind: .studio)) } label: { Label("Move to Studio…", systemImage: "paintpalette") }
                 .disabled(chat.isRunning)
-            Button { promoting = .init(chat: chat, kind: .project) } label: { Label("Make Project…", systemImage: "folder.badge.plus") }
+            Button { promoting = OwnedPromotion(owner: target, target: .init(chat: chat, kind: .project)) } label: { Label("Make Project…", systemImage: "folder.badge.plus") }
                 .disabled(chat.isRunning)
         }
         if !chat.isMainChatterboxThread {
-            Button(role: .destructive) { archive(chat) } label: { Label("Archive", systemImage: "archivebox") }
+            Button(role: .destructive) { archive(chat, on: target) } label: { Label("Archive", systemImage: "archivebox") }
         }
     }
 
@@ -1552,19 +1638,22 @@ struct ChatListView: View {
     }
 
     private func open(_ chat: Companion.ChatSummary) {
-        showChat(chat, initial: nil)
+        showChat(chat, initial: nil, on: store)
     }
 
-    private func showChat(_ chat: Companion.ChatSummary, initial: Companion.ChatDetail?) {
+    private func showChat(_ chat: Companion.ChatSummary, initial: Companion.ChatDetail?, on owner: MobileStore? = nil) {
+        let target = owner ?? store
         if aboutColumn.listShown { withAnimation(.snappy(duration: 0.25)) { aboutColumn.listShown = false } }
+        selectedOwner = target
         opened = chat
         selection = chat.id
-        if history?.id != chat.id {
+        if history?.id != chat.id || historyOwnerKey != target.computerKey {
             history?.cancel()
-            history = MobileChatHistory(id: chat.id, cache: store.transcripts)
+            history = MobileChatHistory(id: chat.id, cache: target.transcripts)
+            historyOwnerKey = target.computerKey
         }
         if let initial { history?.apply(initial) }
-        else { history?.refresh(in: store, force: true) }
+        else { history?.refresh(in: target, force: true) }
         compactColumn = .detail
     }
 
@@ -1586,7 +1675,10 @@ struct ChatListView: View {
 
     private var selectedChat: Companion.ChatSummary? {
         guard let selection else { return nil }
-        return allChats.first { $0.id == selection } ?? (opened?.id == selection ? opened : nil)
+        let owner = detailOwner
+        return owner.chatList?.groups.lazy.flatMap(\.chats).first { $0.id == selection }
+            ?? owner.chatList?.directoryExtras?.first { $0.id == selection }
+            ?? (opened?.id == selection ? opened : nil)
     }
 }
 
@@ -1901,9 +1993,10 @@ struct MobileSidechatPrompt: ViewModifier {
 /// Wait until the sheet has closed before changing a navigation column or tab.
 struct MobileThreadSearchButton: View {
     let open: (Companion.ChatSummary) -> Void
+    var openOnHost: ((Companion.ChatSummary, MobileStore) -> Void)? = nil
     @Environment(MobileStore.self) private var store
     @State private var presented = false
-    @State private var selection: Companion.ChatSummary?
+    @State private var selection: (Companion.ChatSummary, MobileStore)?
 
     var body: some View {
         Button { presented = true } label: {
@@ -1917,9 +2010,16 @@ struct MobileThreadSearchButton: View {
         .accessibilityHint("Search active and archived threads across all tabs")
         .accessibilityIdentifier("chatterbox-search")
         .sheet(isPresented: $presented, onDismiss: {
-            if let chat = selection { selection = nil; open(chat) }
+            if let (chat, owner) = selection {
+                selection = nil
+                if let openOnHost { openOnHost(chat, owner) }
+                else { open(chat) }
+            }
         }) {
-            MobileGlobalSearch { selection = $0 }.environment(store)
+            MobileGlobalSearch(allHosts: openOnHost != nil) { chat, owner in
+                selection = (chat, owner)
+            }
+            .environment(store)
         }
         .onChange(of: store.dismissSheetsToken) {
             selection = nil
@@ -1931,21 +2031,40 @@ struct MobileThreadSearchButton: View {
 /// Search all available summaries, independently of the current tab and project filter.
 /// Only the archive needs a network request, so active matches stay available offline.
 private struct MobileGlobalSearch: View {
+    let allHosts: Bool
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @FocusState private var focused: Bool
     @State private var indexed: [Match] = []
     @State private var archiveQuery = ""
-    @State private var archived: [Companion.ChatSummary] = []
+    @State private var archived: [ArchivedMatch] = []
     @State private var archiveFailed = false
-    let pick: (Companion.ChatSummary) -> Void
+    let pick: (Companion.ChatSummary, MobileStore) -> Void
 
     private struct Match: Identifiable {
+        let owner: MobileStore
         let chat: Companion.ChatSummary
         let place: String
         let haystack: String
-        var id: UUID { chat.id }
+        var id: String { "\(owner.computerKey)-\(chat.id.uuidString)" }
+    }
+
+    private struct ArchivedMatch: Identifiable {
+        let owner: MobileStore
+        let chat: Companion.ChatSummary
+        var id: String { "\(owner.computerKey)-\(chat.id.uuidString)" }
+    }
+
+    private var searchedStores: [MobileStore] {
+        guard allHosts, let paired = store.hosts?.paired, paired.count > 1 else { return [store] }
+        return paired
+    }
+
+    private var showsComputerIcon: Bool { searchedStores.count > 1 }
+
+    private var revisionsKey: String {
+        searchedStores.map { "\($0.computerKey):\($0.chatListRevision)" }.joined(separator: "|")
     }
 
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1953,20 +2072,22 @@ private struct MobileGlobalSearch: View {
     /// Precomputes deduplicated, recency-sorted search entries once per chat list update
     /// so typing filters in-memory strings without rebuilding parent maps or re-sorting.
     private func rebuildIndex() {
-        let groups = store.chatList?.groups ?? []
-        let parents = Dictionary(groups.flatMap(\.chats).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var seen = Set<UUID>()
         var matches: [Match] = []
-        matches.reserveCapacity(parents.count)
-        for group in groups {
-            for chat in group.chats where seen.insert(chat.id).inserted {
-                let parent = chat.nestedParentID.flatMap { parents[$0] }
-                let location = [chat.hubName ?? group.title, chat.spaceName, parent?.title]
-                    .compactMap { $0 }.joined(separator: " › ")
-                let text = [chat.title, chat.project, chat.subtitle, location, chat.worktreeBranch,
-                            chat.threadFolder, parent?.project, chat.tags?.joined(separator: " ")]
-                    .compactMap { $0 }.joined(separator: " ")
-                matches.append(Match(chat: chat, place: location, haystack: text))
+        for owner in searchedStores {
+            let groups = owner.chatList?.groups ?? []
+            let parents = Dictionary(groups.flatMap(\.chats).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            var seen = Set<UUID>()
+            for group in groups {
+                for chat in group.chats where seen.insert(chat.id).inserted {
+                    let parent = chat.nestedParentID.flatMap { parents[$0] }
+                    let location = [chat.hubName ?? group.title, chat.spaceName, parent?.title]
+                        .compactMap { $0 }.joined(separator: " › ")
+                    let text = [chat.title, chat.project, chat.subtitle, location, chat.worktreeBranch,
+                                chat.threadFolder, parent?.project, chat.tags?.joined(separator: " "),
+                                showsComputerIcon ? owner.computerLabel : nil]
+                        .compactMap { $0 }.joined(separator: " ")
+                    matches.append(Match(owner: owner, chat: chat, place: location, haystack: text))
+                }
             }
         }
         indexed = matches.sorted { $0.chat.updatedAt > $1.chat.updatedAt }
@@ -1993,7 +2114,7 @@ private struct MobileGlobalSearch: View {
             .padding(.top, 20).padding(.horizontal)
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search all sessions", text: $query)
+                TextField(showsComputerIcon ? "Search all Macs" : "Search all sessions", text: $query)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($focused).submitLabel(.search)
                     .accessibilityIdentifier("global-search-field")
@@ -2011,7 +2132,7 @@ private struct MobileGlobalSearch: View {
                 if !active.isEmpty {
                     Section(current.isEmpty ? "Recent sessions" : "Active sessions") {
                         ForEach(active) { match in
-                            result(match.chat, place: match.place)
+                            result(match.chat, owner: match.owner, place: match.place)
                         }
                     }
                 }
@@ -2022,8 +2143,8 @@ private struct MobileGlobalSearch: View {
                         Text("Couldn’t search archived sessions.").foregroundStyle(.secondary)
                     } else if !archived.isEmpty {
                         Section("Archived") {
-                            ForEach(archived) { chat in
-                                result(chat, place: chat.project ?? "Archived")
+                            ForEach(archived) { item in
+                                result(item.chat, owner: item.owner, place: item.chat.project ?? "Archived")
                             }
                         }
                     } else if active.isEmpty {
@@ -2036,7 +2157,7 @@ private struct MobileGlobalSearch: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .onAppear { focused = true }
-        .onChange(of: store.chatListRevision, initial: true) { rebuildIndex() }
+        .onChange(of: revisionsKey, initial: true) { rebuildIndex() }
         .task(id: current) {
             archived = []
             archiveFailed = false
@@ -2044,9 +2165,21 @@ private struct MobileGlobalSearch: View {
             guard !current.isEmpty else { return }
             do {
                 try await Task.sleep(for: .milliseconds(300))
-                let results = try await store.archivedChats(matching: current)
+                let targets = searchedStores
+                var collected: [ArchivedMatch] = []
+                var anySuccess = false
+                for owner in targets {
+                    if let results = try? await owner.archivedChats(matching: current) {
+                        anySuccess = true
+                        collected.append(contentsOf: results.map { ArchivedMatch(owner: owner, chat: $0) })
+                    }
+                }
                 try Task.checkCancellation()
-                archived = results
+                if anySuccess {
+                    archived = collected.sorted { $0.chat.updatedAt > $1.chat.updatedAt }
+                } else {
+                    archiveFailed = true
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 archiveFailed = true
@@ -2055,10 +2188,13 @@ private struct MobileGlobalSearch: View {
         }
     }
 
-    private func result(_ chat: Companion.ChatSummary, place: String) -> some View {
-        Button { pick(chat); dismiss() } label: {
+    private func result(_ chat: Companion.ChatSummary, owner: MobileStore, place: String) -> some View {
+        Button { pick(chat, owner); dismiss() } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 5) {
+                    if showsComputerIcon { ComputerIcon(owner.computerLabel) }
+                    Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
                 Text(chat.title).font(.body.weight(.semibold)).lineLimit(2)
                 if let preview = chat.subtitle, !preview.isEmpty, preview != chat.title {
                     Text(preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
