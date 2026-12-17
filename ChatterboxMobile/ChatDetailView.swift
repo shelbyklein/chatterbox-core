@@ -256,7 +256,7 @@ struct ChatDetailView: View {
     @State private var scrollToBottomHideTask: Task<Void, Never>?
     /// Counts the reader's drags: scroll work queued before one is dropped.
     @State private var scrollWork = ScrollWork()
-    @State private var pinRequests = 0
+    @State private var submissionGeneration = 0
     @State private var layoutRequests = 0
     /// Only an explicit first arrow tap needs space below a short answer.
     @State private var replyJumpID: UUID?
@@ -693,11 +693,12 @@ struct ChatDetailView: View {
                             backend: colorBackend,
                             onRecall: { recallDelayedPrompt() },
                             onSendNow: {
+                                followSubmission()
                                 Task {
                                     await store.flushDelayedPrompt(
                                         for: chat.id,
                                         now: false,
-                                        onDelivered: { history.apply($0); pinRequests += 1; error = nil },
+                                        onDelivered: { history.apply($0); error = nil },
                                         onError: { error = $0 }
                                     )
                                 }
@@ -860,7 +861,10 @@ struct ChatDetailView: View {
                 .animation(.easeOut(duration: 0.18), value: showScrollToBottom)
                 .animation(.easeOut(duration: 0.18), value: atBottom)
             }
-            .onChange(of: pinRequests) { pin(proxy, for: 1.5) }
+            .onChange(of: submissionGeneration) {
+                guard submissionGeneration == scrollWork.generation else { return }
+                pin(proxy, for: 1.5)
+            }
             // About's Outputs: the message a file or draft is in.
             .onChange(of: revealRequest) { _, id in
                 guard let id else { return }
@@ -945,14 +949,24 @@ struct ChatDetailView: View {
         if followingNewest { pin(proxy, for: 1.5) }
     }
 
-    private func jumpInTranscript(_ proxy: ScrollViewProxy) {
-        // A deliberate jump is a reading position. A late send acknowledgement
-        // or the next streaming update must not take the reader to the last line.
+    private func interruptTranscriptScroll() {
         scrollWork.generation += 1
         scrollWork.dragging = false
         if let view = scrollWork.scrollView, view.isDecelerating {
             view.setContentOffset(view.contentOffset, animated: false)
         }
+    }
+
+    /// Start following on submission, even if the Mac takes a while to respond.
+    /// A later drag supersedes the jump and all subsequent transcript revisions respect it.
+    private func followSubmission() {
+        interruptTranscriptScroll()
+        resumeFollowing()
+        submissionGeneration = scrollWork.generation
+    }
+
+    private func jumpInTranscript(_ proxy: ScrollViewProxy) {
+        interruptTranscriptScroll()
         guard !jumpToEnd, let reply = MobileReplyTarget(rows: visibleItems).start() else {
             pin(proxy, for: 0.8)
             return
@@ -965,12 +979,16 @@ struct ChatDetailView: View {
         scheduleHideScrollToBottom()
     }
 
-    private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
-        guard !scrollWork.covered else { return }
+    private func resumeFollowing() {
         if scrollJump != .hidden { hideScrollToBottom() }
         replyJumpID = nil
         history.keepReadingPosition = false
         followingNewest = true
+    }
+
+    private func pin(_ proxy: ScrollViewProxy, for seconds: Double) {
+        guard !scrollWork.covered else { return }
+        resumeFollowing()
         scroll(proxy, to: "bottom", anchor: .bottom, for: seconds)
     }
 
@@ -1393,6 +1411,7 @@ struct ChatDetailView: View {
             answer: { item, answers in perform { try await store.answer(answers, item: item, in: chat.id) } },
             sendQueuedNow: { item in
                 ActiveDraftEditors.commitAll()
+                followSubmission()
                 perform { try await store.sendQueuedNow(item, in: chat.id) }
             },
             editItem: { item, text in
@@ -1408,12 +1427,8 @@ struct ChatDetailView: View {
             },
             markUp: { image in sketch = SketchRequest(background: image) },
             send: { text in
-                let generation = scrollWork.generation
-                perform {
-                    let result = try await store.send(text, images: [], now: false, to: chat.id)
-                    if scrollWork.generation == generation { pinRequests += 1 }
-                    return result
-                }
+                followSubmission()
+                perform { try await store.send(text, images: [], now: false, to: chat.id) }
             },
             copyToPrompt: { text in
                 draft = SendDelayPreference.combine(draft, with: text)
@@ -1487,11 +1502,11 @@ struct ChatDetailView: View {
             Button {
                 guard !retryingRateLimit, !sending else { return }
                 retryingRateLimit = true
+                followSubmission()
                 Task {
                     defer { retryingRateLimit = false }
                     do {
                         history.apply(try await store.retryRateLimit(offer, in: chat.id))
-                        pinRequests += 1
                         error = nil
                     } catch { self.error = error.localizedDescription }
                 }
@@ -1560,6 +1575,7 @@ struct ChatDetailView: View {
         if !now, !queue, SendDelayPreference.isEnabled, !rawText.hasPrefix("!") {
             state.text = ""
             state.images = []
+            followSubmission()
             let generation = scrollWork.generation
             store.stageDelayedPrompt(
                 for: chat.id,
@@ -1568,18 +1584,17 @@ struct ChatDetailView: View {
                 seconds: SendDelayPreference.seconds,
                 onDelivered: { result in
                     history.apply(result, preserveReading: scrollWork.generation != generation)
-                    if scrollWork.generation == generation { pinRequests += 1 }
                     error = nil
                 },
                 onError: { error = $0 }
             )
-            if scrollWork.generation == generation { pinRequests += 1 }
             return
         }
 
         if !queue, store.delayedPrompts[chat.id] != nil {
             state.text = ""
             state.images = []
+            followSubmission()
             let generation = scrollWork.generation
             await store.flushDelayedPrompt(
                 for: chat.id,
@@ -1588,7 +1603,6 @@ struct ChatDetailView: View {
                 now: now && summary.isRunning,
                 onDelivered: { result in
                     history.apply(result, preserveReading: scrollWork.generation != generation)
-                    if scrollWork.generation == generation { pinRequests += 1 }
                     error = nil
                 },
                 onError: { error = $0 }
@@ -1597,6 +1611,7 @@ struct ChatDetailView: View {
         }
 
         guard let submission = state.beginSend() else { return }
+        followSubmission()
         let generation = scrollWork.generation
         let trimmedSubmission = submission.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if queue {
@@ -1625,7 +1640,6 @@ struct ChatDetailView: View {
         if !trimmedSubmission.hasPrefix("!"), !store.offlineQueued(for: chat.id).isEmpty {
             state.finish(submission)
             store.enqueueOffline(text: trimmedSubmission, images: submission.images.map(\.upload), for: chat.id)
-            if scrollWork.generation == generation { pinRequests += 1 }
             error = nil
             Task { await store.flushOfflineQueue() }
             return
@@ -1635,15 +1649,11 @@ struct ChatDetailView: View {
                                               images: submission.images.map(\.upload), now: now, queue: queue, sendNext: sendNext, to: chat.id)
             state.finish(submission)
             history.apply(result, preserveReading: scrollWork.generation != generation)
-            // Follow the actual message, after it exists. A reader who dragged while the send
-            // was in flight keeps their chosen position instead.
-            if scrollWork.generation == generation { pinRequests += 1 }
             error = nil
         } catch let mobileError as MobileError where mobileError.isUnreachable && !trimmedSubmission.hasPrefix("!") {
             // Mac is unreachable: hold on-device so it's never forgotten, and push to the Mac's Queue on reconnect.
             state.finish(submission)
             store.enqueueOffline(text: trimmedSubmission, images: submission.images.map(\.upload), for: chat.id)
-            if scrollWork.generation == generation { pinRequests += 1 }
             self.error = nil
         } catch {
             state.finish(submission, failed: true)
@@ -2108,11 +2118,13 @@ struct ChatDetailView: View {
                     onReorder: { ids in perform { try await store.reorderQueued(ids, in: chat.id) } },
                     onSend: { item in
                         ActiveDraftEditors.commitAll()
+                        followSubmission()
                         perform { try await store.sendQueuedNow(item, in: chat.id) }
                     },
                     onSendNext: { item in perform { try await store.toggleSendNext(item, in: chat.id) } },
                     onSendAll: {
                         ActiveDraftEditors.commitAll()
+                        followSubmission()
                         perform { try await store.sendAllQueued(in: chat.id) }
                     },
                     onEdit: { recallQueuedItem($0) },
