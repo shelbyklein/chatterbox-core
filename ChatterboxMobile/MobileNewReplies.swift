@@ -1097,7 +1097,7 @@ struct MobileNewReplies: View {
                 ForEach(pressures) { item in
                     Button { shownPressure = item.pressure } label: {
                         HStack(spacing: 4) {
-                            if isMultiHost { ComputerIcon(item.owner.computerLabel) }
+                            if isMultiHost { ComputerIcon(item.owner.defaultComputerLabel, displayName: item.owner.computerLabel) }
                             MobilePressurePill(pressure: item.pressure, stale: item.owner.isStale)
                         }
                     }

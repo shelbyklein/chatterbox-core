@@ -706,9 +706,26 @@ private struct AppearanceSettingsView: View {
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                Section("Chat computer icons") {
-                    ComputerIconPicker("MacBook")
-                    ComputerIconPicker("Mac Studio")
+                Section {
+                    ForEach(["MacBook", "Mac Studio"], id: \.self) { key in
+                        LabeledContent {
+                            HStack(spacing: 10) {
+                                ComputerNicknameField(storageKey: key, fallbackName: key)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(maxWidth: 180)
+                                ComputerIconPicker(key, displayName: "")
+                                    .labelsHidden()
+                                    .fixedSize()
+                            }
+                        } label: {
+                            Text(key)
+                        }
+                    }
+                } header: {
+                    Text("Computers")
+                } footer: {
+                    Text("Give each connected computer a nickname and icon. Leave a nickname blank to use its default name.")
+                        .foregroundStyle(.secondary)
                 }
                 Section {
                     Picker("Theme", selection: $themeScheme) {

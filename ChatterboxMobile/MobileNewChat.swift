@@ -101,13 +101,13 @@ struct MobileNewChatPrompt: ViewModifier {
                     .accessibilityIdentifier("new-chat-name")
                 Button("Cancel", role: .cancel) { clear() }
                 let choices = store.hosts?.paired ?? []
-                Button(choices.count > 1 ? "Create on " + (store.connection?.macName ?? "Current Mac") : "Create") {
+                Button(choices.count > 1 ? "Create on " + store.computerFullDisplayName : "Create") {
                     create(in: place, on: store)
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(title.isEmpty || creating)
                 ForEach(choices.filter { $0 !== store }, id: \.hostID) { target in
-                    Button("Create on " + (target.connection?.macName ?? "Mac")) {
+                    Button("Create on " + target.computerFullDisplayName) {
                         create(in: place, on: target)
                     }
                     .disabled(title.isEmpty || creating)
@@ -222,7 +222,7 @@ struct MobileNewChatSheet: View {
             Menu {
                 ForEach(hosts.paired, id: \.hostID) { mac in
                     Button { selectMac(mac) } label: {
-                        Label(mac.connection?.macName ?? "Mac", systemImage: mac === store ? "checkmark" : "desktopcomputer")
+                        Label(mac.computerFullDisplayName, systemImage: mac === store ? "checkmark" : "desktopcomputer")
                     }
                 }
             } label: {
@@ -230,7 +230,7 @@ struct MobileNewChatSheet: View {
                     Label("Run on", systemImage: "desktopcomputer").foregroundStyle(.primary)
                     Spacer()
                     if switchingMac { ProgressView() }
-                    Text(store.connection?.macName ?? "Mac").lineLimit(1)
+                    Text(store.computerFullDisplayName).lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down").font(.caption)
                 }
                 .font(.subheadline.weight(.medium))

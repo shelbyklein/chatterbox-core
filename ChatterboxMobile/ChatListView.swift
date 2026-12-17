@@ -172,7 +172,7 @@ struct ChatListView: View {
     private var multiHost: Bool { (store.hosts?.paired.count ?? 0) > 1 }
     private var railHostsSignature: String {
         store.hosts?.paired.map {
-            "\($0.computerKey):\($0.problem == nil):\($0.hasRefreshedChats)"
+            "\($0.computerKey):\($0.computerLabel):\($0.problem == nil):\($0.hasRefreshedChats)"
         }.joined(separator: ",") ?? ""
     }
 
@@ -1370,8 +1370,8 @@ struct ChatListView: View {
                 return "\(mac.computerLabel) · \(state)"
             }.joined(separator: "\n")
             Text(summary)
-        } else if let connection = store.connection {
-            Text("Connected to \(connection.macName)")
+        } else if store.connection != nil {
+            Text("Connected to \(store.computerFullDisplayName)")
         }
         #if CHATTERBOX_RELAY
         if let hosts = store.hosts, hosts.paired.count > 1 {
@@ -2192,7 +2192,7 @@ private struct MobileGlobalSearch: View {
         Button { pick(chat, owner); dismiss() } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 5) {
-                    if showsComputerIcon { ComputerIcon(owner.computerLabel) }
+                    if showsComputerIcon { ComputerIcon(owner.defaultComputerLabel, displayName: owner.computerLabel) }
                     Text(place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Text(chat.title).font(.body.weight(.semibold)).lineLimit(2)

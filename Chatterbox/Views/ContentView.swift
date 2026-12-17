@@ -148,7 +148,7 @@ struct ContentView: View {
             }
             if model.showingChatsSidebar && Flavor.studioConfigured && computerFilter != Flavor.localComputer,
                let problem = StudioClient.shared.directoryError {
-                Label(Flavor.otherComputer + " offline · Last known threads", systemImage: "wifi.slash")
+                Label(ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer) + " offline · Last known threads", systemImage: "wifi.slash")
                     .font(.caption).foregroundStyle(.secondary).help(problem).padding(.bottom, 6)
             }
             sidebarColumn
@@ -653,7 +653,7 @@ extension ContentView {
                 Picker("Computer", selection: $computerFilter) {
                     Text("All").tag("")
                     ForEach(["MacBook", "Mac Studio"], id: \.self) { name in
-                        HStack { ComputerIcon(name); Text(name) }.tag(name)
+                        HStack { ComputerIcon(name); Text(ComputerNames.shared.displayName(for: name, fallback: name)) }.tag(name)
                     }
                 }.pickerStyle(.inline)
                 Divider()

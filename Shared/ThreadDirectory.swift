@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 
 /// A directory entry is never a conversation or a draft. Different Macs can
@@ -36,6 +37,55 @@ struct ThreadListing: Codable, Identifiable, Equatable {
     }
 }
 
+/// Optional user-chosen nicknames for connected computers (presentation only;
+/// routing and icon preferences keep using the stable computer key).
+@MainActor
+@Observable
+final class ComputerNames {
+    static let shared = ComputerNames()
+    private static let prefix = "chatMachineNickname."
+    private var revision = 0
+
+    private var defaults: UserDefaults {
+        if let suite = ProcessInfo.processInfo.environment["CHATTERBOX_PREFERENCES_SUITE"],
+           let custom = UserDefaults(suiteName: suite) {
+            return custom
+        }
+        return .standard
+    }
+
+    func nickname(for key: String) -> String {
+        _ = revision
+        return defaults.string(forKey: Self.prefix + key) ?? ""
+    }
+
+    func displayName(for key: String, fallback: String) -> String {
+        let custom = nickname(for: key).trimmingCharacters(in: .whitespacesAndNewlines)
+        return custom.isEmpty ? fallback : custom
+    }
+
+    func setNickname(_ value: String, for key: String) {
+        if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            defaults.removeObject(forKey: Self.prefix + key)
+        } else {
+            defaults.set(value, forKey: Self.prefix + key)
+        }
+        revision &+= 1
+    }
+
+    func clear(for key: String) {
+        defaults.removeObject(forKey: Self.prefix + key)
+        revision &+= 1
+    }
+
+    func binding(for key: String) -> Binding<String> {
+        Binding(
+            get: { self.nickname(for: key) },
+            set: { self.setNickname($0, for: key) }
+        )
+    }
+}
+
 /// The symbol is presentation only. Routing always uses the computer and chat IDs.
 enum ComputerSymbols {
     static let choices = [
@@ -51,28 +101,40 @@ enum ComputerSymbols {
 }
 
 struct ComputerIcon: View {
-    let name: String
+    let key: String
+    let displayName: String?
     @AppStorage private var symbol: String
 
-    init(_ name: String) {
-        self.name = name
-        _symbol = AppStorage(wrappedValue: ComputerSymbols.standard(name), "chatMachineIcon." + name)
+    init(_ key: String, displayName: String? = nil) {
+        self.key = key
+        self.displayName = displayName
+        _symbol = AppStorage(wrappedValue: ComputerSymbols.standard(key), "chatMachineIcon." + key)
+    }
+
+    private var shownName: String {
+        displayName ?? ComputerNames.shared.displayName(for: key, fallback: key)
     }
 
     var body: some View {
         Image(systemName: symbol)
             .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            .accessibilityLabel(name).help(name)
+            .accessibilityLabel(shownName).help(shownName)
     }
 }
 
 struct ComputerIconPicker: View {
-    let name: String
+    let key: String
+    let displayName: String?
     @AppStorage private var symbol: String
 
-    init(_ name: String) {
-        self.name = name
-        _symbol = AppStorage(wrappedValue: ComputerSymbols.standard(name), "chatMachineIcon." + name)
+    init(_ key: String, displayName: String? = nil) {
+        self.key = key
+        self.displayName = displayName
+        _symbol = AppStorage(wrappedValue: ComputerSymbols.standard(key), "chatMachineIcon." + key)
+    }
+
+    private var shownName: String {
+        displayName ?? ComputerNames.shared.displayName(for: key, fallback: key)
     }
 
     var body: some View {
@@ -81,12 +143,46 @@ struct ComputerIconPicker: View {
                 Label(choice.1, systemImage: choice.0).tag(choice.0)
             }
         } label: {
-            Label(name, systemImage: symbol)
+            Label(shownName, systemImage: symbol)
         }
         .pickerStyle(.menu)
         #if os(iOS)
         .accessibilityValue(ComputerSymbols.choices.first { $0.0 == symbol }?.1 ?? symbol)
         #endif
-        .accessibilityIdentifier("chat-machine-icon-" + name)
+        .accessibilityIdentifier("chat-machine-icon-" + key)
+    }
+}
+
+struct ComputerNicknameField: View {
+    let storageKey: String
+    let fallbackName: String
+    let identifierKey: String
+
+    init(storageKey: String, fallbackName: String, identifierKey: String? = nil) {
+        self.storageKey = storageKey
+        self.fallbackName = fallbackName
+        self.identifierKey = identifierKey ?? fallbackName
+    }
+
+    private var names: ComputerNames { .shared }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField(fallbackName, text: names.binding(for: storageKey))
+                #if os(iOS)
+                .textInputAutocapitalization(.words)
+                #endif
+                .accessibilityIdentifier("chat-machine-nickname-" + identifierKey)
+            if !names.nickname(for: storageKey).isEmpty {
+                Button {
+                    names.clear(for: storageKey)
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset \(fallbackName) nickname")
+            }
+        }
     }
 }

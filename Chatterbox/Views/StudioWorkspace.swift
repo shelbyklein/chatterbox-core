@@ -3,11 +3,13 @@ import SwiftUI
 
 struct StudioHostPicker: View {
     @Bindable var client: StudioClient
+    private var localName: String { ComputerNames.shared.displayName(for: Flavor.localComputer, fallback: Flavor.localComputer) }
+    private var otherName: String { ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer) }
     var body: some View {
         HStack(spacing: 7) {
             Menu {
-                Button { client.leave() } label: { Label(Flavor.localComputer, systemImage: client.active ? (Flavor.onStudio ? "macstudio" : "laptopcomputer") : "checkmark") }
-                Button { client.enter() } label: { Label(Flavor.otherComputer, systemImage: client.active ? "checkmark" : (Flavor.onStudio ? "laptopcomputer" : "macstudio")) }
+                Button { client.leave() } label: { Label(localName, systemImage: client.active ? (Flavor.onStudio ? "macstudio" : "laptopcomputer") : "checkmark") }
+                Button { client.enter() } label: { Label(otherName, systemImage: client.active ? "checkmark" : (Flavor.onStudio ? "laptopcomputer" : "macstudio")) }
             } label: {
                 HStack(spacing: 7) {
                     if client.active {
@@ -15,11 +17,11 @@ struct StudioHostPicker: View {
                     } else {
                         ComputerIcon(Flavor.localComputer)
                     }
-                    Text(client.active ? Flavor.otherComputer : Flavor.localComputer).fontWeight(.medium)
+                    Text(client.active ? otherName : localName).fontWeight(.medium)
                 }
             }
             .fixedSize()
-            .accessibilityLabel(client.active ? Flavor.otherComputer + ", " + client.status : Flavor.localComputer)
+            .accessibilityLabel(client.active ? otherName + ", " + client.status : localName)
             .accessibilityIdentifier("studio-host-picker")
             .help("Switch Macs")
             if client.active {
@@ -117,7 +119,7 @@ struct StudioWorkspace: View {
                         .buttonStyle(.plain).help("New Chat").accessibilityLabel("New Chat")
                 }
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Search " + Flavor.otherComputer, text: $search).textFieldStyle(.plain)
+                TextField("Search " + ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer), text: $search).textFieldStyle(.plain)
                 if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
             }.padding(9).background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 10))
             if let catalog = client.catalog {
@@ -140,7 +142,7 @@ struct StudioWorkspace: View {
                     Image(systemName: "bubble.left.fill")
                     Text("Chatterbox").fontWeight(.semibold)
                     Spacer()
-                    Text(Flavor.localComputer).font(.caption).foregroundStyle(.secondary)
+                    Text(ComputerNames.shared.displayName(for: Flavor.localComputer, fallback: Flavor.localComputer)).font(.caption).foregroundStyle(.secondary)
                     Image(systemName: "arrow.turn.up.left").font(.caption)
                 }.padding(12).background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
             }.buttonStyle(.plain).help("Return to Chatterbox on this Mac")
@@ -149,7 +151,7 @@ struct StudioWorkspace: View {
                 Text(client.connected ? "Encrypted connection" : client.status)
                 Spacer()
                 Button { Task { await client.refresh(force: true) } } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.plain).keyboardShortcut("r").help("Refresh " + Flavor.otherComputer)
+                    .buttonStyle(.plain).keyboardShortcut("r").help("Refresh " + ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer))
             }.font(.caption).foregroundStyle(.secondary)
         }.padding(12).background(.bar)
     }
@@ -211,9 +213,10 @@ struct StudioWorkspace: View {
             HStack(spacing: 10) {
                 if !embedded { Button { showList.toggle() } label: { Image(systemName: "sidebar.left") }.buttonStyle(.plain).help("Toggle threads") }
                 if let thread = client.current { icon(thread) }
-                Text(client.selectedTitle ?? Flavor.otherComputer).font(.headline).lineLimit(1)
+                let otherName = ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer)
+                Text(client.selectedTitle ?? otherName).font(.headline).lineLimit(1)
                 Spacer()
-                Text(Flavor.otherComputer).foregroundStyle(.secondary).font(.callout)
+                Text(otherName).foregroundStyle(.secondary).font(.callout)
                 Circle().fill(color).frame(width: 8, height: 8).accessibilityLabel(client.status)
             }.padding(.horizontal, 18).frame(height: 48)
             Divider()
@@ -234,7 +237,7 @@ struct StudioWorkspace: View {
                 if client.problem == nil { ProgressView() }
                 else {
                     Label(cached.title, systemImage:"wifi.slash").font(.headline)
-                    Text("Draft saved on " + Flavor.localComputer + ". Sending is disabled until the host reconnects.")
+                    Text("Draft saved on " + ComputerNames.shared.displayName(for: Flavor.localComputer, fallback: Flavor.localComputer) + ". Sending is disabled until the host reconnects.")
                         .foregroundStyle(.secondary).font(.callout)
                 }
                 Spacer()
@@ -242,9 +245,10 @@ struct StudioWorkspace: View {
                          updatedAt:cached.date,archivedAt:nil,assistantID:nil,items:[]),
                          running:false,revision:0,summary:nil,totalCount:nil,pendingItems:nil))
             } else if client.problem != nil {
-                ContentUnavailableView(Flavor.otherComputer + " offline", systemImage: "wifi.slash", description: Text("Your drafts are saved on this Mac."))
-            } else if !client.connected { Spacer(); ProgressView("Connecting to " + Flavor.otherComputer + "…"); Spacer() }
-            else { ContentUnavailableView("No active threads", systemImage: "bubble.left.and.bubble.right", description: Text("Open a chat in \(Flavor.studioHost.appName) on \(Flavor.otherComputer) to see it here.")) }
+                let otherName = ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer)
+                ContentUnavailableView(otherName + " offline", systemImage: "wifi.slash", description: Text("Your drafts are saved on this Mac."))
+            } else if !client.connected { Spacer(); ProgressView("Connecting to " + ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer) + "…"); Spacer() }
+            else { ContentUnavailableView("No active threads", systemImage: "bubble.left.and.bubble.right", description: Text("Open a chat in \(Flavor.studioHost.appName) on \(ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer)) to see it here.")) }
         }
     }
 

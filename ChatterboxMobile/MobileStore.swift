@@ -834,6 +834,7 @@ final class MobileStore {
         transcripts.clear()
         imageCache.clear()
         clearOfflineQueue()
+        ComputerNames.shared.clear(for: computerKey)
         prefetched = [:]
         // Capture the authenticated request before erasing pairing. Best effort; removing
         // the device on the Mac always revokes it, even when this phone is offline.

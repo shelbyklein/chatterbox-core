@@ -257,10 +257,11 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             for (index, item) in next.enumerated() { toolbar.insertItem(withItemIdentifier: item, at: index) }
         }
         if showingStudio {
-            let name = client.selectedTitle ?? Flavor.otherComputer
+            let otherName = ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer)
+            let name = client.selectedTitle ?? otherName
             titleLabel.stringValue = name
             titleLabel.toolTip = name
-            window?.title = name + " — " + Flavor.otherComputer
+            window?.title = name + " — " + otherName
             return
         }
         let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
@@ -268,7 +269,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         let desk = model.showingDesk
         let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
             : model.showingHome ? (desk ? "Desk" : "Studios")
-            : client.active ? client.selectedTitle ?? Flavor.otherComputer
+            : client.active ? client.selectedTitle ?? ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer)
             : model.selected?.title ?? session?.title ?? (model.showingHubs ? (model.hub(model.selectedHubID)?.name ?? "Hubs") : model.showingAgentsSidebar ? "Agents" : Flavor.current.appName)
         if window?.title != title { window?.title = title }
         if titleLabel.stringValue != title { titleLabel.stringValue = title }

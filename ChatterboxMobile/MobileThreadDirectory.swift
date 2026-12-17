@@ -2,11 +2,17 @@ import SwiftUI
 
 extension MobileStore {
     nonisolated var computerKey: String { hostID?.uuidString ?? "primary" }
-    var computerLabel: String {
+    var defaultComputerLabel: String {
         let name = connection?.macName ?? "Mac"
         if name.localizedCaseInsensitiveContains("Mac Studio") { return "Mac Studio" }
         if name.localizedCaseInsensitiveContains("MacBook") { return "MacBook" }
         return name
+    }
+    var computerLabel: String {
+        ComputerNames.shared.displayName(for: computerKey, fallback: defaultComputerLabel)
+    }
+    var computerFullDisplayName: String {
+        ComputerNames.shared.displayName(for: computerKey, fallback: connection?.macName ?? "Mac")
     }
     var directoryChats: [Companion.ChatSummary] {
         guard let chatList else { return [] }

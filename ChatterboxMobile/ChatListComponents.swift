@@ -79,7 +79,7 @@ struct ChatRow: View {
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 5) {
-                            if (store.hosts?.paired.count ?? 0) > 1 { ComputerIcon(store.computerLabel) }
+                            if (store.hosts?.paired.count ?? 0) > 1 { ComputerIcon(store.defaultComputerLabel, displayName: store.computerLabel) }
                             Text(chat.worktreeBranch ?? chat.project ?? chat.title).lineLimit(1)
                         }
                         if let subtitle = chat.subtitle ?? (chat.project != nil ? chat.title : nil) {
@@ -273,7 +273,7 @@ struct ChatCard: View {
                         agentGlyph(size: 20)
                             .frame(height: 22, alignment: .center)
                     }
-                    if (store.hosts?.paired.count ?? 0) > 1 { ComputerIcon(store.computerLabel) }
+                    if (store.hosts?.paired.count ?? 0) > 1 { ComputerIcon(store.defaultComputerLabel, displayName: store.computerLabel) }
                     Spacer(minLength: 0)
                     if let queued = chat.queuedCount, queued > 0 {
                         MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
@@ -385,7 +385,7 @@ struct ChatCard: View {
                     } else {
                         agentGlyph(size: 14)
                     }
-                    if (store.hosts?.paired.count ?? 0) > 1 { ComputerIcon(store.computerLabel) }
+                    if (store.hosts?.paired.count ?? 0) > 1 { ComputerIcon(store.defaultComputerLabel, displayName: store.computerLabel) }
                     Spacer(minLength: 0)
                     if let queued = chat.queuedCount, queued > 0 {
                         MobileQueuedBadge(count: queued, isRunning: chat.isRunning)
@@ -681,9 +681,9 @@ struct MobileSettingsSheet: View {
                     }
                 }
                 #endif
-                if let connection = store.connection {
+                if store.connection != nil {
                     Section {
-                        LabeledContent("Connected to", value: connection.macName)
+                        LabeledContent("Connected to", value: store.computerFullDisplayName)
                         #if CHATTERBOX_RELAY
                         if !store.encryptedConnection {
                             Button { showPairing = true } label: {
@@ -714,11 +714,26 @@ struct MobileSettingsSheet: View {
                     NavigationLink { MobileSecretsView().environment(store) } label: { Label("Secrets", systemImage: "key") }
                         .accessibilityIdentifier("settings-secrets")
                 }
-                if let hosts = store.hosts, hosts.paired.count > 1 {
-                    Section("Chat computer icons") {
+                if let hosts = store.hosts, !hosts.paired.isEmpty {
+                    Section {
                         ForEach(hosts.paired, id: \.computerKey) { mac in
-                            ComputerIconPicker(mac.computerLabel)
+                            VStack(alignment: .leading, spacing: 8) {
+                                ComputerIconPicker(mac.defaultComputerLabel, displayName: mac.computerLabel)
+                                LabeledContent("Nickname") {
+                                    ComputerNicknameField(
+                                        storageKey: mac.computerKey,
+                                        fallbackName: mac.defaultComputerLabel,
+                                        identifierKey: mac.defaultComputerLabel
+                                    )
+                                    .multilineTextAlignment(.trailing)
+                                }
+                            }
+                            .padding(.vertical, 2)
                         }
+                    } header: {
+                        Text("Computers")
+                    } footer: {
+                        Text("Give each connected computer a nickname and icon. Leave a nickname blank to use its default name.")
                     }
                 }
                 Section {
@@ -1070,12 +1085,12 @@ struct MobileHostChoices: View {
     var body: some View {
         ForEach(hosts.paired, id: \.hostID) { mac in
             let selected = mac === hosts.active
-            let name = mac.connection?.macName ?? "Mac"
+            let name = mac.computerFullDisplayName
             Button { hosts.select(mac) } label: {
                 if detailed {
                     let status = connectionSummary(for: mac)
                     HStack(spacing: 10) {
-                        ComputerIcon(mac.computerLabel)
+                        ComputerIcon(mac.defaultComputerLabel, displayName: mac.computerLabel)
                             .foregroundStyle(.secondary)
                             .frame(width: 22)
                         VStack(alignment: .leading, spacing: 2) {

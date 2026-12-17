@@ -131,8 +131,8 @@ struct PeerChatCell: View {
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help(row.title + " · " + row.label)
-        .accessibilityLabel(row.title + ", " + row.label)
+        .help(row.title + " · " + ComputerNames.shared.displayName(for: row.label, fallback: row.label))
+        .accessibilityLabel(row.title + ", " + ComputerNames.shared.displayName(for: row.label, fallback: row.label))
         .accessibilityValue(offline ? "Offline" : row.waiting ? "Needs you" : row.running ? "Working" : "Idle")
         .accessibilityIdentifier("computer-thread-" + row.computer + "-" + row.chat.uuidString)
         .accessibilityAddTraits(selected ? .isSelected : [])
