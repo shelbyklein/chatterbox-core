@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-17", changes: [
+            "Faster phone chat sync, archive search, and live Agent Browser streaming from your Mac, with less background disk and CPU activity.",
             "Lower long-running Mac background memory use, smoother simultaneous streaming across chats, and lighter background checks and Mac Studio connections.",
             "Smoother Duo Agent Browser cursor, scroll, and touch keyboard responsiveness, plus snappier draft typing and agent avatar uploads.",
             "Lower iPhone and Duo memory use for GIFs, HTML previews, PDF reviews, and rich push notifications.",

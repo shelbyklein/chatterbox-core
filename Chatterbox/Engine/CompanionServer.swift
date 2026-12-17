@@ -422,17 +422,20 @@ final class CompanionServer {
             }.value
             return HTTPResponse(status: 200, contentType: "application/octet-stream", body: payload)
         }
-        if request.method == "GET",
-           (request.path == "/v1/chats" || request.path == "/v1/hubs"
-            || (restartParts.count >= 3 && restartParts[0] == "v1" && restartParts[1] == "chats")),
-           let model {
-            var folders = model.sessions.compactMap(\.record.projectFolder)
-            for hub in model.activeHubs {
-                for spoke in hub.spokes where spoke.kind == .project {
-                    folders.append(spoke.normalizedTarget)
+        if request.method == "GET", let model {
+            if request.path == "/v1/chats" || request.path == "/v1/hubs" {
+                var folders = model.sessions.compactMap(\.record.projectFolder)
+                for hub in model.activeHubs {
+                    for spoke in hub.spokes where spoke.kind == .project {
+                        folders.append(spoke.normalizedTarget)
+                    }
                 }
+                await CompanionProjectIconCache.shared.warm(folders)
+            } else if restartParts.count == 3 && restartParts[0] == "v1" && restartParts[1] == "chats",
+                      let session = session(restartParts[2]),
+                      let folder = session.record.projectFolder {
+                await CompanionProjectIconCache.shared.warm([folder])
             }
-            await CompanionProjectIconCache.shared.warm(folders)
         }
         let response = respond(to:request)
         guard let source = response.thumbnailSource else { return response }
@@ -1142,21 +1145,57 @@ final class CompanionServer {
         }
     }
 
-    /// Each chat's files its replies point to, by the id the phone asks for. Built once per
-    /// change to the chat, not by reading every reply for each image the phone loads.
-    private var referencedFiles: [UUID: (key: String, files: [UUID: URL])] = [:]
+    /// Each chat's files its replies point to, by the id the phone asks for. Scanned
+    /// incrementally on append and bounded to 50 recent sessions so RAM stays flat.
+    private struct ReferencedFilesEntry {
+        var key: String
+        var workingFolder: String?
+        var scannedCount: Int
+        var scannedLastID: UUID?
+        var files: [UUID: URL]
+        var accessOrder: Int
+    }
+    private var referencedFiles: [UUID: ReferencedFilesEntry] = [:]
+    private var referencedFilesAccessTick = 0
+    private static let referencedFilesLimit = 50
     private func referencedFile(_ id: UUID, in session: ChatSession) -> URL? {
-        let key = "\(session.items.count)|\(session.items.last?.id.uuidString ?? "")|\(session.items.last?.phase.rawValue ?? "")|\(session.workingFolder ?? "")|\(session.items.last?.made?.count ?? 0)"
-        if let cached = referencedFiles[session.id], cached.key == key { return cached.files[id] }
+        let items = session.items
+        let folder = session.workingFolder
+        let key = "\(items.count)|\(items.last?.id.uuidString ?? "")|\(items.last?.phase.rawValue ?? "")|\(folder)|\(items.last?.made?.count ?? 0)"
+        referencedFilesAccessTick += 1
+        if var cached = referencedFiles[session.id], cached.key == key {
+            cached.accessOrder = referencedFilesAccessTick
+            referencedFiles[session.id] = cached
+            return cached.files[id]
+        }
         var files: [UUID: URL] = [:]
-        for item in session.items where item.kind == .assistant {
-            let made = ChatSession.madeFiles(item, folder: session.workingFolder)
-            for url in ChatSession.referencedMedia(in: item.text, folder: session.workingFolder) + ChatSession.referencedImages(in: item.text, folder: session.workingFolder) + CompanionDocuments.referenced(in: item.text, folder: session.workingFolder)
+        var startIndex = 0
+        if let cached = referencedFiles[session.id],
+           cached.workingFolder == folder,
+           items.count >= cached.scannedCount,
+           (cached.scannedCount == 0 || (cached.scannedCount <= items.count && items[cached.scannedCount - 1].id == cached.scannedLastID)) {
+            files = cached.files
+            // Re-scan from the previously last item in case it just finished streaming or added `made`.
+            startIndex = max(0, cached.scannedCount - 1)
+        }
+        for index in startIndex..<items.count {
+            let item = items[index]
+            guard item.kind == .assistant else { continue }
+            let made = ChatSession.madeFiles(item, folder: folder)
+            for url in ChatSession.referencedMedia(in: item.text, folder: folder) + ChatSession.referencedImages(in: item.text, folder: folder) + CompanionDocuments.referenced(in: item.text, folder: folder)
                 + made.images + made.media + made.documents {
                 files[ChatSession.mediaID(url.path)] = url
             }
         }
-        referencedFiles[session.id] = (key, files)
+        referencedFiles[session.id] = ReferencedFilesEntry(
+            key: key, workingFolder: folder, scannedCount: items.count,
+            scannedLastID: items.last?.id, files: files, accessOrder: referencedFilesAccessTick
+        )
+        if referencedFiles.count > Self.referencedFilesLimit {
+            if let oldest = referencedFiles.min(by: { $0.value.accessOrder < $1.value.accessOrder })?.key {
+                referencedFiles.removeValue(forKey: oldest)
+            }
+        }
         return files[id]
     }
 
@@ -1540,9 +1579,15 @@ enum CompanionMapper {
             .sorted { ($0.record.archivedAt ?? .distantPast) > ($1.record.archivedAt ?? .distantPast) }
         var found: [Companion.ChatSummary] = []
         for session in archived {
+            if !words.isEmpty {
+                let quickText = [session.title, projectName(session) ?? "", session.lastActionSummary ?? ""].joined(separator: " ").lowercased()
+                guard words.allSatisfy(quickText.contains) else { continue }
+            }
             let summary = summary(session, revision: model.companionRevision(of: session.id), worktreeOf: model.worktreeParent(of: session)?.id)
-            let text = [summary.title, summary.project ?? "", summary.subtitle ?? ""].joined(separator: " ").lowercased()
-            guard words.allSatisfy(text.contains) else { continue }
+            if !words.isEmpty {
+                let text = [summary.title, summary.project ?? "", summary.subtitle ?? ""].joined(separator: " ").lowercased()
+                guard words.allSatisfy(text.contains) else { continue }
+            }
             found.append(summary)
             if found.count >= 150 { break }
         }
@@ -2339,7 +2384,53 @@ enum CompanionMapper {
         return dims
     }
 
+    private struct MappedItemCacheKey: Hashable {
+        let id: UUID
+        let kind: DisplayItem.Kind
+        let phase: DisplayItem.Phase
+        let textCount: Int
+        let textHash: Int
+        let detailCount: Int
+        let folder: String
+        let madeCount: Int
+        let attachmentCount: Int
+        let approvalState: DisplayItem.ApprovalState?
+        let toolState: DisplayItem.ToolState
+        let workedSeconds: Int?
+        let queued: Bool?
+        let sendNext: Bool?
+        let answersCount: Int
+        let asyncState: Companion.AsyncQuestionState?
+        let planCount: Int
+    }
+    private static var mappedItemCache: [MappedItemCacheKey: (mapped: Companion.Item, cachedAt: Date, hasFiles: Bool)] = [:]
+
     static func item(_ item: DisplayItem, folder: String? = nil) -> Companion.Item {
+        let cacheable = item.phase != .streaming
+            && item.approvalState != .pending
+            && item.toolState != .running
+            && item.asyncQuestion?.state != .open
+        var cacheKey: MappedItemCacheKey?
+        if cacheable {
+            var hasher = Hasher()
+            hasher.combine(item.text)
+            let key = MappedItemCacheKey(
+                id: item.id, kind: item.kind, phase: item.phase,
+                textCount: item.text.count, textHash: hasher.finalize(),
+                detailCount: item.detail?.count ?? -1, folder: folder ?? "",
+                madeCount: item.made?.count ?? 0, attachmentCount: item.attachments?.count ?? 0,
+                approvalState: item.approvalState, toolState: item.toolState,
+                workedSeconds: item.workedSeconds, queued: item.queued, sendNext: item.sendNext,
+                answersCount: item.answers?.count ?? 0, asyncState: item.asyncQuestion?.state,
+                planCount: item.planSteps.count
+            )
+            cacheKey = key
+            if let hit = mappedItemCache[key] {
+                if !hit.hasFiles || Date().timeIntervalSince(hit.cachedAt) < 3 {
+                    return hit.mapped
+                }
+            }
+        }
         var mapped = plainItem(item)
         // Animations a final reply points to travel with it, to play on the phone.
         if item.kind == .assistant, item.phase == .final {
@@ -2376,15 +2467,23 @@ enum CompanionMapper {
             }
         }
         if item.kind == .assistant {
-            for url in CompanionDocuments.referenced(in: item.text, folder: folder) {
+            let parsed = CompanionDocuments.referencedWithLinks(in: item.text, folder: folder)
+            for url in parsed.urls {
                 let id = documents.first(where: { $0.0.resolvingSymlinksInPath() == url })?.1 ?? ChatSession.mediaID(url.path)
                 if !mapped.attachments.contains(where: { $0.id == id }) {
                     mapped.attachments.append(CompanionDocuments.metadata(id: id, url: url))
                 }
                 documents.append((url, id))
             }
+            mapped.text = CompanionDocuments.rewrite(mapped.text, links: parsed.links, documents: documents)
+        } else {
+            mapped.text = CompanionDocuments.rewrite(mapped.text, folder: folder, documents: documents)
         }
-        mapped.text = CompanionDocuments.rewrite(mapped.text, folder: folder, documents: documents)
+        if let cacheKey {
+            if mappedItemCache.count > 1000 { mappedItemCache.removeAll(keepingCapacity: true) }
+            let hasFiles = !mapped.attachments.isEmpty || !documents.isEmpty
+            mappedItemCache[cacheKey] = (mapped, Date(), hasFiles)
+        }
         return mapped
     }
 
@@ -2700,6 +2799,8 @@ final class DaemonBrowserBridge {
     private var latestFrame: Data?
     private var latestFrameContentType = "image/jpeg"
     private var frameSeq = 0
+    private var frameDecodeTicket = 0
+    private var appliedDecodeTicket = 0
     private var settleCaptureTask: Task<Void, Never>?
     var viewedTabID: String? { Date().timeIntervalSince(lastActivity) < 20 ? selectedTabID : nil }
     private var lastViewed: (id: String, time: Date)?
@@ -2976,6 +3077,15 @@ final class DaemonBrowserBridge {
 
     private func ensureConnected(preferredTabID: String? = nil) async -> Bool {
         touchActivity()
+        if wsTask != nil, let connected = connectedTabID,
+           (preferredTabID == nil || preferredTabID == connected),
+           (selectedTabID == nil || selectedTabID == connected) {
+            if lastViewed?.id != connected || Date().timeIntervalSince(lastViewed?.time ?? .distantPast) > 10 {
+                lastViewed = (connected, Date())
+                BrowserHousekeeping.shared.viewed(connected, onMac: false)
+            }
+            return true
+        }
         guard let rawTabs = await fetchRawTabs() else {
             detach()
             return false
@@ -3127,8 +3237,12 @@ final class DaemonBrowserBridge {
         guard connectedTabID == tabID,
               let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "png"]),
               connectedTabID == tabID,
-              let b64 = res["data"] as? String,
-              let png = Data(base64Encoded: b64) else { return }
+              let b64 = res["data"] as? String else { return }
+        frameDecodeTicket += 1
+        let ticket = frameDecodeTicket
+        let png = await Task.detached(priority: .userInitiated) { Data(base64Encoded: b64) }.value
+        guard let png, connectedTabID == tabID, ticket >= appliedDecodeTicket else { return }
+        appliedDecodeTicket = ticket
         latestFrame = png
         latestFrameContentType = "image/png"
         frameSeq += 1
@@ -3298,12 +3412,17 @@ final class DaemonBrowserBridge {
                 if let w = meta["deviceWidth"] as? Double, w > 0 { viewportWidth = Int(w.rounded()) }
                 if let h = meta["deviceHeight"] as? Double, h > 0 { viewportHeight = Int(h.rounded()) }
             }
-            if let jpeg = Data(base64Encoded: b64) {
-                latestFrame = jpeg
-                latestFrameContentType = "image/jpeg"
-                frameSeq += 1
-                notifyFrameWaiters()
-                scheduleSettlePNG(forTabID: tabID)
+            frameDecodeTicket += 1
+            let ticket = frameDecodeTicket
+            Task { @MainActor [weak self] in
+                guard let jpeg = await Task.detached(priority: .userInitiated, operation: { Data(base64Encoded: b64) }).value else { return }
+                guard let self, self.connectedTabID == tabID, ticket >= self.appliedDecodeTicket else { return }
+                self.appliedDecodeTicket = ticket
+                self.latestFrame = jpeg
+                self.latestFrameContentType = "image/jpeg"
+                self.frameSeq += 1
+                self.notifyFrameWaiters()
+                self.scheduleSettlePNG(forTabID: tabID)
             }
         case "Page.frameNavigated":
             if let frame = params["frame"] as? [String: Any], frame["parentId"] == nil,
@@ -3869,11 +3988,33 @@ final class DaemonBrowserBridge {
 /// small file. Serialize the read/merge/replace step across processes.
 @MainActor
 enum MacModelColors {
+    private struct FileStamp: Equatable {
+        let path: String
+        let inode: UInt64
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+
+        static func of(_ url: URL) -> FileStamp? {
+            var st = stat()
+            guard stat(url.path, &st) == 0 else { return nil }
+            return FileStamp(path: url.path, inode: st.st_ino, mtimeSec: st.st_mtimespec.tv_sec,
+                             mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size)
+        }
+    }
+
     private static var pending = Companion.ModelColors()
+    private static var cached: (stamp: FileStamp, value: Companion.ModelColors)?
+
     static func update(merging incoming: Companion.ModelColors = .init(),
                        edits: [String:String] = [:]) -> Companion.ModelColors? {
         let root = RuntimePaths.data
         let file = root.appendingPathComponent("ModelColors.json")
+        if incoming == .init(), edits.isEmpty, pending == .init(),
+           let stamp = FileStamp.of(file),
+           let hit = cached, hit.stamp == stamp {
+            return hit.value
+        }
         pending.edit(edits)
 
         do {
@@ -3897,6 +4038,7 @@ enum MacModelColors {
                 try JSONEncoder().encode(palette).write(to: file, options: .atomic)
             }
             pending = .init()
+            cached = FileStamp.of(file).map { ($0, palette) }
             return palette
         } catch { return nil }
     }

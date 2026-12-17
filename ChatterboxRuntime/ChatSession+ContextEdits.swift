@@ -27,20 +27,31 @@ struct ContextEditTracker {
         return data
     }
 
+    private static let shellPrefixRegex = try? NSRegularExpression(pattern: #"^/bin/(?:z|ba)?sh -lc ['"]"#)
+    private static let readOnlyCommandRegex = try? NSRegularExpression(pattern: #"^\s*(?:cat|head|tail|less|rg|grep|wc|ls|stat|diff)\s"#)
+    private static let contextPathRegex = try? NSRegularExpression(
+        pattern: #"(?i)(?:"([^"\n]*?context\.md)"|'([^'\n]*?context\.md)'|(?:^|[\s><=(])([^\s'";|&()<>]*context\.md)(?=$|[\s'";|&()<>]))"#
+    )
+
     /// Shell commands have no structured edit receipt. Require a literal
     /// guide path and verify a content change after successful completion.
     static func shellPaths(_ command: String) -> [String] {
         guard command.localizedCaseInsensitiveContains("context.md") else { return [] }
         // The outer quotes in a Codex shell invocation delimit the whole
         // command, not a file name. Keep inner quotes for paths with spaces.
-        let command = command.replacingOccurrences(of: #"^/bin/(?:z|ba)?sh -lc ['"]"#, with: "", options: .regularExpression)
-        if command.range(of: #"^\s*(?:cat|head|tail|less|rg|grep|wc|ls|stat|diff)\s"#, options: .regularExpression) != nil,
-           !command.contains(where: { ">|;&\n".contains($0) }) { return [] }
-        let pattern = #"(?i)(?:"([^"\n]*?context\.md)"|'([^'\n]*?context\.md)'|(?:^|[\s><=(])([^\s'";|&()<>]*context\.md)(?=$|[\s'";|&()<>]))"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
-        return regex.matches(in: command, range: NSRange(command.startIndex..., in: command)).compactMap { match in
+        var stripped = command
+        if let prefix = shellPrefixRegex,
+           let m = prefix.firstMatch(in: stripped, range: NSRange(stripped.startIndex..., in: stripped)),
+           let r = Range(m.range, in: stripped) {
+            stripped.removeSubrange(r)
+        }
+        if let ro = readOnlyCommandRegex,
+           ro.firstMatch(in: stripped, range: NSRange(stripped.startIndex..., in: stripped)) != nil,
+           !stripped.contains(where: { ">|;&\n".contains($0) }) { return [] }
+        guard let regex = contextPathRegex else { return [] }
+        return regex.matches(in: stripped, range: NSRange(stripped.startIndex..., in: stripped)).compactMap { match in
             for index in 1..<match.numberOfRanges {
-                if let range = Range(match.range(at: index), in: command) { return String(command[range]) }
+                if let range = Range(match.range(at: index), in: stripped) { return String(stripped[range]) }
             }
             return nil
         }

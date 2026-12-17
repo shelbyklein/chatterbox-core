@@ -343,22 +343,63 @@ final class GeminiUsage {
 
 /// Which Google account agy is signed in as, for Usage (Mac and phone).
 enum GeminiSignIn {
+    private struct LogStamp: Equatable {
+        let name: String
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+    }
+
+    private static let lock = NSLock()
+    private nonisolated(unsafe) static var cached: (stamp: LogStamp?, email: String?)?
+
+    private nonisolated static func readTail(_ url: URL, maxBytes: Int = 256 * 1024) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+        let end = (try? fh.seekToEnd()) ?? 0
+        let start = end > UInt64(maxBytes) ? end - UInt64(maxBytes) : 0
+        try? fh.seek(toOffset: start)
+        guard let data = try? fh.readToEnd() else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// The Google account agy last signed in as, from its own log ("authenticated successfully
-    /// as …"); nil when it hasn't said. Only the address is read.
+    /// as …"); nil when it hasn't said. Cached by the newest log's `(name, mtime, size)`.
     nonisolated static var email: String? {
         let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".gemini/antigravity-cli/log")
-        let logs = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
-            .filter { $0.lastPathComponent.hasPrefix("cli-") }
-            .sorted { (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) ?? .distantPast
-                    > (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate ?? .distantPast) ?? .distantPast }
+        let entries = ((try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey]
+        )) ?? []).filter { $0.lastPathComponent.hasPrefix("cli-") }
+        var ranked: [(url: URL, date: Date, stamp: LogStamp)] = []
+        ranked.reserveCapacity(entries.count)
+        for url in entries {
+            var st = stat()
+            guard stat(url.path, &st) == 0 else { continue }
+            let stamp = LogStamp(name: url.lastPathComponent, mtimeSec: st.st_mtimespec.tv_sec,
+                                 mtimeNsec: st.st_mtimespec.tv_nsec, size: st.st_size)
+            let date = Date(timeIntervalSince1970: Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9)
+            ranked.append((url, date, stamp))
+        }
+        ranked.sort { $0.date > $1.date }
+        let newestStamp = ranked.first?.stamp
+        lock.lock()
+        if let hit = cached, hit.stamp == newestStamp {
+            lock.unlock()
+            return hit.email
+        }
+        lock.unlock()
         let marker = "authenticated successfully as "
-        for log in logs.prefix(8) {
-            guard let text = try? String(contentsOf: log, encoding: .utf8) else { continue }
+        var found: String? = nil
+        for entry in ranked.prefix(8) {
+            guard let text = readTail(entry.url) else { continue }
             if let range = text.range(of: marker, options: .backwards) {
                 let rest = text[range.upperBound...].prefix { !$0.isWhitespace }
-                if rest.contains("@") { return String(rest) }
+                if rest.contains("@") { found = String(rest); break }
             }
         }
-        return nil
+        lock.lock()
+        cached = (newestStamp, found)
+        lock.unlock()
+        return found
     }
 }

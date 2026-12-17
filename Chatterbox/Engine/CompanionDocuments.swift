@@ -52,12 +52,17 @@ enum CompanionDocuments {
         }
     }
 
-    static func referenced(in text: String, folder: String?) -> [URL] {
+    static func referencedWithLinks(in text: String, folder: String?) -> (urls: [URL], links: [(NSRange, URL)]) {
         var urls = PathLinks.referencedFiles(in: text, folder: folder)
             .filter { ($0 as NSString).pathExtension.lowercased() == "pdf" }
             .map { URL(fileURLWithPath: $0).resolvingSymlinksInPath() }
-        for (_, url) in links(in: text, folder: folder) where !urls.contains(url) { urls.append(url) }
-        return urls
+        let parsedLinks = links(in: text, folder: folder)
+        for (_, url) in parsedLinks where !urls.contains(url) { urls.append(url) }
+        return (urls, parsedLinks)
+    }
+
+    static func referenced(in text: String, folder: String?) -> [URL] {
+        referencedWithLinks(in: text, folder: folder).urls
     }
 
     static func metadata(id: UUID, url: URL, name: String? = nil) -> Companion.File {
@@ -71,9 +76,14 @@ enum CompanionDocuments {
     /// Replace only the phone's copy of the destination, keeping the original label.
     static func rewrite(_ text: String, folder: String?, documents: [(URL, UUID)]) -> String {
         guard !documents.isEmpty, text.contains("](") else { return text }
+        return rewrite(text, links: links(in: text, folder: folder), documents: documents)
+    }
+
+    static func rewrite(_ text: String, links parsedLinks: [(NSRange, URL)], documents: [(URL, UUID)]) -> String {
+        guard !documents.isEmpty, !parsedLinks.isEmpty else { return text }
         let ids = Dictionary(documents.map { ($0.0.resolvingSymlinksInPath().path, $0.1) }, uniquingKeysWith: { first, _ in first })
         var result = text
-        for (match, url) in links(in: text, folder: folder).reversed() {
+        for (match, url) in parsedLinks.reversed() {
             guard let id = ids[url.path], let range = Range(match, in: result) else { continue }
             result.replaceSubrange(range, with: "](chatterbox-document://\(id.uuidString))")
         }

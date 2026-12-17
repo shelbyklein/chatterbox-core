@@ -64,11 +64,28 @@ struct RuntimeTurnSummary: Codable, Identifiable, Hashable {
     }
 
     static func previewText(for item: DisplayItem) -> String {
-        let trimmed = item.text
-            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            return trimmed.count > 90 ? String(trimmed.prefix(90)) + "…" : trimmed
+        var result = ""
+        result.reserveCapacity(94)
+        var count = 0
+        var pendingSpace = false
+        var truncated = false
+        for ch in item.text {
+            if ch.isWhitespace || ch.isNewline {
+                if count > 0 { pendingSpace = true }
+                continue
+            }
+            if pendingSpace {
+                if count == 90 { truncated = true; break }
+                result.append(" ")
+                count += 1
+                pendingSpace = false
+            }
+            if count == 90 { truncated = true; break }
+            result.append(ch)
+            count += 1
+        }
+        if count > 0 {
+            return truncated ? result + "…" : result
         }
         if let names = item.attachments?.map(\.name), !names.isEmpty {
             return names.joined(separator: ", ")

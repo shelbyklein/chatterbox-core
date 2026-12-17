@@ -49,9 +49,11 @@ struct PushCredentials: Codable, Sendable {
                 kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw PushFailure.message("Couldn’t store the APNs key in Keychain (\(status)).") }
+        Task { await APNsProvider.shared.invalidateCache() }
     }
     static func remove() {
         SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "provider"] as CFDictionary)
+        Task { await APNsProvider.shared.invalidateCache() }
     }
     static func validID(_ text: String) -> Bool {
         text.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil
@@ -97,14 +99,25 @@ actor APNsProvider {
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         return request
     }
+    func invalidateCache() {
+        cachedJWT = nil
+        cachedAt = .distantPast
+        cachedKey = ""
+    }
     func send(token: String, environment: String, payload: Data, collapse: String) async throws -> Int {
-        let credentials = try PushCredentials.read()
-        // Include key contents only in a local hash, so replacing a key resets the cache.
-        let fingerprint = APNsJWT.base64(Data(SHA256.hash(data: Data(credentials.pem.utf8)))) + credentials.keyID + credentials.teamID
-        if cachedJWT == nil || cachedKey != fingerprint || Date().timeIntervalSince(cachedAt) > 3000 {
-            cachedJWT = try APNsJWT.make(credentials); cachedAt = Date(); cachedKey = fingerprint
+        let jwt: String
+        if let existing = cachedJWT, Date().timeIntervalSince(cachedAt) <= 3000 {
+            jwt = existing
+        } else {
+            let credentials = try PushCredentials.read()
+            // Include key contents only in a local hash, so replacing a key resets the cache.
+            let fingerprint = APNsJWT.base64(Data(SHA256.hash(data: Data(credentials.pem.utf8)))) + credentials.keyID + credentials.teamID
+            if cachedJWT == nil || cachedKey != fingerprint || Date().timeIntervalSince(cachedAt) > 3000 {
+                cachedJWT = try APNsJWT.make(credentials); cachedAt = Date(); cachedKey = fingerprint
+            }
+            jwt = cachedJWT!
         }
-        let request = Self.request(token: token, environment: environment, jwt: cachedJWT!, payload: payload, collapse: collapse)
+        let request = Self.request(token: token, environment: environment, jwt: jwt, payload: payload, collapse: collapse)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let response = response as? HTTPURLResponse else { throw PushFailure.message("Apple returned an invalid response.") }
         if response.statusCode == 200 || response.statusCode == 410 { return response.statusCode }

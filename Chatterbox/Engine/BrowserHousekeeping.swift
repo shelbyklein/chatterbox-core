@@ -75,13 +75,13 @@ final class BrowserHousekeeping {
         return session.isRunning || session.awaitingHostResume
     }
 
-    private func protection(_ id: String, group: Group?, current: String?, sessions: [ChatSession], now: Double) -> String? {
+    private func protection(_ id: String, group: Group?, current: String?, sessionsByID: [UUID: ChatSession],
+                            mac: Use?, recent: Use?, now: Double) -> String? {
         if id == current || id == bridge.viewedTabID { return "Viewing" }
-        if let mac = use("mac-view.json"), mac.session == id, now - mac.time < 30 { return "Viewing on Mac" }
-        let recent = use("tab-use/" + id)
+        if let mac, mac.session == id, now - mac.time < 30 { return "Viewing on Mac" }
         if let recent, now - recent.time < 60 { return "In use" }
         let owners = [group?.sessionID, recent?.session].compactMap { $0.flatMap(UUID.init(uuidString:)) }
-        if sessions.contains(where: { owners.contains($0.id) && active($0) }) { return "Agent working" }
+        if owners.contains(where: { active(sessionsByID[$0]) }) { return "Agent working" }
         return nil
     }
 
@@ -91,6 +91,7 @@ final class BrowserHousekeeping {
         let live = Set(pages.map(\.id))
         var rows: [Row] = []
         let mac = use("mac-view.json")
+        let sessionsByID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for tab in pages {
             let group = stored.first { $0.tabIDs.contains(tab.id) }
             var visit = history.visits[tab.id] ?? Visit(url: tab.url, time: now)
@@ -102,16 +103,17 @@ final class BrowserHousekeeping {
                 visit.pinned = true
                 history.visits[old.key] = nil
             }
-            if let last = use("tab-use/" + tab.id) { visit.time = max(visit.time, last.time) }
+            let last = use("tab-use/" + tab.id)
+            if let last { visit.time = max(visit.time, last.time) }
             if let viewed = use("tab-use/view-" + tab.id) { visit.time = max(visit.time, viewed.time) }
             if let mac, mac.session == tab.id { visit.time = max(visit.time, mac.time) }
             if tab.id == bridge.viewedTabID || tab.id == current { visit.time = now }
             history.visits[tab.id] = visit
-            let owner = group?.sessionID.flatMap(UUID.init(uuidString:)).flatMap { id in sessions.first { $0.id == id } }
+            let owner = group?.sessionID.flatMap(UUID.init(uuidString:)).flatMap { sessionsByID[$0] }
             let label = Companion.BrowserTab(id: tab.id, title: tab.title, url: tab.url).displayTitle
             var row = Row(id: tab.id, title: label, url: tab.url, group: group?.name, groupID: group?.id,
                           pinned: visit.pinned, lastUsed: visit.time)
-            row.protectedBy = protection(tab.id, group: group, current: current, sessions: sessions, now: now)
+            row.protectedBy = protection(tab.id, group: group, current: current, sessionsByID: sessionsByID, mac: mac, recent: last, now: now)
             if group == nil { row.reasons.append("Unassigned") }
             if group?.sessionID != nil && owner == nil { row.reasons.append("Missing thread") }
             if owner?.record.archivedAt != nil { row.reasons.append("Archived thread") }
@@ -137,7 +139,7 @@ final class BrowserHousekeeping {
         for group in stored where group.tabIDs.isEmpty {
             let since = max(history.savedSince[group.id] ?? now, group.updatedAt ?? 0)
             savedSince[group.id] = since
-            let linked = sessions.first { $0.id.uuidString.lowercased() == group.sessionID?.lowercased() }
+            let linked = group.sessionID.flatMap(UUID.init(uuidString:)).flatMap { sessionsByID[$0] }
             var row = Row(id: "group:" + group.id, title: group.name, url: "", groupID: group.id,
                           saved: group.savedTabs, lastUsed: since)
             if active(linked) { row.protectedBy = "Agent working" }
@@ -332,8 +334,10 @@ final class BrowserHousekeeping {
                 guard !row.pinned, row.protectedBy == nil else { continue }
                 guard await safeToClose(page) else { kept.insert(row.id); continue }
                 let group = groups.loadGroups().first { $0.tabIDs.contains(row.id) }
+                let liveSessions = Dictionary(sessions().map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 guard group?.id == row.groupID,
-                      protection(row.id, group: group, current: request.current, sessions: sessions(),
+                      protection(row.id, group: group, current: request.current, sessionsByID: liveSessions,
+                                 mac: use("mac-view.json"), recent: use("tab-use/" + row.id),
                                  now: Date().timeIntervalSince1970) == nil else { continue }
             }
             guard let url = URL(string: "\(bridge.baseHTTPURL)/json/close/\(row.id)") else { continue }

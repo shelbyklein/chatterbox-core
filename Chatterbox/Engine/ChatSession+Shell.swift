@@ -33,6 +33,9 @@ extension ChatSession {
                 guard let self else { return }
                 self.shellJobs[itemID] = nil
                 self.finishContextEdit(itemID.uuidString, success: !result.stopped && result.status == 0)
+                if !self.isRunning && self.shellJobs.isEmpty {
+                    self.contextEdits.originals.removeAll(keepingCapacity: false)
+                }
                 var text = result.display
                 if result.stopped { text += text.isEmpty ? "(stopped)" : "\n(stopped)" }
                 self.updateItem(itemID) {
