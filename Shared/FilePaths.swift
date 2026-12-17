@@ -22,17 +22,45 @@ struct PathLinks {
     }
 
     static func context(for text: String, folder: String?, cached: Bool) -> PathLinks {
+        let pathSpans = cached ? cachedPathSpans(in: text) : extractPathSpans(in: text)
         var bases: [String] = []
-        let links = PathLinks(bases: [], cached: cached)
-        for code in codeSpans(in: text) where code.hasPrefix("/") || code.hasPrefix("~") {
-            let path = (code as NSString).expandingTildeInPath
-            let found = links.probe(path)
-            guard found.exists else { continue }
-            let base = found.isDirectory ? path : (path as NSString).deletingLastPathComponent
-            if !bases.contains(base) { bases.append(base) }
+        if !pathSpans.isEmpty {
+            let links = PathLinks(bases: [], cached: cached)
+            for code in pathSpans {
+                let path = (code as NSString).expandingTildeInPath
+                let found = links.probe(path)
+                guard found.exists else { continue }
+                let base = found.isDirectory ? path : (path as NSString).deletingLastPathComponent
+                if !bases.contains(base) { bases.append(base) }
+            }
         }
         if let folder, !bases.contains(folder) { bases.append(folder) }
         return PathLinks(bases: bases, cached: cached)
+    }
+
+    private final class CachedSpans: NSObject {
+        let spans: [String]
+        init(_ spans: [String]) { self.spans = spans }
+    }
+
+    private static let pathSpanCache: NSCache<NSString, CachedSpans> = {
+        let cache = NSCache<NSString, CachedSpans>()
+        cache.countLimit = 400
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
+    private static func cachedPathSpans(in text: String) -> [String] {
+        guard text.utf8.contains(UInt8(ascii: "`")) else { return [] }
+        let key = text as NSString
+        if let hit = pathSpanCache.object(forKey: key) { return hit.spans }
+        let spans = extractPathSpans(in: text)
+        pathSpanCache.setObject(CachedSpans(spans), forKey: key, cost: max(text.utf8.count, 1))
+        return spans
+    }
+
+    private static func extractPathSpans(in text: String) -> [String] {
+        codeSpans(in: text).filter { $0.hasPrefix("/") || $0.hasPrefix("~") }
     }
 
     /// A link for `code` if it names a file or folder that exists.
@@ -55,8 +83,9 @@ struct PathLinks {
         for candidate in candidates {
             if probe(candidate).exists { return candidate }
             // "file.swift:42" names a line in the file.
-            if let range = candidate.range(of: #":\d+(:\d+)?$"#, options: .regularExpression) {
-                let trimmed = String(candidate[..<range.lowerBound])
+            let ns = candidate as NSString
+            if let match = Self.lineSuffixRegex?.firstMatch(in: candidate, range: NSRange(location: 0, length: ns.length)) {
+                let trimmed = ns.substring(to: match.range.location)
                 if probe(trimmed).exists { return trimmed }
             }
         }
@@ -68,11 +97,15 @@ struct PathLinks {
         guard !text.isEmpty, text.count < 1024, !text.contains("\n"), !text.contains("://") else { return false }
         if text.hasPrefix("/") || text.hasPrefix("~/") || text.hasPrefix("./") || text.hasPrefix("../") { return true }
         if text.contains(" ") { return false }
-        return text.contains("/") || text.range(of: #"^[\w@+\-.]+\.[A-Za-z][A-Za-z0-9]{0,5}$"#, options: .regularExpression) != nil
+        if text.contains("/") { return true }
+        guard text.contains("."), let regex = fileNameRegex else { return false }
+        return regex.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil
     }
 
     private static let codeSpan = try? NSRegularExpression(pattern: "`([^`\n]+)`")
     private static let linkTarget = try? NSRegularExpression(pattern: #"\]\(<?([^)>]+)>?\)"#)
+    private static let lineSuffixRegex = try? NSRegularExpression(pattern: #":\d+(:\d+)?$"#)
+    private static let fileNameRegex = try? NSRegularExpression(pattern: #"^[\w@+\-.]+\.[A-Za-z][A-Za-z0-9]{0,5}$"#)
 
     private static func codeSpans(in text: String) -> [String] {
         guard text.utf8.contains(UInt8(ascii: "`")), let regex = codeSpan else { return [] }

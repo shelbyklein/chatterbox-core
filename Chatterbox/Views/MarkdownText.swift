@@ -15,12 +15,14 @@ struct MarkdownText: View {
     @Environment(\.chatFolder) private var folder
 
     var body: some View {
-        let paths = PathLinks.context(for: text, folder: folder)
-        let parsed = Self.blocks(text, cached: !isStreaming)
+        let paths = PathLinks.context(for: text, folder: folder, cached: !isStreaming)
+        let parsed = isStreaming ? Self.streamingBlocks(text) : Self.blocks(text, cached: true)
         let draftIndices = Self.draftIndices(for: parsed)
+        let lastOffset = parsed.count - 1
         VStack(alignment: .leading, spacing: style.paragraphSpacing) {
             ForEach(Array(parsed.enumerated()), id: \.offset) { offset, block in
-                BlockView(block: block, paths: paths, draftIndex: draftIndices[offset] ?? 0)
+                BlockView(block: block, paths: paths, draftIndex: draftIndices[offset] ?? 0,
+                          isStreaming: isStreaming && offset == lastOffset)
             }
         }
     }
@@ -66,6 +68,16 @@ struct MarkdownText: View {
     private static let blockCache: NSCache<NSString, Cached<[Block]>> = {
         let cache = NSCache<NSString, Cached<[Block]>>()
         cache.countLimit = 300
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    /// Separate small cache for completed leading paragraphs of an actively streaming reply,
+    /// so incremental streaming stays O(tail) without evicting finished replies from `blockCache`.
+    private static let streamingPrefixCache: NSCache<NSString, Cached<[Block]>> = {
+        let cache = NSCache<NSString, Cached<[Block]>>()
+        cache.countLimit = 16
+        cache.totalCostLimit = 2 * 1024 * 1024
         return cache
     }()
 
@@ -74,8 +86,41 @@ struct MarkdownText: View {
         let key = text as NSString
         if let hit = blockCache.object(forKey: key) { return hit.value }
         let parsed = parseBlocks(text)
-        blockCache.setObject(Cached(parsed), forKey: key)
+        blockCache.setObject(Cached(parsed), forKey: key, cost: max(text.utf8.count, 1))
         return parsed
+    }
+
+    /// Splits a streaming reply at the last blank line outside any fenced code block so completed
+    /// leading blocks are parsed once and cached while only the trailing active block reparses.
+    static func streamingBlocks(_ text: String) -> [Block] {
+        var inFence = false
+        var splitIndex: String.Index?
+        var lineStart = text.startIndex
+        while lineStart < text.endIndex {
+            let lineEnd = text[lineStart...].firstIndex(of: "\n") ?? text.endIndex
+            let line = text[lineStart..<lineEnd]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                inFence.toggle()
+            } else if !inFence, trimmed.isEmpty, lineEnd < text.endIndex {
+                splitIndex = text.index(after: lineEnd)
+            }
+            lineStart = lineEnd < text.endIndex ? text.index(after: lineEnd) : text.endIndex
+        }
+        guard let splitIndex, splitIndex > text.startIndex, splitIndex < text.endIndex else {
+            return parseBlocks(text)
+        }
+        let prefix = String(text[..<splitIndex])
+        let tail = String(text[splitIndex...])
+        let key = prefix as NSString
+        let leading: [Block]
+        if let hit = streamingPrefixCache.object(forKey: key) {
+            leading = hit.value
+        } else {
+            leading = parseBlocks(prefix)
+            streamingPrefixCache.setObject(Cached(leading), forKey: key, cost: max(prefix.utf8.count, 1))
+        }
+        return leading + parseBlocks(tail)
     }
 
     /// The uncached parse behind `blocks`.
@@ -232,6 +277,22 @@ struct MarkdownText: View {
     private static let inlineCache: NSCache<NSString, Cached<AttributedString>> = {
         let cache = NSCache<NSString, Cached<AttributedString>>()
         cache.countLimit = 2000
+        cache.totalCostLimit = 8 * 1024 * 1024
+        return cache
+    }()
+
+    private final class TimedInline: NSObject {
+        let value: AttributedString
+        let at: TimeInterval
+        init(_ value: AttributedString, at: TimeInterval) { self.value = value; self.at = at }
+    }
+
+    /// Short-lived (3s, matching `FileProbe.ttl`) cache of final styled + path-linked inline runs,
+    /// eliminating repeated `AttributedString.runs` walks and `paths.url(for:)` checks on warm renders.
+    private static let styledInlineCache: NSCache<NSString, TimedInline> = {
+        let cache = NSCache<NSString, TimedInline>()
+        cache.countLimit = 2000
+        cache.totalCostLimit = 8 * 1024 * 1024
         return cache
     }()
 
@@ -242,7 +303,7 @@ struct MarkdownText: View {
         if cached, let hit = inlineCache.object(forKey: key) { return hit.value }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let parsed = (try? AttributedString(markdown: angleBracketPaths(text), options: options)) ?? AttributedString(text)
-        if cached { inlineCache.setObject(Cached(parsed), forKey: key) }
+        if cached { inlineCache.setObject(Cached(parsed), forKey: key, cost: max(text.utf8.count, 1)) }
         return parsed
     }
 
@@ -256,6 +317,20 @@ struct MarkdownText: View {
     }
 
     static func inline(_ text: String, style: ReaderStyle, paths: PathLinks?, cached: Bool) -> AttributedString {
+        let styledKey: NSString?
+        let now: TimeInterval
+        if cached {
+            let basesKey = paths?.bases.joined(separator: "\u{1F}") ?? ""
+            let key = "\(style.textSize)|\(style.codeSize)|\(basesKey)\u{1E}\(text)" as NSString
+            now = ProcessInfo.processInfo.systemUptime
+            if let hit = styledInlineCache.object(forKey: key), now - hit.at < 3 {
+                return hit.value
+            }
+            styledKey = key
+        } else {
+            styledKey = nil
+            now = 0
+        }
         var result = parsedInline(text, cached: cached)
         for run in result.runs {
             // A link to a file on this Mac (`[name](/path)`) opens like a path in code does:
@@ -281,6 +356,9 @@ struct MarkdownText: View {
                 result[run.range].underlineStyle = .single
             }
         }
+        if let styledKey {
+            styledInlineCache.setObject(TimedInline(result, at: now), forKey: styledKey, cost: max(text.utf8.count, 1))
+        }
         return result
     }
 }
@@ -305,9 +383,12 @@ private struct BlockView: View {
     let block: MarkdownText.Block
     let paths: PathLinks
     var draftIndex: Int = 0
+    var isStreaming: Bool = false
     @Environment(\.readerStyle) private var style
 
-    private func inline(_ text: String) -> AttributedString { MarkdownText.inline(text, style: style, paths: paths) }
+    private func inline(_ text: String) -> AttributedString {
+        MarkdownText.inline(text, style: style, paths: paths, cached: !isStreaming)
+    }
 
     var body: some View {
         switch block {
@@ -345,7 +426,7 @@ private struct BlockView: View {
             }
 
         case .table(let header, let rows, let alignments):
-            TableView(header: header, rows: rows, alignments: alignments, paths: paths)
+            TableView(header: header, rows: rows, alignments: alignments, paths: paths, isStreaming: isStreaming)
 
         case .quote(let text):
             HStack(alignment: .top, spacing: 10) {
@@ -381,6 +462,7 @@ private struct TableView: View {
     let rows: [[String]]
     let alignments: [HorizontalAlignment]
     let paths: PathLinks
+    var isStreaming: Bool = false
     @Environment(\.readerStyle) private var style
 
     #if os(iOS)
@@ -435,7 +517,7 @@ private struct TableView: View {
     #if os(iOS)
     private func mobileCell(_ text: String, column: Int, row: Int) -> some View {
         let alignment = alignments[column]
-        let value = MarkdownText.inline(text, style: style, paths: paths)
+        let value = MarkdownText.inline(text, style: style, paths: paths, cached: !isStreaming)
         let compactNumber = value.characters.count <= 20 && value.characters.contains(where: \.isNumber)
             && !value.characters.contains(where: \.isWhitespace)
         return Text(value)
@@ -458,7 +540,7 @@ private struct TableView: View {
         // width, and plain text would report a one-line height, so wrapped lines spilled
         // over the rows below.
         return WrappingWidth(maxWidth: 360) {
-            Text(MarkdownText.inline(text, style: style, paths: paths))
+            Text(MarkdownText.inline(text, style: style, paths: paths, cached: !isStreaming))
                 .font(style.secondary)
                 .lineSpacing(style.lineSpacing * 0.6)
                 .multilineTextAlignment(alignment == .trailing ? .trailing : alignment == .center ? .center : .leading)

@@ -349,10 +349,26 @@ enum A2UIParser {
     static let maxComponents = 200
     static let maxDepth = 32
 
+    private final class CachedParse: NSObject {
+        let result: A2UIParseResult
+        init(_ result: A2UIParseResult) { self.result = result }
+    }
+
+    private static let parseCache: NSCache<NSString, CachedParse> = {
+        let cache = NSCache<NSString, CachedParse>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 4 * 1024 * 1024
+        return cache
+    }()
+
     static func parse(_ source: String, closed: Bool = true) -> A2UIParseResult {
         let trimmed = source.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             return A2UIParseResult(surfaces: [], validMessageCount: 0, hasIncompleteTrailingLine: !closed)
+        }
+        if closed {
+            let key = trimmed as NSString
+            if let hit = parseCache.object(forKey: key) { return hit.result }
         }
 
         var builder = SurfaceBuilder()
@@ -416,11 +432,15 @@ enum A2UIParser {
             }
         }
 
-        return A2UIParseResult(
+        let result = A2UIParseResult(
             surfaces: builder.build(validMessageCount: validMessages, hasIncompleteTrailingLine: hasIncompleteTrailingLine),
             validMessageCount: validMessages,
             hasIncompleteTrailingLine: hasIncompleteTrailingLine
         )
+        if closed {
+            parseCache.setObject(CachedParse(result), forKey: trimmed as NSString, cost: max(trimmed.utf8.count, 1))
+        }
+        return result
     }
 
     /// Splits an A2UI payload into top-level JSON chunks (objects or arrays), supporting both
@@ -498,14 +518,8 @@ enum A2UIParser {
         return obj
     }
 
-    /// Fixes frequent single-character LLM JSON slips without corrupting string contents:
-    /// 1. Missing default property key after `"component":"Text":"..."` (and Badge/Button/Icon/Image).
-    /// 2. Trailing commas before `}` or `]`.
-    /// 3. Unclosed (or extra) trailing `}` / `]` at the end of a completed line.
-    private static func repairJSON(_ raw: String, balanceEnd: Bool) -> String {
-        var text = raw
-
-        let missingKeyPatterns: [(type: String, prop: String)] = [
+    private static let missingKeyRegexes: [(regex: NSRegularExpression, template: String)] = {
+        let patterns: [(type: String, prop: String)] = [
             ("Text", "text"),
             ("Badge", "text"),
             ("Chip", "text"),
@@ -514,22 +528,39 @@ enum A2UIParser {
             ("Icon", "name"),
             ("Image", "url"),
         ]
-        for (type, prop) in missingKeyPatterns {
+        return patterns.compactMap { type, prop in
             let pattern = #""(component|type)"\s*:\s*"(\#(type))"\s*:\s*(?=["\[{0-9tfn-])"#
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                let ns = text as NSString
-                text = regex.stringByReplacingMatches(
-                    in: text,
-                    range: NSRange(location: 0, length: ns.length),
-                    withTemplate: #""$1":"$2","\#(prop)":"#
-                )
-            }
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+            return (regex, #""$1":"$2","\#(prop)":"#)
+        }
+    }()
+
+    private static let brokenChildrenRegex = try? NSRegularExpression(
+        pattern: #""children"\s*:\s*\{\s*"([^"\\]+)"\s*,\s*((?:"[^"\\]*"\s*,\s*)*"[^"\\]*")\s*\]\s*\}"#
+    )
+    private static let missingChildrenColonRegex = try? NSRegularExpression(
+        pattern: #""children"\s*:\s*\{\s*"explicitList"\s*\["#
+    )
+
+    /// Fixes frequent single-character LLM JSON slips without corrupting string contents:
+    /// 1. Missing default property key after `"component":"Text":"..."` (and Badge/Button/Icon/Image).
+    /// 2. Trailing commas before `}` or `]`.
+    /// 3. Unclosed (or extra) trailing `}` / `]` at the end of a completed line.
+    private static func repairJSON(_ raw: String, balanceEnd: Bool) -> String {
+        var text = raw
+
+        for (regex, template) in missingKeyRegexes {
+            let ns = text as NSString
+            text = regex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(location: 0, length: ns.length),
+                withTemplate: template
+            )
         }
 
         // Repair truncated `"children":{"exp","id1","id2"]}` (dropped `licitList":[`) or
         // `"children":{"id1","id2"]}` (typed `{` instead of `[`) into valid `explicitList`.
-        let brokenChildrenPattern = #""children"\s*:\s*\{\s*"([^"\\]+)"\s*,\s*((?:"[^"\\]*"\s*,\s*)*"[^"\\]*")\s*\]\s*\}"#
-        if let regex = try? NSRegularExpression(pattern: brokenChildrenPattern) {
+        if let regex = brokenChildrenRegex {
             let ns = text as NSString
             let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
             if !matches.isEmpty {
@@ -545,8 +576,7 @@ enum A2UIParser {
             }
         }
         // Repair `"children":{"explicitList"["id1",...]}` (dropped colon before `[`).
-        let missingChildrenColon = #""children"\s*:\s*\{\s*"explicitList"\s*\["#
-        if let regex = try? NSRegularExpression(pattern: missingChildrenColon) {
+        if let regex = missingChildrenColonRegex {
             let ns = text as NSString
             text = regex.stringByReplacingMatches(
                 in: text,
