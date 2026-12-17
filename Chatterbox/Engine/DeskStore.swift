@@ -1076,6 +1076,9 @@ final class DeskStore {
             guard let session = model?.sessions.first(where: { $0.id == chat }), session.record.archivedAt == nil else {
                 throw Failure(status: 404, message: "That session is gone.")
             }
+            guard !isAgentSession(session) else {
+                throw Failure(status: 409, message: "Desk tasks start in their own thread rather than a Hub Agent chat.")
+            }
             guard !session.isRestartingThread else {
                 throw Failure(status: 409, message: "That session is reconnecting. Try again when it's ready.")
             }
@@ -1162,6 +1165,9 @@ final class DeskStore {
         guard let task = tasks.first(where: { $0.id == id }), task.isOpen else { throw Failure(status: 404, message: "That task is gone.") }
         guard let session = model?.sessions.first(where: { $0.id == body.chatID }), session.record.archivedAt == nil else {
             throw Failure(status: 404, message: "That session is gone.")
+        }
+        guard !isAgentSession(session) else {
+            throw Failure(status: 409, message: "Desk tasks live in their own thread rather than a Hub Agent chat.")
         }
         guard task.chatID != session.id else { return }
         try canCarry(session, replacing: body.replace == true)
@@ -2450,9 +2456,17 @@ final class DeskStore {
 
     /// A place's own open sessions: a Studio's chats, a project's session with its Sidechats
     /// and worktrees, or loose ones. Never sidequests or automation runs.
+    private func isAgentSession(_ session: ChatSession) -> Bool {
+        session.record.agentID != nil || agents.contains(where: { $0.sessionID == session.id })
+    }
+
     private func sessions(in place: Companion.DeskPlace) -> [ChatSession] {
         guard let model else { return [] }
-        let open = model.sessions.filter { $0.record.archivedAt == nil && $0.record.sidequestOf == nil && $0.record.automationID == nil }
+        let agentSessions = Set(agents.map(\.sessionID))
+        let open = model.sessions.filter {
+            $0.record.archivedAt == nil && $0.record.sidequestOf == nil && $0.record.automationID == nil
+                && $0.record.agentID == nil && !agentSessions.contains($0.id)
+        }
         switch place.kind {
         case "studio":
             guard let id = place.id else { return [] }
