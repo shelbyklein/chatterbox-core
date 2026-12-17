@@ -13,12 +13,13 @@ struct ChatView: View {
     @Environment(\.chatSwitchCoordinator) private var switchCoordinator
     private var switchingChats: Bool { switchCoordinator?.switching ?? false }
     let session: ChatSession
-    /// The message box's text and attachments. Typing stays in this view; each change is
-    /// copied to the chat (ChatSession.draft), so it's still there after looking at another
-    /// chat. Binding the field to the chat itself redrew the whole chat on every keystroke,
-    /// which garbled wrapped lines.
-    @State private var draft: String
-    @State private var attachments: [Attachment]
+    /// Isolated composer state: owned by `ChatView` as a reference and observed ONLY inside
+    /// `ChatComposerPanel`, so typing, modifier holds (`⌘`/`⇧⌘`), focus, and attachment changes
+    /// never invalidate `ChatView.body` or rebuild visible `ItemView`s.
+    @State private var composerState: ChatComposerState
+    /// Stable reference-type resolver passed to transcript rows via `.environment`, avoiding
+    /// environment invalidations on every render or streaming chunk.
+    @State private var replyResolver: ReplyActionResolver?
 
     private let sidebar: AnyView?
     private let standaloneWindow: Bool
@@ -31,10 +32,12 @@ struct ChatView: View {
     private func takeInsertion() {
         guard let insertion = model.composerInsertion, insertion.session == session.id else { return }
         model.composerInsertion = nil
-        attachments += insertion.attachments.filter { !attachments.contains($0) }
+        composerState.attachments += insertion.attachments.filter { !composerState.attachments.contains($0) }
         let text = insertion.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.isEmpty { draft = draft.isEmpty ? text + "\n\n" : draft + "\n\n" + text + "\n\n" }
-        composerFocused = true
+        if !text.isEmpty {
+            composerState.draft = composerState.draft.isEmpty ? text + "\n\n" : composerState.draft + "\n\n" + text + "\n\n"
+        }
+        composerState.focused = true
     }
 
     init(session: ChatSession, sidebar: AnyView? = nil, standaloneWindow: Bool = false, mainWindow: Bool = false) {
@@ -42,8 +45,7 @@ struct ChatView: View {
         self.sidebar = sidebar
         self.mainWindow = mainWindow
         self.session = session
-        _draft = State(initialValue: session.draft)
-        _attachments = State(initialValue: session.draftAttachments)
+        _composerState = State(initialValue: ChatComposerState(draft: session.draft, attachments: session.draftAttachments))
     }
     /// The right panel's widths: a page preview or Issues.
     private var inspectorSize: InspectorSize {
@@ -213,17 +215,9 @@ struct ChatView: View {
 
     @State private var stopStatus: String?
     @State private var requestingStop = false
-    @State private var attachError: String?
-    @State private var latestQueueEvent: QueueEnqueueEvent?
-    @State private var queueCheckFlash = false
-    @State private var queueCheckTask: Task<Void, Never>?
     /// Shown when submitting a new prompt while a queue already exists, letting the user choose Do Now vs Add to Queue.
     @State private var confirmingQueueChoice = false
     @State private var isDropTargeted = false
-    @State private var pasteMonitor: Any?
-    @State private var flagsMonitor: Any?
-    @State private var commandHeld = false
-    @State private var shiftCommandHeld = false
     @State private var windowNumber: Int?
     @State private var projectConflict: ChatSession?
     @State private var reviewing: Attachment?
@@ -242,9 +236,6 @@ struct ChatView: View {
     @State private var terminalCommand: String?
     @AppStorage("terminalPanelHeight") private var terminalHeight = 260.0
     @State private var viewingDocument: LocalDocument?
-    @State private var commandIndex = 0
-    /// The draft at which the user pressed Esc on the "/" menu, so it stays closed for that text.
-    @State private var dismissedCommandDraft: String?
     private let commands = ChatCommands.shared
     /// The Issues panel on the right (see IssuesPanel.swift).
     @State private var issuesPanel = IssuesPanelState()
@@ -265,6 +256,9 @@ struct ChatView: View {
     @State private var scrollJumpToken = UUID()
     /// True while the transcript viewport is near the newest messages; false when scrolled up reading earlier history.
     @State private var isNearBottom = true
+    /// Coalesces rapid streaming auto-scrolls (~100 ms throttle) so deltas don't stack overlapping animations.
+    @State private var autoScrollTask: Task<Void, Never>?
+    @State private var lastAutoScrollAt: ContinuousClock.Instant?
     /// ⌘F: searching this chat (ChatFind.swift).
     @State private var find = ChatFind()
     /// Messages around a match far back in the history, drawn in place of the latest ones.
@@ -276,7 +270,6 @@ struct ChatView: View {
     /// The "Load earlier" count, kept until the history grows (see earlierRowCount).
     @State private var earlierCountCache = EarlierCount()
     @AppStorage("readerGroupSteps") private var groupSteps = true
-    @State private var composerFocused = false
     @State private var retainedTranscript: UUID?
     @State private var olderPageAnchor: UUID?
     /// The chat's height, so the message box can grow to a good share of it before scrolling.
@@ -324,11 +317,19 @@ struct ChatView: View {
             findWindow = nil
             isNearBottom = true
             scrollJumpToken = UUID()
+            autoScrollTask?.cancel()
+            autoScrollTask = nil
+            composerState.draft = session.draft
+            composerState.attachments = session.draftAttachments
+            replyResolver = nil
+            ensureReplyResolver()
         }
         .onChange(of: model.showingAgentBrowser) { _, open in
             if open { dismissBrowserPiPImmediately() }
         }
         .onDisappear {
+            autoScrollTask?.cancel()
+            autoScrollTask = nil
             dismissBrowserPiPImmediately()
             if let retainedTranscript { model.releaseTranscript(retainedTranscript) }
             retainedTranscript = nil
@@ -426,34 +427,14 @@ struct ChatView: View {
                 await CodexAppServer.shared.refreshSkills(for: folder)
             }
         }
-        .onAppear {
-            composerFocused = !switchingChats && tileActive && !isAskingQuestion
-            installPasteMonitor()
-        }
-        .onChange(of: switchingChats) { _, switching in composerFocused = !switching && tileActive && !isAskingQuestion }
-        .onChange(of: isAskingQuestion) { _, asking in if asking { composerFocused = false } }
-        .onChange(of: tileActive) { _, active in if !active { composerFocused = false } }
-        .onChange(of: composerFocused) { _, focused in if focused { tileContext?.activate() } }
-        .onChange(of: draft) { _, text in session.draft = text }
-        .onChange(of: attachments) { _, files in session.draftAttachments = files }
         // Feedback (and anything else) can drop text and files into this message box.
         .onChange(of: model.composerInsertion) { _, _ in takeInsertion() }
         .onAppear {
             takeInsertion()
-            installFlagsMonitor()
+            ensureReplyResolver()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
-            if commandHeld { commandHeld = false }
-            if shiftCommandHeld { shiftCommandHeld = false }
-        }
-        .onDisappear {
-            if tileContext != nil { session.draft = draft; session.draftAttachments = attachments }
-            if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
-            pasteMonitor = nil
-            if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
-            flagsMonitor = nil
-            commandHeld = false
-            shiftCommandHeld = false
+        .onChange(of: session.record.backend) { _, _ in
+            replyResolver?.tint = appearance.style.agentColor(for: session)
         }
         .onDrop(of: [.fileURL, .image, .data], isTargeted: $isDropTargeted, perform: handleDrop)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { chatHeight = $0 }
@@ -464,7 +445,7 @@ struct ChatView: View {
         }
         .sheet(isPresented: $showingImages) {
             ChatImageGallery(session: session, onOpen: { reviewing = $0 },
-                             onAdd: { urls in add(urls.compactMap(importOrReport)); composerFocused = true })
+                             onAdd: { urls in add(urls.compactMap(importOrReport)); composerState.focused = true })
         }
         .sheet(item: $reviewing) { file in
             // As big as the window allows, so the image or document gets the most room.
@@ -511,64 +492,6 @@ struct ChatView: View {
 
     // MARK: - Attachments
 
-    /// ⌘V with an image or copied files on the pasteboard attaches them instead of pasting text.
-    private func installPasteMonitor() {
-        guard pasteMonitor == nil else { return }
-        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-                  event.charactersIgnoringModifiers == "v",
-                  event.window?.isKeyWindow == true, event.window?.windowNumber == windowNumber, composerFocused, tileActive,
-                  let pasted = Attachments.fromPasteboard() else { return event }
-            add(pasted)
-            return nil
-        }
-    }
-
-    /// Tracks whether ⌘ (and ⇧⌘) are held so the composer border and primary submit button
-    /// always reflect whichever action pressing Return will trigger.
-    private func installFlagsMonitor() {
-        guard flagsMonitor == nil else { return }
-        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            let cmd = flags.contains(.command)
-            let shiftCmd = cmd && flags.contains(.shift)
-            if commandHeld != cmd { commandHeld = cmd }
-            if shiftCommandHeld != shiftCmd { shiftCommandHeld = shiftCmd }
-            return event
-        }
-    }
-
-    /// Apple's own dictation, into the message box: focuses it, then runs Edit → Start
-    /// Dictation (the same thing pressing Fn twice does).
-    private func startDictation() {
-        composerFocused = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            let start = Selector(("startDictation:"))
-            func find(_ menu: NSMenu?) -> NSMenuItem? {
-                for item in menu?.items ?? [] {
-                    if item.action == start { return item }
-                    if let found = find(item.submenu) { return found }
-                }
-                return nil
-            }
-            if let item = find(NSApp.mainMenu), let action = item.action {
-                NSApp.sendAction(action, to: item.target, from: item)
-            } else {
-                NSApp.sendAction(start, to: nil, from: nil)
-            }
-        }
-    }
-
-    private func chooseFiles() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.prompt = "Attach"
-        guard panel.runModal() == .OK else { return }
-        add(panel.urls.compactMap(importOrReport))
-    }
-
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
         var accepted = false
         for provider in providers {
@@ -576,7 +499,7 @@ struct ChatView: View {
                 Task { @MainActor in
                     switch result {
                     case .success(let attachment): add([attachment])
-                    case .failure(let error): attachError = error.localizedDescription
+                    case .failure(let error): composerState.attachError = error.localizedDescription
                     }
                 }
             }) { accepted = true }
@@ -586,45 +509,47 @@ struct ChatView: View {
 
     private func importOrReport(_ url: URL) -> Attachment? {
         do { return try Attachments.importFile(url) } catch {
-            attachError = error.localizedDescription
+            composerState.attachError = error.localizedDescription
             return nil
         }
     }
 
     private func add(_ new: [Attachment]) {
-        attachError = nil
-        attachments += new
-        composerFocused = true
+        composerState.attachError = nil
+        composerState.attachments += new
+        composerState.focused = true
     }
 
     private func applyPendingNotes(_ text: String, files: [Attachment]) {
-        let added = files.filter { file in !attachments.contains(where: { $0.id == file.id }) }
-        if !added.isEmpty { attachments.insert(contentsOf: added, at: 0) }
+        let added = files.filter { file in !composerState.attachments.contains(where: { $0.id == file.id }) }
+        if !added.isEmpty { composerState.attachments.insert(contentsOf: added, at: 0) }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
-            let current = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-            draft = current.isEmpty ? trimmed : current + "\n\n" + trimmed
+            let current = composerState.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            composerState.draft = current.isEmpty ? trimmed : current + "\n\n" + trimmed
         }
-        composerFocused = true
+        composerState.focused = true
     }
 
-    private var attachmentTray: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(attachments) { attachment in
-                    let canAnnotate = attachment.kind == .image || attachment.isPDF
-                    AttachmentChip(
-                        attachment: attachment,
-                        onAnnotate: canAnnotate ? { annotatingPending = attachment } : nil,
-                        onRemove: {
-                            attachments.removeAll { $0.id == attachment.id }
-                            Attachments.remove([attachment])
-                        }
-                    )
-                }
-            }
-            .padding(.vertical, 2)
+    private func ensureReplyResolver() {
+        if let existing = replyResolver {
+            existing.tint = appearance.style.agentColor(for: session)
+            return
         }
+        let composer = composerState
+        replyResolver = ReplyActionResolver(
+            itemsProvider: { [weak session] in session?.items ?? [] },
+            send: { [weak session] text in
+                pinVisibleStartIfNeeded()
+                isNearBottom = true
+                session?.send(text)
+            },
+            tint: appearance.style.agentColor(for: session),
+            copyToPrompt: { text in
+                composer.draft = SendDelayPreference.combine(composer.draft, with: text)
+                composer.focused = true
+            }
+        )
     }
 
     // MARK: - Transcript
@@ -715,7 +640,7 @@ struct ChatView: View {
                 }
                 .frame(maxWidth: .infinity).padding(.top, 60)
             } else if session.items.isEmpty && model.delayedPrompts[session.id] == nil {
-                EmptyChatView(session: session) { draft = $0; submit() }
+                EmptyChatView(session: session) { composerState.draft = $0; submit() }
                     .padding(.top, 60)
             } else {
                 // Only the drawn tail is grouped and badged; long histories aren't walked per render.
@@ -803,19 +728,7 @@ struct ChatView: View {
                 .environment(\.readerStyle, appearance.style)
                 .environment(\.bubbleTint, session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : nil)
                 .environment(\.reviewImage, ImageReviewAction { reviewing = $0 })
-                .environment(\.replyActionResolver, ReplyActionResolver(
-                    items: session.items,
-                    send: { [weak session] in
-                        pinVisibleStartIfNeeded()
-                        isNearBottom = true
-                        session?.send($0)
-                    },
-                    tint: appearance.style.agentColor(for: session),
-                    copyToPrompt: { text in
-                        draft = SendDelayPreference.combine(draft, with: text)
-                        composerFocused = true
-                    }
-                ))
+                .environment(\.replyActionResolver, replyResolver)
                 .environment(\.openAgentBrowser) {
                     AgentBrowserClient.shared.selectSessionTab(session.id)
                     model.showingAgentBrowser = true
@@ -891,7 +804,13 @@ struct ChatView: View {
             .onChange(of: terminalHeight) { keepBottom(proxy) }
             .onChange(of: session.items.last?.text) {
                 if isNearBottom && !find.isOpen && olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil {
-                    scrollToBottom(proxy)
+                    scheduleStreamingScroll(proxy)
+                }
+            }
+            .onChange(of: isNearBottom) { _, near in
+                if !near {
+                    autoScrollTask?.cancel()
+                    autoScrollTask = nil
                 }
             }
         }
@@ -1141,7 +1060,30 @@ struct ChatView: View {
     }
 
     private func scrollToBottom(_ proxy: ScrollViewProxy) {
+        lastAutoScrollAt = .now
         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("bottom", anchor: .bottom) }
+    }
+
+    /// Leading + trailing 100 ms throttle so streaming tokens follow smoothly without stacking
+    /// overlapping `withAnimation` scrolls on every chunk.
+    private func scheduleStreamingScroll(_ proxy: ScrollViewProxy) {
+        let elapsed = lastAutoScrollAt.map { $0.duration(to: .now) } ?? .milliseconds(100)
+        if elapsed >= .milliseconds(100) {
+            autoScrollTask?.cancel()
+            autoScrollTask = nil
+            scrollToBottom(proxy)
+            return
+        }
+        guard autoScrollTask == nil else { return }
+        let delay = .milliseconds(100) - elapsed
+        autoScrollTask = Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            autoScrollTask = nil
+            if isNearBottom && !find.isOpen && olderPageAnchor == nil && !pendingTurnReveal && pendingTurnJumpID == nil {
+                scrollToBottom(proxy)
+            }
+        }
     }
 
     /// Confirm UI-to-service delivery; never claim a turn stopped before its state changes.
@@ -1219,482 +1161,43 @@ struct ChatView: View {
         // without this it would set the chat column's minimum (over 500 points with a few
         // presets), pushing the sidebar and inspector out of a narrow window.
         FlexibleWidth {
-            composerContent
+            ChatComposerPanel(
+                session: session,
+                composer: composerState,
+                compact: compact,
+                isMainChat: isMainChat,
+                isAskingQuestion: isAskingQuestion,
+                hasWaitingCard: waitingCard != nil,
+                chatHeight: chatHeight,
+                windowNumber: windowNumber,
+                switchingChats: switchingChats,
+                tileActive: tileActive,
+                tileContext: tileContext,
+                appearance: appearance,
+                onSubmit: { now, queue, sendNext, bypassQueuePrompt, requiresActiveTile in
+                    submit(now: now, queue: queue, sendNext: sendNext, bypassQueuePrompt: bypassQueuePrompt, requiresActiveTile: requiresActiveTile)
+                },
+                onAnnotatePending: { annotatingPending = $0 },
+                onImportURL: { importOrReport($0) },
+                modeMenu: { modeMenu.fixedSize() },
+                currentModelPicker: { currentModelPicker },
+                modelStatus: { modelStatus },
+                waitingTray: { waitingTray }
+            )
         }
-    }
-
-    private var composerContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if session.hasBackgroundWork {
-                BackgroundWorkBar(session: session, color: appearance.style.agentColor(for: session))
-                    .padding(.leading, isAskingQuestion ? 0 : Self.composerTextLeading)
-            }
-            if waitingCard != nil { waitingTray }
-            if RuntimeOutbox.shared.status(session.id) != nil {
-                PendingSaveLabel(session: session)
-                    .padding(.leading, isAskingQuestion ? 0 : Self.composerTextLeading)
-            }
-            if !isAskingQuestion {
-                if !commandMatches.isEmpty { commandMenu }
-                if draft.hasPrefix("!") {
-                    Label("Runs in your shell in \((session.workingFolder as NSString).abbreviatingWithTildeInPath). The output goes to \(session.record.backend.label) with your next message.",
-                          systemImage: "terminal")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .padding(.leading, Self.composerTextLeading)
-                }
-                if !attachments.isEmpty {
-                    attachmentTray
-                    PromptUploadMeter(usage: uploadUsage, accent: appearance.style.agentColor(for: session),
-                                      includesDelayed: !delayedFiles.isEmpty)
-                }
-                if !nextSteps.isEmpty && !session.isRunning { nextStepsRow }
-                if let attachError {
-                    Label(attachError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
-                }
-                if let media = session.geminiMediaBudget, media.isFull {
-                    geminiMediaFullBanner(media)
-                }
-                composerRow
-            } else {
-                modelStatus
-            }
-        }
-        .padding(.horizontal, compact ? 16 : 20)
-        .padding(.vertical, compact ? 10 : 12)
-        .frame(maxWidth: appearance.style.contentWidth + 40)
-        .frame(maxWidth: .infinity)
-        .background(Theme.currentBackground.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.bar))
-    }
-
-    private func geminiMediaFullBanner(_ media: GeminiMediaBudget) -> some View {
-        let canFork = model.canFork(session)
-        return HStack(spacing: 10) {
-            Image(systemName: "photo.badge.exclamationmark")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.red)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Gemini media limit full (\(media.label))")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Text(session.isRunning
-                     ? "Wait for the current reply to finish, then clear media."
-                     : "Clear media to continue in this thread at 0 / 24 MB (keeps your transcript).")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            if !session.isRunning {
-                HStack(spacing: 6) {
-                    if canFork {
-                        Button { model.fork(session) } label: {
-                            Label("Fork", systemImage: "arrow.triangle.branch")
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .accessibilityIdentifier("gemini-media-fork")
-                    }
-                    Button { session.clearGeminiMedia() } label: {
-                        Label("Clear Media", systemImage: "eraser")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.red)
-                    .controlSize(.small)
-                    .accessibilityIdentifier("gemini-media-clear")
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.red.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.red.opacity(0.28)))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("gemini-media-full-banner")
-    }
-
-    // MARK: - Slash commands
-
-    /// Claude Code's commands and skills (including the project's), or Codex's skills.
-    private var availableCommands: [SlashCommand] { session.availableSlashCommands }
-
-    /// Shown while the draft is "/" plus a partial command name.
-    private var commandMatches: [SlashCommand] {
-        guard draft.hasPrefix("/"), !draft.contains(where: \.isWhitespace), draft != dismissedCommandDraft else { return [] }
-        return Array(SlashCommand.matches(String(draft.dropFirst()), in: availableCommands).prefix(8))
-    }
-
-    private var commandMenu: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(commandMatches.enumerated()), id: \.element.id) { index, command in
-                Button { complete(command) } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("/" + command.name).font(.callout.weight(.semibold)).lineLimit(1)
-                        if let hint = command.argumentHint {
-                            Text(hint).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
-                        }
-                        Text(command.description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(index == commandIndex ? Color.highlight.opacity(0.18) : .clear))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(4)
-        .background(RoundedRectangle(cornerRadius: 10).fill(.background))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
-        .padding(.leading, Self.composerTextLeading)
-    }
-
-    private func moveCommandSelection(_ offset: Int) -> KeyPress.Result {
-        let count = commandMatches.count
-        guard count > 0 else { return .ignored }
-        commandIndex = (commandIndex + offset + count) % count
-        return .handled
-    }
-
-    private func completeCommand() -> KeyPress.Result {
-        let matches = commandMatches
-        guard !matches.isEmpty else { return .ignored }
-        complete(matches[min(commandIndex, matches.count - 1)])
-        return .handled
-    }
-
-    private func complete(_ command: SlashCommand) {
-        draft = "/\(command.name) "
-        composerFocused = true
-    }
-
-    private var delayedFiles: [Attachment] { model.delayedPrompts[session.id]?.attachments ?? [] }
-
-    private var uploadUsage: PromptUpload {
-        Attachments.usage(delayedFiles + attachments)
-    }
-
-    private var canSend: Bool {
-        !session.isRestartingThread && (attachments.isEmpty || !uploadUsage.isOver) && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty)
-    }
-
-    private var canQueue: Bool {
-        canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
-    }
-
-    /// While the session is turning (and the draft isn't a `!` shell command), Return and the primary
-    /// composer button default to queuing; holding ⌘ (or pressing ⌘↩) sends instead (with timer).
-    /// When the session is idle, even with queued messages waiting, sending goes straight to the session.
-    private var defaultsToQueue: Bool {
-        session.isRunning && !draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
-    }
-
-    /// Full-width stacked composer card (Shelby, 2026-12-08): queued prompts dock as a flush top
-    /// shelf inside the same container above the prompt box, with attach, permissions, context,
-    /// model/effort, dictation, and send/queue controls tucked below.
-    private var composerRow: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !session.queuedItems.isEmpty {
-                QueuedMessagesTray(
-                    items: session.queuedItems,
-                    isRunning: session.isRunning,
-                    autoResume: session.autoResumeQueued,
-                    autoResumePausedReason: session.autoResumePausedReason,
-                    accent: appearance.style.queuedColor,
-                    sendColor: appearance.style.agentColor(for: session),
-                    maxHeight: chatHeight > 0 ? max(180, chatHeight - 220) : 520,
-                    onToggleAutoResume: { session.setAutoResumeQueued($0) },
-                    onSelectAllAutoSend: { session.setAllQueuedAutoSend($0) },
-                    onReorder: { session.reorderQueued($0) },
-                    onSend: {
-                        ActiveDraftEditors.commitAll()
-                        session.sendQueuedNow($0)
-                    },
-                    onSendNext: { session.toggleSendNext($0) },
-                    onSendAll: {
-                        ActiveDraftEditors.commitAll()
-                        session.sendAllQueued()
-                    },
-                    onEdit: { recallQueuedItem($0) },
-                    onRemove: { session.removeQueued($0) },
-                    onClearAll: { session.clearAllQueued() },
-                    embedded: true,
-                    latestEnqueue: latestQueueEvent
-                )
-                .id("queued-tray")
-                Divider().opacity(0.55)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                // Grows with the message to just under half the chat, then scrolls. Return sends;
-                // Shift-Return starts a new line. ⌘↩ while the agent works stops it and sends now.
-                ComposerBox(text: $draft,
-                        placeholder: model.delayedPrompts[session.id] != nil
-                            ? "Add to pending prompt\u{2026}"
-                            : session.isRunning ? "Queue a message while it works\u{2026}"
-                            : nextSteps.first.map { "\($0)  \u{21E5}" } ?? "Message \(session.record.backend.label)",
-                        isFocused: $composerFocused,
-                        maxHeight: max(8 * 20, chatHeight * 0.45),
-                        onKey: { key, modifiers in
-                            switch key {
-                            case .return:
-                                if modifiers.contains(.command), modifiers.contains(.shift) {
-                                    if canQueue { submit(now: false, queue: true) }
-                                    return true
-                                }
-                                if modifiers.contains(.command) {
-                                    if defaultsToQueue, canSend {
-                                        // Holding ⌘ / pressing ⌘↩ while messages are queued sends immediately (with send-delay timer if enabled).
-                                        submit(now: false, queue: false, bypassQueuePrompt: true)
-                                        return true
-                                    }
-                                    if session.isRunning || model.delayedPrompts[session.id] != nil {
-                                        submit(now: true); return true
-                                    }
-                                }
-                                return completeCommand() == .handled
-                            case .up:
-                                if moveCommandSelection(-1) == .handled { return true }
-                                if draft.isEmpty, model.delayedPrompts[session.id] != nil { recallDelayedPrompt(); return true }
-                                return false
-                            case .down: return moveCommandSelection(1) == .handled
-                            case .tab:
-                                if completeCommand() == .handled { return true }
-                                return pickNextStep(1)
-                            case .digit(let number):
-                                if number == 0, !nextSteps.isEmpty { NextSteps.shared.dismiss(session); return true }
-                                return pickNextStep(number)
-                            case .escape:
-                                if !commandMatches.isEmpty { dismissedCommandDraft = draft; return true }
-                                if model.delayedPrompts[session.id] != nil { recallDelayedPrompt(); return true }
-                                return false
-                            }
-                        },
-                        onSubmit: submit)
-                .onChange(of: draft) { commandIndex = 0 }
-                .frame(minHeight: Self.composerControlHeight)
-                .padding(.horizontal, 14)
-                .padding(.top, 11)
-
-            ComposerStatusLayout {
-                HStack(spacing: 10) {
-                    Button(action: chooseFiles) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Color.primary.opacity(0.09)))
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Attach files or images. You can also paste or drag them in.")
-                    .accessibilityLabel("Attach Files")
-
-                    modeMenu.fixedSize()
-                    UsageMeter(compact: compact, session: session,
-                               color: appearance.style.agentColor(for: session)).fixedSize()
-                    GeminiMediaMeter(compact: compact, session: session,
-                                     color: appearance.style.agentColor(for: session),
-                                     canFork: model.canFork(session),
-                                     onFork: { model.fork(session) }).fixedSize()
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-                HStack(spacing: 8) {
-                    currentModelPicker
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    Button(action: startDictation) {
-                        Image(systemName: "mic")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 26, height: 26)
-                            .background(Circle().fill(Color.primary.opacity(0.07)))
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help("Dictate with Apple Dictation (or press Fn twice)")
-                    .accessibilityLabel("Dictate")
-
-                    composerActionButtons
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 8)
-            }
-        }
-        .background(.background)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(appearance.style.agentColor(for: session).opacity(composerFocused ? 0.8 : 0.45),
-                          lineWidth: composerFocused ? 1.5 : 1))
-        .animation(.easeOut(duration: 0.15), value: session.record.backend)
-        .overlay(QueueComposerFeedbackOverlay(event: latestQueueEvent, accent: appearance.style.agentColor(for: session)))
-    }
-
-    @ViewBuilder
-    private var composerActionButtons: some View {
-        let accent = appearance.style.agentColor(for: session)
-        if defaultsToQueue {
-            let sendOnClick = commandHeld
-            Button {
-                tileContext?.activate()
-                submit(now: false, queue: true, sendNext: true, bypassQueuePrompt: true, requiresActiveTile: false)
-            } label: {
-                Image(systemName: "arrow.turn.down.right")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(canQueue ? Color.primary.opacity(0.85) : Color.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(Color.primary.opacity(canQueue ? 0.14 : 0.09)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canQueue)
-            .accessibilityLabel("Send Next")
-            .accessibilityIdentifier("sendNextComposerMessage")
-            .help("Send next as soon as this turn finishes")
-
-            Button {
-                tileContext?.activate()
-                let heldNow = commandHeld || NSEvent.modifierFlags.contains(.command)
-                if heldNow {
-                    submit(now: false, queue: false, bypassQueuePrompt: true, requiresActiveTile: false)
-                } else {
-                    submit(now: false, queue: true, bypassQueuePrompt: true, requiresActiveTile: false)
-                }
-            } label: {
-                let active = sendOnClick ? canSend : canQueue
-                let showCheck = !sendOnClick && queueCheckFlash
-                let fill = showCheck ? Color.green : accent
-                Image(systemName: showCheck ? "checkmark" : (sendOnClick ? "arrow.up" : "clock.fill"))
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle((active || showCheck) ? Color.white : Color.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill((active || showCheck) ? fill : Color.primary.opacity(0.09)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(sendOnClick ? !canSend : !canQueue)
-            .accessibilityLabel(sendOnClick ? "Send" : "Queue")
-            .accessibilityIdentifier(sendOnClick ? "sendComposerMessage" : "queueComposerMessage")
-            .help(sendOnClick
-                  ? "Send now with timer (\u{2318}\u{21A9})"
-                  : "Queue message (\u{21A9}) — hold \u{2318} or press \u{2318}\u{21A9} to send instead (with timer)")
-        } else {
-            let queueIsPrimary = shiftCommandHeld
-            Button {
-                tileContext?.activate()
-                submit(now: false, queue: true, requiresActiveTile: false)
-            } label: {
-                let highlight = queueIsPrimary && canQueue
-                let showCheck = queueCheckFlash
-                Image(systemName: showCheck ? "checkmark" : "clock.fill")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle((highlight || showCheck) ? Color.white : canQueue ? Color.primary.opacity(0.85) : Color.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(showCheck ? Color.green : highlight ? accent : Color.primary.opacity(canQueue ? 0.14 : 0.09)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canQueue)
-            .accessibilityLabel("Queue")
-            .accessibilityIdentifier("queueComposerMessage")
-            .help("Queue message instead of sending (\u{21E7}\u{2318}\u{21A9})")
-
-            Button {
-                tileContext?.activate()
-                submit(now: false, requiresActiveTile: false)
-            } label: {
-                let highlight = !queueIsPrimary && canSend
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 12.5, weight: .bold))
-                    .foregroundStyle(highlight ? Color.white : canSend ? Color.primary.opacity(0.85) : Color.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(highlight ? accent : Color.primary.opacity(canSend ? 0.14 : 0.09)))
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            // Named for VoiceOver and for assistants that work the Mac through Accessibility,
-            // which otherwise only see an unnamed arrow icon.
-            .accessibilityLabel("Send")
-            .help(session.isRunning ? "Add to the current reply (\u{21A9}), \u{21E7}\u{2318}\u{21A9} to queue, or \u{2318}\u{21A9} to stop and send now" : "Send (\u{21A9}) — \u{21E7}\u{2318}\u{21A9} to queue")
-        }
-    }
-
-    // MARK: - Next Steps (Settings → Plugins)
-
-    private var nextSteps: [String] { session.isRunning ? [] : NextSteps.shared.suggestions(for: session) }
-
-    /// Puts suggestion `number` (1-based) in the box as a draft to edit; never sends it.
-    private func pickNextStep(_ number: Int) -> Bool {
-        let steps = nextSteps
-        guard draft.isEmpty, steps.indices.contains(number - 1) else { return false }
-        draft = steps[number - 1]
-        composerFocused = true
-        return true
-    }
-
-    /// One suggestion per line, in full (long ones wrap), so each can be read before picking.
-    private var nextStepsRow: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Next").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                Button { NextSteps.shared.dismiss(session) } label: {
-                    Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Dismiss (0 from an empty box)")
-                .accessibilityLabel("Dismiss suggestions")
-            }
-            ForEach(Array(nextSteps.enumerated()), id: \.offset) { index, step in
-                Button {
-                    draft = step
-                    composerFocused = true
-                } label: {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(index + 1)").font(.caption2.monospacedDigit().weight(.bold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 16, height: 16)
-                            .background(Circle().fill(Color.primary.opacity(0.08)))
-                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-                        Text(step).font(.callout)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
-                    .contentShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-                .help("Puts it in the box to edit (\(index + 1) from an empty box\(index == 0 ? ", or Tab" : "")). Nothing is sent until you send it.")
-            }
-        }
-        .padding(.leading, Self.composerTextLeading)
-        .transition(.opacity)
     }
 
     private func recallDelayedPrompt() {
         guard let recalled = model.recallDelayedPrompt(for: session.id) else { return }
-        draft = SendDelayPreference.combine(recalled.text, with: draft)
+        composerState.draft = SendDelayPreference.combine(recalled.text, with: composerState.draft)
         if !recalled.attachments.isEmpty {
-            attachments.insert(contentsOf: recalled.attachments, at: 0)
+            composerState.attachments.insert(contentsOf: recalled.attachments, at: 0)
         }
-        composerFocused = true
-    }
-
-    private func recallQueuedItem(_ item: DisplayItem) {
-        draft = SendDelayPreference.combine(item.text, with: draft)
-        if let files = item.attachments, !files.isEmpty {
-            attachments.insert(contentsOf: files, at: 0)
-        }
-        session.removeQueued(item.id)
-        composerFocused = true
+        composerState.focused = true
     }
 
     private func submit() {
+        let defaultsToQueue = session.isRunning && !composerState.draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
         if defaultsToQueue {
             submit(now: false, queue: true, bypassQueuePrompt: true)
         } else {
@@ -1706,21 +1209,25 @@ struct ChatView: View {
     private func submit(now: Bool, queue: Bool = false, sendNext: Bool = false, bypassQueuePrompt: Bool = false, requiresActiveTile: Bool = true) {
         guard (!requiresActiveTile || tileActive), !isMainChat || (!switchingChats && model.selectedID == session.id) else { return }
         ActiveDraftEditors.commitAll()
-        guard attachments.isEmpty || !uploadUsage.isOver else { return }
+        let delayedFiles = model.delayedPrompts[session.id]?.attachments ?? []
+        let uploadUsage = Attachments.usage(delayedFiles + composerState.attachments)
+        guard composerState.attachments.isEmpty || !uploadUsage.isOver else { return }
         pinVisibleStartIfNeeded()
         isNearBottom = true
+        let canSend = !session.isRestartingThread && (composerState.attachments.isEmpty || !uploadUsage.isOver)
+            && (!composerState.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composerState.attachments.isEmpty)
         if !canSend {
             if now, model.delayedPrompts[session.id] != nil {
                 model.flushDelayedPrompt(for: session, now: session.isRunning)
             }
             return
         }
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = draft
-        let files = attachments
-        draft = ""
-        attachments = []
-        attachError = nil
+        let trimmed = composerState.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = composerState.draft
+        let files = composerState.attachments
+        composerState.draft = ""
+        composerState.attachments = []
+        composerState.attachError = nil
         if queue {
             let style = QueueAnimationPreference.style
             let event = QueueEnqueueEvent.make(
@@ -1729,20 +1236,21 @@ struct ChatView: View {
                 nextCount: session.queuedItems.count + 1,
                 style: style
             )
-            latestQueueEvent = event
+            composerState.latestQueueEvent = event
             if style == .shimmerCheck {
-                queueCheckTask?.cancel()
-                withAnimation(.snappy(duration: 0.16)) { queueCheckFlash = true }
-                queueCheckTask = Task { @MainActor in
+                composerState.queueCheckTask?.cancel()
+                withAnimation(.snappy(duration: 0.16)) { composerState.queueCheckFlash = true }
+                let state = composerState
+                composerState.queueCheckTask = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(650))
                     guard !Task.isCancelled else { return }
-                    withAnimation(.easeOut(duration: 0.18)) { queueCheckFlash = false }
+                    withAnimation(.easeOut(duration: 0.18)) { state.queueCheckFlash = false }
                 }
             }
             session.enqueue(text, attachments: files, sendNext: sendNext)
         } else if !now, SendDelayPreference.isEnabled, !trimmed.hasPrefix("!") {
             model.stageDelayedPrompt(for: session, text: text, attachments: files, seconds: SendDelayPreference.seconds)
-            composerFocused = true
+            composerState.focused = true
         } else if model.delayedPrompts[session.id] != nil {
             model.flushDelayedPrompt(for: session, appendingText: text, attachments: files, now: now && session.isRunning)
         } else if now {
@@ -1841,12 +1349,7 @@ struct ChatView: View {
         // Esc stops the reply from anywhere in the chat. While the "/" menu is open,
         // Esc closes the menu instead; while renaming from the title, it cancels that.
         .background {
-            if commandMatches.isEmpty {
-                Button("Stop", action: requestStop)
-                    .keyboardShortcut(tileActive && !editingTitle ? KeyboardShortcut(.escape, modifiers: []) : nil)
-                    .opacity(0)
-                    .accessibilityHidden(true)
-            }
+            StopEscapeShortcut(composer: composerState, enabled: tileActive && !editingTitle, action: requestStop)
         }
     }
 
@@ -1949,7 +1452,7 @@ struct ChatView: View {
         titleDraft = session.title
         // The message box re-takes the keyboard on every update while it's focused (a working
         // chat updates constantly), which closed the rename at once: it stands down meanwhile.
-        composerFocused = false
+        composerState.focused = false
         editingTitle = true
         // Once the field is in the window: asked for in the same update, focus went nowhere
         // (typing landed in the sidebar's search).
@@ -1958,7 +1461,7 @@ struct ChatView: View {
 
     private func endTitleEdit() {
         editingTitle = false
-        composerFocused = true
+        composerState.focused = true
     }
 
     private func commitTitle() {
@@ -2289,6 +1792,649 @@ private struct TranscriptScrollTracker: ViewModifier {
                 }
         } else {
             content
+        }
+    }
+}
+
+/// Isolated observable state for the chat composer so typing, modifier holds (`⌘`/`⇧⌘`),
+/// focus transitions, slash-command navigation, and attachment edits only re-render
+/// `ChatComposerPanel` instead of rebuilding `ChatView.body` and every visible `ItemView`.
+@MainActor @Observable
+private final class ChatComposerState {
+    var draft: String
+    var attachments: [Attachment]
+    var focused = false
+    var commandHeld = false
+    var shiftCommandHeld = false
+    var dismissedCommandDraft: String?
+    var commandIndex = 0
+    var attachError: String?
+    var latestQueueEvent: QueueEnqueueEvent?
+    var queueCheckFlash = false
+    var showingCommandMenu = false
+    @ObservationIgnored var queueCheckTask: Task<Void, Never>?
+    @ObservationIgnored var pasteMonitor: Any?
+    @ObservationIgnored var flagsMonitor: Any?
+
+    init(draft: String, attachments: [Attachment]) {
+        self.draft = draft
+        self.attachments = attachments
+    }
+}
+
+private struct ChatComposerPanel<ModeMenu: View, ModelPicker: View, ModelStatus: View, WaitingTray: View>: View {
+    @Environment(AppModel.self) private var model
+    let session: ChatSession
+    @Bindable var composer: ChatComposerState
+    let compact: Bool
+    let isMainChat: Bool
+    let isAskingQuestion: Bool
+    let hasWaitingCard: Bool
+    let chatHeight: CGFloat
+    let windowNumber: Int?
+    let switchingChats: Bool
+    let tileActive: Bool
+    let tileContext: CommandCenterTileContext?
+    let appearance: ReaderStyleSettings
+    let onSubmit: (_ now: Bool, _ queue: Bool, _ sendNext: Bool, _ bypassQueuePrompt: Bool, _ requiresActiveTile: Bool) -> Void
+    let onAnnotatePending: (Attachment) -> Void
+    let onImportURL: (URL) -> Attachment?
+    @ViewBuilder let modeMenu: () -> ModeMenu
+    @ViewBuilder let currentModelPicker: () -> ModelPicker
+    @ViewBuilder let modelStatus: () -> ModelStatus
+    @ViewBuilder let waitingTray: () -> WaitingTray
+
+    private static var composerControlHeight: CGFloat { 24 }
+    private static var composerTextLeading: CGFloat { 0 }
+
+    private var availableCommands: [SlashCommand] { session.availableSlashCommands }
+
+    private var commandMatches: [SlashCommand] {
+        guard composer.draft.hasPrefix("/"),
+              !composer.draft.contains(where: \.isWhitespace),
+              composer.draft != composer.dismissedCommandDraft else { return [] }
+        return Array(SlashCommand.matches(String(composer.draft.dropFirst()), in: availableCommands).prefix(8))
+    }
+
+    private var delayedFiles: [Attachment] { model.delayedPrompts[session.id]?.attachments ?? [] }
+
+    private var uploadUsage: PromptUpload {
+        Attachments.usage(delayedFiles + composer.attachments)
+    }
+
+    private var canSend: Bool {
+        !session.isRestartingThread
+            && (composer.attachments.isEmpty || !uploadUsage.isOver)
+            && (!composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !composer.attachments.isEmpty)
+    }
+
+    private var canQueue: Bool {
+        canSend && !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
+    }
+
+    private var defaultsToQueue: Bool {
+        session.isRunning && !composer.draft.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("!")
+    }
+
+    private var nextSteps: [String] { session.isRunning ? [] : NextSteps.shared.suggestions(for: session) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if session.hasBackgroundWork {
+                BackgroundWorkBar(session: session, color: appearance.style.agentColor(for: session))
+                    .padding(.leading, isAskingQuestion ? 0 : Self.composerTextLeading)
+            }
+            if hasWaitingCard { waitingTray() }
+            if RuntimeOutbox.shared.status(session.id) != nil {
+                PendingSaveLabel(session: session)
+                    .padding(.leading, isAskingQuestion ? 0 : Self.composerTextLeading)
+            }
+            if !isAskingQuestion {
+                if !commandMatches.isEmpty { commandMenu }
+                if composer.draft.hasPrefix("!") {
+                    Label("Runs in your shell in \((session.workingFolder as NSString).abbreviatingWithTildeInPath). The output goes to \(session.record.backend.label) with your next message.",
+                          systemImage: "terminal")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .padding(.leading, Self.composerTextLeading)
+                }
+                if !composer.attachments.isEmpty {
+                    attachmentTray
+                    PromptUploadMeter(usage: uploadUsage, accent: appearance.style.agentColor(for: session),
+                                      includesDelayed: !delayedFiles.isEmpty)
+                }
+                if !nextSteps.isEmpty && !session.isRunning { nextStepsRow }
+                if let attachError = composer.attachError {
+                    Label(attachError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+                if let media = session.geminiMediaBudget, media.isFull {
+                    geminiMediaFullBanner(media)
+                }
+                composerRow
+            } else {
+                modelStatus()
+            }
+        }
+        .padding(.horizontal, compact ? 16 : 20)
+        .padding(.vertical, compact ? 10 : 12)
+        .frame(maxWidth: appearance.style.contentWidth + 40)
+        .frame(maxWidth: .infinity)
+        .background(Theme.currentBackground.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.bar))
+        .onAppear {
+            composer.focused = !switchingChats && tileActive && !isAskingQuestion
+            installPasteMonitor()
+            installFlagsMonitor()
+        }
+        .onChange(of: switchingChats) { _, switching in composer.focused = !switching && tileActive && !isAskingQuestion }
+        .onChange(of: isAskingQuestion) { _, asking in if asking { composer.focused = false } }
+        .onChange(of: tileActive) { _, active in if !active { composer.focused = false } }
+        .onChange(of: composer.focused) { _, focused in if focused { tileContext?.activate() } }
+        .onChange(of: composer.draft) { _, text in
+            session.draft = text
+            let hasMenu = !commandMatches.isEmpty
+            if composer.showingCommandMenu != hasMenu { composer.showingCommandMenu = hasMenu }
+        }
+        .onChange(of: composer.dismissedCommandDraft) { _, _ in
+            let hasMenu = !commandMatches.isEmpty
+            if composer.showingCommandMenu != hasMenu { composer.showingCommandMenu = hasMenu }
+        }
+        .onChange(of: composer.attachments) { _, files in session.draftAttachments = files }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            if composer.commandHeld { composer.commandHeld = false }
+            if composer.shiftCommandHeld { composer.shiftCommandHeld = false }
+        }
+        .onDisappear {
+            if tileContext != nil { session.draft = composer.draft; session.draftAttachments = composer.attachments }
+            if let pasteMonitor = composer.pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+            composer.pasteMonitor = nil
+            if let flagsMonitor = composer.flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
+            composer.flagsMonitor = nil
+            composer.commandHeld = false
+            composer.shiftCommandHeld = false
+        }
+    }
+
+    private func installPasteMonitor() {
+        guard composer.pasteMonitor == nil else { return }
+        composer.pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "v",
+                  event.window?.isKeyWindow == true, event.window?.windowNumber == windowNumber, composer.focused, tileActive,
+                  let pasted = Attachments.fromPasteboard() else { return event }
+            composer.attachError = nil
+            composer.attachments += pasted
+            composer.focused = true
+            return nil
+        }
+    }
+
+    private func installFlagsMonitor() {
+        guard composer.flagsMonitor == nil else { return }
+        composer.flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            let cmd = flags.contains(.command)
+            let shiftCmd = cmd && flags.contains(.shift)
+            if composer.commandHeld != cmd { composer.commandHeld = cmd }
+            if composer.shiftCommandHeld != shiftCmd { composer.shiftCommandHeld = shiftCmd }
+            return event
+        }
+    }
+
+    private func startDictation() {
+        composer.focused = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            let start = Selector(("startDictation:"))
+            func find(_ menu: NSMenu?) -> NSMenuItem? {
+                for item in menu?.items ?? [] {
+                    if item.action == start { return item }
+                    if let found = find(item.submenu) { return found }
+                }
+                return nil
+            }
+            if let item = find(NSApp.mainMenu), let action = item.action {
+                NSApp.sendAction(action, to: item.target, from: item)
+            } else {
+                NSApp.sendAction(start, to: nil, from: nil)
+            }
+        }
+    }
+
+    private func chooseFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Attach"
+        guard panel.runModal() == .OK else { return }
+        let added = panel.urls.compactMap(onImportURL)
+        if !added.isEmpty {
+            composer.attachError = nil
+            composer.attachments += added
+            composer.focused = true
+        }
+    }
+
+    private var attachmentTray: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(composer.attachments) { attachment in
+                    let canAnnotate = attachment.kind == .image || attachment.isPDF
+                    AttachmentChip(
+                        attachment: attachment,
+                        onAnnotate: canAnnotate ? { onAnnotatePending(attachment) } : nil,
+                        onRemove: {
+                            composer.attachments.removeAll { $0.id == attachment.id }
+                            Attachments.remove([attachment])
+                        }
+                    )
+                }
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    private func geminiMediaFullBanner(_ media: GeminiMediaBudget) -> some View {
+        let canFork = model.canFork(session)
+        return HStack(spacing: 10) {
+            Image(systemName: "photo.badge.exclamationmark")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.red)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Gemini media limit full (\(media.label))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Text(session.isRunning
+                     ? "Wait for the current reply to finish, then clear media."
+                     : "Clear media to continue in this thread at 0 / 24 MB (keeps your transcript).")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if !session.isRunning {
+                HStack(spacing: 6) {
+                    if canFork {
+                        Button { model.fork(session) } label: {
+                            Label("Fork", systemImage: "arrow.triangle.branch")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .accessibilityIdentifier("gemini-media-fork")
+                    }
+                    Button { session.clearGeminiMedia() } label: {
+                        Label("Clear Media", systemImage: "eraser")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("gemini-media-clear")
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.red.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.red.opacity(0.28)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("gemini-media-full-banner")
+    }
+
+    private var commandMenu: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(commandMatches.enumerated()), id: \.element.id) { index, command in
+                Button { complete(command) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("/" + command.name).font(.callout.weight(.semibold)).lineLimit(1)
+                        if let hint = command.argumentHint {
+                            Text(hint).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
+                        }
+                        Text(command.description).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(index == composer.commandIndex ? Color.highlight.opacity(0.18) : .clear))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(RoundedRectangle(cornerRadius: 10).fill(.background))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.separator))
+        .padding(.leading, Self.composerTextLeading)
+    }
+
+    private func moveCommandSelection(_ offset: Int) -> KeyPress.Result {
+        let count = commandMatches.count
+        guard count > 0 else { return .ignored }
+        composer.commandIndex = (composer.commandIndex + offset + count) % count
+        return .handled
+    }
+
+    private func completeCommand() -> KeyPress.Result {
+        let matches = commandMatches
+        guard !matches.isEmpty else { return .ignored }
+        complete(matches[min(composer.commandIndex, matches.count - 1)])
+        return .handled
+    }
+
+    private func complete(_ command: SlashCommand) {
+        composer.draft = "/\(command.name) "
+        composer.focused = true
+    }
+
+    private func pickNextStep(_ number: Int) -> Bool {
+        let steps = nextSteps
+        guard composer.draft.isEmpty, steps.indices.contains(number - 1) else { return false }
+        composer.draft = steps[number - 1]
+        composer.focused = true
+        return true
+    }
+
+    private func recallDelayedPrompt() {
+        guard let recalled = model.recallDelayedPrompt(for: session.id) else { return }
+        composer.draft = SendDelayPreference.combine(recalled.text, with: composer.draft)
+        if !recalled.attachments.isEmpty {
+            composer.attachments.insert(contentsOf: recalled.attachments, at: 0)
+        }
+        composer.focused = true
+    }
+
+    private func recallQueuedItem(_ item: DisplayItem) {
+        composer.draft = SendDelayPreference.combine(item.text, with: composer.draft)
+        if let files = item.attachments, !files.isEmpty {
+            composer.attachments.insert(contentsOf: files, at: 0)
+        }
+        session.removeQueued(item.id)
+        composer.focused = true
+    }
+
+    private func submitDefault() {
+        if defaultsToQueue {
+            onSubmit(false, true, false, true, true)
+        } else {
+            onSubmit(false, false, false, false, true)
+        }
+    }
+
+    private var composerRow: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !session.queuedItems.isEmpty {
+                QueuedMessagesTray(
+                    items: session.queuedItems,
+                    isRunning: session.isRunning,
+                    autoResume: session.autoResumeQueued,
+                    autoResumePausedReason: session.autoResumePausedReason,
+                    accent: appearance.style.queuedColor,
+                    sendColor: appearance.style.agentColor(for: session),
+                    maxHeight: chatHeight > 0 ? max(180, chatHeight - 220) : 520,
+                    onToggleAutoResume: { session.setAutoResumeQueued($0) },
+                    onSelectAllAutoSend: { session.setAllQueuedAutoSend($0) },
+                    onReorder: { session.reorderQueued($0) },
+                    onSend: {
+                        ActiveDraftEditors.commitAll()
+                        session.sendQueuedNow($0)
+                    },
+                    onSendNext: { session.toggleSendNext($0) },
+                    onSendAll: {
+                        ActiveDraftEditors.commitAll()
+                        session.sendAllQueued()
+                    },
+                    onEdit: { recallQueuedItem($0) },
+                    onRemove: { session.removeQueued($0) },
+                    onClearAll: { session.clearAllQueued() },
+                    embedded: true,
+                    latestEnqueue: composer.latestQueueEvent
+                )
+                .id("queued-tray")
+                Divider().opacity(0.55)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                ComposerBox(text: $composer.draft,
+                        placeholder: model.delayedPrompts[session.id] != nil
+                            ? "Add to pending prompt\u{2026}"
+                            : session.isRunning ? "Queue a message while it works\u{2026}"
+                            : nextSteps.first.map { "\($0)  \u{21E5}" } ?? "Message \(session.record.backend.label)",
+                        isFocused: $composer.focused,
+                        maxHeight: max(8 * 20, chatHeight * 0.45),
+                        onKey: { key, modifiers in
+                            switch key {
+                            case .return:
+                                if modifiers.contains(.command), modifiers.contains(.shift) {
+                                    if canQueue { onSubmit(false, true, false, false, true) }
+                                    return true
+                                }
+                                if modifiers.contains(.command) {
+                                    if defaultsToQueue, canSend {
+                                        onSubmit(false, false, false, true, true)
+                                        return true
+                                    }
+                                    if session.isRunning || model.delayedPrompts[session.id] != nil {
+                                        onSubmit(true, false, false, false, true); return true
+                                    }
+                                }
+                                return completeCommand() == .handled
+                            case .up:
+                                if moveCommandSelection(-1) == .handled { return true }
+                                if composer.draft.isEmpty, model.delayedPrompts[session.id] != nil { recallDelayedPrompt(); return true }
+                                return false
+                            case .down: return moveCommandSelection(1) == .handled
+                            case .tab:
+                                if completeCommand() == .handled { return true }
+                                return pickNextStep(1)
+                            case .digit(let number):
+                                if number == 0, !nextSteps.isEmpty { NextSteps.shared.dismiss(session); return true }
+                                return pickNextStep(number)
+                            case .escape:
+                                if !commandMatches.isEmpty { composer.dismissedCommandDraft = composer.draft; return true }
+                                if model.delayedPrompts[session.id] != nil { recallDelayedPrompt(); return true }
+                                return false
+                            }
+                        },
+                        onSubmit: submitDefault)
+                .onChange(of: composer.draft) { composer.commandIndex = 0 }
+                .frame(minHeight: Self.composerControlHeight)
+                .padding(.horizontal, 14)
+                .padding(.top, 11)
+
+                ComposerStatusLayout {
+                    HStack(spacing: 10) {
+                        Button(action: chooseFiles) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Color.primary.opacity(0.09)))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Attach files or images. You can also paste or drag them in.")
+                        .accessibilityLabel("Attach Files")
+
+                        modeMenu()
+                        UsageMeter(compact: compact, session: session,
+                                   color: appearance.style.agentColor(for: session)).fixedSize()
+                        GeminiMediaMeter(compact: compact, session: session,
+                                         color: appearance.style.agentColor(for: session),
+                                         canFork: model.canFork(session),
+                                         onFork: { model.fork(session) }).fixedSize()
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                    HStack(spacing: 8) {
+                        currentModelPicker()
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+
+                        Button(action: startDictation) {
+                            Image(systemName: "mic")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Color.primary.opacity(0.07)))
+                                .contentShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Dictate with Apple Dictation (or press Fn twice)")
+                        .accessibilityLabel("Dictate")
+
+                        composerActionButtons
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+            }
+        }
+        .background(.background)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(appearance.style.agentColor(for: session).opacity(composer.focused ? 0.8 : 0.45),
+                          lineWidth: composer.focused ? 1.5 : 1))
+        .animation(.easeOut(duration: 0.15), value: session.record.backend)
+        .overlay(QueueComposerFeedbackOverlay(event: composer.latestQueueEvent, accent: appearance.style.agentColor(for: session)))
+    }
+
+    @ViewBuilder
+    private var composerActionButtons: some View {
+        let accent = appearance.style.agentColor(for: session)
+        if defaultsToQueue {
+            let sendOnClick = composer.commandHeld
+            Button {
+                tileContext?.activate()
+                onSubmit(false, true, true, true, false)
+            } label: {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(canQueue ? Color.primary.opacity(0.85) : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(Color.primary.opacity(canQueue ? 0.14 : 0.09)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canQueue)
+            .accessibilityLabel("Send Next")
+            .accessibilityIdentifier("sendNextComposerMessage")
+            .help("Send next as soon as this turn finishes")
+
+            Button {
+                tileContext?.activate()
+                let heldNow = composer.commandHeld || NSEvent.modifierFlags.contains(.command)
+                if heldNow {
+                    onSubmit(false, false, false, true, false)
+                } else {
+                    onSubmit(false, true, false, true, false)
+                }
+            } label: {
+                let active = sendOnClick ? canSend : canQueue
+                let showCheck = !sendOnClick && composer.queueCheckFlash
+                let fill = showCheck ? Color.green : accent
+                Image(systemName: showCheck ? "checkmark" : (sendOnClick ? "arrow.up" : "clock.fill"))
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle((active || showCheck) ? Color.white : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill((active || showCheck) ? fill : Color.primary.opacity(0.09)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(sendOnClick ? !canSend : !canQueue)
+            .accessibilityLabel(sendOnClick ? "Send" : "Queue")
+            .accessibilityIdentifier(sendOnClick ? "sendComposerMessage" : "queueComposerMessage")
+            .help(sendOnClick
+                  ? "Send now with timer (\u{2318}\u{21A9})"
+                  : "Queue message (\u{21A9}) — hold \u{2318} or press \u{2318}\u{21A9} to send instead (with timer)")
+        } else {
+            let queueIsPrimary = composer.shiftCommandHeld
+            Button {
+                tileContext?.activate()
+                onSubmit(false, true, false, false, false)
+            } label: {
+                let highlight = queueIsPrimary && canQueue
+                let showCheck = composer.queueCheckFlash
+                Image(systemName: showCheck ? "checkmark" : "clock.fill")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle((highlight || showCheck) ? Color.white : canQueue ? Color.primary.opacity(0.85) : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(showCheck ? Color.green : highlight ? accent : Color.primary.opacity(canQueue ? 0.14 : 0.09)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canQueue)
+            .accessibilityLabel("Queue")
+            .accessibilityIdentifier("queueComposerMessage")
+            .help("Queue message instead of sending (\u{21E7}\u{2318}\u{21A9})")
+
+            Button {
+                tileContext?.activate()
+                onSubmit(false, false, false, false, false)
+            } label: {
+                let highlight = !queueIsPrimary && canSend
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 12.5, weight: .bold))
+                    .foregroundStyle(highlight ? Color.white : canSend ? Color.primary.opacity(0.85) : Color.secondary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(highlight ? accent : Color.primary.opacity(canSend ? 0.14 : 0.09)))
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .accessibilityLabel("Send")
+            .help(session.isRunning ? "Add to the current reply (\u{21A9}), \u{21E7}\u{2318}\u{21A9} to queue, or \u{2318}\u{21A9} to stop and send now" : "Send (\u{21A9}) — \u{21E7}\u{2318}\u{21A9} to queue")
+        }
+    }
+
+    private var nextStepsRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Next").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button { NextSteps.shared.dismiss(session) } label: {
+                    Image(systemName: "xmark").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss (0 from an empty box)")
+                .accessibilityLabel("Dismiss suggestions")
+            }
+            ForEach(Array(nextSteps.enumerated()), id: \.offset) { index, step in
+                Button {
+                    composer.draft = step
+                    composer.focused = true
+                } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("\(index + 1)").font(.caption2.monospacedDigit().weight(.bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 16, height: 16)
+                            .background(Circle().fill(Color.primary.opacity(0.08)))
+                            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+                        Text(step).font(.callout)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+                    .contentShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .help("Puts it in the box to edit (\(index + 1) from an empty box\(index == 0 ? ", or Tab" : "")). Nothing is sent until you send it.")
+            }
+        }
+        .padding(.leading, Self.composerTextLeading)
+        .transition(.opacity)
+    }
+}
+
+/// Leaf view so `ChatView.body` doesn't observe `composer.draft` for the Esc stop shortcut.
+private struct StopEscapeShortcut: View {
+    let composer: ChatComposerState
+    let enabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        if !composer.showingCommandMenu {
+            Button("Stop", action: action)
+                .keyboardShortcut(enabled ? KeyboardShortcut(.escape, modifiers: []) : nil)
+                .opacity(0)
+                .accessibilityHidden(true)
         }
     }
 }

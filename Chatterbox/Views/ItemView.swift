@@ -1100,27 +1100,51 @@ private struct ShellBlock: View {
 
 /// A chat's transcript, for the action buttons in its replies (ReplyActions): whether a reply
 /// is still the newest, and what was sent after it.
-struct ReplyActionResolver {
-    var items: [DisplayItem]
+///
+/// Reference type so `ChatView` passes one stable instance via `.environment(\.replyActionResolver, ...)`
+/// across keystrokes and streaming tokens—only rows that actually contain an interactive block
+/// call `context(for:)` and read the live items array.
+final class ReplyActionResolver: Equatable {
+    private let itemsProvider: () -> [DisplayItem]
+    private let staticItems: [DisplayItem]?
     var send: (String) -> Void
     /// The thread's agent color, for the buttons.
-    var tint: Color? = nil
+    var tint: Color?
     /// Copies a button's prompt text into the main composer without sending.
-    var copyToPrompt: ((String) -> Void)? = nil
+    var copyToPrompt: ((String) -> Void)?
 
     init(items: [DisplayItem], send: @escaping (String) -> Void) {
-        self.items = items
+        self.staticItems = items
+        self.itemsProvider = { items }
         self.send = send
     }
 
     init(items: [DisplayItem], send: @escaping (String) -> Void, tint: Color? = nil, copyToPrompt: ((String) -> Void)? = nil) {
-        self.items = items
+        self.staticItems = items
+        self.itemsProvider = { items }
         self.send = send
         self.tint = tint
         self.copyToPrompt = copyToPrompt
     }
 
+    init(itemsProvider: @escaping () -> [DisplayItem], send: @escaping (String) -> Void, tint: Color? = nil, copyToPrompt: ((String) -> Void)? = nil) {
+        self.staticItems = nil
+        self.itemsProvider = itemsProvider
+        self.send = send
+        self.tint = tint
+        self.copyToPrompt = copyToPrompt
+    }
+
+    static func == (lhs: ReplyActionResolver, rhs: ReplyActionResolver) -> Bool {
+        if lhs === rhs { return true }
+        if let li = lhs.staticItems, let ri = rhs.staticItems {
+            return li == ri && lhs.tint == rhs.tint
+        }
+        return false
+    }
+
     func context(for id: UUID) -> ReplyActionContext? {
+        let items = itemsProvider()
         guard let index = items.lastIndex(where: { $0.id == id }) else { return nil }
         let turns = items[(index + 1)...].lazy.map { item -> ReplyActions.Turn in
             switch item.kind {
