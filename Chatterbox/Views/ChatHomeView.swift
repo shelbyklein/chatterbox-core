@@ -110,6 +110,8 @@ struct ThreadCard: View {
     var selected = false
     var showsThumbnail = false
     var showOrigin = false
+    var showHubOriginBelowTitle = false
+    var deskStatus: Companion.DeskCardStatus? = nil
     var onOpenContext: (() -> Void)? = nil
     let open: () -> Void
     @State private var hovered = false
@@ -120,6 +122,10 @@ struct ThreadCard: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.readerStyle) private var readerStyle
     @Environment(AppModel.self) private var model
+    private var hubOriginText: String? {
+        guard showHubOriginBelowTitle else { return nil }
+        return SessionOriginLabel.hubOnlyText(for: session, in: model)
+    }
     private var hasCompactFooter: Bool {
         showsOrigin || gitDrift != nil || showsTodayTurns || relation != nil
     }
@@ -127,7 +133,7 @@ struct ThreadCard: View {
         if showsTagPills && !model.allTags.isEmpty {
             return (hasCompactFooter ? 104 : 98) * scale
         }
-        if inPinnedSection || hasCompactFooter || showsInlineStudioProjectBadge {
+        if inPinnedSection || hasCompactFooter || showsInlineStudioProjectBadge || hubOriginText != nil || deskStatus != nil {
             return 82 * scale
         }
         return 68 * scale
@@ -272,6 +278,27 @@ struct ThreadCard: View {
                 }
             }
         }
+    }
+
+    /// Compact rounded tinted pill showing an open linked Desk card's status.
+    private func deskStatusRow(_ status: Companion.DeskCardStatus) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 7 * scale, style: .continuous)
+        return HStack(spacing: 5 * scale) {
+            Image(systemName: MacViewIcons.shared.icon(for: .desk))
+                .font(.system(size: 10 * scale, weight: .semibold))
+            Text(status.shortLabel)
+                .font(.system(size: 10.5 * scale, weight: .semibold))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(status.color)
+        .padding(.horizontal, 7 * scale)
+        .padding(.vertical, 3.5 * scale)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(shape.fill(status.color.opacity(0.14)))
+        .overlay(shape.strokeBorder(status.color.opacity(0.28), lineWidth: 0.75))
+        .help("Desk: \(status.accessibilityLabel)")
+        .accessibilityLabel("Desk: \(status.accessibilityLabel)")
     }
 
     private var ageLabel: some View {
@@ -448,6 +475,13 @@ struct ThreadCard: View {
                         }
                         .padding(.trailing, trailingShortcutWidth)
                         .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
+                        if let origin = hubOriginText {
+                            Text(origin)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help(origin)
+                        }
                         if showsInlineStudioProjectBadge { StudioProjectBadge(scale: scale) }
                         if expanded, let parentID = session.record.sidechatOf {
                             ParentThreadLabel(parentID: parentID)
@@ -463,6 +497,12 @@ struct ThreadCard: View {
                         }
                         if !subagents.isEmpty {
                             subagentsSection(subagents)
+                        }
+                        if let deskStatus {
+                            if !expanded && children.isEmpty && !hasCompactFooter {
+                                Spacer(minLength: 0)
+                            }
+                            deskStatusRow(deskStatus)
                         }
                         if !children.isEmpty {
                             childrenSection(children)

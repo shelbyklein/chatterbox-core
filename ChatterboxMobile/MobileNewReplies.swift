@@ -1037,6 +1037,27 @@ struct MobileNewReplies: View {
         return shown
     }
 
+    private func hubOrigin(for chat: Companion.ChatSummary) -> String? {
+        guard let hub = chat.hubName?.trimmingCharacters(in: .whitespacesAndNewlines), !hub.isEmpty else {
+            return nil
+        }
+        if let space = chat.spaceName?.trimmingCharacters(in: .whitespacesAndNewlines), !space.isEmpty {
+            return "\(hub) \u{203A} \(space)"
+        }
+        return hub
+    }
+
+    private func deskStatus(for chat: Companion.ChatSummary, on owner: MobileStore) -> Companion.DeskCardStatus? {
+        if let raw = chat.deskStatus, let parsed = Companion.DeskCardStatus(rawValue: raw) {
+            return parsed
+        }
+        return Companion.DeskCardStatus.status(
+            for: chat.id,
+            in: owner.latestDesk,
+            isRunning: !owner.isStale && chat.isRunning
+        )
+    }
+
     private func familyCard(owner: MobileStore, _ parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry]) -> some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         let childWaiting = children.contains(where: { $0.reply == nil && $0.chat.isWaitingOnYou })
@@ -1051,7 +1072,12 @@ struct MobileNewReplies: View {
             if let shownHead {
                 expandedEntry(shownHead, card: true, embedded: true)
             } else {
-                ChatCard(chat: Self.familyShown(parent, children, stale: owner.isStale), embedded: true) { openChat(parent, on: owner) }
+                ChatCard(
+                    chat: Self.familyShown(parent, children, stale: owner.isStale),
+                    originText: hubOrigin(for: parent),
+                    deskStatus: deskStatus(for: parent, on: owner),
+                    embedded: true
+                ) { openChat(parent, on: owner) }
             }
             if !subagents.isEmpty {
                 MobileSubagentPills(tasks: subagents, backend: subagentBackend, stale: owner.isStale)
@@ -1090,14 +1116,16 @@ struct MobileNewReplies: View {
         let chat = item.chat
         var display = chat
         if owner.isStale { display.isRunning = false }
+        let origin = hubOrigin(for: chat)
+        let desk = deskStatus(for: chat, on: owner)
         return Group {
             if card {
                 if children.isEmpty {
-                    ChatCard(chat: display) { openChat(chat, on: owner) }
+                    ChatCard(chat: display, originText: origin, deskStatus: desk) { openChat(chat, on: owner) }
                 } else {
                     let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
                     VStack(alignment: .leading, spacing: 0) {
-                        ChatCard(chat: display, embedded: true) { openChat(chat, on: owner) }
+                        ChatCard(chat: display, originText: origin, deskStatus: desk, embedded: true) { openChat(chat, on: owner) }
                         if let subagents = display.activeSubagents, !subagents.isEmpty {
                             MobileSubagentPills(tasks: subagents, backend: display.displayBackend, stale: owner.isStale)
                                 .padding(.horizontal, 9)
@@ -1177,16 +1205,20 @@ struct MobileNewReplies: View {
             : hasQueued ? "Queued"
             : "Ready"
         let space = entry.chat.workSpaceLabel
+        let origin = hubOrigin(for: entry.chat)
+        let desk = deskStatus(for: entry.chat, on: owner)
+        let labelPlace = origin ?? space
         let baseLabel = state + ": " + (entry.reply != nil ? entry.chat.title : entry.title)
-            + (space.map { " · " + $0 } ?? "")
+            + (labelPlace.map { " · " + $0 } ?? "")
         let label = isMultiHost ? baseLabel + ", " + owner.computerLabel : baseLabel
         return TimelineView(.periodic(from: .now, by: 60)) { context in
             let relative = entry.reply.map { Self.shortRelativeFormatter.localizedString(for: $0.endedAt, relativeTo: context.date) }
             let rowStatus = [space, relative ?? state].compactMap { $0 }.joined(separator: " · ")
             let accessibilityStatus = relative.map { state + " · " + $0 } ?? state
+            let deskVoiceOver = desk.map { "Desk: \($0.accessibilityLabel)" }
             let cardStatus: String? = if let needs = entry.needsYouIn {
                 "Needs you in \(needs)"
-            } else if needsYou {
+            } else if needsYou && desk != .needsYou {
                 "Needs you"
             } else if isWorking, owner.isStale {
                 "Last seen working"
@@ -1195,7 +1227,14 @@ struct MobileNewReplies: View {
             }
             Group {
                 if card {
-                    ChatCard(chat: display, isNew: entry.reply != nil, status: space ?? cardStatus, embedded: embedded) { openChat(entry.chat, on: owner) }
+                    ChatCard(
+                        chat: display,
+                        isNew: entry.reply != nil,
+                        status: (origin == nil ? space : nil) ?? cardStatus,
+                        originText: origin,
+                        deskStatus: desk,
+                        embedded: embedded
+                    ) { openChat(entry.chat, on: owner) }
                 } else {
                     ChatRow(chat: display, status: rowStatus, isNew: entry.reply != nil) { openChat(entry.chat, on: owner) }
                 }
@@ -1203,7 +1242,7 @@ struct MobileNewReplies: View {
             .environment(owner)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
-            .accessibilityValue([entry.subtitle, accessibilityStatus].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue([entry.subtitle, deskVoiceOver, accessibilityStatus].compactMap { $0 }.joined(separator: ", "))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { openChat(entry.chat, on: owner) }
             .accessibilityAction(named: "Dismiss from Activity") { dismiss(entry) }

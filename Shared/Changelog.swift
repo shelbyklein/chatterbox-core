@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-17", changes: [
+            "Activity cards on Mac and iPhone/Duo now show each Hub thread's Hub › Space below the title and a color-coded Desk status row when linked to an open Desk card.",
             "Lower Mac memory and GPU use in chats with many HTML previews or looping videos, smoother sidebar card grids, and faster Tools settings panels.",
             "Snappier typing in Mac Studio threads and pinned notes, lighter sidebar cards, and lower CPU use during delayed-send countdowns.",
             "Lower Mac memory use for project icons, thread thumbnails, and agent avatars, and smoother opening for image galleries, PDFs, issue boards, and interactive cards.",

@@ -1609,11 +1609,15 @@ enum CompanionMapper {
         return result
     }
 
-    static func chatList(_ model: AppModel, viewIcons: [String: String]? = nil) -> Companion.ChatList {
+    static func chatList(_ model: AppModel, viewIcons: [String: String]? = nil, desk: DeskStore = .shared) -> Companion.ChatList {
         var groups: [Companion.ChatGroup] = []
         let pinned = AppPreferences.defaults.stringArray(forKey: "macPinnedThreads") ?? []
+        let activeHubs = (Hubs.lookup?() ?? Hubs.load()).filter { $0.archivedAt == nil }
+        let deskStatuses = desk.openTaskStatuses(in: model)
         func summary(_ session: ChatSession) -> Companion.ChatSummary {
-            Self.summary(session, revision: model.companionRevision(of: session.id), pinned: pinned, worktreeOf: model.worktreeParent(of: session)?.id)
+            Self.summary(session, revision: model.companionRevision(of: session.id), pinned: pinned,
+                         worktreeOf: model.worktreeParent(of: session)?.id,
+                         hubs: activeHubs, deskStatuses: deskStatuses)
         }
         if summaries.count > model.sessions.count * 2 {
             let ids = Set(model.sessions.map(\.id))
@@ -1759,7 +1763,8 @@ enum CompanionMapper {
     private static var summaries: [UUID: (revision: Int, running: Bool, made: Date, summary: Companion.ChatSummary)] = [:]
 
     /// `revision` caches it; without one it's worked out afresh.
-    static func summary(_ session: ChatSession, revision: Int? = nil, pinned: [String]? = nil, worktreeOf: UUID? = nil) -> Companion.ChatSummary {
+    static func summary(_ session: ChatSession, revision: Int? = nil, pinned: [String]? = nil, worktreeOf: UUID? = nil,
+                        hubs: [Hub]? = nil, deskStatuses: [UUID: String]? = nil) -> Companion.ChatSummary {
         let running = session.isRunning || session.hasBackgroundWork
         var summary: Companion.ChatSummary
         if let revision, let cached = summaries[session.id], cached.revision == revision, cached.running == running,
@@ -1781,20 +1786,49 @@ enum CompanionMapper {
         summary.hubID = session.record.hubID
         let threadFolder = session.record.threadFolder
         summary.threadFolder = threadFolder
-        if let hid = session.record.hubID, let hub = (Hubs.lookup?() ?? Hubs.load()).first(where: { $0.id == hid }) {
+        summary.hubName = nil
+        summary.spaceName = nil
+        let activeHubs = hubs ?? (Hubs.lookup?() ?? Hubs.load()).filter { $0.archivedAt == nil }
+        let matchedHub: Hub? = if let hid = session.record.hubID {
+            activeHubs.first(where: { $0.id == hid })
+        } else if let pf = session.record.projectFolder {
+            {
+                let normPF = RuntimePaths.normalize(pf)
+                return activeHubs.first(where: { hub in
+                    hub.spokes.contains { $0.kind == .project && (normPF == $0.normalizedTarget || normPF.hasPrefix($0.normalizedTarget + "/")) }
+                })
+            }()
+        } else {
+            nil
+        }
+        if let hub = matchedHub {
             summary.hubName = hub.name
-            if let tf = threadFolder {
-                let normTF = RuntimePaths.normalize(tf)
-                if let spoke = projectSpaces(in: hub, containing: normTF).max(by: {
+            let customNames = Self.loadSpaceStrings("SpaceNames.json")
+            func resolveSpace(for path: String, fallbackToSubfolder: Bool) -> String? {
+                let norm = RuntimePaths.normalize(path)
+                if let spoke = projectSpaces(in: hub, containing: norm).max(by: {
                     $0.normalizedTarget.count < $1.normalizedTarget.count
                 }) {
-                    let customNames = Self.loadSpaceStrings("SpaceNames.json")
                     let key = "project:\(spoke.normalizedTarget)"
-                    summary.spaceName = customNames[key]
+                    return customNames[key]
                         ?? Self.nonEmpty(spoke.label)
                         ?? URL(fileURLWithPath: spoke.normalizedTarget).lastPathComponent
                 }
+                if fallbackToSubfolder, norm != RuntimePaths.normalize(hub.folder) {
+                    return URL(fileURLWithPath: norm).lastPathComponent
+                }
+                return nil
             }
+            if let tf = threadFolder {
+                summary.spaceName = resolveSpace(for: tf, fallbackToSubfolder: true)
+            } else if let pf = session.record.projectFolder {
+                summary.spaceName = resolveSpace(for: pf, fallbackToSubfolder: false)
+            }
+        }
+        if let deskStatuses {
+            summary.deskStatus = deskStatuses[session.id]
+        } else {
+            summary.deskStatus = DeskStore.shared.openTaskStatus(for: session)?.rawValue
         }
         let subagents = session.backgroundTasks
             .filter { $0.kind == .agent }

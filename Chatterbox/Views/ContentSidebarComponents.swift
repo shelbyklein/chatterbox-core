@@ -201,6 +201,22 @@ struct SessionOriginLabel: View {
     let session: ChatSession
     @Environment(AppModel.self) private var model
 
+    /// Hub-only origin text (`Hub › Space`, or `Hub` at hub root); nil for non-Hub threads.
+    static func hubOnlyText(for session: ChatSession, in model: AppModel) -> String? {
+        if let hubID = session.record.hubID, let hub = model.hub(hubID) {
+            return hubOrigin(for: session, in: hub)
+        }
+        if let folder = session.record.projectFolder {
+            let norm = RuntimePaths.normalize(folder)
+            if let hub = model.activeHubs.first(where: { hub in
+                hub.spokes.contains { $0.kind == .project && (norm == $0.normalizedTarget || norm.hasPrefix($0.normalizedTarget + "/")) }
+            }) {
+                return hubOrigin(for: session, in: hub)
+            }
+        }
+        return nil
+    }
+
     static func text(for session: ChatSession, in model: AppModel) -> String {
         if let hubID = session.record.hubID, let hub = model.hub(hubID) {
             return hubOrigin(for: session, in: hub)

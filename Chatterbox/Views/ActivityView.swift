@@ -744,13 +744,20 @@ struct ActivitySidebar: View {
         let entryMenu: () -> AnyView
 
         var body: some View {
+            let deskStatus = Companion.DeskCardStatus.status(
+                for: entry.session.id,
+                in: DeskModel.shared.snapshot,
+                isRunning: entry.session.isRunning
+            )
             ThreadCard(
                 session: entry.session,
                 expanded: false,
                 iconOnly: false,
                 selected: model.selectedID == entry.session.id,
                 showsThumbnail: false,
-                showOrigin: true
+                showOrigin: false,
+                showHubOriginBelowTitle: true,
+                deskStatus: deskStatus
             ) {
                 open(entry.session)
             }

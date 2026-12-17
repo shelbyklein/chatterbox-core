@@ -1745,6 +1745,48 @@ final class DeskStore {
 
     // MARK: - Building it
 
+    /// Lightweight read-only map of open linked Desk card statuses by session ID, used by
+    /// `CompanionMapper.chatList` so `/v1/chats` carries live Desk statuses without running
+    /// a full `snapshot()` or touching disk.
+    func openTaskStatuses(in model: AppModel) -> [UUID: String] {
+        var openByChat: [UUID: TaskRecord] = [:]
+        for task in tasks where task.isOpen {
+            if let chatID = task.chatID, openByChat[chatID] == nil { openByChat[chatID] = task }
+        }
+        guard !openByChat.isEmpty else { return [:] }
+        var result: [UUID: String] = [:]
+        result.reserveCapacity(openByChat.count)
+        let now = Date()
+        for session in model.sessions {
+            guard let task = openByChat[session.id] else { continue }
+            if let status = openTaskStatus(for: session, task: task, now: now) {
+                result[session.id] = status.rawValue
+            }
+        }
+        return result
+    }
+
+    /// Lightweight read-only open Desk card status for a single session (nil when unlinked or Done).
+    func openTaskStatus(for session: ChatSession) -> Companion.DeskCardStatus? {
+        guard let task = tasks.first(where: { $0.isOpen && $0.chatID == session.id }) else { return nil }
+        return openTaskStatus(for: session, task: task, now: Date())
+    }
+
+    private func openTaskStatus(for session: ChatSession, task: TaskRecord, now: Date) -> Companion.DeskCardStatus? {
+        guard session.record.archivedAt == nil else { return nil }
+        if session.record.agentID != nil && session.record.automationID == nil { return nil }
+        if task.heldAt != nil { return .waiting }
+        let allWaiting = waiting(in: session, now: now)
+        if allWaiting.contains(where: { w in !silences.contains(where: w.silenced) }) {
+            return .needsYou
+        }
+        if session.isRunning || task.draftReview?.ready == false
+            || (session.isWorkingOn && task.draftReview == nil) {
+            return .working
+        }
+        return .ready
+    }
+
     /// What the Desk shows now. To do: tasks not linked (or whose thread is gone). Needs you:
     /// every thread waiting on Shelby, task or not. Working and Ready: threads carrying a task,
     /// by what they're doing. Done: tasks completed this week. Silences that no longer match

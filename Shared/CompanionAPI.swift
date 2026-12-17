@@ -373,6 +373,10 @@ enum Companion {
         var hubName: String? = nil
         var spaceName: String? = nil
         var threadFolder: String? = nil
+        /// Current open Desk status when this session is linked to an open Desk card
+        /// ("needsYou", "working", "ready", "waiting", "todo"). Nil when not linked,
+        /// completed, or from an older Mac.
+        var deskStatus: String? = nil
 
         /// Effective provider identity for colors and icons ("bedrock" when on Bedrock).
         var displayBackend: String { bedrockModel != nil ? "bedrock" : backend }
@@ -1186,6 +1190,52 @@ enum Companion {
         var type: String? = nil
         var priority: String? = nil
         var status: String? = nil
+    }
+
+    /// Status of an open Desk card linked to a session, shown on Activity cards across Mac and iOS/Duo.
+    /// Raw values match `DeskStatusBadge` ("needsYou", "working", "ready", "waiting", "todo").
+    enum DeskCardStatus: String, Codable, Equatable, Hashable, Sendable {
+        case needsYou
+        case working
+        case ready
+        case waiting
+        case todo
+
+        var shortLabel: String {
+            switch self {
+            case .needsYou: "Needs you"
+            case .working: "Working"
+            case .ready: "Ready"
+            case .waiting: "Waiting"
+            case .todo: "To do"
+            }
+        }
+
+        var accessibilityLabel: String {
+            switch self {
+            case .waiting: "Waiting for response"
+            default: shortLabel
+            }
+        }
+
+        /// Derives an open Desk status from a `Companion.Desk` snapshot for a given session ID.
+        /// Returns nil when the session has no open linked Desk task.
+        static func status(for chatID: UUID, in desk: Companion.Desk?, isRunning: Bool = false) -> DeskCardStatus? {
+            guard let desk,
+                  let openTask = desk.linked?.first(where: { $0.chatID == chatID && $0.completedAt == nil }) else {
+                return nil
+            }
+            if desk.onHold?.contains(where: { $0.id == openTask.id || $0.chatID == chatID }) == true {
+                return .waiting
+            }
+            if desk.needsYou.contains(where: { $0.chatID == chatID }) {
+                return .needsYou
+            }
+            if isRunning || desk.working.contains(where: { $0.id == chatID }) {
+                return .working
+            }
+            return .ready
+        }
     }
 
     /// A task linked to its thread (plans/work-threads.md). One task per thread, one thread per task.
@@ -3305,3 +3355,20 @@ struct BrowserLibrary: Codable {
     var opened: String?
     var message: String?
 }
+
+#if canImport(SwiftUI) && !CHATTERBOX_HEADLESS
+import SwiftUI
+
+extension Companion.DeskCardStatus {
+    /// Color palette matching `DeskStatusBadge` in `DeskUpdateTooltip.swift`.
+    var color: Color {
+        switch self {
+        case .needsYou: .orange
+        case .working: .purple
+        case .ready: .teal
+        case .waiting: .indigo
+        case .todo: .blue
+        }
+    }
+}
+#endif
