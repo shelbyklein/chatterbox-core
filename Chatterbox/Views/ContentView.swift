@@ -20,7 +20,8 @@ struct ContentView: View {
     @AppStorage("macPinnedLayout") private var pinnedLayout = "cards1"
     private var sidebarCards: Bool { model.showingActivity ? activityCards : model.showingStudiosSidebar ? studioCards : model.showingChatsSidebar ? chatsCards : projectsCards }
     @State private var archiveSearch = ""
-    @State private var computerFilter = ""
+    private var machineFilter: MacMachineFilter { .shared }
+    private var computerFilter: String { machineFilter.selected }
     @AppStorage("sidebarSectionWeights") private var sectionWeights = "1,1,1"
     @AppStorage("sidebarStudiosCollapsed") private var studiosCollapsed = false
     @AppStorage("sidebarChatsCollapsed") private var chatsCollapsed = false
@@ -148,13 +149,13 @@ struct ContentView: View {
                 .padding(.horizontal, 12).padding(.bottom, 8)
                 .accessibilityIdentifier("session-loading-status")
             }
-            if model.showingChatsSidebar && Flavor.studioConfigured && computerFilter != Flavor.localComputer,
+            if (model.showingActivity || model.showingChatsSidebar) && Flavor.studioConfigured && machineFilter.showsPeer,
                let problem = StudioClient.shared.directoryError {
                 Label(ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer) + " offline · Last known threads", systemImage: "wifi.slash")
                     .font(.caption).foregroundStyle(.secondary).help(problem).padding(.bottom, 6)
             }
             sidebarColumn
-                .modifier(ChatDirectoryRefresh(visible: model.showingChatsSidebar && Flavor.studioConfigured))
+                .modifier(ChatDirectoryRefresh(visible: Flavor.studioConfigured))
         }.modifier(ThemedSidebar(background: themeBackground)))
     }
 
@@ -254,7 +255,8 @@ struct ContentView: View {
     }
 
     private var showingPeerChat: Bool {
-        StudioClient.shared.active && StudioClient.shared.inChats && (model.showingChatsSidebar || model.showingAgentsSidebar) &&
+        StudioClient.shared.active && StudioClient.shared.inChats &&
+        (model.showingActivity || model.showingHubs || model.showingChatsSidebar || model.showingAgentsSidebar) &&
         model.selectedID == nil && !model.showingArchive && !model.showingSettings && !model.showingHome &&
         !model.showingAgentBrowser && !model.showingAutomations && !model.showingCommandCenter && model.webPage == nil
     }
@@ -651,9 +653,9 @@ extension ContentView {
         let all = section == .studios ? "All Sessions" : section == .chats ? "All Chats" : "All Projects"
         return Menu {
             if section == .chats && Flavor.studioConfigured {
-                Picker("Computer", selection: $computerFilter) {
-                    Text("All").tag("")
-                    ForEach(["MacBook", "Mac Studio"], id: \.self) { name in
+                Picker("Machine", selection: machineFilter.binding) {
+                    Text("All machines").tag(MacMachineFilter.allMachines)
+                    ForEach(MacMachineFilter.computers, id: \.self) { name in
                         HStack { ComputerIcon(name); Text(ComputerNames.shared.displayName(for: name, fallback: name)) }.tag(name)
                     }
                 }.pickerStyle(.inline)

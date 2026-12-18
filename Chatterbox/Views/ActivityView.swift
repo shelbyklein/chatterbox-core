@@ -135,6 +135,7 @@ struct ActivitySidebar: View {
 
     private var desk: DeskModel { .shared }
     private var dismissals: MacActivityDismissals { MacActivityDismissals.shared }
+    private var machineFilter: MacMachineFilter { .shared }
     private var trimmedSearch: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private struct ActivityAgentItem: Identifiable {
@@ -233,66 +234,137 @@ struct ActivitySidebar: View {
         model.nestingRoot(of: session)?.id ?? session.id
     }
 
+    private enum DisplayEntry: Identifiable {
+        case local(Entry)
+        case peer(ThreadListing, String)
+
+        var id: String {
+            switch self {
+            case .local(let entry): entry.id
+            case .peer(let row, let section): "\(section)-peer-\(row.computer)-\(row.chat.uuidString)"
+            }
+        }
+
+        @MainActor var sortDate: Date {
+            switch self {
+            case .local(let entry): entry.session.record.updatedAt
+            case .peer(let row, _): row.date
+            }
+        }
+
+        @MainActor var isWaiting: Bool {
+            switch self {
+            case .local(let entry): entry.session.isWaitingOnYou
+            case .peer(let row, _): row.waiting
+            }
+        }
+    }
+
+    private func matchesPeerSearch(_ row: ThreadListing) -> Bool {
+        let needle = trimmedSearch
+        guard !needle.isEmpty else { return true }
+        let haystack = [row.title, row.backend, row.label] + (row.tags ?? [])
+        return haystack.contains { $0.localizedCaseInsensitiveContains(needle) }
+    }
+
     private struct Buckets {
-        let working: [Entry]
+        let working: [DisplayEntry]
         let replies: [Entry]
         let queued: [Entry]
         let pinned: [Entry]
-        let recent: [Entry]
+        let recent: [DisplayEntry]
         var activeCount: Int { working.count + replies.count + queued.count }
     }
 
     /// Computes all Activity buckets in a single pass per render using O(1) docked/agent ID sets
     /// and cheap running/queued checks first, avoiding repeated scans or `record` copies across 1,000+ sessions.
     private func computeBuckets(includeRecent: Bool) -> Buckets {
+        let showLocal = machineFilter.showsLocal
+        let showPeer = machineFilter.showsPeer
         let dockedIDs = hideDockedChatterbox ? model.chatterboxFamilyIDs : []
         let agentSessionIDs = Set(desk.agents.map(\.sessionID))
 
-        let workingRaw = model.activeSessions.filter { session in
-            guard session.isWaitingOnYou || session.isRunning || session.hasBackgroundWork else { return false }
-            guard !dockedIDs.contains(session.id), !isAgentSession(session, agentSessionIDs: agentSessionIDs) else { return false }
-            return !dismissals.hidesWorking(session) && matchesSearch(session)
-        }
-        .sorted { a, b in
-            if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
-            return a.record.updatedAt > b.record.updatedAt
-        }
-        let working = groupFamilies(workingRaw, kind: .working)
-        let workingRoots = Set(working.map(\.session.id))
-
-        let repliesRaw = Attention.shared.finishedChats(in: model).filter { session in
-            guard !dockedIDs.contains(session.id), !isAgentSession(session, agentSessionIDs: agentSessionIDs) else { return false }
-            return !workingRoots.contains(familyRootID(of: session)) && !dismissals.hidesReply(for: session) && matchesSearch(session)
-        }
-        let replies = groupFamilies(repliesRaw, kind: .newReply)
-        let workingAndReplyRoots = workingRoots.union(replies.map(\.session.id))
-
+        let localWorking: [Entry]
+        let replies: [Entry]
         let queued: [Entry]
-        if underAgents {
-            queued = []
-        } else {
-            let queuedRaw = model.activeSessions.filter { session in
-                guard !session.queuedItems.isEmpty && !session.isRunning && !session.isWaitingOnYou else { return false }
+        let pinned: [Entry]
+        let localRecent: [Entry]
+
+        if showLocal {
+            let workingRaw = model.activeSessions.filter { session in
+                guard session.isWaitingOnYou || session.isRunning || session.hasBackgroundWork else { return false }
                 guard !dockedIDs.contains(session.id), !isAgentSession(session, agentSessionIDs: agentSessionIDs) else { return false }
-                return !workingAndReplyRoots.contains(familyRootID(of: session)) && !dismissals.hidesQueued(session) && matchesSearch(session)
+                return !dismissals.hidesWorking(session) && matchesSearch(session)
             }
-            .sorted { $0.record.updatedAt > $1.record.updatedAt }
-            queued = groupFamilies(queuedRaw, kind: .queued)
+            .sorted { a, b in
+                if a.isWaitingOnYou != b.isWaitingOnYou { return a.isWaitingOnYou }
+                return a.record.updatedAt > b.record.updatedAt
+            }
+            localWorking = groupFamilies(workingRaw, kind: .working)
+            let workingRoots = Set(localWorking.map(\.session.id))
+
+            let repliesRaw = Attention.shared.finishedChats(in: model).filter { session in
+                guard !dockedIDs.contains(session.id), !isAgentSession(session, agentSessionIDs: agentSessionIDs) else { return false }
+                return !workingRoots.contains(familyRootID(of: session)) && !dismissals.hidesReply(for: session) && matchesSearch(session)
+            }
+            replies = groupFamilies(repliesRaw, kind: .newReply)
+            let workingAndReplyRoots = workingRoots.union(replies.map(\.session.id))
+
+            if underAgents {
+                queued = []
+            } else {
+                let queuedRaw = model.activeSessions.filter { session in
+                    guard !session.queuedItems.isEmpty && !session.isRunning && !session.isWaitingOnYou else { return false }
+                    guard !dockedIDs.contains(session.id), !isAgentSession(session, agentSessionIDs: agentSessionIDs) else { return false }
+                    return !workingAndReplyRoots.contains(familyRootID(of: session)) && !dismissals.hidesQueued(session) && matchesSearch(session)
+                }
+                .sorted { $0.record.updatedAt > $1.record.updatedAt }
+                queued = groupFamilies(queuedRaw, kind: .queued)
+            }
+
+            let active = localWorking + replies + queued
+            let activeShownIDs = Set(active.flatMap { [$0.session.id] + $0.quests.map(\.id) })
+            pinned = model.pinnedThreads
+                .filter { !dockedIDs.contains($0.id) && !isAgentSession($0, agentSessionIDs: agentSessionIDs) && !activeShownIDs.contains($0.id) && matchesSearch($0) }
+                .map { Entry(session: $0, kind: .pinned, quests: []) }
+
+            if includeRecent {
+                let shownRoots = Set((active + pinned).map(\.session.id))
+                localRecent = Attention.shared.recentChats(in: model, hours: 12)
+                    .filter { !dockedIDs.contains($0.id) && !shownRoots.contains($0.id) && !model.showsInsideParentCard($0) && !isAgentSession($0, agentSessionIDs: agentSessionIDs) && matchesSearch($0) }
+                    .prefix(12)
+                    .map { Entry(session: $0, kind: .recent, quests: []) }
+            } else {
+                localRecent = []
+            }
+        } else {
+            localWorking = []
+            replies = []
+            queued = []
+            pinned = []
+            localRecent = []
         }
 
-        let active = working + replies + queued
-        let activeShownIDs = Set(active.flatMap { [$0.session.id] + $0.quests.map(\.id) })
-        let pinned = model.pinnedThreads
-            .filter { !dockedIDs.contains($0.id) && !isAgentSession($0, agentSessionIDs: agentSessionIDs) && !activeShownIDs.contains($0.id) && matchesSearch($0) }
-            .map { Entry(session: $0, kind: .pinned, quests: []) }
+        let matchingPeers: [ThreadListing] = showPeer
+            ? StudioClient.shared.directory.filter { $0.agentID == nil && matchesPeerSearch($0) }
+            : []
+        let peerWorking = matchingPeers
+            .filter { $0.running || $0.waiting }
+            .map { DisplayEntry.peer($0, "working") }
+        let working = (localWorking.map(DisplayEntry.local) + peerWorking).sorted { a, b in
+            if a.isWaiting != b.isWaiting { return a.isWaiting }
+            return a.sortDate > b.sortDate
+        }
 
-        let recent: [Entry]
+        let recent: [DisplayEntry]
         if includeRecent {
-            let shownRoots = Set((active + pinned).map(\.session.id))
-            recent = Attention.shared.recentChats(in: model, hours: 12)
-                .filter { !dockedIDs.contains($0.id) && !shownRoots.contains($0.id) && !model.showsInsideParentCard($0) && !isAgentSession($0, agentSessionIDs: agentSessionIDs) && matchesSearch($0) }
-                .prefix(12)
-                .map { Entry(session: $0, kind: .recent, quests: []) }
+            let cutoff = Date().addingTimeInterval(-12 * 3600)
+            let idlePeers = matchingPeers.filter { !$0.running && !$0.waiting }
+            let recentPeers = idlePeers.filter { $0.date >= cutoff }
+            let chosenPeers = (!recentPeers.isEmpty || showLocal) ? recentPeers : Array(idlePeers.prefix(12))
+            recent = Array((localRecent.map(DisplayEntry.local) + chosenPeers.map { DisplayEntry.peer($0, "recent") })
+                .sorted { $0.sortDate > $1.sortDate }
+                .prefix(12))
         } else {
             recent = []
         }
@@ -322,8 +394,8 @@ struct ActivitySidebar: View {
         let buckets = computeBuckets(includeRecent: false)
         let working = buckets.working, replies = buckets.replies, pinned = buckets.pinned
         if !working.isEmpty {
-            sectionView(title: "Working", count: working.count, spinning: true,
-                        cardsOverride: $activityCardsPref, entries: working)
+            displaySectionView(title: "Working", count: working.count, spinning: true,
+                               cardsOverride: $activityCardsPref, items: working)
         }
         if !replies.isEmpty {
             sectionView(title: "New replies", count: replies.count, dotColor: .blue,
@@ -425,12 +497,12 @@ struct ActivitySidebar: View {
                     }
 
                     if !working.isEmpty {
-                        sectionView(
+                        displaySectionView(
                             title: "Working",
                             count: working.count,
                             spinning: true,
                             showLayoutToggle: true,
-                            entries: working
+                            items: working
                         )
                     }
 
@@ -473,12 +545,12 @@ struct ActivitySidebar: View {
                         if activeCount > 0 || !pinned.isEmpty {
                             Divider().opacity(0.45).padding(.vertical, 2)
                         }
-                        sectionView(
+                        displaySectionView(
                             title: "Recent",
                             count: recent.count,
                             dotColor: .secondary.opacity(0.45),
                             cardsOverride: $recentCards,
-                            entries: recent
+                            items: recent
                         )
                     }
                 }
@@ -556,6 +628,33 @@ struct ActivitySidebar: View {
         cardsOverride: Binding<Bool>? = nil,
         entries: [Entry]
     ) -> some View {
+        displaySectionView(
+            title: title,
+            count: count,
+            dotColor: dotColor,
+            spinning: spinning,
+            icon: icon,
+            iconColor: iconColor,
+            trailingAction: trailingAction,
+            showLayoutToggle: showLayoutToggle,
+            cardsOverride: cardsOverride,
+            items: entries.map(DisplayEntry.local)
+        )
+    }
+
+    @ViewBuilder
+    private func displaySectionView(
+        title: String,
+        count: Int,
+        dotColor: Color? = nil,
+        spinning: Bool = false,
+        icon: String? = nil,
+        iconColor: Color = .secondary,
+        trailingAction: (String, () -> Void)? = nil,
+        showLayoutToggle: Bool = false,
+        cardsOverride: Binding<Bool>? = nil,
+        items: [DisplayEntry]
+    ) -> some View {
         let usesCards = cardsOverride?.wrappedValue ?? cards
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -594,11 +693,19 @@ struct ActivitySidebar: View {
             .padding(.horizontal, 8)
 
             if usesCards {
-                CardRows(items: entries) { cardItem($0) }
+                CardRows(items: items) { item in
+                    switch item {
+                    case .local(let entry): cardItem(entry)
+                    case .peer(let row, _): PeerChatCell(row: row, card: true)
+                    }
+                }
             } else {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(entries) { entry in
-                        rowItem(entry)
+                    ForEach(items) { item in
+                        switch item {
+                        case .local(let entry): rowItem(entry)
+                        case .peer(let row, _): PeerChatCell(row: row, card: false)
+                        }
                     }
                 }
             }

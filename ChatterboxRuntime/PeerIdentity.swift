@@ -77,12 +77,21 @@ enum RuntimePeerIdentity {
         guard role == "ui", let info = verify(fd) else { return false }
         return info.bundleID == Flavor.current.appBundleID
     }
+    /// Matches signed app and (when permitted) background service identifiers for this flavor.
+    /// Production `chatterboxd` signs with its bare executable identifier (`chatterboxd`), while
+    /// Dev signs with `com.shelbyklein.Chatterbox.dev.Daemon`.
+    static func isTrustedIdentifier(_ identifier: String, allowDaemon: Bool = false, flavor: Flavor = .current) -> Bool {
+        if identifier == flavor.appBundleID { return true }
+        guard allowDaemon else { return false }
+        return identifier == flavor.daemonBundleID || (!flavor.isDev && identifier == flavor.daemonName)
+    }
+
     static func trustedUI(_ fd:Int32, root:URL,allowDaemon:Bool=false) -> Bool {
         #if DEBUG
         if ProcessInfo.processInfo.environment["CHATTERBOX_TEST_TRUST_UI"] == "1",root.path.hasPrefix("/tmp/chatterbox-test-") {return true}
         #endif
         guard let info = verify(fd), info.valid, info.teamID == Flavor.teamID else { return false }
-        return info.bundleID == Flavor.current.appBundleID || (allowDaemon && info.bundleID == Flavor.current.daemonBundleID)
+        return isTrustedIdentifier(info.bundleID, allowDaemon: allowDaemon)
     }
 
     /// Scoped Desk management role for the signed Mac app OR the authenticated MacBook

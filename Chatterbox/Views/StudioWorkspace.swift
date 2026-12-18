@@ -3,27 +3,49 @@ import SwiftUI
 
 struct StudioHostPicker: View {
     @Bindable var client: StudioClient
-    private var localName: String { ComputerNames.shared.displayName(for: Flavor.localComputer, fallback: Flavor.localComputer) }
-    private var otherName: String { ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer) }
+    private var filter: MacMachineFilter { .shared }
+
+    private func select(_ value: String) {
+        if client.active && !client.inChats { client.leave() }
+        filter.selected = value
+    }
+
     var body: some View {
         HStack(spacing: 7) {
             Menu {
-                Button { client.leave() } label: { Label(localName, systemImage: client.active ? (Flavor.onStudio ? "macstudio" : "laptopcomputer") : "checkmark") }
-                Button { client.enter() } label: { Label(otherName, systemImage: client.active ? "checkmark" : (Flavor.onStudio ? "laptopcomputer" : "macstudio")) }
+                Button { select(MacMachineFilter.allMachines) } label: {
+                    Label("All machines", systemImage: filter.isAll ? "checkmark" : "desktopcomputer.and.macbook")
+                }
+                Divider()
+                ForEach(MacMachineFilter.computers, id: \.self) { computer in
+                    let name = ComputerNames.shared.displayName(for: computer, fallback: computer)
+                    Button { select(computer) } label: {
+                        HStack {
+                            if filter.selected == computer {
+                                Image(systemName: "checkmark")
+                            } else {
+                                ComputerIcon(computer)
+                            }
+                            Text(name)
+                        }
+                    }
+                }
             } label: {
                 HStack(spacing: 7) {
-                    if client.active {
-                        Circle().fill(client.connected ? Color.green : .orange).frame(width: 8, height: 8)
+                    if filter.isAll {
+                        Image(systemName: "desktopcomputer.and.macbook")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
                     } else {
-                        ComputerIcon(Flavor.localComputer)
+                        ComputerIcon(filter.selected)
                     }
-                    Text(client.active ? otherName : localName).fontWeight(.medium)
+                    Text(filter.displayLabel).fontWeight(.medium)
                 }
             }
             .fixedSize()
-            .accessibilityLabel(client.active ? otherName + ", " + client.status : localName)
+            .accessibilityLabel("Machine filter: " + filter.displayLabel)
             .accessibilityIdentifier("studio-host-picker")
-            .help("Switch Macs")
+            .help("Filter threads by machine")
             if client.active {
                 Button { client.showDetails.toggle() } label: {
                     Image(systemName: "sidebar.right")

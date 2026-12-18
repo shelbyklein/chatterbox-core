@@ -88,6 +88,67 @@ final class ComputerNames {
     }
 }
 
+#if os(macOS)
+/// Shared machine filter across the Mac toolbar, Activity, and Chats sidebars.
+/// Empty string means "All machines" (both Macs shown together in the same interface).
+@MainActor
+@Observable
+final class MacMachineFilter {
+    static let shared = MacMachineFilter()
+    static let key = "macComputerFilter"
+    static let allMachines = ""
+    static let computers = ["MacBook", "Mac Studio"]
+
+    private var defaults: UserDefaults {
+        if let suite = ProcessInfo.processInfo.environment["CHATTERBOX_PREFERENCES_SUITE"],
+           let custom = UserDefaults(suiteName: suite) {
+            return custom
+        }
+        return .standard
+    }
+
+    var selected: String {
+        didSet {
+            let normalized = Self.computers.contains(selected) ? selected : Self.allMachines
+            if selected != normalized {
+                selected = normalized
+                return
+            }
+            if normalized.isEmpty {
+                defaults.removeObject(forKey: Self.key)
+            } else {
+                defaults.set(normalized, forKey: Self.key)
+            }
+        }
+    }
+
+    init() {
+        let defaults: UserDefaults
+        if let suite = ProcessInfo.processInfo.environment["CHATTERBOX_PREFERENCES_SUITE"],
+           let custom = UserDefaults(suiteName: suite) {
+            defaults = custom
+        } else {
+            defaults = .standard
+        }
+        let saved = defaults.string(forKey: Self.key) ?? Self.allMachines
+        self.selected = Self.computers.contains(saved) ? saved : Self.allMachines
+    }
+
+    var isAll: Bool { selected.isEmpty }
+    var showsLocal: Bool { selected != Flavor.otherComputer }
+    var showsPeer: Bool { Flavor.studioConfigured && selected != Flavor.localComputer }
+
+    var displayLabel: String {
+        if selected.isEmpty { return "All machines" }
+        return ComputerNames.shared.displayName(for: selected, fallback: selected)
+    }
+
+    var binding: Binding<String> {
+        Binding(get: { self.selected }, set: { self.selected = $0 })
+    }
+}
+#endif
+
 /// The symbol is presentation only. Routing always uses the computer and chat IDs.
 enum ComputerSymbols {
     static let choices = [
