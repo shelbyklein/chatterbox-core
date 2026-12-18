@@ -520,9 +520,11 @@ struct ThreadCard: View {
                                         .foregroundStyle(drift.behind > 20 ? Color.orange : Color.secondary)
                                 } else if showsTodayTurns {
                                     let today = session.activityRank.day
-                                    Label(today == 0 ? "None today" : "\(today) today", systemImage: "flame")
+                                    let todayLabel = today == 0 ? "None today" : "\(today) today"
+                                    let todayHelp = today == 1 ? "1 turn started in the last 24 hours" : "\(today) turns started in the last 24 hours"
+                                    Label(todayLabel, systemImage: "flame")
                                         .font(.caption2).lineLimit(1)
-                                        .help("\(today) turn\(today == 1 ? "" : "s") started in the last 24 hours")
+                                        .help(todayHelp)
                                         .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
                                 } else if let relation {
                                     Label(relation, systemImage: relation == "Work" ? "arrow.turn.down.right" : session.record.sidechatOf != nil && !model.isAgentWork(session) ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
