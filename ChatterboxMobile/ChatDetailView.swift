@@ -136,6 +136,29 @@ final class ScrollWork {
         return span > 0 ? span : nil
     }
 
+    /// Returns the previous prompt/response stop above either the last explicit up-jump stop
+    /// or the current viewport top edge (with an 8pt tolerance so an already-aligned row steps above it).
+    @MainActor func previousStop(in stops: [Companion.Item], after currentID: UUID?) -> Companion.Item? {
+        guard !stops.isEmpty else { return nil }
+        if let currentID, let idx = stops.firstIndex(where: { $0.id == currentID }) {
+            return idx > 0 ? stops[idx - 1] : nil
+        }
+        if let top = topGap {
+            var sawMeasured = false
+            var candidate: Companion.Item?
+            for stop in stops {
+                if let frame = frames[stop.id] {
+                    sawMeasured = true
+                    if frame.minY < top - 8 {
+                        candidate = stop
+                    }
+                }
+            }
+            if sawMeasured { return candidate }
+        }
+        return stops.last
+    }
+
     /// Snap the underlying UIScrollView to its exact bottom when SwiftUI's ScrollViewProxy
     /// stops short after dynamic layout or safe-area inset updates.
     @MainActor func snapToBottomIfNeeded() {
@@ -174,6 +197,7 @@ final class ScrollWork {
 private struct NearBottom: ViewModifier {
     var report: (ScrollWork.BottomPosition) -> Void
     var onScrollingDown: () -> Void
+    var onScrollingUp: () -> Void
     var onNearTop: (CGFloat) -> Void
     var settled: (ScrollWork.BottomPosition, CGFloat) -> Void
     @State private var dragStartY: CGFloat?
@@ -206,6 +230,8 @@ private struct NearBottom: ViewModifier {
                 case .decelerating:
                     if let start = dragStartY, y - start >= 12, current != .end {
                         onScrollingDown()
+                    } else if let start = dragStartY, start - y >= 12 {
+                        onScrollingUp()
                     }
                     if top <= 180, dragStartY.map({ y < $0 - 6 }) ?? false {
                         onNearTop(top)
@@ -307,14 +333,27 @@ struct ChatDetailView: View {
     @State private var bottomPosition: ScrollWork.BottomPosition = .end
     private var atBottom: Bool { bottomPosition == .end }
     @State private var followingNewest = true
-    private enum ScrollJump { case hidden, reply, end }
+    private enum ScrollJump { case hidden, up, reply, end }
     @State private var scrollJump: ScrollJump = .hidden
+    @State private var lastUpJumpID: UUID?
     // A live turn can grow beyond the viewport. Its first line may already
     // be above the reader, so the down arrow always follows the working end.
-    private var jumpToEnd: Bool { summary.isRunning || scrollJump == .end || bottomPosition == .near }
+    private var jumpToEnd: Bool { scrollJump != .up && (summary.isRunning || scrollJump == .end || bottomPosition == .near) }
     // A short reply fills the viewport with padding. Its top can register as
     // near the bottom even though the next tap still needs to remove that gap.
-    private var showScrollToBottom: Bool { scrollJump == .end || (scrollJump == .reply && !atBottom) }
+    private var showScrollToBottom: Bool { scrollJump == .up || scrollJump == .end || (scrollJump == .reply && !atBottom) }
+    private var scrollJumpIcon: String {
+        if scrollJump == .up { return "arrow.up" }
+        return jumpToEnd ? "arrow.down.to.line" : "arrow.down"
+    }
+    private var scrollJumpLabel: String {
+        if scrollJump == .up { return "Jump to previous message" }
+        return jumpToEnd ? "Scroll to bottom" : "Jump to latest reply"
+    }
+    private var scrollJumpHint: String {
+        if scrollJump == .up { return "Jumps to the previous prompt or response" }
+        return jumpToEnd ? "Follows the newest messages" : "Tap again to scroll to the bottom"
+    }
     @State private var scrollToBottomHideTask: Task<Void, Never>?
     /// Counts the reader's drags: scroll work queued before one is dropped.
     @State private var scrollWork = ScrollWork()
@@ -785,9 +824,11 @@ struct ChatDetailView: View {
             .accessibilityIdentifier("chatTranscript")
             .modifier(NearBottom(report: { reported in
                 bottomPosition = scrollWork.bottomPosition ?? reported
-                if atBottom && scrollJump != .end { hideScrollToBottom() }
+                if atBottom && scrollJump != .end && scrollJump != .up { hideScrollToBottom() }
             }, onScrollingDown: {
                 revealScrollToBottom()
+            }, onScrollingUp: {
+                revealScrollUp()
             }, onNearTop: { top in
                 autoLoadEarlierIfNeeded(topGap: top)
             }, settled: { reported, delta in
@@ -797,7 +838,10 @@ struct ChatDetailView: View {
                 guard scrollJump != .end else { return }
                 let wasDragging = scrollWork.dragging
                 scrollWork.dragging = false
-                if atBottom {
+                if delta <= -12 {
+                    revealScrollUp()
+                    if showScrollToBottom { scheduleHideScrollToBottom() }
+                } else if atBottom {
                     hideScrollToBottom()
                 } else if delta >= 12 {
                     revealScrollToBottom()
@@ -823,6 +867,7 @@ struct ChatDetailView: View {
                 scrollWork.following = false
                 scrollWork.pinUntil = .distantPast
                 history.keepReadingPosition = true
+                lastUpJumpID = nil
                 if scrollJump == .end {
                     scrollJump = atBottom ? .hidden : .reply
                 }
@@ -831,6 +876,8 @@ struct ChatDetailView: View {
                 followingNewest = false
                 if drag.translation.height <= -12 && !atBottom {
                     revealScrollToBottom()
+                } else if drag.translation.height >= 12 {
+                    revealScrollUp()
                 }
             }.onEnded { drag in
                 // Short drags can end without an idle phase. iOS 17 has no phase
@@ -907,7 +954,7 @@ struct ChatDetailView: View {
                         Button {
                             jumpInTranscript(proxy)
                         } label: {
-                            Image(systemName: jumpToEnd ? "arrow.down.to.line" : "arrow.down")
+                            Image(systemName: scrollJumpIcon)
                                 .font(.system(size: 16, weight: .semibold))
                                 .frame(width: 42, height: 42)
                                 .background(.regularMaterial, in: Circle())
@@ -918,8 +965,8 @@ struct ChatDetailView: View {
                         }
                         .buttonStyle(.plain)
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
-                        .accessibilityLabel(jumpToEnd ? "Scroll to bottom" : "Jump to latest reply")
-                        .accessibilityHint(jumpToEnd ? "Follows the newest messages" : "Tap again to scroll to the bottom")
+                        .accessibilityLabel(scrollJumpLabel)
+                        .accessibilityHint(scrollJumpHint)
                         .accessibilityIdentifier("scroll-to-bottom")
                     }
                 }
@@ -965,29 +1012,48 @@ struct ChatDetailView: View {
             } while scrollWork.scrollView?.isDecelerating == true || scrollWork.scrollView?.isDragging == true
             scrollWork.dragging = false
             bottomPosition = scrollWork.bottomPosition ?? bottomPosition
-            if !towardNewest, (scrollWork.topGap ?? .infinity) <= 180, history.canLoadEarlier {
-                // Keep reading position above the bottom so auto-loading the previous turn works
-                // even when the initial two turns fit inside one viewport.
-                followingNewest = false
-                scrollWork.following = false
-                autoLoadEarlierIfNeeded()
-                return
+            if !towardNewest {
+                revealScrollUp()
+                if showScrollToBottom { scheduleHideScrollToBottom() }
+                if (scrollWork.topGap ?? .infinity) <= 180, history.canLoadEarlier {
+                    // Keep reading position above the bottom so auto-loading the previous turn works
+                    // even when the initial two turns fit inside one viewport.
+                    followingNewest = false
+                    scrollWork.following = false
+                    autoLoadEarlierIfNeeded()
+                    return
+                }
             }
             followingNewest = bottomPosition != .above
-            if atBottom {
+            if atBottom && scrollJump != .up {
                 hideScrollToBottom()
             } else {
-                if towardNewest { revealScrollToBottom() }
+                if towardNewest && !atBottom { revealScrollToBottom() }
                 if showScrollToBottom { scheduleHideScrollToBottom() }
             }
         }
+    }
+
+    private func revealScrollUp() {
+        guard detail != nil else { return }
+        let stops = MobileTurnTargets(rows: visibleItems).stops()
+        guard scrollWork.previousStop(in: stops, after: nil) != nil || history.canLoadEarlier else {
+            if scrollJump == .up { hideScrollToBottom() }
+            return
+        }
+        scrollToBottomHideTask?.cancel()
+        scrollToBottomHideTask = nil
+        replyJumpID = nil
+        lastUpJumpID = nil
+        if scrollJump != .up { scrollJump = .up }
     }
 
     private func revealScrollToBottom() {
         guard !atBottom, detail != nil, scrollJump != .end else { return }
         scrollToBottomHideTask?.cancel()
         scrollToBottomHideTask = nil
-        if scrollJump == .hidden { scrollJump = .reply }
+        lastUpJumpID = nil
+        if scrollJump == .hidden || scrollJump == .up { scrollJump = .reply }
     }
 
     private func scheduleHideScrollToBottom(after seconds: Double = 3.0) {
@@ -997,12 +1063,14 @@ struct ChatDetailView: View {
             guard !Task.isCancelled else { return }
             if scrollWork.dragging { return }
             scrollJump = .hidden
+            lastUpJumpID = nil
         }
     }
 
     private func hideScrollToBottom() {
         scrollToBottomHideTask?.cancel()
         scrollToBottomHideTask = nil
+        lastUpJumpID = nil
         if scrollJump != .hidden { scrollJump = .hidden }
     }
 
@@ -1061,6 +1129,10 @@ struct ChatDetailView: View {
     }
 
     private func jumpInTranscript(_ proxy: ScrollViewProxy) {
+        if scrollJump == .up {
+            jumpUpInTranscript(proxy)
+            return
+        }
         interruptTranscriptScroll()
         guard !jumpToEnd, let reply = MobileReplyTarget(rows: visibleItems).start() else {
             pin(proxy, for: 1.2)
@@ -1073,6 +1145,60 @@ struct ChatDetailView: View {
         replyJumpID = reply.id
         scroll(proxy, to: reply.id, anchor: .top, for: 1.5)
         scheduleHideScrollToBottom()
+    }
+
+    private func jumpUpInTranscript(_ proxy: ScrollViewProxy) {
+        interruptTranscriptScroll()
+        followingNewest = false
+        scrollWork.following = false
+        history.keepReadingPosition = true
+        replyJumpID = nil
+        let stops = MobileTurnTargets(rows: visibleItems).stops()
+        if let target = scrollWork.previousStop(in: stops, after: lastUpJumpID) {
+            lastUpJumpID = target.id
+            scrollJump = .up
+            scroll(proxy, to: target.id, anchor: .top, for: 0.4)
+            let hasMoreAbove = scrollWork.previousStop(in: stops, after: target.id) != nil || history.canLoadEarlier
+            scheduleHideScrollToBottom(after: hasMoreAbove ? 3.0 : 1.2)
+            return
+        }
+        if history.canLoadEarlier {
+            let previousFirstID = stops.first?.id
+            let generation = scrollWork.generation
+            scrollJump = .up
+            scheduleHideScrollToBottom()
+            Task { @MainActor in
+                var loaded = false
+                if history.loadingEarlier {
+                    while history.loadingEarlier {
+                        try? await Task.sleep(for: .milliseconds(50))
+                    }
+                    loaded = true
+                } else {
+                    loaded = await history.loadEarlier(in: store)
+                }
+                guard scrollWork.generation == generation else { return }
+                guard loaded else {
+                    if !history.canLoadEarlier { hideScrollToBottom() }
+                    return
+                }
+                scrollWork.clearPrependAnchor()
+                let updatedStops = MobileTurnTargets(rows: visibleItems).stops()
+                let nextTarget: Companion.Item?
+                if let previousFirstID, let idx = updatedStops.firstIndex(where: { $0.id == previousFirstID }), idx > 0 {
+                    nextTarget = updatedStops[idx - 1]
+                } else {
+                    nextTarget = updatedStops.first
+                }
+                if let nextTarget {
+                    lastUpJumpID = nextTarget.id
+                    scroll(proxy, to: nextTarget.id, anchor: .top, for: 0.4)
+                    scheduleHideScrollToBottom()
+                }
+            }
+            return
+        }
+        hideScrollToBottom()
     }
 
     private func resumeFollowing() {

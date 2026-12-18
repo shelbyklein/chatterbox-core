@@ -117,6 +117,49 @@ struct MobileReplyTarget {
     }
 }
 
+/// Ordered jump stops for stepping upward through a transcript: every visible user prompt
+/// and the first row of each final assistant reply (skipping intermediate tool/thought rows).
+struct MobileTurnTargets {
+    let rows: [Companion.Item]
+
+    func stops() -> [Companion.Item] {
+        var result: [Companion.Item] = []
+        var inReply = false
+        for item in rows {
+            switch item.kind {
+            case .user:
+                let hasContent = !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.attachments.isEmpty
+                if hasContent {
+                    result.append(item)
+                }
+                inReply = false
+            case .assistant:
+                guard !item.isCommentary, !item.isStreaming else { continue }
+                let hasContent = !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !item.attachments.isEmpty
+                guard hasContent else { continue }
+                // A promptless automated turn can follow another when separated by workedSeconds.
+                if !inReply {
+                    result.append(item)
+                    inReply = true
+                }
+                if item.workedSeconds != nil {
+                    inReply = false
+                }
+            case .image:
+                if !item.attachments.isEmpty || !item.text.isEmpty {
+                    if !inReply {
+                        result.append(item)
+                        inReply = true
+                    }
+                }
+            default:
+                continue
+            }
+        }
+        return result
+    }
+}
+
 /// Isolates transcript layout from the screen's navigation and attachment presentation.
 struct MobileTranscriptRows: View, Equatable {
     let items: [Companion.Item]

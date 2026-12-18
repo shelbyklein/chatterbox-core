@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-18", changes: [
+            "Scrolling up in a thread on iPhone and Duo now switches the floating scroll arrow to an up arrow, and each tap jumps to the previous response or prompt.",
             "The Mac toolbar machine picker now includes All machines (default) alongside MacBook and Mac Studio so both Macs share the same interface, Activity and Chats show threads from both Macs together, and Mac Studio now reliably receives MacBook threads.",
             "Fixed Desk cards linked to threads on your other Mac failing with “That session is gone.” when marked Done, reopened, or silenced.",
         ]),
