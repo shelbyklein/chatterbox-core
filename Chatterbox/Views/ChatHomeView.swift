@@ -349,6 +349,178 @@ struct ThreadCard: View {
         }
     }
 
+    @ViewBuilder
+    private func studioStageHeader(thumbnailImage: NSImage?) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Color.primary.opacity(thumbnailImage == nil ? 0.05 : 0)
+                .aspectRatio(compactStudioCard ? 16 / 9 : 16 / 10, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .overlay {
+                    if let thumbnail = thumbnailImage {
+                        Image(nsImage: thumbnail).resizable().scaledToFill()
+                    } else if let agent = deskAgent {
+                        DeskAgentAvatar(agent: agent, size: 32 * scale)
+                    } else if let icon = projectIcon {
+                        Image(nsImage: icon).resizable().scaledToFit()
+                            .frame(width: 30 * scale, height: 30 * scale)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .opacity(0.85)
+                    } else {
+                        SessionProviderIcon(session: session, size: 22 * scale)
+                            .opacity(0.28)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if showsStudioStage && isStudioProject {
+                        Label("Studio Project", systemImage: "folder.fill")
+                            .font(.system(size: 9 * scale, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6 * scale).padding(.vertical, 2.5 * scale)
+                            .background(Color.black.opacity(0.68), in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 0.75))
+                            .padding(6 * scale)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .accessibilityLabel(thumbnailImage != nil ? "Latest image in " + title : title)
+            HStack(spacing: 5) {
+                HStack(spacing: 5 * scale) {
+                    if let agent = deskAgent {
+                        DeskAgentAvatar(agent: agent, size: (expanded ? 24 : 16) * scale)
+                        SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
+                    } else if let icon = projectIcon {
+                        Image(nsImage: icon).resizable().scaledToFit()
+                            .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
+                            .clipShape(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
+                    } else {
+                        SessionProviderIcon(session: session, size: (expanded ? 19 : 14) * scale)
+                    }
+                }
+                Spacer(minLength: 0)
+                if !session.queuedItems.isEmpty {
+                    QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: readerStyle.queuedColor, scale: scale)
+                }
+                if expanded {
+                    Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
+                    activityIndicator
+                } else if hasActiveStatus {
+                    activityIndicator
+                } else {
+                    ageText
+                }
+            }
+            .frame(height: (expanded ? 24 : 16) * scale)
+            .task(id: session.record.projectFolder) { ProjectIcons.shared.load(session.record.projectFolder) }
+        }
+    }
+
+    @ViewBuilder
+    private func studioStageBody(subagents: [BackgroundTask], children: [ChatSession]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
+                // Up to two lines (Shelby, 2026-12-08).
+                if Flavor.studioConfigured { localComputerIcon }
+                Text(title).font(.system(size: 12 * scale, weight: .semibold))
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.trailing, hasBrowserTabsShortcut ? 22 * scale : 0)
+            .frame(minHeight: 16 * scale)
+            .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
+            if !subagents.isEmpty {
+                subagentsSection(subagents)
+            }
+            if !children.isEmpty {
+                childrenSection(children)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func standardCardBody(subagents: [BackgroundTask], children: [ChatSession]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
+                // Up to two lines in every size (Shelby, 2026-12-08).
+                if Flavor.studioConfigured { localComputerIcon }
+                Text(title).font(.system(size: (expanded ? 15 : 12) * scale, weight: .semibold))
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.trailing, trailingShortcutWidth)
+            .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
+            if let origin = hubOriginText {
+                Text(origin)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(origin)
+            }
+            if showsInlineStudioProjectBadge { StudioProjectBadge(scale: scale) }
+            if expanded, let parentID = session.record.sidechatOf {
+                ParentThreadLabel(parentID: parentID)
+            }
+            if !session.tags.isEmpty {
+                if expanded {
+                    TagPills(tags: session.tags)
+                } else if showsTagPills {
+                    TagPills(tags: session.tags)
+                        .frame(height: 17 * scale, alignment: .topLeading)
+                        .clipped()
+                }
+            }
+            if !subagents.isEmpty {
+                subagentsSection(subagents)
+            }
+            if let deskStatus {
+                if !expanded && children.isEmpty && !hasCompactFooter {
+                    Spacer(minLength: 0)
+                }
+                deskStatusRow(deskStatus)
+            }
+            if !children.isEmpty {
+                childrenSection(children)
+            }
+            if expanded || hasCompactFooter {
+                if expanded { Spacer(minLength: 0) }
+                cardFooterRow
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var cardFooterRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if expanded {
+                Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")")
+                    .font(.caption).foregroundStyle(Color.metadata).lineLimit(1)
+            } else if showsOrigin {
+                SessionOriginLabel(session: session)
+            } else if let drift = gitDrift {
+                Label(drift.text, systemImage: "arrow.triangle.branch").font(.caption2).lineLimit(1)
+                    .foregroundStyle(drift.behind > 20 ? Color.orange : Color.secondary)
+            } else if showsTodayTurns {
+                let today = session.activityRank.day
+                let todayLabel = today == 0 ? "None today" : "\(today) today"
+                let todayHelp = today == 1 ? "1 turn started in the last 24 hours" : "\(today) turns started in the last 24 hours"
+                Label(todayLabel, systemImage: "flame")
+                    .font(.caption2).lineLimit(1)
+                    .help(todayHelp)
+                    .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
+            } else if let relation {
+                let relationIcon = relation == "Work" ? "arrow.turn.down.right" : (session.record.sidechatOf != nil && !model.isAgentWork(session) ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
+                Label(relation, systemImage: relationIcon)
+                    .font(.caption2).foregroundStyle(Color.metadata).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if expanded { ageLabel }
+        }
+        .frame(height: (expanded ? 18 : 14) * scale)
+    }
+
     var body: some View {
         Button(action: open) {
             if iconOnly {
@@ -377,165 +549,14 @@ struct ThreadCard: View {
                 // In Studios, every card keeps a uniform 16:9 stage (thumbnail or subtle icon placeholder)
                 // so cards with and without images stay aligned across the grid.
                 if showsStudioStage || thumbnailImage != nil {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Color.primary.opacity(thumbnailImage == nil ? 0.05 : 0)
-                            .aspectRatio(compactStudioCard ? 16 / 9 : 16 / 10, contentMode: .fit)
-                            .frame(maxWidth: .infinity)
-                            .overlay {
-                                if let thumbnail = thumbnailImage {
-                                    Image(nsImage: thumbnail).resizable().scaledToFill()
-                                } else if let agent = deskAgent {
-                                    DeskAgentAvatar(agent: agent, size: 32 * scale)
-                                } else if let icon = projectIcon {
-                                    Image(nsImage: icon).resizable().scaledToFit()
-                                        .frame(width: 30 * scale, height: 30 * scale)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                        .opacity(0.85)
-                                } else {
-                                    SessionProviderIcon(session: session, size: 22 * scale)
-                                        .opacity(0.28)
-                                }
-                            }
-                            .overlay(alignment: .topLeading) {
-                                if showsStudioStage && isStudioProject {
-                                    Label("Studio Project", systemImage: "folder.fill")
-                                        .font(.system(size: 9 * scale, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 6 * scale).padding(.vertical, 2.5 * scale)
-                                        .background(Color.black.opacity(0.68), in: Capsule())
-                                        .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 0.75))
-                                        .padding(6 * scale)
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .accessibilityLabel(thumbnailImage != nil ? "Latest image in " + title : title)
-                        HStack(spacing: 5) {
-                            HStack(spacing: 5 * scale) {
-                                if let agent = deskAgent {
-                                    DeskAgentAvatar(agent: agent, size: (expanded ? 24 : 16) * scale)
-                                    SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
-                                } else if let icon = projectIcon {
-                                    Image(nsImage: icon).resizable().scaledToFit()
-                                        .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
-                                        .clipShape(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous))
-                                        .overlay(RoundedRectangle(cornerRadius: expanded ? 5 : 4, style: .continuous).strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                                    SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
-                                } else {
-                                    SessionProviderIcon(session: session, size: (expanded ? 19 : 14) * scale)
-                                }
-                            }
-                            Spacer(minLength: 0)
-                            if !session.queuedItems.isEmpty {
-                                QueuedCountBadge(count: session.queuedItems.count, isRunning: session.isRunning, accent: readerStyle.queuedColor, scale: scale)
-                            }
-                            if expanded {
-                                Text(status).font(.system(size: 10.5 * scale, weight: .medium)).lineLimit(1)
-                                activityIndicator
-                            } else if hasActiveStatus {
-                                activityIndicator
-                            } else {
-                                ageText
-                            }
-                        }
-                        .frame(height: (expanded ? 24 : 16) * scale)
-                        .task(id: session.record.projectFolder) { ProjectIcons.shared.load(session.record.projectFolder) }
-                    }
+                    studioStageHeader(thumbnailImage: thumbnailImage)
                 } else {
                     heroHeader
                 }
                 if showsStudioStage {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
-                            // Up to two lines (Shelby, 2026-12-08).
-                            if Flavor.studioConfigured { localComputerIcon }
-                            Text(title).font(.system(size: 12 * scale, weight: .semibold))
-                                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.trailing, hasBrowserTabsShortcut ? 22 * scale : 0)
-                        .frame(minHeight: 16 * scale)
-                        .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
-                        if !subagents.isEmpty {
-                            subagentsSection(subagents)
-                        }
-                        if !children.isEmpty {
-                            childrenSection(children)
-                        }
-                    }
+                    studioStageBody(subagents: subagents, children: children)
                 } else {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(alignment: .firstTextBaseline, spacing: 4) {
-                            if model.isPinnedThread(session), !inPinnedSection { PinnedMark() }
-                            // Up to two lines in every size (Shelby, 2026-12-08).
-                            if Flavor.studioConfigured { localComputerIcon }
-                            Text(title).font(.system(size: (expanded ? 15 : 12) * scale, weight: .semibold))
-                                .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .padding(.trailing, trailingShortcutWidth)
-                        .anchorPreference(key: TitleRowBoundsKey.self, value: .bounds) { $0 }
-                        if let origin = hubOriginText {
-                            Text(origin)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .help(origin)
-                        }
-                        if showsInlineStudioProjectBadge { StudioProjectBadge(scale: scale) }
-                        if expanded, let parentID = session.record.sidechatOf {
-                            ParentThreadLabel(parentID: parentID)
-                        }
-                        if !session.tags.isEmpty {
-                            if expanded {
-                                TagPills(tags: session.tags)
-                            } else if showsTagPills {
-                                TagPills(tags: session.tags)
-                                    .frame(height: 17 * scale, alignment: .topLeading)
-                                    .clipped()
-                            }
-                        }
-                        if !subagents.isEmpty {
-                            subagentsSection(subagents)
-                        }
-                        if let deskStatus {
-                            if !expanded && children.isEmpty && !hasCompactFooter {
-                                Spacer(minLength: 0)
-                            }
-                            deskStatusRow(deskStatus)
-                        }
-                        if !children.isEmpty {
-                            childrenSection(children)
-                        }
-                        if expanded || hasCompactFooter {
-                            if expanded { Spacer(minLength: 0) }
-                            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                if expanded {
-                                    Text("\(session.record.backend.label) · \(messageCount) \(messageCount == 1 ? "message" : "messages")")
-                                        .font(.caption).foregroundStyle(Color.metadata).lineLimit(1)
-                                } else if showsOrigin {
-                                    SessionOriginLabel(session: session)
-                                } else if let drift = gitDrift {
-                                    Label(drift.text, systemImage: "arrow.triangle.branch").font(.caption2).lineLimit(1)
-                                        .foregroundStyle(drift.behind > 20 ? Color.orange : Color.secondary)
-                                } else if showsTodayTurns {
-                                    let today = session.activityRank.day
-                                    let todayLabel = today == 0 ? "None today" : "\(today) today"
-                                    let todayHelp = today == 1 ? "1 turn started in the last 24 hours" : "\(today) turns started in the last 24 hours"
-                                    Label(todayLabel, systemImage: "flame")
-                                        .font(.caption2).lineLimit(1)
-                                        .help(todayHelp)
-                                        .foregroundStyle(today == 0 ? Color.secondary : Color.orange)
-                                } else if let relation {
-                                    Label(relation, systemImage: relation == "Work" ? "arrow.turn.down.right" : session.record.sidechatOf != nil && !model.isAgentWork(session) ? "bubble.left.and.bubble.right" : "arrow.triangle.branch")
-                                        .font(.caption2).foregroundStyle(Color.metadata).lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                                if expanded { ageLabel }
-                            }
-                            .frame(height: (expanded ? 18 : 14) * scale)
-                        }
-                    }
+                    standardCardBody(subagents: subagents, children: children)
                 }
             }
             .padding(.horizontal, (expanded ? 16 : showsStudioStage ? 8 : 10) * scale)
