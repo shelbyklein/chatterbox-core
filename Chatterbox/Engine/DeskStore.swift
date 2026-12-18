@@ -738,21 +738,32 @@ final class DeskStore {
     /// in it. True when it's silenced.
     @discardableResult
     func silence(_ body: Companion.DeskSilenceRequest) -> Bool {
-        guard let session = model?.sessions.first(where: { $0.id == body.chatID }), session.record.archivedAt == nil else { return false }
         let now = Date()
-        let all = waiting(in: session, now: now)
-        let silence: Silence
         // Whole seconds, as desk.json keeps it.
         let at = Date(timeIntervalSince1970: now.timeIntervalSince1970.rounded(.down))
-        if let found = all.first(where: { candidate in
-            candidate.item.id == body.id && (candidate.item.kind != "reply" || body.text == nil || body.text == candidate.item.text)
-        }) {
-            guard !silences.contains(where: found.silenced) else { return true }
-            silence = Silence(chatID: session.id, itemID: found.itemID, kind: found.item.kind, text: found.item.text, silencedAt: at)
-        } else if all.isEmpty, body.id == session.id, !session.isRunning, let task = openTask(for: session.id),
-                  case let finished = finished(session, task: task), body.text == nil || body.text == finished.item.text {
-            guard !silences.contains(where: { $0.kind == "ready" && $0.chatID == session.id && $0.itemID == finished.replyID }) else { return true }
-            silence = Silence(chatID: session.id, itemID: finished.replyID, kind: "ready", text: finished.item.text, silencedAt: at)
+        let silence: Silence
+        if let session = model?.sessions.first(where: { $0.id == body.chatID }), session.record.archivedAt == nil {
+            let all = waiting(in: session, now: now)
+            if let found = all.first(where: { candidate in
+                candidate.item.id == body.id && (candidate.item.kind != "reply" || body.text == nil || body.text == candidate.item.text)
+            }) {
+                guard !silences.contains(where: found.silenced) else { return true }
+                silence = Silence(chatID: session.id, itemID: found.itemID, kind: found.item.kind, text: found.item.text, silencedAt: at)
+            } else if all.isEmpty, body.id == session.id, !session.isRunning, let task = openTask(for: session.id),
+                      case let finished = finished(session, task: task), body.text == nil || body.text == finished.item.text {
+                guard !silences.contains(where: { $0.kind == "ready" && $0.chatID == session.id && $0.itemID == finished.replyID }) else { return true }
+                silence = Silence(chatID: session.id, itemID: finished.replyID, kind: "ready", text: finished.item.text, silencedAt: at)
+            } else {
+                return false
+            }
+        } else if body.id == body.chatID,
+                  let task = openTask(for: body.chatID),
+                  let host = task.chatHost,
+                  task.heldAt == nil {
+            let readyText = task.lastAgentNote ?? task.note ?? "Tracked from \(host)"
+            guard body.text == nil || body.text == readyText else { return false }
+            guard !silences.contains(where: { $0.kind == "ready" && $0.chatID == body.chatID && $0.itemID == body.chatID && $0.text == readyText }) else { return true }
+            silence = Silence(chatID: body.chatID, itemID: body.chatID, kind: "ready", text: readyText, silencedAt: at)
         } else {
             return false
         }
@@ -780,33 +791,60 @@ final class DeskStore {
 
     /// Mark complete: archives the session (its agent stops; nothing is removed), and the task
     /// it carries goes to Done for a week. Refused while it's working, so a reply is never cut off.
+    /// Remote peer-hosted linked tasks (e.g. a MacBook thread tracked on Studio's Desk) complete
+    /// their Desk task directly without requiring a local session copy.
     func complete(_ chatID: UUID) throws {
-        guard let model, let session = model.sessions.first(where: { $0.id == chatID }) else { throw Failure(status: 404, message: "That session is gone.") }
-        guard !session.isRunning else { throw Failure(status: 409, message: "That session is working. Mark it complete once it finishes.") }
-        if session.record.archivedAt == nil {
-            // As the phone's Archive: the Mac keeps showing what it was.
-            let shown = model.selectedID
-            model.archive(session)
-            if let shown, shown != session.id, model.sessions.contains(where: { $0.id == shown }) { model.selectedID = shown }
+        if let model, let session = model.sessions.first(where: { $0.id == chatID }) {
+            guard !session.isRunning else { throw Failure(status: 409, message: "That session is working. Mark it complete once it finishes.") }
+            if session.record.archivedAt == nil {
+                // As the phone's Archive: the Mac keeps showing what it was.
+                let shown = model.selectedID
+                model.archive(session)
+                if let shown, shown != session.id, model.sessions.contains(where: { $0.id == shown }) { model.selectedID = shown }
+            }
+            let now = Self.wholeSeconds()
+            for index in tasks.indices where tasks[index].chatID == chatID && tasks[index].completedAt == nil {
+                tasks[index].completedAt = now
+                tasks[index].dismissedAt = nil
+                tasks[index].heldAt = nil
+                tasks[index].heldReason = nil
+                tasks[index].suggestedDoneReason = nil
+            }
+            changed()
+            return
         }
+        let remoteIndices = tasks.indices.filter { tasks[$0].chatID == chatID && tasks[$0].chatHost != nil }
+        guard !remoteIndices.isEmpty else { throw Failure(status: 404, message: "That session is gone.") }
         let now = Self.wholeSeconds()
-        for index in tasks.indices where tasks[index].chatID == chatID && tasks[index].completedAt == nil {
+        var updated = false
+        for index in remoteIndices where tasks[index].completedAt == nil {
             tasks[index].completedAt = now
             tasks[index].dismissedAt = nil
             tasks[index].heldAt = nil
+            tasks[index].heldReason = nil
+            tasks[index].suggestedDoneReason = nil
+            updated = true
         }
-        changed()
+        if updated { changed() }
     }
 
     /// Reopen: unarchives the session, and its task leaves Done (to wherever its thread is now).
     func reopen(_ chatID: UUID) throws {
-        // A task marked done without a thread (its id stands in for the session's): back to To do.
-        if model?.sessions.contains(where: { $0.id == chatID }) != true,
-           let index = tasks.firstIndex(where: { $0.id == chatID && $0.chatID == nil && $0.completedAt != nil }) {
-            tasks[index].completedAt = nil
-            tasks[index].dismissedAt = nil
-            changed()
-            return
+        if model?.sessions.contains(where: { $0.id == chatID }) != true {
+            // A task marked done without a thread (its id stands in for the session's): back to To do.
+            if let index = tasks.firstIndex(where: { $0.id == chatID && $0.chatID == nil && $0.completedAt != nil }) {
+                tasks[index].completedAt = nil
+                tasks[index].dismissedAt = nil
+                changed()
+                return
+            }
+            // A completed task linked to a peer-hosted thread (e.g. MacBook on Studio's Desk): back to Ready.
+            if let index = tasks.firstIndex(where: { $0.chatID == chatID && $0.chatHost != nil }) {
+                tasks[index].completedAt = nil
+                tasks[index].dismissedAt = nil
+                changed()
+                return
+            }
         }
         guard let session = model?.sessions.first(where: { $0.id == chatID }) else { throw Failure(status: 404, message: "That session is gone.") }
         if session.record.archivedAt != nil { session.setArchived(false) }
@@ -1043,10 +1081,16 @@ final class DeskStore {
         return lines.joined(separator: "\n")
     }
 
-    /// Mark done: a task to do that was done outside Chatterbox (no thread) goes straight to Done.
+    /// Mark done: a task without an active linked thread (To do or unlinked On hold) goes straight to Done.
     func markDone(_ id: UUID) throws {
-        guard let index = tasks.firstIndex(where: { $0.id == id && isToDo($0) }) else { throw Failure(status: 404, message: "That request is gone.") }
+        guard let index = tasks.firstIndex(where: { task in
+            task.id == id && (isToDo(task) || (task.isOpen && task.heldAt != nil && (task.chatID == nil || (task.chatHost == nil && model?.sessions.contains(where: { $0.id == task.chatID }) != true))))
+        }) else { throw Failure(status: 404, message: "That request is gone.") }
         tasks[index].chatID = nil
+        tasks[index].chatHost = nil
+        tasks[index].heldAt = nil
+        tasks[index].heldReason = nil
+        tasks[index].suggestedDoneReason = nil
         tasks[index].completedAt = Self.wholeSeconds()
         tasks[index].dismissedAt = nil
         changed()
@@ -1179,6 +1223,7 @@ final class DeskStore {
     func unlink(_ id: UUID) throws {
         guard let index = tasks.firstIndex(where: { $0.id == id }), tasks[index].isOpen else { throw Failure(status: 404, message: "That task is gone.") }
         tasks[index].chatID = nil
+        tasks[index].chatHost = nil
         tasks[index].linkedAt = nil
         changed()
     }
@@ -1354,12 +1399,13 @@ final class DeskStore {
         guard replacing else {
             throw Failure(status: 409, message: "That thread already carries a task: \u{201C}\(Self.short(other.text, limit: 80))\u{201D}. Link it anyway to send that one back to To do.")
         }
-        if let index = tasks.firstIndex(where: { $0.id == other.id }) { tasks[index].chatID = nil; tasks[index].linkedAt = nil }
+        if let index = tasks.firstIndex(where: { $0.id == other.id }) { tasks[index].chatID = nil; tasks[index].chatHost = nil; tasks[index].linkedAt = nil }
     }
 
     private func link(_ id: UUID, to chatID: UUID) {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else { return }
         tasks[index].chatID = chatID
+        tasks[index].chatHost = nil
         tasks[index].linkedAt = Self.wholeSeconds()
     }
 
@@ -1388,7 +1434,7 @@ final class DeskStore {
     func threadDeleted(_ chatID: UUID) {
         guard tasks.contains(where: { $0.chatID == chatID }) else { return }
         tasks.removeAll { $0.chatID == chatID && !$0.isOpen }
-        for index in tasks.indices where tasks[index].chatID == chatID { tasks[index].chatID = nil; tasks[index].linkedAt = nil }
+        for index in tasks.indices where tasks[index].chatID == chatID { tasks[index].chatID = nil; tasks[index].chatHost = nil; tasks[index].linkedAt = nil }
         changed()
     }
 
@@ -1891,18 +1937,21 @@ final class DeskStore {
                 }
             }
         }
-        live.formUnion(silences.filter { carried[$0.chatID]?.heldAt != nil })
-        if live.count < silences.count { silences.removeAll { !live.contains($0) } }
         // Remote peer-hosted linked tasks (e.g. a MacBook session tracked on Studio's Desk).
         for task in tasks where task.isOpen && task.heldAt == nil {
             guard let chat = task.chatID, let host = task.chatHost, byID[chat] == nil else { continue }
             let since = task.linkedAt ?? task.createdAt
+            let readyText = task.lastAgentNote ?? task.note ?? "Tracked from \(host)"
+            if let silence = silences.first(where: { $0.kind == "ready" && $0.chatID == chat && $0.itemID == chat && $0.text == readyText }) {
+                live.insert(silence)
+                continue
+            }
             let item = Companion.DeskReady(
                 id: chat,
                 title: task.text,
                 place: task.proposed?.name,
                 subtitle: "On \(host)",
-                text: task.lastAgentNote ?? task.note ?? "Tracked from \(host)",
+                text: readyText,
                 finishedAt: since,
                 task: task.id,
                 taskText: task.text,
@@ -1919,6 +1968,8 @@ final class DeskStore {
             )
             ready.append((since, item))
         }
+        live.formUnion(silences.filter { carried[$0.chatID]?.heldAt != nil })
+        if live.count < silences.count { silences.removeAll { !live.contains($0) } }
         // Done: tasks completed this week whose threads are still archived (and not dismissed).
         var done: [Companion.DeskDone] = []
         for task in tasks where task.dismissedAt == nil {

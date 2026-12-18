@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-18", changes: [
+            "Fixed Desk cards linked to threads on your other Mac failing with “That session is gone.” when marked Done, reopened, or silenced.",
+        ]),
         Day(id: "2026-12-17", changes: [
             "Scrolling to the top of a thread on iPhone and Duo now automatically loads the previous turn in place instead of showing a Load earlier messages button.",
             "Fixed iPhone and Duo tool rows centering or stacking too tightly, and made tapping the scroll-to-bottom arrow reliably reach the very bottom of every thread.",
