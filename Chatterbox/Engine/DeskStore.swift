@@ -1790,9 +1790,14 @@ final class DeskStore {
             let id = try Self.requestID(body)
             guard let request = try? body.decode(Companion.DeskTaskUpdateRequest.self) else { throw Failure(status: 400, message: "Invalid task update.") }
             let ready = body["ready"]?.bool
-            try updateTask(id, request, ready: ready)
+            let requireChatID = body["requireChatID"]?.string.flatMap(UUID.init(uuidString:))
+            try updateTask(id, request, ready: ready, requireChatID: requireChatID)
             var result = try JSON.value(snapshot()).object ?? [:]
             if let ready { result["draftReady"] = .bool(ready) }
+            if let task = tasks.first(where: { $0.id == id }) {
+                result["held"] = .bool(task.heldAt != nil)
+                if let reason = task.heldReason { result["heldReason"] = .string(reason) }
+            }
             return .object(result)
         case "suggestDone":
             let id = try Self.requestID(body)
@@ -3927,9 +3932,14 @@ final class DeskStore {
     }
 
     /// Surgical update to an existing Desk card (used by Agents and `desk update`).
-    func updateTask(_ id: UUID, _ request: Companion.DeskTaskUpdateRequest, ready: Bool? = nil) throws {
+    func updateTask(_ id: UUID, _ request: Companion.DeskTaskUpdateRequest, ready: Bool? = nil, requireChatID: UUID? = nil) throws {
         guard let index = tasks.firstIndex(where: { $0.id == id }) else {
             throw Failure(status: 404, message: "That task is gone.")
+        }
+        if let requireChatID {
+            guard tasks[index].isOpen, tasks[index].chatID == requireChatID else {
+                throw Failure(status: 403, message: "A thread can only update its own open Desk card.")
+            }
         }
         let deskAgent = request.agentID.flatMap { aid in agents.first { $0.id == aid } }
         if let deskAgent { try assertInScope(task: tasks[index], agent: deskAgent) }
@@ -3972,10 +3982,13 @@ final class DeskStore {
             if let deskAgent { try assertInScope(place: resolved, agent: deskAgent) }
             tasks[index].proposed = resolved
         }
-        if request.hold == true, request.holdReason == "response", tasks[index].draftReview?.ready == true {
+        if request.hold == true || request.resume == true {
+            guard tasks[index].isOpen else { throw Failure(status: 409, message: "That task is already complete.") }
+        }
+        if request.hold == true, request.holdReason == "response", tasks[index].draftReview?.ready == true, tasks[index].heldAt == nil {
             tasks[index].markDraftSent()
         } else if request.hold == true {
-            tasks[index].heldAt = Self.wholeSeconds()
+            if tasks[index].heldAt == nil { tasks[index].heldAt = Self.wholeSeconds() }
             tasks[index].heldReason = Self.clean(request.holdReason)
         } else if request.resume == true {
             tasks[index].heldAt = nil
