@@ -84,15 +84,139 @@ struct MobileCameraPicker: UIViewControllerRepresentable {
 /// Invalidates queued scroll work when the reader drags or a newer follow request replaces it.
 /// Reference-typed so every drag update doesn't redraw the chat.
 final class ScrollWork {
+    enum ScrollDirection: Equatable { case up, down }
+
+    struct PositionState: Equatable {
+        var bottom: BottomPosition
+        var pastReplyStart: Bool
+        var liveDirection: ScrollDirection?
+    }
+
     var generation = 0
     var request = 0
     var dragging = false
+    var interacting = false
+    var ignoreNextSettle = false
     var following = true
     var pinUntil: Date = .distantPast
     weak var scrollView: UIScrollView?
     var covered = false
     private var frames: [UUID: CGRect] = [:]
     private var prependAnchor: (id: UUID, minY: CGFloat)?
+    private var translationPivotY: CGFloat?
+    private var offsetPivotY: CGFloat?
+    private(set) var liveDragDirection: ScrollDirection?
+    private(set) var lastDragDirection: ScrollDirection?
+
+    @MainActor func beginInteraction(at offsetY: CGFloat) {
+        interacting = true
+        ignoreNextSettle = false
+        offsetPivotY = offsetY
+        liveDragDirection = nil
+        lastDragDirection = nil
+    }
+
+    @MainActor func endInteraction() {
+        interacting = false
+        offsetPivotY = nil
+        translationPivotY = nil
+        liveDragDirection = nil
+        lastDragDirection = nil
+    }
+
+    @MainActor func resetDragDirection() {
+        offsetPivotY = nil
+        translationPivotY = nil
+        liveDragDirection = nil
+        lastDragDirection = nil
+    }
+
+    /// Updates live drag direction from `DragGesture.translation.height` with a 12pt reversal hysteresis.
+    /// Negative translation (finger moving up) scrolls down toward newer messages; positive scrolls up.
+    @MainActor @discardableResult
+    func updateDragTranslation(_ translationY: CGFloat) -> ScrollDirection? {
+        let threshold: CGFloat = 12
+        if translationPivotY == nil {
+            translationPivotY = 0
+        }
+        guard let pivot = translationPivotY else { return liveDragDirection }
+        switch liveDragDirection {
+        case nil:
+            if translationY <= pivot - threshold {
+                liveDragDirection = .down
+                lastDragDirection = .down
+                translationPivotY = translationY
+            } else if translationY >= pivot + threshold {
+                liveDragDirection = .up
+                lastDragDirection = .up
+                translationPivotY = translationY
+            }
+        case .down:
+            if translationY < pivot {
+                translationPivotY = translationY
+            } else if translationY >= pivot + threshold {
+                liveDragDirection = .up
+                lastDragDirection = .up
+                translationPivotY = translationY
+            }
+        case .up:
+            if translationY > pivot {
+                translationPivotY = translationY
+            } else if translationY <= pivot - threshold {
+                liveDragDirection = .down
+                lastDragDirection = .down
+                translationPivotY = translationY
+            }
+        }
+        return liveDragDirection
+    }
+
+    /// Updates live scroll direction from `contentOffset.y` while the user is actively dragging,
+    /// handling reversals even when a child control swallows SwiftUI's `DragGesture`.
+    @MainActor func trackInteractiveOffset(_ offsetY: CGFloat) {
+        guard interacting else { return }
+        let threshold: CGFloat = 12
+        if offsetPivotY == nil {
+            offsetPivotY = offsetY
+            return
+        }
+        guard let pivot = offsetPivotY else { return }
+        switch liveDragDirection {
+        case nil:
+            if offsetY >= pivot + threshold {
+                liveDragDirection = .down
+                lastDragDirection = .down
+                offsetPivotY = offsetY
+            } else if offsetY <= pivot - threshold {
+                liveDragDirection = .up
+                lastDragDirection = .up
+                offsetPivotY = offsetY
+            }
+        case .down:
+            if offsetY > pivot {
+                offsetPivotY = offsetY
+            } else if offsetY <= pivot - threshold {
+                liveDragDirection = .up
+                lastDragDirection = .up
+                offsetPivotY = offsetY
+            }
+        case .up:
+            if offsetY < pivot {
+                offsetPivotY = offsetY
+            } else if offsetY >= pivot + threshold {
+                liveDragDirection = .down
+                lastDragDirection = .down
+                offsetPivotY = offsetY
+            }
+        }
+    }
+
+    /// True when `id` has been measured and its top edge is already at or above the visible
+    /// viewport top (with an 8pt tolerance), so jumping to `id` would move upward or nowhere.
+    @MainActor func isAtOrPast(_ id: UUID) -> Bool {
+        guard let top = topGap, let frame = frames[id] else { return false }
+        return frame.minY <= top + 8
+    }
 
     // Leave the arrow available for the last few lines, even when incoming
     // messages should already follow. Allow for a fractional layout offset.
@@ -193,13 +317,16 @@ final class ScrollWork {
 }
 
 /// Reports whether the visible part of a scroll view is within a couple of lines of its end,
-/// and tracks user scroll direction via phase transitions without redrawing on every scroll frame.
+/// whether the reader is already past the start of the latest reply, and tracks live drag
+/// direction (including mid-drag reversals) without redrawing on every scroll frame.
 private struct NearBottom: ViewModifier {
-    var report: (ScrollWork.BottomPosition) -> Void
+    var scrollWork: ScrollWork
+    var replyStartID: UUID?
+    var report: (ScrollWork.PositionState) -> Void
     var onScrollingDown: () -> Void
     var onScrollingUp: () -> Void
     var onNearTop: (CGFloat) -> Void
-    var settled: (ScrollWork.BottomPosition, CGFloat) -> Void
+    var settled: (ScrollWork.BottomPosition, CGFloat, ScrollWork.ScrollDirection?) -> Void
     @State private var dragStartY: CGFloat?
 
     @available(iOS 18, *)
@@ -214,11 +341,20 @@ private struct NearBottom: ViewModifier {
     }
     func body(content: Content) -> some View {
         if #available(iOS 18, *) {
-            content.onScrollGeometryChange(for: ScrollWork.BottomPosition.self) { position($0) } action: { _, newPosition in
-                report(newPosition)
+            content.onScrollGeometryChange(for: ScrollWork.PositionState.self) { geometry in
+                scrollWork.trackInteractiveOffset(geometry.contentOffset.y)
+                let bottom = scrollWork.bottomPosition ?? position(geometry)
+                let pastReply = replyStartID.map { scrollWork.isAtOrPast($0) } ?? true
+                return ScrollWork.PositionState(
+                    bottom: bottom,
+                    pastReplyStart: pastReply,
+                    liveDirection: scrollWork.interacting ? scrollWork.liveDragDirection : nil
+                )
+            } action: { _, newState in
+                report(newState)
             }
             .onScrollPhaseChange { oldPhase, phase, context in
-                let current = position(context.geometry)
+                let current = scrollWork.bottomPosition ?? position(context.geometry)
                 let y = context.geometry.contentOffset.y
                 let top = topDistance(context.geometry)
                 switch phase {
@@ -226,21 +362,31 @@ private struct NearBottom: ViewModifier {
                     // Always reset baseline on a new touch (including catching a decelerating scroll).
                     if oldPhase != .tracking && oldPhase != .interacting {
                         dragStartY = y
+                        scrollWork.beginInteraction(at: y)
                     }
                 case .decelerating:
-                    if let start = dragStartY, y - start >= 12, current != .end {
+                    scrollWork.interacting = false
+                    let direction = scrollWork.lastDragDirection ?? {
+                        guard let start = dragStartY else { return nil }
+                        if y - start >= 12 { return .down }
+                        if start - y >= 12 { return .up }
+                        return nil
+                    }()
+                    if direction == .down, current != .end {
                         onScrollingDown()
-                    } else if let start = dragStartY, start - y >= 12 {
+                    } else if direction == .up {
                         onScrollingUp()
                     }
-                    if top <= 180, dragStartY.map({ y < $0 - 6 }) ?? false {
+                    if top <= 180, direction == .up || (dragStartY.map({ y < $0 - 6 }) ?? false) {
                         onNearTop(top)
                     }
                 case .idle:
                     let delta = dragStartY.map { y - $0 } ?? 0
+                    let direction = scrollWork.lastDragDirection ?? (delta >= 12 ? .down : delta <= -12 ? .up : nil)
                     dragStartY = nil
-                    settled(current, delta)
-                    if top <= 180, delta <= 0 {
+                    scrollWork.endInteraction()
+                    settled(current, delta, direction)
+                    if top <= 180, direction == .up || (direction == nil && delta <= 0) {
                         onNearTop(top)
                     }
                 case .animating:
@@ -331,14 +477,19 @@ struct ChatDetailView: View {
     /// Visibility and intent are separate: the keyboard or a taller composer can temporarily
     /// cover the end without the reader choosing to stop following it.
     @State private var bottomPosition: ScrollWork.BottomPosition = .end
+    @State private var pastLatestReplyStart = false
     private var atBottom: Bool { bottomPosition == .end }
     @State private var followingNewest = true
     private enum ScrollJump { case hidden, up, reply, end }
     @State private var scrollJump: ScrollJump = .hidden
     @State private var lastUpJumpID: UUID?
-    // A live turn can grow beyond the viewport. Its first line may already
-    // be above the reader, so the down arrow always follows the working end.
-    private var jumpToEnd: Bool { scrollJump != .up && (summary.isRunning || scrollJump == .end || bottomPosition == .near) }
+    private var latestReplyStartID: UUID? { MobileReplyTarget(rows: visibleItems).start()?.id }
+    // A live turn can grow beyond the viewport, and when the reader is already at or past
+    // the start of the latest reply (or there isn't one), the down arrow goes straight to the end
+    // rather than jumping backward/upward.
+    private var jumpToEnd: Bool {
+        scrollJump != .up && (summary.isRunning || scrollJump == .end || bottomPosition == .near || pastLatestReplyStart)
+    }
     // A short reply fills the viewport with padding. Its top can register as
     // near the bottom even though the next tap still needs to remove that gap.
     private var showScrollToBottom: Bool { scrollJump == .up || scrollJump == .end || (scrollJump == .reply && !atBottom) }
@@ -827,28 +978,48 @@ struct ChatDetailView: View {
                 }
             }
             .accessibilityIdentifier("chatTranscript")
-            .modifier(NearBottom(report: { reported in
-                bottomPosition = scrollWork.bottomPosition ?? reported
+            .modifier(NearBottom(scrollWork: scrollWork, replyStartID: latestReplyStartID, report: { state in
+                bottomPosition = scrollWork.bottomPosition ?? state.bottom
+                pastLatestReplyStart = latestReplyStartID.map { scrollWork.isAtOrPast($0) } ?? state.pastReplyStart
+                if let direction = state.liveDirection {
+                    if direction == .down && !atBottom {
+                        revealScrollToBottom()
+                    } else if direction == .up {
+                        revealScrollUp()
+                    }
+                }
                 if atBottom && scrollJump != .end && scrollJump != .up { hideScrollToBottom() }
             }, onScrollingDown: {
+                syncScrollPosition()
                 revealScrollToBottom()
             }, onScrollingUp: {
+                syncScrollPosition()
                 revealScrollUp()
             }, onNearTop: { top in
                 autoLoadEarlierIfNeeded(topGap: top)
-            }, settled: { reported, delta in
+            }, settled: { reported, delta, direction in
                 // SwiftUI's phase geometry can count space covered by the composer
                 // and queue twice. Use the transcript's actual inset and offset.
                 bottomPosition = scrollWork.bottomPosition ?? reported
+                pastLatestReplyStart = latestReplyStartID.map { scrollWork.isAtOrPast($0) } ?? true
+                if scrollWork.ignoreNextSettle {
+                    scrollWork.ignoreNextSettle = false
+                    scrollWork.dragging = false
+                    return
+                }
                 guard scrollJump != .end else { return }
                 let wasDragging = scrollWork.dragging
                 scrollWork.dragging = false
-                if delta <= -12 {
+                if !wasDragging && followingNewest {
+                    if atBottom { hideScrollToBottom() }
+                    return
+                }
+                if direction == .up {
                     revealScrollUp()
                     if showScrollToBottom { scheduleHideScrollToBottom() }
                 } else if atBottom {
                     hideScrollToBottom()
-                } else if delta >= 12 {
+                } else if direction == .down {
                     revealScrollToBottom()
                     scheduleHideScrollToBottom()
                 } else if showScrollToBottom {
@@ -856,7 +1027,8 @@ struct ChatDetailView: View {
                     scheduleHideScrollToBottom()
                 }
                 guard wasDragging else { return }
-                if delta <= 0, (scrollWork.topGap ?? .infinity) <= 180, history.canLoadEarlier {
+                if (direction == .up || (direction == nil && delta <= 0)),
+                   (scrollWork.topGap ?? .infinity) <= 180, history.canLoadEarlier {
                     followingNewest = false
                     scrollWork.following = false
                     autoLoadEarlierIfNeeded()
@@ -869,25 +1041,31 @@ struct ChatDetailView: View {
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { drag in
                 scrollWork.generation += 1
                 scrollWork.dragging = true
+                scrollWork.ignoreNextSettle = false
                 scrollWork.following = false
                 scrollWork.pinUntil = .distantPast
                 history.keepReadingPosition = true
                 lastUpJumpID = nil
+                if replyJumpID != nil {
+                    replyJumpID = nil
+                }
+                if keyboardShown { dismissKeyboard() }
+                syncScrollPosition()
                 if scrollJump == .end {
                     scrollJump = atBottom ? .hidden : .reply
                 }
-                if keyboardShown { dismissKeyboard() }
-                if let position = scrollWork.bottomPosition, position != bottomPosition { bottomPosition = position }
                 followingNewest = false
-                if drag.translation.height <= -12 && !atBottom {
+                let direction = scrollWork.updateDragTranslation(drag.translation.height)
+                if direction == .down && !atBottom {
                     revealScrollToBottom()
-                } else if drag.translation.height >= 12 {
+                } else if direction == .up {
                     revealScrollUp()
                 }
             }.onEnded { drag in
                 // Short drags can end without an idle phase. iOS 17 has no phase
                 // callback at all. Use the same end test once momentum stops.
-                finishDragIfNeeded(towardNewest: drag.translation.height < 0)
+                let towardNewest = (scrollWork.lastDragDirection ?? (drag.translation.height < 0 ? .down : .up)) == .down
+                finishDragIfNeeded(towardNewest: towardNewest)
             })
             .modifier(TranscriptAnchors(following: followingNewest))
             .scrollDismissesKeyboard(.immediately)
@@ -1007,6 +1185,16 @@ struct ChatDetailView: View {
         }
     }
 
+    private func syncScrollPosition() {
+        if let position = scrollWork.bottomPosition, position != bottomPosition {
+            bottomPosition = position
+        }
+        let pastReply = latestReplyStartID.map { scrollWork.isAtOrPast($0) } ?? true
+        if pastReply != pastLatestReplyStart {
+            pastLatestReplyStart = pastReply
+        }
+    }
+
     private func finishDragIfNeeded(towardNewest: Bool) {
         guard scrollWork.dragging else { return }
         let generation = scrollWork.generation
@@ -1016,7 +1204,8 @@ struct ChatDetailView: View {
                 guard scrollWork.dragging, scrollWork.generation == generation else { return }
             } while scrollWork.scrollView?.isDecelerating == true || scrollWork.scrollView?.isDragging == true
             scrollWork.dragging = false
-            bottomPosition = scrollWork.bottomPosition ?? bottomPosition
+            scrollWork.endInteraction()
+            syncScrollPosition()
             if !towardNewest {
                 revealScrollUp()
                 if showScrollToBottom { scheduleHideScrollToBottom() }
@@ -1054,6 +1243,7 @@ struct ChatDetailView: View {
     }
 
     private func revealScrollToBottom() {
+        syncScrollPosition()
         guard !atBottom, detail != nil, scrollJump != .end else { return }
         scrollToBottomHideTask?.cancel()
         scrollToBottomHideTask = nil
@@ -1069,6 +1259,12 @@ struct ChatDetailView: View {
             if scrollWork.dragging { return }
             scrollJump = .hidden
             lastUpJumpID = nil
+            if replyJumpID != nil {
+                replyJumpID = nil
+                DispatchQueue.main.async {
+                    syncScrollPosition()
+                }
+            }
         }
     }
 
@@ -1076,6 +1272,9 @@ struct ChatDetailView: View {
         scrollToBottomHideTask?.cancel()
         scrollToBottomHideTask = nil
         lastUpJumpID = nil
+        if replyJumpID != nil {
+            replyJumpID = nil
+        }
         if scrollJump != .hidden { scrollJump = .hidden }
     }
 
@@ -1117,7 +1316,16 @@ struct ChatDetailView: View {
 
     private func interruptTranscriptScroll() {
         scrollWork.generation += 1
+        let wasMoving = scrollWork.dragging
+            || scrollWork.interacting
+            || scrollWork.scrollView?.isDecelerating == true
+            || scrollWork.scrollView?.isDragging == true
         scrollWork.dragging = false
+        scrollWork.interacting = false
+        scrollWork.resetDragDirection()
+        if wasMoving {
+            scrollWork.ignoreNextSettle = true
+        }
         scrollWork.pinUntil = .distantPast
         scrollWork.clearPrependAnchor()
         if let view = scrollWork.scrollView, view.isDecelerating {
@@ -1139,7 +1347,9 @@ struct ChatDetailView: View {
             return
         }
         interruptTranscriptScroll()
-        guard !jumpToEnd, let reply = MobileReplyTarget(rows: visibleItems).start() else {
+        let reply = MobileReplyTarget(rows: visibleItems).start()
+        let atOrPastReply = reply.map { scrollWork.isAtOrPast($0.id) } ?? true
+        guard !jumpToEnd, !atOrPastReply, let reply else {
             pin(proxy, for: 1.2)
             return
         }
@@ -1231,6 +1441,7 @@ struct ChatDetailView: View {
                 DispatchQueue.main.async { [work = scrollWork] in
                     guard work.following, !work.dragging else { return }
                     work.snapToBottomIfNeeded()
+                    syncScrollPosition()
                 }
             }
             return
@@ -1246,7 +1457,10 @@ struct ChatDetailView: View {
                 withTransaction(instant) {
                     proxy.scrollTo(target, anchor: anchor)
                 }
-                if isBottom { work.snapToBottomIfNeeded() }
+                if isBottom {
+                    work.snapToBottomIfNeeded()
+                    syncScrollPosition()
+                }
             }
         }
     }
@@ -1265,7 +1479,10 @@ struct ChatDetailView: View {
                 withTransaction(instant) {
                     proxy.scrollTo(target, anchor: anchor)
                 }
-                if isBottom { work.snapToBottomIfNeeded() }
+                if isBottom {
+                    work.snapToBottomIfNeeded()
+                    syncScrollPosition()
+                }
             }
         }
     }
