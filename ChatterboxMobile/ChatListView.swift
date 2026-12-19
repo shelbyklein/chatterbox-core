@@ -1454,7 +1454,15 @@ struct ChatListView: View {
             Text("Connected to \(store.computerFullDisplayName)")
         }
         if enabled.contains(.agentBrowser) {
-            Button { store.openAgentBrowser(for: selectedChat?.id) } label: { Label("Agent Browser", systemImage: "globe") }
+            Button {
+                if let chat = selectedChat {
+                    detailOwner.openAgentBrowser(for: chat.id)
+                } else if page == .agents {
+                    (store.hosts?.deskHost ?? store).openAgentBrowser()
+                } else {
+                    store.openAgentBrowser()
+                }
+            } label: { Label("Agent Browser", systemImage: "globe") }
                 .accessibilityIdentifier("menu-browser")
         }
         if enabled.contains(.automations) {

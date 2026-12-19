@@ -78,11 +78,17 @@ struct MobileAgentBrowserView: View {
         return status?.selectedTabID
     }
     private var sessionTitle: String {
-        if let id = store.agentBrowserChatID,
-           let chat = store.chatList?.groups.flatMap(\.chats).first(where: { $0.id == id }) {
-            return chat.worktreeBranch ?? chat.project ?? chat.title
+        let base: String = {
+            if let id = store.agentBrowserChatID,
+               let chat = store.chatList?.groups.flatMap(\.chats).first(where: { $0.id == id }) {
+                return chat.worktreeBranch ?? chat.project ?? chat.title
+            }
+            return "Agent Browser"
+        }()
+        if let hosts = store.hosts, hosts.paired.count > 1 {
+            return "\(base) · \(store.computerLabel)"
         }
-        return "Agent Browser"
+        return base
     }
 
     private var browserGroups: [Companion.BrowserTabGroup] { status?.groups ?? [] }

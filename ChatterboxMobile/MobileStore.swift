@@ -37,6 +37,35 @@ final class MobileHosts {
     private(set) var stores: [MobileStore]
     private(set) var active: MobileStore
     var chatComputerFilter = ""
+    /// The paired Mac whose Agent Browser full-screen cover is currently open.
+    /// Tracked on `MobileHosts` so opening Agent Browser from any Mac's thread
+    /// (for example, a Mac Studio agent while MacBook is `active`) presents that Mac's browser.
+    struct AgentBrowserPresentation: Identifiable {
+        let id: String
+        let store: MobileStore
+    }
+    private(set) var agentBrowserStore: MobileStore?
+    var agentBrowserPresentation: AgentBrowserPresentation? {
+        if let target = agentBrowserStore, target.showingAgentBrowser, target.isPaired {
+            return AgentBrowserPresentation(id: target.computerKey, store: target)
+        }
+        if let target = stores.first(where: { $0.showingAgentBrowser && $0.isPaired }) {
+            return AgentBrowserPresentation(id: target.computerKey, store: target)
+        }
+        return nil
+    }
+    func presentAgentBrowser(on target: MobileStore) {
+        for s in stores where s !== target && s.showingAgentBrowser {
+            s.showingAgentBrowser = false
+        }
+        agentBrowserStore = target
+    }
+    func dismissAgentBrowser() {
+        agentBrowserStore = nil
+        for s in stores where s.showingAgentBrowser {
+            s.showingAgentBrowser = false
+        }
+    }
     var primary: MobileStore? { stores.first { $0.hostID == nil && $0.isPaired } }
     var paired: [MobileStore] { stores.filter(\.isPaired) }
     var visiblePaired: [MobileStore] {
@@ -130,6 +159,7 @@ final class MobileHosts {
     }
 
     func removed(_ store: MobileStore) {
+        if agentBrowserStore === store { agentBrowserStore = nil }
         chatComputerFilter = ""
         stores.removeAll { $0 === store }
         saveIDs()
@@ -342,6 +372,7 @@ final class MobileStore {
             agentBrowserPendingURL = url
         }
         showingAgentBrowser = true
+        hosts?.presentAgentBrowser(on: self)
     }
     /// A new chat may request the keyboard after its composer mounts.
     var pendingComposerFocus: UUID?
@@ -399,6 +430,7 @@ final class MobileStore {
                     root.dismiss(animated: false) { finished.resume() }
                 }
                 showingAgentBrowser = false
+                hosts?.dismissAgentBrowser()
                 showingUsage = false
                 feedbackSketch = nil
                 dismissSheetsToken &+= 1
@@ -445,9 +477,10 @@ final class MobileStore {
             feedbackProblem = "Couldn’t capture this window. Try again."
             return
         }
-        let hadModal = showingAgentBrowser || showingUsage || window.rootViewController?.presentedViewController != nil
+        let hadModal = showingAgentBrowser || hosts?.agentBrowserPresentation != nil || showingUsage || window.rootViewController?.presentedViewController != nil
         if hadModal {
             showingAgentBrowser = false
+            hosts?.dismissAgentBrowser()
             showingUsage = false
             dismissSheetsToken &+= 1
             Task { @MainActor [weak self] in
@@ -1520,6 +1553,7 @@ final class MobileStore {
     private func resetWidgetUsage() {
         showingUsage = false
         showingAgentBrowser = false
+        if hosts?.agentBrowserStore === self { hosts?.dismissAgentBrowser() }
         pairingID = UUID()
         hostColors = nil
         widgetUsageTask?.cancel()

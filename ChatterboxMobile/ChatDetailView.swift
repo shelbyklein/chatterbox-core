@@ -533,7 +533,12 @@ struct ChatDetailView: View {
             if let link = pendingWebLink {
                 Button("Open in Agent Browser") {
                     pendingWebLink = nil
-                    store.openAgentBrowser(for: chat.id, url: link.absoluteString)
+                    let target = link.absoluteString
+                    let chatID = chat.id
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(150))
+                        store.openAgentBrowser(for: chatID, url: target)
+                    }
                 }
                 Button("Open in Safari") {
                     pendingWebLink = nil
@@ -1785,6 +1790,7 @@ struct ChatDetailView: View {
     private func registerRail() {
         guard aboutColumn != nil, !railTab.isEmpty else { MobileRail.shared.hide(chat.id, in: railTab); return }
         MobileRail.shared.show(.init(chat: chat.id, back: closeChat, settings: { showingSettings = true }, about: { toggleAbout() },
+                                     openBrowser: { store.openAgentBrowser(for: chat.id) },
                                      backend: colorBackend, menu: AnyView(chatMenuItems.environment(store))), in: railTab)
     }
 

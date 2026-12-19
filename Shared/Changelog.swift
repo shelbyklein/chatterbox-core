@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-18", changes: [
+            "Fixed Agent Browser not opening on iPhone and Duo from threads on your other Mac (such as Mac Studio agents while MacBook is active), and routed the Duo rail and ⋯ menu buttons to the open thread's Mac.",
             "Linked threads can now move their own Desk card to Waiting for response (and resume it) via `desk update --waiting` / `--resume` on both MacBook and Mac Studio.",
             "Scrolling up in a thread on iPhone and Duo now switches the floating scroll arrow to an up arrow, and each tap jumps to the previous response or prompt.",
             "The Mac toolbar machine picker now includes All machines (default) alongside MacBook and Mac Studio so both Macs share the same interface, Activity and Chats show threads from both Macs together, and Mac Studio now reliably receives MacBook threads.",

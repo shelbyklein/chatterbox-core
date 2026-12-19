@@ -17,6 +17,8 @@ final class MobileRail {
         let settings: () -> Void
         /// Opens or closes the session's sidebar (About).
         let about: () -> Void
+        /// Opens Agent Browser on the Mac that owns this session.
+        let openBrowser: () -> Void
         let backend: String
         /// Its ⋯ items (the menu itself is the rail's, with the page's items after them).
         let menu: AnyView
@@ -112,7 +114,15 @@ struct MobileRailColumn: View {
                 }
                 .accessibilityLabel(session == nil ? "Menu" : "Session Menu")
                 .accessibilityIdentifier("rail-menu")
-                railButton("globe", label: "Agent Browser", id: "rail-browser") { store.openAgentBrowser(for: session?.chat) }
+                railButton("globe", label: "Agent Browser", id: "rail-browser") {
+                    if let session {
+                        session.openBrowser()
+                    } else if tab == ChatListView.Page.agents.rawValue {
+                        (store.hosts?.deskHost ?? store).openAgentBrowser()
+                    } else {
+                        store.openAgentBrowser()
+                    }
+                }
             }
             .foregroundStyle(.primary)
             .padding(.vertical, 8)
