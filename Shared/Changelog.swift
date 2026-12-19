@@ -21,6 +21,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-19", changes: [
+            "The Chatterbox tab, Projects list, and Feedback / Screenshot Sidechats on iPhone and Duo now find and route to whichever paired Mac owns the Chatterbox project (such as Mac Studio).",
+        ]),
         Day(id: "2026-12-18", changes: [
             "Added Go to Desk to thread card menus on iPhone and Duo — tapping it jumps straight to that thread's card on the Desk and highlights it.",
             "Fixed iPhone and Duo scroll-down arrow quirks: tapping ↓ inside a long reply now jumps straight to the bottom (⤓) instead of upward, short-reply tail padding clears automatically on hide or drag, tapping while coasting stays hidden at the bottom, and reversing drag direction mid-swipe immediately flips between ↑ and ↓.",

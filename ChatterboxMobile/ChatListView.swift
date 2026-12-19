@@ -291,23 +291,36 @@ struct ChatListView: View {
         }) { MobileArchivedSheet { archivePick = $0 }.environment(store) }
         .task(id: "\(store.pendingChat?.uuidString ?? "")|\(isAppActive)|\(fixedPage?.rawValue ?? "")|\(isSelected)") {
             guard let id = store.pendingChat, fixedPage == nil || isSelected else { return }
-            await store.loadChats()
+            let targetStore: MobileStore = {
+                if let key = store.pendingChatOwnerKey,
+                   let match = store.hosts?.paired.first(where: { $0.computerKey == key }) {
+                    return match
+                }
+                if let match = store.hosts?.paired.first(where: { mac in
+                    mac.chatList?.groups.contains(where: { $0.chats.contains { $0.id == id } }) == true
+                }) {
+                    return match
+                }
+                return store
+            }()
+            await targetStore.loadChats()
             guard !Task.isCancelled, store.pendingChat == id else { return }
             if let fixedPage {
                 // The tab on screen opens it when it's the chat's own tab (ChatterboxTabs goes
                 // there), or Activity/All.
-                let group = store.chatList?.groups.first { $0.chats.contains { $0.id == id } }
+                let group = targetStore.chatList?.groups.first { $0.chats.contains { $0.id == id } }
                 let isAgent = group?.kind == .agents
                     || group?.chats.first(where: { $0.id == id })?.agentID != nil
-                    || store.latestDesk?.agents?.contains(where: { $0.sessionID == id }) == true
+                    || targetStore.latestDesk?.agents?.contains(where: { $0.sessionID == id }) == true
                 let home: Page = isAgent ? .agents : Page.home(for: group?.kind)
                 guard fixedPage == .activity || (fixedPage == .all && (!isAgent || (store.hosts?.paired.count ?? 0) > 1)) || fixedPage == home else { return }
             }
-            if let chat = allChats.first(where: { $0.id == id }) ?? store.chatList?.directoryExtras?.first(where: { $0.id == id }) {
-                open(chat); store.pendingChat = nil
-            } else if let result = try? await store.detail(id, since: nil), case .detail(let detail) = result {
+            let targetChats = targetStore.chatList?.groups.flatMap(\.chats) ?? []
+            if let chat = targetChats.first(where: { $0.id == id }) ?? targetStore.chatList?.directoryExtras?.first(where: { $0.id == id }) {
+                open(chat, on: targetStore); store.pendingChat = nil; store.pendingChatOwnerKey = nil
+            } else if let result = try? await targetStore.detail(id, since: nil), case .detail(let detail) = result {
                 guard !Task.isCancelled, store.pendingChat == id else { return }
-                open(detail.summary); store.pendingChat = nil
+                open(detail.summary, on: targetStore); store.pendingChat = nil; store.pendingChatOwnerKey = nil
             }
         }
         .onChange(of: store.activeDeskReveal, initial: true) { _, request in
@@ -514,7 +527,7 @@ struct ChatListView: View {
 
     /// On a closed Duo the system moves bar items into its side rail. Keep the menu
     /// there and give the title and actions the full width above the list.
-    private var allComputers: Bool { page == .all && multiHost }
+    private var allComputers: Bool { (page == .all || page == .projects) && multiHost }
     private var showsComputerFilter: Bool { (page == .all || page == .activity) && multiHost }
 
     private func configuredSidebar(railWidth: CGFloat? = nil) -> some View {
@@ -526,7 +539,7 @@ struct ChatListView: View {
                     if fixedPage == nil { pagePicker } else if scopes.count > 1, scope != nil { scopePicker }
                 }
             }
-            .navigationTitle(allComputers ? "Chats" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
+            .navigationTitle(page == .all && multiHost ? "Chats" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable {
                 if let hosts = store.hosts, hosts.paired.count > 1 { await hosts.refreshAll(force: true) }
@@ -558,7 +571,7 @@ struct ChatListView: View {
 
     private func pageHeader(showMenu: Bool) -> some View {
         HStack(spacing: 0) {
-            Text(allComputers ? "Chats" : browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
+            Text(page == .all && multiHost ? "Chats" : browsingProjects ? "Projects" : fixedPage?.title ?? store.connection?.macName ?? "Chatterbox")
                 .font(.headline).lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("thread-list-title")
@@ -623,8 +636,8 @@ struct ChatListView: View {
                 chatActions: { chat in AnyView(chatActions(chat)) }
             )
             .environment(store)
-        } else if showingChatterbox, let root = chatterboxRoot {
-            chatterboxHome(root)
+        } else if showingChatterbox, let target = chatterboxTarget {
+            chatterboxHome(target.chat, on: target.owner)
         } else if showsCards {
             chatCards
         } else if sizeClass == .regular {
@@ -893,8 +906,11 @@ struct ChatListView: View {
     }
 
     @ViewBuilder private func hostedChats(_ hosts: MobileHosts, cards: Bool) -> some View {
-        let computers = hosts.paired.filter { hosts.chatComputerFilter.isEmpty || $0.computerKey == hosts.chatComputerFilter }
-        let sections = HostedChatFamily.groups(computers, search: search, sort: sort)
+        let projectsOnly = page == .projects
+        let computers = projectsOnly
+            ? hosts.paired
+            : hosts.paired.filter { hosts.chatComputerFilter.isEmpty || $0.computerKey == hosts.chatComputerFilter }
+        let sections = HostedChatFamily.groups(computers, search: search, sort: sort, projectsOnly: projectsOnly)
         ForEach(computers, id: \.computerKey) { mac in
             if mac.problem != nil {
                 Label(mac.computerLabel + " offline · Last known threads", systemImage: "wifi.slash")
@@ -904,8 +920,15 @@ struct ChatListView: View {
             }
         }
         if sections.isEmpty && computers.allSatisfy(\.hasRefreshedChats) {
-            if search.isEmpty { ContentUnavailableView("No Chats", systemImage: "bubble.left.and.bubble.right") }
-            else { ContentUnavailableView.search(text: search) }
+            if search.isEmpty {
+                ContentUnavailableView(
+                    projectsOnly ? "No Projects" : "No Chats",
+                    systemImage: projectsOnly ? page.icon(in: store) : "bubble.left.and.bubble.right",
+                    description: projectsOnly ? Text("Projects you open on your Macs show up here.") : nil
+                )
+            } else {
+                ContentUnavailableView.search(text: search)
+            }
         }
         ForEach(sections) { section in
             if !section.id.isEmpty { Text(section.id).font(.footnote.weight(.semibold)).foregroundStyle(.secondary) }
@@ -1779,19 +1802,18 @@ struct ChatListView: View {
 // MARK: - Chatterbox tab
 
 private extension ChatListView {
-    var chatterboxRoot: Companion.ChatSummary? {
+    var chatterboxTarget: (owner: MobileStore, chat: Companion.ChatSummary)? {
         guard fixedPage == .projects else { return nil }
-        return store.chatList?.groups.lazy.filter { $0.kind == .projects }.flatMap(\.chats).first {
-            $0.agentID == nil && $0.nestedParentID == nil && $0.worktreeBranch == nil &&
-            ($0.project ?? $0.title).caseInsensitiveCompare("Chatterbox") == .orderedSame
-        }
+        return store.chatterboxProject
     }
 
-    var showingChatterbox: Bool { !browsingProjects && chatterboxRoot != nil }
+    var chatterboxRoot: Companion.ChatSummary? { chatterboxTarget?.chat }
 
-    func chatterboxHome(_ root: Companion.ChatSummary) -> some View {
-        // Resolve descendants across groups. Sidequests can be filed under Chats.
-        let chats = allChats.filter { $0.agentID == nil }
+    var showingChatterbox: Bool { !browsingProjects && chatterboxTarget != nil }
+
+    func chatterboxHome(_ root: Companion.ChatSummary, on owner: MobileStore) -> some View {
+        // Resolve descendants across groups on the Mac that owns Chatterbox. Sidequests can be filed under Chats.
+        let chats = (owner.chatList?.groups.flatMap(\.chats) ?? []).filter { $0.agentID == nil }
         let byID = Dictionary(chats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let children = chats.filter { Self.nestingParent($0, in: byID) == root.id }
             .sorted { $0.updatedAt > $1.updatedAt }
@@ -1799,14 +1821,24 @@ private extension ChatListView {
         let work = children.filter { $0.workOf != nil || $0.worktreeOf != nil || $0.sidequestOf != nil }
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                loadingStatus
-                if let problem = store.problem {
-                    MobileProblemCard(problem, updated: store.chatsUpdatedAt) { await store.loadChats() }
+                if !owner.hasRefreshedChats, owner.problem == nil {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(owner.chatList == nil ? "Connecting to \(owner.connection?.macName ?? "your Mac")…" : "Updating saved sessions…")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("session-load-status")
                 }
-                mainThread(root)
-                threadRows("Sidechats", sides)
-                threadRows("Work & branches", work)
-                ChatterboxUsageStrip(active: isSelected && isAppActive && !store.isStale)
+                if let problem = owner.problem {
+                    MobileProblemCard(problem, updated: owner.chatsUpdatedAt) { await owner.loadChats() }
+                }
+                mainThread(root, on: owner)
+                threadRows("Sidechats", sides, on: owner)
+                threadRows("Work & branches", work, on: owner)
+                ChatterboxUsageStrip(active: isSelected && isAppActive && !owner.isStale)
+                    .environment(owner)
                 if let day = Changelog.days.first {
                     Button { menuSheet = .whatsNew } label: {
                         VStack(alignment: .leading, spacing: 8) {
@@ -1828,26 +1860,31 @@ private extension ChatListView {
                     }
                     .buttonStyle(.plain).accessibilityIdentifier("chatterbox-changes")
                 }
-                if let pins = store.chatList?.pins, !pins.isEmpty { MobilePinPills(pins: pins) }
+                if let pins = owner.chatList?.pins, !pins.isEmpty { MobilePinPills(pins: pins).environment(owner) }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .modifier(MobileSidechatPrompt(presented: $askingSidechat, creating: $creatingSidechat, parent: root.id) { chat in
-            if isSelected && chatterboxRoot?.id == root.id { open(chat) }
+            if isSelected && chatterboxRoot?.id == root.id { open(chat, on: owner) }
         })
+        .environment(owner)
     }
 
-    func mainThread(_ root: Companion.ChatSummary) -> some View {
+    func mainThread(_ root: Companion.ChatSummary, on owner: MobileStore) -> some View {
         let accent = MobileConversationStyle.accent(for: root.displayBackend)
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         return VStack(alignment: .leading, spacing: 12) {
-            Button { open(root) } label: {
+            Button { open(root, on: owner) } label: {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack(spacing: 7) {
                         providerMark(root, size: 17)
                         Text(root.bedrockModel == nil ? Backend.label(root.backend) : "Bedrock")
                             .font(.subheadline.weight(.semibold)).foregroundStyle(accent)
+                        if (store.hosts?.paired.count ?? 0) > 1 {
+                            ComputerIcon(owner.defaultComputerLabel, displayName: owner.computerLabel)
+                                .foregroundStyle(.secondary)
+                        }
                         if let count = Self.activityLine(root) { ActivityLine(text: count) }
                         Spacer(minLength: 0)
                         threadStatus(root)
@@ -1865,14 +1902,14 @@ private extension ChatListView {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityIdentifier("chat-\(root.id.uuidString)")
-            .contextMenu { chatActions(root) }
+            .contextMenu { chatActions(root, on: owner) }
             if let tasks = root.activeSubagents, !tasks.isEmpty {
-                MobileSubagentPills(tasks: tasks, backend: root.displayBackend, stale: store.isStale)
+                MobileSubagentPills(tasks: tasks, backend: root.displayBackend, stale: owner.isStale)
             }
-            if let pins = root.pins, !pins.isEmpty { MobilePinPills(pins: pins) }
+            if let pins = root.pins, !pins.isEmpty { MobilePinPills(pins: pins).environment(owner) }
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) { threadActions(root) }
-                VStack(spacing: 8) { threadActions(root) }
+                HStack(spacing: 8) { threadActions(root, on: owner) }
+                VStack(spacing: 8) { threadActions(root, on: owner) }
             }
             .buttonStyle(.plain).font(.subheadline.weight(.semibold))
         }
@@ -1881,10 +1918,10 @@ private extension ChatListView {
             shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
                 .overlay(shape.fill(LinearGradient(colors: [accent.opacity(0.14), .clear], startPoint: .topLeading, endPoint: .bottomTrailing)))
         }
-        .overlay(shape.strokeBorder(accent.opacity(selection == root.id ? 0.75 : 0.28)).allowsHitTesting(false))
+        .overlay(shape.strokeBorder(accent.opacity(owner === detailOwner && selection == root.id ? 0.75 : 0.28)).allowsHitTesting(false))
     }
 
-    @ViewBuilder func threadActions(_ root: Companion.ChatSummary) -> some View {
+    @ViewBuilder func threadActions(_ root: Companion.ChatSummary, on owner: MobileStore) -> some View {
         Button { askingSidechat = true } label: {
             HStack(spacing: 5) {
                 if creatingSidechat { ProgressView().controlSize(.small) } else { Image(systemName: "plus") }
@@ -1895,9 +1932,9 @@ private extension ChatListView {
             .foregroundStyle(Color(uiColor: .systemBackground))
             .background(Color.primary, in: RoundedRectangle(cornerRadius: 12))
         }
-        .disabled(creatingSidechat || store.isStale)
+        .disabled(creatingSidechat || owner.isStale)
         .accessibilityLabel("New Sidechat").accessibilityIdentifier("chatterbox-new-sidechat")
-        Button { pasteToMainThread(root) } label: {
+        Button { pasteToMainThread(root, on: owner) } label: {
             Label("Paste", systemImage: "doc.on.clipboard")
                 .fixedSize(horizontal: true, vertical: false)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -1906,12 +1943,12 @@ private extension ChatListView {
         .accessibilityLabel("Paste clipboard to Main thread").accessibilityIdentifier("chatterbox-feedback")
     }
 
-    private func pasteToMainThread(_ root: Companion.ChatSummary) {
-        store.pasteClipboard(into: root.id)
-        open(root)
+    private func pasteToMainThread(_ root: Companion.ChatSummary, on owner: MobileStore) {
+        owner.pasteClipboard(into: root.id)
+        open(root, on: owner)
     }
 
-    @ViewBuilder func threadRows(_ title: String, _ chats: [Companion.ChatSummary]) -> some View {
+    @ViewBuilder func threadRows(_ title: String, _ chats: [Companion.ChatSummary], on owner: MobileStore) -> some View {
         if !chats.isEmpty {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
@@ -1919,7 +1956,7 @@ private extension ChatListView {
                     Text("\(chats.count)").font(.subheadline).foregroundStyle(.secondary)
                 }
                 ForEach(chats) { chat in
-                    Button { open(chat) } label: {
+                    Button { open(chat, on: owner) } label: {
                         HStack(spacing: 10) {
                             providerMark(chat, size: 18)
                                 .frame(width: 34, height: 34)
@@ -1935,12 +1972,12 @@ private extension ChatListView {
                             threadStatus(chat)
                         }
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(selection == chat.id && sizeClass == .regular ? Color.accentColor.opacity(0.15) :
+                        .background(owner === detailOwner && selection == chat.id && sizeClass == .regular ? Color.accentColor.opacity(0.15) :
                                       Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain).accessibilityIdentifier("chat-\(chat.id.uuidString)")
-                    .contextMenu { chatActions(chat) }
+                    .contextMenu { chatActions(chat, on: owner) }
                 }
             }
         }

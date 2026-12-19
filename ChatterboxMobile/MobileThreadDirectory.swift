@@ -28,7 +28,7 @@ struct HostedChatFamily: Identifiable {
     let thumbnail: Bool
     let date: Date
 
-    @MainActor static func groups(_ hosts: [MobileStore], search: String, sort: ChatListView.Sort) -> [Section] {
+    @MainActor static func groups(_ hosts: [MobileStore], search: String, sort: ChatListView.Sort, projectsOnly: Bool = false) -> [Section] {
         let words = search.split(whereSeparator: \.isWhitespace).map(String.init)
         var result: [Self] = []
         for owner in hosts {
@@ -36,8 +36,10 @@ struct HostedChatFamily: Identifiable {
             let nonAgentGroups = (owner.chatList?.groups ?? []).filter { $0.kind != .agents }.flatMap(\.chats)
             let extras = owner.chatList?.directoryExtras ?? []
             let chats = (nonAgentGroups + extras).filter { $0.agentID == nil && seen.insert($0.id).inserted }
+            let projectIDs = Set((owner.chatList?.groups ?? []).filter { $0.kind == .projects }.flatMap(\.chats).map(\.id))
             let studio = Set((owner.chatList?.groups ?? []).filter { $0.kind == .studio }.flatMap(\.chats).map(\.id))
             for family in ChatListView.families(chats) {
+                if projectsOnly && !projectIDs.contains(family.parent.id) { continue }
                 let members = [family.parent] + family.children
                 if !words.isEmpty {
                     let text = members.flatMap { [$0.title, $0.project ?? "", $0.subtitle ?? "", $0.displayBackend] }

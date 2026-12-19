@@ -209,6 +209,9 @@ final class MobileStore {
     let seenReplies: MobileSeenReplies
     let dismissals: MobileActivityDismissals
     var pendingChat: UUID?
+    /// When `pendingChat` belongs to a specific paired Mac (e.g. Chatterbox on Mac Studio),
+    /// keeps the owning host's `computerKey` so navigation opens it on the right store.
+    var pendingChatOwnerKey: String?
     var pendingDeskReveal: MobileHosts.DeskRevealRequest?
 
     var activeDeskReveal: MobileHosts.DeskRevealRequest? {
@@ -432,10 +435,37 @@ final class MobileStore {
     /// Incremented when Feedback needs open sheets to dismiss before presenting Mark Up.
     var dismissSheetsToken = 0
 
+    /// The Chatterbox project root session on this Mac alone.
+    var localChatterboxProject: Companion.ChatSummary? {
+        (chatList?.groups ?? []).lazy
+            .filter { $0.kind == .projects }
+            .flatMap(\.chats)
+            .first {
+                $0.agentID == nil && $0.nestedParentID == nil && $0.worktreeBranch == nil
+                    && ($0.project ?? $0.title).caseInsensitiveCompare("Chatterbox") == .orderedSame
+            }
+    }
+
+    /// The Chatterbox project root session across paired Macs (checks this Mac first, then
+    /// the unified Desk host / remaining paired Macs so moving Chatterbox to Mac Studio works).
+    var chatterboxProject: (owner: MobileStore, chat: Companion.ChatSummary)? {
+        var candidates: [MobileStore] = [self]
+        if let hosts {
+            for mac in [hosts.deskHost] + hosts.paired where !candidates.contains(where: { $0 === mac }) {
+                candidates.append(mac)
+            }
+        }
+        for mac in candidates {
+            if let found = mac.localChatterboxProject {
+                return (mac, found)
+            }
+        }
+        return nil
+    }
+
     /// The Chatterbox project's session (one per project): where feedback goes.
     var feedbackChat: Companion.ChatSummary? {
-        (chatList?.groups ?? []).filter { $0.kind == .projects }.flatMap(\.chats)
-            .first { ($0.project ?? $0.title) == "Chatterbox" && $0.worktreeBranch == nil && $0.sidechatOf == nil }
+        chatterboxProject?.chat
     }
 
     private func captureWindow(_ window: UIWindow) -> UIImage? {
@@ -450,6 +480,7 @@ final class MobileStore {
     struct ScreenshotReview: Identifiable {
         let id = UUID()
         let parent: UUID
+        let ownerKey: String
         let image: UIImage
     }
 
@@ -459,12 +490,16 @@ final class MobileStore {
     /// Capture the source window before closing a sheet or changing keyboard focus.
     func startScreenshotSidechat(in window: UIWindow) {
         guard isPaired, !presentingScreenshot, screenshotReview == nil else { return }
-        guard !isStale else {
-            screenshotProblem("Reconnect to your Mac and try again.", in: window)
+        guard let target = chatterboxProject else {
+            if isStale {
+                screenshotProblem("Reconnect to your Mac and try again.", in: window)
+            } else {
+                screenshotProblem("Open the Chatterbox project on your Mac and try again.", in: window)
+            }
             return
         }
-        guard let parent = feedbackChat else {
-            screenshotProblem("Open the Chatterbox project on your Mac and try again.", in: window)
+        guard !target.owner.isStale else {
+            screenshotProblem("Reconnect to \(target.owner.computerLabel) and try again.", in: window)
             return
         }
         guard let shot = captureWindow(window) else {
@@ -473,6 +508,8 @@ final class MobileStore {
         }
         presentingScreenshot = true
         let pairing = pairingID
+        let ownerKey = target.owner.computerKey
+        let parentID = target.chat.id
         Task {
             defer { presentingScreenshot = false }
             if let root = window.rootViewController, root.presentedViewController != nil {
@@ -486,23 +523,24 @@ final class MobileStore {
                 dismissSheetsToken &+= 1
             }
             guard isPaired, pairingID == pairing else { return }
-            screenshotReview = ScreenshotReview(parent: parent.id, image: shot)
+            screenshotReview = ScreenshotReview(parent: parentID, ownerKey: ownerKey, image: shot)
         }
     }
 
     /// Only the confirmed name and parent go to the Mac. Notes and the PNG stay in the draft.
     func createScreenshotSidechat(_ review: ScreenshotReview, title: String,
                                   feedback: MobileReviewResult) async throws -> UUID {
-        guard isPaired, screenshotReview?.id == review.id, feedbackChat?.id == review.parent else {
+        let owner = hosts?.paired.first(where: { $0.computerKey == review.ownerKey }) ?? self
+        guard isPaired, owner.isPaired, screenshotReview?.id == review.id, owner.localChatterboxProject?.id == review.parent else {
             throw MobileError(message: "The Chatterbox project is no longer available.")
         }
-        let result = try await startSidechat(of: review.parent, title: title)
+        let result = try await owner.startSidechat(of: review.parent, title: title)
         guard isPaired, screenshotReview?.id == review.id else { throw CancellationError() }
         let id = result.summary.id
         guard id != review.parent, result.summary.sidechatOf == review.parent else {
             throw MobileError(message: "The Mac didn’t return a Chatterbox Sidechat.")
         }
-        composer(for: id).add(feedback, send: false)
+        owner.composer(for: id).add(feedback, send: false)
         return id
     }
 
@@ -550,16 +588,17 @@ final class MobileStore {
     /// Feedback, step 2: the marked-up screenshot waits in the Chatterbox session's message
     /// box, which opens, for you to type what's wrong and send.
     func placeFeedback(_ result: MobileReviewResult) {
-        guard let chat = feedbackChat else {
+        guard let target = chatterboxProject else {
             feedbackProblem = "Feedback goes to the Chatterbox project's session. Open Chatterbox's folder as a project on the Mac."
             return
         }
         // Waits in the box for you to add to it and send (Shelby, 2026-11-20); a review's Send
         // is what sends at once.
-        composer(for: chat.id).add(result, send: false)
+        target.owner.composer(for: target.chat.id).add(result, send: false)
         // The image log (MobileImageTrace) no longer rides along (Shelby, 2026-11-20): the
         // picture loading it was for works now.
-        pendingChat = chat.id
+        pendingChatOwnerKey = target.owner.computerKey
+        pendingChat = target.chat.id
     }
 
     func placeFeedback(_ image: UIImage, notes: String = "") {
