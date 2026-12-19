@@ -1,14 +1,13 @@
 import SwiftUI
 
-/// Each scope on the Desk (a Studio or project a card belongs to) in its own color, on the Mac
-/// and the phone (Shelby, 2026-12-08: "show the scope tag above the title always. give each tag
-/// a unique color"). A scope keeps its color by name; when two would land on the same one, the
-/// later name (alphabetically) takes the next free color, so no two scopes on the Desk match.
-enum DeskScopeColor {
+/// Each scope (a Hub, Studio, or project) in its own consistent color on Mac and iOS.
+/// A scope keeps its color by name; when two would land on the same slot, the later name
+/// (alphabetically) takes the next free color.
+enum ScopeColor {
     static let palette: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .indigo, .red, .mint, .brown, .cyan, .yellow]
 
     /// A slot for every name, distinct while there are no more names than colors. Keyed by the
-    /// lowercased name (a card's place and its filter can differ in case).
+    /// lowercased name.
     static func assign(_ names: some Sequence<String>) -> [String: Color] {
         var taken = Set<Int>(), result: [String: Color] = [:]
         for name in Set(names.map { $0.lowercased() }).sorted() {
@@ -30,22 +29,22 @@ enum DeskScopeColor {
     }
 }
 
-private struct DeskScopeColorsKey: EnvironmentKey { static let defaultValue: [String: Color] = [:] }
+private struct ScopeColorsKey: EnvironmentKey { static let defaultValue: [String: Color] = [:] }
 extension EnvironmentValues {
-    /// The Desk's scopes and their colors (DeskScopeColor.assign), set by the board.
-    var deskScopeColors: [String: Color] {
-        get { self[DeskScopeColorsKey.self] }
-        set { self[DeskScopeColorsKey.self] = newValue }
+    /// Scopes and their colors (`ScopeColor.assign`).
+    var scopeColors: [String: Color] {
+        get { self[ScopeColorsKey.self] }
+        set { self[ScopeColorsKey.self] = newValue }
     }
 }
 
-/// A card's scope, above its title, in the scope's color.
-struct DeskScopeTag: View {
+/// A compact scope pill in the scope's color.
+struct ScopeTag: View {
     let name: String
     var icon: String? = nil
-    @Environment(\.deskScopeColors) private var colors
+    @Environment(\.scopeColors) private var colors
     var body: some View {
-        let color = DeskScopeColor.color(name, in: colors)
+        let color = ScopeColor.color(name, in: colors)
         HStack(spacing: 4) {
             if let icon { Image(systemName: icon).imageScale(.small) }
             Text(name).lineLimit(1)
@@ -56,6 +55,6 @@ struct DeskScopeTag: View {
         .background(Capsule().fill(color.opacity(0.18)))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("In \(name)")
-        .accessibilityIdentifier("desk-scope-tag")
+        .accessibilityIdentifier("scope-tag")
     }
 }

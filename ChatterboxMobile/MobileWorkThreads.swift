@@ -1,7 +1,8 @@
 import SwiftUI
 
 // Work threads on the phone (plans/work-threads.md): a project's front thread starts fresh
-// threads for real pieces of work, each with a brief and its own task on the Desk, and they
+// Work threads: a session can spin off independent threads for real pieces of work,
+// each with a brief, and their results come back here when they finish.
 // report back. A front thread's About panel lists them with their state (a pill under its title
 // counts the working ones); above a work thread's transcript, a header says whom it works for.
 
@@ -167,7 +168,7 @@ struct MobileWorkStartSheet: View {
                         .lineLimit(5...12)
                         .accessibilityIdentifier("work-brief")
                 } header: { Text("Brief") } footer: {
-                    Text("A fresh thread in this folder that starts from the brief alone, not this conversation. It goes on the Desk as a task, and its result comes back here when it finishes.")
+                    Text("A fresh thread in this folder that starts from the brief alone, not this conversation. Its result comes back here when it finishes.")
                 }
                 Section("Model") {
                     Picker("Model", selection: $agent) {

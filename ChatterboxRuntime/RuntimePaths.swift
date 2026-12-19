@@ -67,11 +67,7 @@ enum RuntimePaths {
 /// Runtime emits domain activity; each process supplies its own side effects.
 /// The conversation core never starts a UI or a scheduler.
 @MainActor enum RuntimeHooks {
-    /// The service owns durable Desk receipts; a lightweight engine fails closed.
-    static var sourceCheckComplete: (UUID) -> Bool = { _ in false }
-    /// A run thread starting its next Desk check drops the last one's receipt (DeskStore).
-    static var clearSourceCheck: (UUID) -> Void = { _ in }
-    /// Called when an Agent's automation run finishes; returns true if Desk cards changed or messages were delegated.
+    /// Called when an Agent's automation run finishes; returns true if messages were delegated.
     static var agentRunEnded: (UUID, UUID, String?) -> Bool = { _, _, _ in true }
     /// Validates an Agent's `tell` delegation against its scope and returns its persistent
     /// Agent name & chat ID (so replies reach the live Agent rather than an archived run).

@@ -827,7 +827,6 @@ extension ContentView {
             if !session.isSidequest, !session.isWorkThread, session.record.automationID == nil {
                 Button("Start a Work Thread\u{2026}", systemImage: "arrow.turn.down.right") { workFrom = session }
             }
-            ThreadTaskMenu(session: session)
             if !session.isSidequest {
                 Menu("Sidequest to\u{2026}", systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
                     ForEach(Backend.allCases.filter { $0 != session.record.backend }) { backend in

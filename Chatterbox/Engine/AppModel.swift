@@ -887,15 +887,14 @@ final class AppModel {
     }
 
     /// A work thread of `front` (plans/work-threads.md), as the service builds them: what
-    /// DeskStore uses when this app runs its own conversations.
+    /// WorkThreadStore uses when this app runs its own conversations.
     func newWorkThread(of front: ChatSession, title: String, destination: WorkDestination? = nil) throws -> ChatSession {
         let anchor = front.record.sidechatOf.flatMap { id in sessions.first { $0.id == id } } ?? front
         return insertSession(ChatSession.workThreadRecord(of: front, anchor: anchor, title: title, destination: destination))
     }
 
     /// "Start a Work Thread" from a session's menu: the service starts it (its brief is its
-    /// first message, its task goes on the Desk) and you stay where you are. Throws what the
-    /// service says, for the sheet to show.
+    /// first message) and you stay where you are. Throws what the service says, for the sheet to show.
     func startWorkThread(of front: ChatSession, title: String, brief: String, agent: Backend?) async throws {
         var body: [String: JSON] = ["action": "start", "chatID": .string(front.id.uuidString), "title": .string(title), "brief": .string(brief)]
         if let agent { body["agent"] = .string(agent.rawValue) }
@@ -903,7 +902,7 @@ final class AppModel {
             _ = try await RuntimeClient.shared.request("work", body: .object(body), timeout: .seconds(30))
             return
         }
-        _ = try DeskStore.shared.startWork(from: front, .init(title: title, brief: brief, agent: agent?.rawValue), source: "you")
+        _ = try WorkThreadStore.shared.startWork(from: front, .init(title: title, brief: brief, agent: agent?.rawValue), source: "you")
     }
 
     /// The work threads `front` started, newest first: open ones, and those done this week.
@@ -911,7 +910,7 @@ final class AppModel {
         guard front.record.agentID == nil else { return [] }
         let now = Date()
         return sessions.filter { session in
-            session.record.workOf == front.id && session.record.archivedAt.map { now.timeIntervalSince($0) < DeskStore.doneWindow } ?? true
+            session.record.workOf == front.id && session.record.archivedAt.map { now.timeIntervalSince($0) < WorkThreadStore.doneWindow } ?? true
         }
         .sorted { $0.record.createdAt > $1.record.createdAt }
     }
@@ -1012,12 +1011,6 @@ final class AppModel {
             outbox.onSettled = { [weak self] id in self?.refreshSession(id, immediately: true) }
             outbox.load()
             restoreNavigationCache()
-            // The Desk is new: the app's first start with it opens Home on the Desk, once.
-            if Bundle.main.bundleIdentifier == Flavor.current.appBundleID, !AppPreferences.defaults.bool(forKey: "deskIntroduced") {
-                AppPreferences.defaults.set(true, forKey: "deskIntroduced")
-                StudioSelection.save(.desk)
-                showingHome = true
-            }
             sessionLoadStatus = sessions.isEmpty ? "Connecting to background service…" : "Updating sessions…"
             RuntimeClient.shared.onEvent = { [weak self] event in self?.runtimeEvent(event) }
             RuntimeClient.shared.start()
@@ -1099,8 +1092,6 @@ final class AppModel {
         var spaceFolder: String? = nil
     }
     var namingNewSession: NewSessionRequest?
-    /// Threads put on the Desk as they were made: never reused as an empty New Chat.
-    @ObservationIgnored private var deskThreads: Set<UUID> = []
 
     /// What New Chat and the + buttons do: ask for a name first (it can be left empty).
     func askNewChat(in hub: Hub, spaceFolder: String? = nil) {
@@ -1116,9 +1107,8 @@ final class AppModel {
         namingNewSession = NewSessionRequest(studio: nil, backend: nil, sidechatOf: parent.id)
     }
 
-    /// Starts the session asked for, named if a name was given; `putOnDesk` links it to a new
-    /// Desk task in the place it's made, named from its first message (or the name), with an optional combined goal.
-    @discardableResult func startNewSession(_ request: NewSessionRequest, name: String, putOnDesk: Bool = false, deskGoal: String? = nil) -> ChatSession {
+    /// Starts the session asked for, named if a name was given.
+    @discardableResult func startNewSession(_ request: NewSessionRequest, name: String) -> ChatSession {
         let session: ChatSession
         if let parent = request.sidechatOf.flatMap({ id in sessions.first { $0.id == id } }) {
             session = newSidechat(of: parent)
@@ -1131,12 +1121,6 @@ final class AppModel {
         if !trimmed.isEmpty { session.setTitle(trimmed) }
         if let catID = request.chatCategoryID, session.isStandaloneChat {
             setChatCategory(session, to: catID)
-        }
-        if putOnDesk {
-            deskThreads.insert(session.id)
-            let id = session.id
-            let trimmedGoal = deskGoal?.trimmingCharacters(in: .whitespacesAndNewlines)
-            Task { await DeskModel.shared.putOnDesk(id, name: trimmed.isEmpty ? nil : trimmed, goal: trimmedGoal?.isEmpty == false ? trimmedGoal : nil) }
         }
         return session
     }
@@ -1539,7 +1523,6 @@ final class AppModel {
     /// differs from what a new chat starts with. An untouched "New chat" isn't kept.
     private func carriesUserIntent(_ record: ConversationRecord) -> Bool {
         if record.projectFolder != nil || record.studioID != nil || record.hubID != nil || record.chatFolder != nil || record.chatCategoryID != nil || record.worktreeOf != nil || record.sidechatOf != nil || record.agentID != nil || record.archivedAt != nil { return true }
-        if deskThreads.contains(record.id) { return true }
         if record.title != "New chat" || !(record.tags ?? []).isEmpty { return true }
         let defaults = AppPreferences.defaults
         let backend = Backend(rawValue: defaults.string(forKey: "defaultBackend") ?? "") ?? .claude
@@ -2059,9 +2042,9 @@ final class AppModel {
     }
 
     private func runtimeEvent(_ event:RuntimeEvent) {
-        // The Desk (DeskView.swift) follows "desk.changed", reconnects and changed sessions.
-        DeskModel.shared.runtimeEvent(event)
-        if event.kind=="desk.changed" {return}
+        // Hub Agents (AgentsUI.swift) follow "agents.changed", reconnects and changed sessions.
+        AgentModel.shared.runtimeEvent(event)
+        if event.kind=="agents.changed" {return}
         // A project's issue board (IssueBoardView.swift) follows "issues.changed".
         IssueBoardModel.shared.runtimeEvent(event)
         if event.kind=="issues.changed" {return}

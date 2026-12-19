@@ -250,7 +250,7 @@ struct MobileNewReplies: View {
         let sessionID: UUID
         let name: String
         let scopeLabel: String
-        let agent: Companion.DeskAgent?
+        let agent: Companion.Agent?
         let chat: Companion.ChatSummary?
         var id: String { "\(owner.computerKey)-\(agentID.uuidString)" }
     }
@@ -265,7 +265,7 @@ struct MobileNewReplies: View {
 
     private func isAgentSession(_ chat: Companion.ChatSummary, on owner: MobileStore) -> Bool {
         if chat.agentID != nil { return true }
-        return (owner.latestDesk?.agents ?? []).contains { $0.sessionID == chat.id }
+        return (owner.latestAgents?.agents ?? []).contains { $0.sessionID == chat.id }
     }
 
     private func matches(_ chat: Companion.ChatSummary, on owner: MobileStore, studioNames: [UUID: String]) -> Bool {
@@ -303,11 +303,11 @@ struct MobileNewReplies: View {
             items.append(candidate)
         }
 
-        // Prefer the Desk host (Mac Studio) first so authoritative Desk agents stay in stable order.
-        let deskHost = store.hosts?.deskHost
+        // Prefer the primary Studio host first so authoritative agents stay in stable order.
+        let primaryHost = store.hosts?.primaryStudioHost
         let orderedStores = activeStores.sorted { a, b in
-            let pa = a === deskHost ? 0 : (a.hostID == nil ? 1 : (a === store ? 2 : 3))
-            let pb = b === deskHost ? 0 : (b.hostID == nil ? 1 : (b === store ? 2 : 3))
+            let pa = a === primaryHost ? 0 : (a.hostID == nil ? 1 : (a === store ? 2 : 3))
+            let pb = b === primaryHost ? 0 : (b.hostID == nil ? 1 : (b === store ? 2 : 3))
             return pa < pb
         }
 
@@ -317,7 +317,7 @@ struct MobileNewReplies: View {
             let studios = studioNames(for: owner)
             var seenSessions = Set<UUID>()
 
-            for agent in owner.latestDesk?.agents ?? [] {
+            for agent in owner.latestAgents?.agents ?? [] {
                 let chat = byID[agent.sessionID]
                 if !needle.isEmpty {
                     var haystack = [agent.name, agent.allScopesLabel, agent.lastSummary ?? "", chat?.title ?? ""]
@@ -407,7 +407,7 @@ struct MobileNewReplies: View {
             let byID = byIDByHost[host] ?? [:]
             let ownerAct = ownerActivity(owner)
             let studios = studioNames(for: owner)
-            let ownerAgentSessionIDs = Set((owner.latestDesk?.agents ?? []).map(\.sessionID))
+            let ownerAgentSessionIDs = Set((owner.latestAgents?.agents ?? []).map(\.sessionID))
                 .union(list.filter { $0.agentID != nil }.map(\.id))
             func isAgent(_ chat: Companion.ChatSummary) -> Bool {
                 chat.agentID != nil || ownerAgentSessionIDs.contains(chat.id)
@@ -587,12 +587,12 @@ struct MobileNewReplies: View {
             for owner in activeStores { owner.dismissals.reconcile(ownerChats(owner)) }
         }
         .task(id: activeStores.map(\.computerKey).joined(separator: ",")) {
-            let pending = activeStores.filter { $0.latestDesk == nil }
+            let pending = activeStores.filter { $0.latestAgents == nil }
             guard !pending.isEmpty else { return }
             await withTaskGroup(of: Void.self) { group in
                 for owner in pending {
                     group.addTask { @MainActor in
-                        _ = try? await owner.desk()
+                        _ = try? await owner.loadAgents()
                     }
                 }
             }
@@ -723,7 +723,7 @@ struct MobileNewReplies: View {
             }
             if let agent = item.agent {
                 Button {
-                    Task { _ = try? await owner.runDeskAgent(agent.id) }
+                    Task { _ = try? await owner.runAgent(agent.id) }
                 } label: {
                     Label("Check Now", systemImage: "arrow.clockwise")
                 }
@@ -1083,18 +1083,6 @@ struct MobileNewReplies: View {
         return hub
     }
 
-    private func deskStatus(for chat: Companion.ChatSummary, on owner: MobileStore) -> Companion.DeskCardStatus? {
-        if let raw = chat.deskStatus, let parsed = Companion.DeskCardStatus(rawValue: raw) {
-            return parsed
-        }
-        let desk = owner.hosts?.deskHost.latestDesk ?? owner.latestDesk
-        return Companion.DeskCardStatus.status(
-            for: chat.id,
-            in: desk,
-            isRunning: !owner.isStale && chat.isRunning
-        )
-    }
-
     private func familyCard(owner: MobileStore, _ parent: Companion.ChatSummary, head: MobileActivityEntry?, children: [MobileActivityEntry]) -> some View {
         let childWaiting = children.contains(where: { $0.reply == nil && $0.chat.isWaitingOnYou })
         let childWorking = !owner.isStale && children.contains(where: { $0.chat.isRunning })
@@ -1127,7 +1115,6 @@ struct MobileNewReplies: View {
                     ChatCard(
                         chat: Self.familyShown(parent, children, stale: owner.isStale),
                         originText: hubOrigin(for: parent),
-                        deskStatus: deskStatus(for: parent, on: owner),
                         embedded: true
                     ) { openChat(parent, on: owner) }
                 }
@@ -1165,11 +1152,10 @@ struct MobileNewReplies: View {
         var display = chat
         if owner.isStale { display.isRunning = false }
         let origin = hubOrigin(for: chat)
-        let desk = deskStatus(for: chat, on: owner)
         return Group {
             if card {
                 if children.isEmpty {
-                    ChatCard(chat: display, originText: origin, deskStatus: desk) { openChat(chat, on: owner) }
+                    ChatCard(chat: display, originText: origin) { openChat(chat, on: owner) }
                 } else {
                     let expanded = cardExpansion.isExpanded(chat.id, host: owner.computerKey)
                     let childWaiting = children.contains(where: \.isWaitingOnYou)
@@ -1192,7 +1178,7 @@ struct MobileNewReplies: View {
                         onToggle: { cardExpansion.toggle(chat.id, host: owner.computerKey) }
                     ) {
                         VStack(alignment: .leading, spacing: 0) {
-                            ChatCard(chat: display, originText: origin, deskStatus: desk, embedded: true) { openChat(chat, on: owner) }
+                            ChatCard(chat: display, originText: origin, embedded: true) { openChat(chat, on: owner) }
                             if let subagents = display.activeSubagents, !subagents.isEmpty {
                                 MobileSubagentPills(tasks: subagents, backend: display.displayBackend, stale: owner.isStale)
                                     .padding(.horizontal, 9)
@@ -1213,11 +1199,6 @@ struct MobileNewReplies: View {
         .environment(owner)
         .accessibilityIdentifier(idPrefix + chat.id.uuidString)
         .contextMenu {
-            if desk != nil || owner.hasDeskCard(for: chat) {
-                Button { owner.revealOnDesk(chatID: chat.id) } label: {
-                    Label("Go to Desk", systemImage: "lamp.desk")
-                }
-            }
             Button { togglePin(chat, on: owner) } label: {
                 Label(chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: chat.pinnedRank == nil ? "pin" : "pin.slash")
             }
@@ -1275,7 +1256,6 @@ struct MobileNewReplies: View {
             : "Ready"
         let space = entry.chat.workSpaceLabel
         let origin = hubOrigin(for: entry.chat)
-        let desk = deskStatus(for: entry.chat, on: owner)
         let labelPlace = origin ?? space
         let baseLabel = state + ": " + (entry.reply != nil ? entry.chat.title : entry.title)
             + (labelPlace.map { " · " + $0 } ?? "")
@@ -1284,10 +1264,9 @@ struct MobileNewReplies: View {
             let relative = entry.reply.map { Self.shortRelativeFormatter.localizedString(for: $0.endedAt, relativeTo: context.date) }
             let rowStatus = [space, relative ?? state].compactMap { $0 }.joined(separator: " · ")
             let accessibilityStatus = relative.map { state + " · " + $0 } ?? state
-            let deskVoiceOver = desk.map { "Desk: \($0.accessibilityLabel)" }
             let cardStatus: String? = if let needs = entry.needsYouIn {
                 "Needs you in \(needs)"
-            } else if needsYou && desk != .needsYou {
+            } else if needsYou {
                 "Needs you"
             } else if isWorking, owner.isStale {
                 "Last seen working"
@@ -1301,7 +1280,6 @@ struct MobileNewReplies: View {
                         isNew: entry.reply != nil,
                         status: (origin == nil ? space : nil) ?? cardStatus,
                         originText: origin,
-                        deskStatus: desk,
                         embedded: embedded
                     ) { openChat(entry.chat, on: owner) }
                 } else {
@@ -1311,17 +1289,12 @@ struct MobileNewReplies: View {
             .environment(owner)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
-            .accessibilityValue([entry.subtitle, deskVoiceOver, accessibilityStatus].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityValue([entry.subtitle, accessibilityStatus].compactMap { $0 }.joined(separator: ", "))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { openChat(entry.chat, on: owner) }
             .accessibilityAction(named: "Dismiss from Activity") { dismiss(entry) }
             .accessibilityAction(named: "Rename Session") { renameChat(entry.chat, on: owner) }
             .contextMenu {
-                if desk != nil || owner.hasDeskCard(for: entry.chat) {
-                    Button { owner.revealOnDesk(chatID: entry.chat.id) } label: {
-                        Label("Go to Desk", systemImage: "lamp.desk")
-                    }
-                }
                 if entry.reply != nil {
                     Button { markRead(entry.chat.id, on: owner) } label: { Label("Mark as Read", systemImage: "checkmark.circle") }
                 }

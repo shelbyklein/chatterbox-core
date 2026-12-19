@@ -87,11 +87,11 @@ final class StudioClient {
         }
     }
 
-    /// Sends one Desk RPC directly to Mac Studio over the existing pinned StudioLink tunnel.
-    func desk(_ body: JSON, timeout: Duration = .seconds(15)) async throws -> JSON {
+    /// Sends one Agents RPC directly to Mac Studio over the existing pinned StudioLink tunnel.
+    func agents(_ body: JSON, timeout: Duration = .seconds(15)) async throws -> JSON {
         let connection = link ?? makeLink()
         link = connection
-        return try await connection.desk(body, timeout: timeout)
+        return try await connection.agents(body, timeout: timeout)
     }
     struct Draft: Codable, Equatable {
         var text = ""

@@ -2,128 +2,56 @@ import ImageIO
 import PhotosUI
 import SwiftUI
 
-struct MobileDeskAgentsSheet: View {
+struct MobileAgentEditorSheet: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let agents: [Companion.DeskAgent]
-    let places: [Companion.DeskPlace]
-    let runningIDs: Set<UUID>
-    let onRun: (UUID) -> Void
-    let onOpenChat: (UUID) -> Void
-    let onError: (String) -> Void
-
-    @State private var adding = false
-    @State private var editing: Companion.DeskAgent?
-    @State private var migrating = false
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if agents.isEmpty {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("No Desk Agents yet").font(.headline)
-                            Text("Create an Agent for a Studio (like USA Archery or PlayCase), a project, or General work. Each keeps its own chat, memory, and automations.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                        .padding(.vertical, 4)
-                        Button {
-                            migrating = true
-                            Task { @MainActor in
-                                defer { migrating = false }
-                                do { _ = try await store.migrateDeskUSAA() }
-                                catch { onError(error.localizedDescription) }
-                            }
-                        } label: {
-                            Label(migrating ? "Migrating USAA Updates…" : "Migrate USAA Updates", systemImage: "sparkles")
-                        }
-                        .disabled(migrating)
-                    }
-                } else {
-                    ForEach(agents) { agent in
-                        let running = agent.isRunning == true || runningIDs.contains(agent.id)
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                MobileAgentAvatar(agent: agent, size: 32)
-                                Text(agent.name).font(.headline)
-                                Spacer()
-                                Text(agent.displayScopeLabel)
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 7).padding(.vertical, 2)
-                                    .background(Capsule().fill(Color.primary.opacity(0.08)))
-                            }
-                            let status = [
-                                agent.lastCheckedAt.map { "Checked \(MobileDeskView.ago($0))" },
-                                agent.lastSummary,
-                                "\(agent.automationCount ?? 0) automation\((agent.automationCount ?? 0) == 1 ? "" : "s")"
-                            ].compactMap { $0 }.joined(separator: " \u{00B7} ")
-                            Text(status).font(.caption).foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                Button { onRun(agent.id) } label: {
-                                    if running { ProgressView().controlSize(.mini) }
-                                    else { Label("Check now", systemImage: "arrow.clockwise") }
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(running)
-                                Button("Chat") { onOpenChat(agent.sessionID) }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
-                                Spacer()
-                                Button { editing = agent } label: { Image(systemName: "slider.horizontal.3") }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                    }
-                }
-            }
-            .navigationTitle("Desk Agents")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { adding = true } label: { Image(systemName: "plus") }
-                }
-            }
-            .sheet(isPresented: $adding) {
-                MobileDeskAgentEditorSheet(existing: nil, initialPlace: nil, places: places, onError: onError)
-                    .environment(store)
-            }
-            .sheet(item: $editing) { agent in
-                MobileDeskAgentEditorSheet(existing: agent, initialPlace: nil, places: places, onError: onError)
-                    .environment(store)
-            }
-        }
-    }
-}
-
-struct MobileDeskAgentEditorSheet: View {
-    @Environment(MobileStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    let existing: Companion.DeskAgent?
-    let initialPlace: Companion.DeskPlace?
-    let places: [Companion.DeskPlace]
+    let existing: Companion.Agent?
+    let initialScope: Companion.AgentScope?
     let onError: (String) -> Void
 
     @State private var name = ""
     @State private var isGeneral = true
-    @State private var selectedScopes: [Companion.DeskAgentScope] = []
+    @State private var selectedScopes: [Companion.AgentScope] = []
     @State private var backend = ""
     @State private var instructions = ""
     @State private var enabled = true
-    @State private var watchers: [Companion.DeskAgentWatcher] = []
-    @State private var editingWatcher: Companion.DeskAgentWatcher?
+    @State private var watchers: [Companion.AgentWatcher] = []
+    @State private var editingWatcher: Companion.AgentWatcher?
     @State private var saving = false
     @State private var avatarPick: PhotosPickerItem?
     @State private var avatarImage: UIImage?
     @State private var pendingAvatarData: Data?
     @State private var pendingRemoveAvatar = false
 
-    private var studioPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "studio" && $0.id != nil } }
-    private var projectPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "project" } }
+    private var studioScopes: [Companion.AgentScope] {
+        var result: [Companion.AgentScope] = []
+        var seenIDs = Set<String>()
+        for hub in store.hubList?.hubs ?? [] where !hub.isPlaybookView {
+            let sid = hub.id.uuidString
+            guard seenIDs.insert(sid.lowercased()).inserted else { continue }
+            result.append(Companion.AgentScope(kind: "studio", scopeID: sid, label: hub.name))
+        }
+        for group in store.chatList?.groups ?? [] where group.kind == .studio {
+            guard let id = group.hubID ?? group.studioID else { continue }
+            let sid = id.uuidString
+            guard seenIDs.insert(sid.lowercased()).inserted else { continue }
+            result.append(Companion.AgentScope(kind: "studio", scopeID: sid, label: group.title))
+        }
+        return result.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
+    }
+
+    private var projectScopes: [Companion.AgentScope] {
+        var seen = Set<String>()
+        var result: [Companion.AgentScope] = []
+        for group in store.chatList?.groups ?? [] where group.kind == .projects {
+            for chat in group.chats {
+                let label = (chat.project ?? chat.title).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !label.isEmpty, seen.insert(label.lowercased()).inserted else { continue }
+                result.append(Companion.AgentScope(kind: "project", scopeID: nil, label: label))
+            }
+        }
+        return result.sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
+    }
 
     var body: some View {
         NavigationStack {
@@ -179,19 +107,15 @@ struct MobileDeskAgentEditorSheet: View {
                     }
                 }
                 Section {
-                    Toggle("General (all studios & projects)", isOn: $isGeneral)
+                    Toggle("General (all hubs & projects)", isOn: $isGeneral)
                     if !isGeneral {
-                        if !studioPlaces.isEmpty {
-                            ForEach(studioPlaces) { place in
-                                if let sid = place.id?.uuidString {
-                                    let scope = Companion.DeskAgentScope(kind: "studio", scopeID: sid, label: place.name)
-                                    mobileScopeRow(scope: scope, icon: "paintpalette")
-                                }
+                        if !studioScopes.isEmpty {
+                            ForEach(studioScopes, id: \.self) { scope in
+                                mobileScopeRow(scope: scope, icon: "paintpalette")
                             }
                         }
-                        if !projectPlaces.isEmpty {
-                            ForEach(projectPlaces) { place in
-                                let scope = Companion.DeskAgentScope(kind: "project", scopeID: nil, label: place.name)
+                        if !projectScopes.isEmpty {
+                            ForEach(projectScopes, id: \.self) { scope in
                                 mobileScopeRow(scope: scope, icon: "folder")
                             }
                         }
@@ -201,10 +125,10 @@ struct MobileDeskAgentEditorSheet: View {
                 } footer: {
                     if !isGeneral {
                         if selectedScopes.isEmpty {
-                            Text("Select at least one Studio or Project, or turn on General.")
+                            Text("Select at least one Hub or Project, or turn on General.")
                                 .foregroundStyle(.orange)
                         } else if selectedScopes.count == 1 {
-                            Text("Covers threads, Desk cards, watchers, and tools for \(selectedScopes[0].label).")
+                            Text("Covers threads, watchers, and tools for \(selectedScopes[0].label).")
                         } else {
                             Text("\(selectedScopes.count) scopes selected · Primary: \(selectedScopes[0].label). Tap the star to change primary.")
                         }
@@ -244,7 +168,7 @@ struct MobileDeskAgentEditorSheet: View {
                                     Button("Check") {
                                         let wid = watcher.id
                                         Task { @MainActor in
-                                            do { _ = try await store.checkDeskAgentWatchers(existing.id, watcherID: wid) }
+                                            do { _ = try await store.checkAgentWatchers(existing.id, watcherID: wid) }
                                             catch { onError(error.localizedDescription) }
                                         }
                                     }
@@ -264,7 +188,7 @@ struct MobileDeskAgentEditorSheet: View {
                     }
                     Menu {
                         Button {
-                            let fresh = Companion.DeskAgentWatcher.defaultOutlookEmail(
+                            let fresh = Companion.AgentWatcher.defaultOutlookEmail(
                                 name: watchers.contains { $0.kind != "assignedThreads" } ? "Email Watcher \(watchers.count + 1)" : "Email Watcher"
                             )
                             watchers.append(fresh)
@@ -273,7 +197,7 @@ struct MobileDeskAgentEditorSheet: View {
                             Label("Email Watcher", systemImage: "envelope")
                         }
                         Button {
-                            let fresh = Companion.DeskAgentWatcher.defaultAssignedThreads(
+                            let fresh = Companion.AgentWatcher.defaultAssignedThreads(
                                 name: watchers.contains { $0.kind == "assignedThreads" } ? "Assigned Threads \(watchers.count + 1)" : "Assigned Threads"
                             )
                             watchers.append(fresh)
@@ -293,7 +217,7 @@ struct MobileDeskAgentEditorSheet: View {
                     Section {
                         Button("Remove Agent", role: .destructive) {
                             Task { @MainActor in
-                                do { _ = try await store.deleteDeskAgent(existing.id); dismiss() }
+                                do { _ = try await store.deleteAgent(existing.id); dismiss() }
                                 catch { onError(error.localizedDescription) }
                             }
                         }
@@ -319,23 +243,15 @@ struct MobileDeskAgentEditorSheet: View {
                     instructions = existing.instructions ?? ""
                     enabled = existing.enabled
                     watchers = existing.watchers ?? []
-                } else if let initialPlace {
-                    name = "\(initialPlace.name) Agent"
-                    if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString {
-                        isGeneral = false
-                        selectedScopes = [Companion.DeskAgentScope(kind: "studio", scopeID: sid, label: initialPlace.name)]
-                    } else if initialPlace.kind == "project" {
-                        isGeneral = false
-                        selectedScopes = [Companion.DeskAgentScope(kind: "project", scopeID: nil, label: initialPlace.name)]
-                    } else {
-                        isGeneral = true
-                        selectedScopes = []
-                    }
+                } else if let initialScope {
+                    name = "\(initialScope.label) Agent"
+                    isGeneral = false
+                    selectedScopes = [initialScope]
                 }
             }
             .task(id: existing?.avatarUpdatedAt) {
                 guard let existing, avatarImage == nil, !pendingRemoveAvatar else { return }
-                avatarImage = await store.deskAgentAvatar(existing.id, updatedAt: existing.avatarUpdatedAt)
+                avatarImage = await store.agentAvatar(existing.id, updatedAt: existing.avatarUpdatedAt)
             }
             .onChange(of: avatarPick) { _, item in
                 guard let item else { return }
@@ -365,7 +281,7 @@ struct MobileDeskAgentEditorSheet: View {
                 }
             }
             .sheet(item: $editingWatcher) { draft in
-                MobileDeskAgentWatcherEditorSheet(watcher: draft) { updated in
+                MobileAgentWatcherEditorSheet(watcher: draft) { updated in
                     if let idx = watchers.firstIndex(where: { $0.id == updated.id }) {
                         watchers[idx] = updated
                     } else {
@@ -376,7 +292,7 @@ struct MobileDeskAgentEditorSheet: View {
         }
     }
 
-    private func matchesScope(_ a: Companion.DeskAgentScope, _ b: Companion.DeskAgentScope) -> Bool {
+    private func matchesScope(_ a: Companion.AgentScope, _ b: Companion.AgentScope) -> Bool {
         guard a.kind == b.kind else { return false }
         if let aid = a.scopeID, let bid = b.scopeID {
             return aid.caseInsensitiveCompare(bid) == .orderedSame
@@ -384,11 +300,11 @@ struct MobileDeskAgentEditorSheet: View {
         return a.label.caseInsensitiveCompare(b.label) == .orderedSame
     }
 
-    private func isScopeSelected(_ scope: Companion.DeskAgentScope) -> Bool {
+    private func isScopeSelected(_ scope: Companion.AgentScope) -> Bool {
         selectedScopes.contains { matchesScope($0, scope) }
     }
 
-    private func toggleScope(_ scope: Companion.DeskAgentScope) {
+    private func toggleScope(_ scope: Companion.AgentScope) {
         if isScopeSelected(scope) {
             selectedScopes.removeAll { matchesScope($0, scope) }
         } else {
@@ -396,14 +312,14 @@ struct MobileDeskAgentEditorSheet: View {
         }
     }
 
-    private func makePrimary(_ scope: Companion.DeskAgentScope) {
+    private func makePrimary(_ scope: Companion.AgentScope) {
         guard let idx = selectedScopes.firstIndex(where: { matchesScope($0, scope) }), idx > 0 else { return }
         let item = selectedScopes.remove(at: idx)
         selectedScopes.insert(item, at: 0)
     }
 
     @ViewBuilder
-    private func mobileScopeRow(scope: Companion.DeskAgentScope, icon: String) -> some View {
+    private func mobileScopeRow(scope: Companion.AgentScope, icon: String) -> some View {
         let checked = isScopeSelected(scope)
         let isPrimary = checked && selectedScopes.count > 1 && selectedScopes.first.map { matchesScope($0, scope) } == true
         HStack(spacing: 10) {
@@ -446,7 +362,7 @@ struct MobileDeskAgentEditorSheet: View {
 
     private func save() {
         saving = true
-        let scopesToSave: [Companion.DeskAgentScope] = isGeneral ? [] : selectedScopes
+        let scopesToSave: [Companion.AgentScope] = isGeneral ? [] : selectedScopes
         let primary = scopesToSave.first
         let kind = primary?.kind ?? "general"
         let scopeID = primary?.scopeID
@@ -463,28 +379,28 @@ struct MobileDeskAgentEditorSheet: View {
             do {
                 let targetID: UUID?
                 if let existing {
-                    _ = try await store.updateDeskAgent(existing.id, .init(
+                    _ = try await store.updateAgent(existing.id, .init(
                         name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                         scopes: scopesToSave,
                         backend: backend, enabled: enabled, instructions: instructions, watchers: watchers
                     ))
                     targetID = existing.id
                 } else {
-                    let beforeIDs = Set((store.latestDesk?.agents ?? []).map(\.id))
-                    let updated = try await store.createDeskAgent(.init(
+                    let beforeIDs = Set((store.latestAgents?.agents ?? []).map(\.id))
+                    let updated = try await store.createAgent(.init(
                         name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                         scopes: scopesToSave,
                         backend: backend.isEmpty ? nil : backend,
                         instructions: instructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : instructions,
                         watchers: watchers.isEmpty ? nil : watchers
                     ))
-                    targetID = (updated.agents ?? []).first(where: { !beforeIDs.contains($0.id) })?.id
+                    targetID = updated.agents.first(where: { !beforeIDs.contains($0.id) })?.id
                 }
                 if let targetID {
                     if let data = pendingAvatarData {
-                        _ = try await store.setDeskAgentAvatar(targetID, data: data)
+                        _ = try await store.setAgentAvatar(targetID, data: data)
                     } else if pendingRemoveAvatar {
-                        _ = try await store.deleteDeskAgentAvatar(targetID)
+                        _ = try await store.deleteAgentAvatar(targetID)
                     }
                 }
                 dismiss()
@@ -495,10 +411,10 @@ struct MobileDeskAgentEditorSheet: View {
     }
 }
 
-struct MobileDeskAgentWatcherEditorSheet: View {
+struct MobileAgentWatcherEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State var watcher: Companion.DeskAgentWatcher
-    let onSave: (Companion.DeskAgentWatcher) -> Void
+    @State var watcher: Companion.AgentWatcher
+    let onSave: (Companion.AgentWatcher) -> Void
 
     @State private var useActiveHours = false
     @State private var startHour = 8
@@ -556,10 +472,10 @@ struct MobileDeskAgentWatcherEditorSheet: View {
                     Picker(isThreadsWatcher ? "When threads change" : "Delivery", selection: $watcher.mode) {
                         if isThreadsWatcher {
                             Text("Quiet sync · ask on follow-ups").tag("askInChat")
-                            Text("Sync memory & Desk silently only").tag("quietTriage")
+                            Text("Sync memory silently only").tag("quietTriage")
                         } else {
                             Text("Ask me in chat").tag("askInChat")
-                            Text("Quiet triage to Desk").tag("quietTriage")
+                            Text("Quiet triage to memory").tag("quietTriage")
                         }
                     }
                 }
@@ -610,7 +526,7 @@ struct MobileDeskAgentWatcherEditorSheet: View {
                     Text(isThreadsWatcher ? "Filtering & Guidance" : "Smart Filtering")
                 } footer: {
                     Text(isThreadsWatcher
-                         ? "Silently keeps memory and Desk cards synced without pinging you unless an external follow-up or cross-thread handoff comes up."
+                         ? "Silently keeps memory synced without pinging you unless an external follow-up or cross-thread handoff comes up."
                          : "Skips newsletters, receipts, calendar replies, and automated alerts before messaging you. Add plain-English instructions above.")
                 }
             }
@@ -664,12 +580,11 @@ struct MobileDeskAgentWatcherEditorSheet: View {
     }
 }
 
-
-/// Circular profile picture for a Desk Agent on mobile, cached in MobileImageCache
+/// Circular profile picture for an Agent on mobile, cached in MobileImageCache
 /// and falling back to its tinted scope icon when unset.
 struct MobileAgentAvatar: View {
     @Environment(MobileStore.self) private var store
-    let agent: Companion.DeskAgent
+    let agent: Companion.Agent
     var size: CGFloat = 36
 
     @State private var image: UIImage?
@@ -707,12 +622,12 @@ struct MobileAgentAvatar: View {
                 image = nil
                 return
             }
-            image = await store.deskAgentAvatar(agent.id, updatedAt: agent.avatarUpdatedAt)
+            image = await store.agentAvatar(agent.id, updatedAt: agent.avatarUpdatedAt)
         }
     }
 }
 
-/// Top-level mobile Agents list: scoped Agents kept separate from Projects, Studios, and Chats.
+/// Top-level mobile Agents list: scoped Agents kept separate from Projects, Hubs, and Chats.
 /// Tapping any Agent opens its live conversation in the surrounding ChatListView detail pane.
 struct MobileAgentsList: View {
     @Environment(MobileStore.self) private var store
@@ -721,14 +636,13 @@ struct MobileAgentsList: View {
     let listSearchField: AnyView?
     let agentChats: [Companion.ChatSummary]
     @Binding var adding: Bool
-    var onOpenDesk: ((Companion.DeskTagFilter) -> Void)? = nil
     let open: (Companion.ChatSummary) -> Void
     let openByID: (UUID) -> Void
     var openOnHost: ((Companion.ChatSummary, MobileStore) -> Void)? = nil
     var openByIDOnHost: ((UUID, MobileStore) -> Void)? = nil
 
-    private struct HostedDeskAgent: Identifiable {
-        let agent: Companion.DeskAgent
+    private struct HostedAgent: Identifiable {
+        let agent: Companion.Agent
         let owner: MobileStore
         var id: String { "\(owner.computerKey)-\(agent.id.uuidString)" }
     }
@@ -745,10 +659,10 @@ struct MobileAgentsList: View {
     }
 
     private var isMultiHost: Bool { pairedStores.count > 1 }
-    private var deskHost: MobileStore { store.hosts?.deskHost ?? store }
+    private var primaryHost: MobileStore { store.hosts?.primaryStudioHost ?? store }
 
     private var orderedStores: [MobileStore] {
-        let preferred = deskHost
+        let preferred = primaryHost
         return pairedStores.sorted { a, b in
             let pa = a === preferred ? 0 : (a === store ? 1 : 2)
             let pb = b === preferred ? 0 : (b === store ? 1 : 2)
@@ -764,60 +678,20 @@ struct MobileAgentsList: View {
         if let openByIDOnHost { openByIDOnHost(id, owner) } else { openByID(id) }
     }
 
-    private struct DeskCounts {
-        let needsYou: Int
-        let todo: Int
-        let working: Int
-        let onHold: Int
-        let ready: Int
-
-        var attention: Int { needsYou + todo }
-        var openTotal: Int { needsYou + todo + working + onHold + ready }
-
-        var summary: String {
-            let active = needsYou + working + ready
-            var parts: [String] = []
-            if needsYou > 0 { parts.append("\(needsYou) need\(needsYou == 1 ? "s" : "") you") }
-            if todo > 0 { parts.append("\(todo) to do") }
-            if active > 0 { parts.append("\(active) active") }
-            if onHold > 0 { parts.append("\(onHold) waiting") }
-            return parts.isEmpty ? "All clear" : parts.joined(separator: " \u{00B7} ")
-        }
-    }
-
-    private func deskFilter(for agent: Companion.DeskAgent) -> Companion.DeskTagFilter {
-        Companion.DeskTagFilter.forAgent(agent)
-    }
-
-    private func deskCounts(for filter: Companion.DeskTagFilter, on owner: MobileStore) -> DeskCounts {
-        guard let desk = owner.latestDesk ?? deskHost.latestDesk else {
-            return DeskCounts(needsYou: 0, todo: 0, working: 0, onHold: 0, ready: 0)
-        }
-        return DeskCounts(
-            needsYou: desk.needsYou.filter { filter.matches($0.place) }.count,
-            todo: desk.incoming.filter { filter.matches($0.proposed) }.count,
-            working: desk.working.filter { filter.matches($0.place) }.count,
-            onHold: (desk.onHold ?? []).filter { filter.matches($0.place) }.count,
-            ready: (desk.ready ?? []).filter { filter.matches($0.place) }.count
-        )
-    }
-
-    @State private var cachedPlacesByHost: [String: [Companion.DeskPlace]] = [:]
-    @State private var editing: HostedDeskAgent?
-    @State private var viewingMemoryFor: HostedDeskAgent?
+    @State private var editing: HostedAgent?
+    @State private var viewingMemoryFor: HostedAgent?
     @State private var runningIDs: Set<UUID> = []
-    @State private var migrating = false
     @State private var actionProblem: String?
 
-    private var hostedAgents: [HostedDeskAgent] {
-        var result: [HostedDeskAgent] = []
+    private var hostedAgents: [HostedAgent] {
+        var result: [HostedAgent] = []
         var seenAgentIDs = Set<UUID>()
         var seenSessionIDs = Set<UUID>()
         for owner in orderedStores {
-            for agent in owner.latestDesk?.agents ?? [] {
+            for agent in owner.latestAgents?.agents ?? [] {
                 guard seenAgentIDs.insert(agent.id).inserted,
                       seenSessionIDs.insert(agent.sessionID).inserted else { continue }
-                result.append(HostedDeskAgent(agent: agent, owner: owner))
+                result.append(HostedAgent(agent: agent, owner: owner))
             }
         }
         return result
@@ -834,7 +708,7 @@ struct MobileAgentsList: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func childChats(for agent: Companion.DeskAgent, on owner: MobileStore) -> [Companion.ChatSummary] {
+    private func childChats(for agent: Companion.Agent, on owner: MobileStore) -> [Companion.ChatSummary] {
         let all = (owner.chatList?.groups ?? []).flatMap(\.chats)
         let ownAgents = ownerAgentChats(for: owner)
         var seen = Set<UUID>([agent.sessionID])
@@ -853,7 +727,7 @@ struct MobileAgentsList: View {
         }
     }
 
-    private var filteredAgents: [HostedDeskAgent] {
+    private var filteredAgents: [HostedAgent] {
         guard !needle.isEmpty else { return hostedAgents }
         return hostedAgents.filter { item in
             let agent = item.agent
@@ -891,7 +765,7 @@ struct MobileAgentsList: View {
     }
 
     private var scopeColors: [String: Color] {
-        DeskScopeColor.assign(hostedAgents.map(\.agent.primaryScopeColorKey))
+        ScopeColor.assign(hostedAgents.map(\.agent.primaryScopeColorKey))
     }
 
     private func refreshAllHosts(force: Bool = false) async {
@@ -899,9 +773,9 @@ struct MobileAgentsList: View {
             for mac in pairedStores {
                 group.addTask { @MainActor in
                     if force { await mac.loadChats(force: true) }
-                    _ = try? await mac.desk()
-                    if let places = try? await mac.deskPlaces() {
-                        cachedPlacesByHost[mac.computerKey] = places
+                    _ = try? await mac.loadAgents()
+                    if force || mac.hubList == nil {
+                        await mac.loadHubs()
                     }
                     if force || mac.skills.isEmpty {
                         await mac.loadSkills()
@@ -921,7 +795,7 @@ struct MobileAgentsList: View {
                     if let problem = mac.problem {
                         MobileProblemCard(isMultiHost ? "\(mac.computerLabel): \(problem)" : problem, updated: mac.chatsUpdatedAt) {
                             await mac.loadChats(force: true)
-                            _ = try? await mac.desk()
+                            _ = try? await mac.loadAgents()
                         }
                     }
                 }
@@ -941,7 +815,7 @@ struct MobileAgentsList: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Color(uiColor: .systemGroupedBackground))
-        .environment(\.deskScopeColors, scopeColors)
+        .environment(\.scopeColors, scopeColors)
         .accessibilityIdentifier("agents-page")
         .task {
             await refreshAllHosts(force: false)
@@ -950,11 +824,11 @@ struct MobileAgentsList: View {
             await refreshAllHosts(force: true)
         }
         .sheet(isPresented: $adding) {
-            MobileDeskAgentEditorSheet(existing: nil, initialPlace: nil, places: cachedPlacesByHost[deskHost.computerKey] ?? []) { actionProblem = $0 }
-                .environment(deskHost)
+            MobileAgentEditorSheet(existing: nil, initialScope: nil) { actionProblem = $0 }
+                .environment(primaryHost)
         }
         .sheet(item: $editing) { item in
-            MobileDeskAgentEditorSheet(existing: item.agent, initialPlace: nil, places: cachedPlacesByHost[item.owner.computerKey] ?? []) { actionProblem = $0 }
+            MobileAgentEditorSheet(existing: item.agent, initialScope: nil) { actionProblem = $0 }
                 .environment(item.owner)
         }
         .sheet(item: $viewingMemoryFor) { item in
@@ -976,60 +850,33 @@ struct MobileAgentsList: View {
                 ContentUnavailableView {
                     Label("No Agents yet", systemImage: store.viewIcon(.agents))
                 } description: {
-                    Text("Create a scoped Agent for a Studio, a project, or General work. Each keeps its own chat, memory, and automations.")
+                    Text("Create a scoped Agent for a Hub, a project, or General work. Each keeps its own chat, memory, and automations.")
                 } actions: {
                     Button { adding = true } label: { Label("New Agent", systemImage: "plus") }
                         .buttonStyle(.borderedProminent)
                 }
-                Button {
-                    migrating = true
-                    Task { @MainActor in
-                        defer { migrating = false }
-                        do { _ = try await deskHost.migrateDeskUSAA() }
-                        catch { actionProblem = error.localizedDescription }
-                    }
-                } label: {
-                    Label(migrating ? "Migrating USAA Updates…" : "Migrate USAA Updates", systemImage: "sparkles")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(migrating)
             }
             .padding(.top, 16)
         }
     }
 
-    private static func compactAge(since date: Date) -> String {
+    static func ago(_ date: Date) -> String {
         let s = max(0, Int(Date().timeIntervalSince(date)))
-        if s < 60 { return "Just now" }
+        if s < 60 { return "just now" }
         if s < 3600 { return "\(s / 60)m ago" }
         if s < 86_400 { return "\(s / 3600)h ago" }
         return "\(s / 86_400)d ago"
     }
 
-    private func latestCheckedAt(for agent: Companion.DeskAgent) -> Date? {
-        let watcherLatest = (agent.watchers ?? []).compactMap(\.lastCheckedAt).max()
-        switch (agent.lastCheckedAt, watcherLatest) {
-        case let (a?, b?): return max(a, b)
-        case let (a?, nil): return a
-        case let (nil, b?): return b
-        case (nil, nil): return nil
-        }
-    }
-
-    private func inlineFinding(for agent: Companion.DeskAgent, on owner: MobileStore, waiting: Bool) -> String? {
+    private func inlineFinding(for agent: Companion.Agent) -> String? {
         if !agent.enabled { return "Paused" }
         if let problem = (agent.watchers ?? []).first(where: { $0.enabled && !($0.lastProblem ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.lastProblem {
             return problem.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if waiting, let waitingItem = owner.latestDesk?.needsYou.first(where: { $0.chatID == agent.sessionID }) {
-            let trimmed = waitingItem.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmed.isEmpty { return trimmed }
-        }
         return nil
     }
 
-    private func agentCard(_ item: HostedDeskAgent) -> some View {
+    private func agentCard(_ item: HostedAgent) -> some View {
         let agent = item.agent
         let owner = item.owner
         let summary = ownerAgentChats(for: owner).first(where: { $0.id == agent.sessionID })
@@ -1037,14 +884,11 @@ struct MobileAgentsList: View {
         let isSelected = selectedID == agent.sessionID
         let running = agent.isRunning == true || runningIDs.contains(agent.id) || summary?.isRunning == true
         let waiting = summary?.isWaitingOnYou == true
-        let scopeFilter = deskFilter(for: agent)
-        let scopeCounts = deskCounts(for: scopeFilter, on: owner)
         let scopeTint = scopeColors[agent.primaryScopeColorKey.lowercased()] ?? Color.accentColor
-        let deskTint = scopeCounts.needsYou > 0 ? Color.orange : scopeTint
         let displayScope = agent.displayScopeLabel
         let showScopeSubtitle = !displayScope.isEmpty
             && displayScope.caseInsensitiveCompare(agent.name) != .orderedSame
-        let finding = inlineFinding(for: agent, on: owner, waiting: waiting)
+        let finding = inlineFinding(for: agent)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
@@ -1101,8 +945,6 @@ struct MobileAgentsList: View {
                 }
                 .buttonStyle(.plain)
 
-                // Status / assigned Quick Skill chip: Needs you opens chat, Working shows progress,
-                // and an assigned Quick Skill runs that skill on tap. Otherwise hidden (no Check Now clutter).
                 if waiting {
                     Button {
                         if let summary { openChat(summary, on: owner) } else { openSession(agent.sessionID, on: owner) }
@@ -1140,7 +982,7 @@ struct MobileAgentsList: View {
                         runningIDs.insert(agent.id)
                         Task { @MainActor in
                             defer { runningIDs.remove(agent.id) }
-                            do { _ = try await owner.runDeskAgent(agent.id, skillID: skillID) }
+                            do { _ = try await owner.runAgent(agent.id, skillID: skillID) }
                             catch { actionProblem = error.localizedDescription }
                         }
                     } label: {
@@ -1184,35 +1026,6 @@ struct MobileAgentsList: View {
                 .accessibilityIdentifier("agent-menu-\(agent.id.uuidString)")
             }
 
-            if let onOpenDesk {
-                Button { onOpenDesk(scopeFilter) } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: store.viewIcon(.desk))
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(deskTint)
-                        Text(scopeCounts.openTotal > 0 ? scopeCounts.summary : "Desk")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(scopeCounts.needsYou > 0 ? Color.orange : .primary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(deskTint.opacity(0.12))
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(scopeCounts.openTotal > 0 ? "Open \(agent.allScopesLabel) Desk, \(scopeCounts.summary)" : "Open \(agent.allScopesLabel) Desk")
-                .accessibilityIdentifier("agent-desk-\(agent.id.uuidString)")
-            }
-
             let children = childChats(for: agent, on: owner)
             if !children.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -1247,7 +1060,7 @@ struct MobileAgentsList: View {
     }
 
     @ViewBuilder
-    private func quickSkillMenu(for item: HostedDeskAgent) -> some View {
+    private func quickSkillMenu(for item: HostedAgent) -> some View {
         let agent = item.agent
         let owner = item.owner
         let allSkills = owner.skills.isEmpty ? store.skills : owner.skills
@@ -1304,7 +1117,7 @@ struct MobileAgentsList: View {
     }
 
     @ViewBuilder
-    private func quickSkillMenuItem(_ skill: Companion.SkillSummary, item: HostedDeskAgent) -> some View {
+    private func quickSkillMenuItem(_ skill: Companion.SkillSummary, item: HostedAgent) -> some View {
         Button {
             assignQuickSkill(skill.id, to: item)
         } label: {
@@ -1316,10 +1129,10 @@ struct MobileAgentsList: View {
         }
     }
 
-    private func assignQuickSkill(_ skillID: String, to item: HostedDeskAgent) {
+    private func assignQuickSkill(_ skillID: String, to item: HostedAgent) {
         Task { @MainActor in
             do {
-                _ = try await item.owner.updateDeskAgent(item.agent.id, .init(quickSkillID: skillID))
+                _ = try await item.owner.updateAgent(item.agent.id, .init(quickSkillID: skillID))
             } catch {
                 actionProblem = error.localizedDescription
             }
@@ -1415,9 +1228,9 @@ struct MobileAgentsList: View {
 struct MobileAgentMemorySheet: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    let agent: Companion.DeskAgent
+    let agent: Companion.Agent
 
-    @State private var memory: Companion.DeskAgentMemory?
+    @State private var memory: Companion.AgentMemory?
     @State private var selectedPath: String?
     @State private var editing = false
     @State private var draft = ""
@@ -1425,7 +1238,7 @@ struct MobileAgentMemorySheet: View {
     @State private var saving = false
     @State private var problem: String?
 
-    private var selectedFile: Companion.DeskAgentMemoryFile? {
+    private var selectedFile: Companion.AgentMemoryFile? {
         guard let files = memory?.files else { return nil }
         if let selectedPath, let match = files.first(where: { $0.path == selectedPath }) { return match }
         return files.first
@@ -1500,7 +1313,7 @@ struct MobileAgentMemorySheet: View {
                                 HStack(spacing: 6) {
                                     Text(file.path).font(.caption.monospaced()).foregroundStyle(.secondary)
                                     if let updated = file.updatedAt {
-                                        Text("\u{00B7} Updated \(MobileDeskView.ago(updated))")
+                                        Text("\u{00B7} Updated \(MobileAgentsList.ago(updated))")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -1559,7 +1372,7 @@ struct MobileAgentMemorySheet: View {
         loading = true
         defer { loading = false }
         do {
-            let loaded = try await store.deskAgentMemory(agent.id)
+            let loaded = try await store.agentMemory(agent.id)
             memory = loaded
             problem = nil
             if selectedPath == nil || !loaded.files.contains(where: { $0.path == selectedPath }) {
@@ -1576,7 +1389,7 @@ struct MobileAgentMemorySheet: View {
         Task { @MainActor in
             defer { saving = false }
             do {
-                let updated = try await store.writeDeskAgentMemory(agent.id, path: path, content: draft)
+                let updated = try await store.writeAgentMemory(agent.id, path: path, content: draft)
                 memory = updated
                 problem = nil
                 editing = false

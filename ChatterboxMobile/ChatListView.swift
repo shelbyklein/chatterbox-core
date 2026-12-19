@@ -63,11 +63,6 @@ struct ChatListView: View {
     /// Pages this tab switches between (Chats and All), and the one shown.
     var scopes: [Page] = []
     var scope: Binding<String>? = nil
-    /// Opens the Desk (optionally pre-filtered to a scope) from the Agents tab.
-    var onOpenDesk: ((Companion.DeskTagFilter) -> Void)? = nil
-    /// Initial filter for the Desk when shown inline on the right side of the Agents tab on wide screens.
-    var initialDeskFilter: Companion.DeskTagFilter = .all
-    @State private var inlineDeskFilter: Companion.DeskTagFilter = .all
     @Environment(MobileStore.self) private var store
     /// List rows, or cards two to a row.
     @AppStorage("mobileChatListCards") private var showsCards = false
@@ -311,7 +306,7 @@ struct ChatListView: View {
                 let group = targetStore.chatList?.groups.first { $0.chats.contains { $0.id == id } }
                 let isAgent = group?.kind == .agents
                     || group?.chats.first(where: { $0.id == id })?.agentID != nil
-                    || targetStore.latestDesk?.agents?.contains(where: { $0.sessionID == id }) == true
+                    || targetStore.latestAgents?.agents.contains(where: { $0.sessionID == id }) == true
                 let home: Page = isAgent ? .agents : Page.home(for: group?.kind)
                 guard fixedPage == .activity || (fixedPage == .all && (!isAgent || (store.hosts?.paired.count ?? 0) > 1)) || fixedPage == home else { return }
             }
@@ -322,11 +317,6 @@ struct ChatListView: View {
                 guard !Task.isCancelled, store.pendingChat == id else { return }
                 open(detail.summary, on: targetStore); store.pendingChat = nil; store.pendingChatOwnerKey = nil
             }
-        }
-        .onChange(of: store.activeDeskReveal, initial: true) { _, request in
-            guard request != nil, showsInlineDesk else { return }
-            inlineDeskFilter = .all
-            showThreadList()
         }
         .sheet(item: $promoting) { owned in
             ChatPromotionSheet(target: owned.target) { result in
@@ -577,14 +567,6 @@ struct ChatListView: View {
                 .accessibilityIdentifier("thread-list-title")
             Spacer(minLength: 4)
             MobileThreadSearchButton(open: open, openOnHost: { open($0, on: $1) })
-            if let openDeskAction = effectiveOnOpenDesk {
-                Button { openDeskAction(.all) } label: {
-                    Image(systemName: store.viewIcon(.desk))
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("Open Desk")
-                .accessibilityIdentifier("agents-open-desk")
-            }
             newChatMenu
             if showMenu { pageMenu }
         }
@@ -699,23 +681,7 @@ struct ChatListView: View {
         .accessibilityIdentifier("activity-page")
     }
 
-    /// On wide screens (open Duo, iPad), the Desk sits directly in the right pane beside the
-    /// Agents list; tapping the Desk header icon or an Agent's Desk bar switches/filters it there.
-    private var showsInlineDesk: Bool { page == .agents && sizeClass == .regular }
-
-    private var effectiveOnOpenDesk: ((Companion.DeskTagFilter) -> Void)? {
-        guard onOpenDesk != nil || showsInlineDesk else { return nil }
-        return { filter in
-            if showsInlineDesk {
-                inlineDeskFilter = filter
-                showThreadList()
-            } else {
-                onOpenDesk?(filter)
-            }
-        }
-    }
-
-    /// Top-level Agents list: dedicated category separate from Projects, Studios, and Chats.
+    /// Top-level Agents list: dedicated category separate from Projects, Hubs, and Chats.
     private var agentsPage: some View {
         let chats = (store.chatList?.groups ?? [])
             .filter { $0.kind == .agents }
@@ -726,7 +692,6 @@ struct ChatListView: View {
             listSearchField: listSearchField,
             agentChats: chats,
             adding: $addingAgent,
-            onOpenDesk: effectiveOnOpenDesk,
             open: open,
             openByID: { sessionID in
                 openChatByID(sessionID, on: store)
@@ -1486,7 +1451,7 @@ struct ChatListView: View {
                 if let chat = selectedChat {
                     detailOwner.openAgentBrowser(for: chat.id)
                 } else if page == .agents {
-                    (store.hosts?.deskHost ?? store).openAgentBrowser()
+                    (store.hosts?.primaryStudioHost ?? store).openAgentBrowser()
                 } else {
                     store.openAgentBrowser()
                 }
@@ -1570,14 +1535,6 @@ struct ChatListView: View {
                 .onDisappear {
                     if MobilePushNotifications.shared.readingChat == chat.id { MobilePushNotifications.shared.readingChat = nil }
                 }
-        } else if showsInlineDesk {
-            let deskStore = store.hosts?.deskHost ?? store
-            MobileDeskView(initialFilter: inlineDeskFilter, onBack: nil, embedded: true, onOpenChat: { chatID, owner in
-                openChatByID(chatID, on: owner)
-            })
-            .environment(deskStore)
-            .onAppear { if initialDeskFilter != .all && inlineDeskFilter == .all { inlineDeskFilter = initialDeskFilter } }
-            .onChange(of: initialDeskFilter) { _, next in inlineDeskFilter = next }
         } else {
             ContentUnavailableView {
                 Label("Choose a Session", systemImage: "bubble.left.and.bubble.right")
@@ -1725,11 +1682,6 @@ struct ChatListView: View {
 
     @ViewBuilder private func chatActions(_ chat: Companion.ChatSummary, on owner: MobileStore? = nil) -> some View {
         let target = owner ?? store
-        if target.hasDeskCard(for: chat) {
-            Button { target.revealOnDesk(chatID: chat.id) } label: {
-                Label("Go to Desk", systemImage: "lamp.desk")
-            }
-        }
         // Pins are the Mac's: worktrees, sidechats and work threads stay with their session there.
         if chat.worktreeBranch == nil, chat.sidechatOf == nil, chat.workOf == nil {
             Button { pin(chat, chat.pinnedRank == nil, on: target) } label: {

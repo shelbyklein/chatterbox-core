@@ -37,14 +37,11 @@ struct ProjectAutomation: Codable, Identifiable, Equatable {
     /// nil means the model's default effort.
     var effort: String?
     var createdAt = Date()
-    /// Set only on the in-memory copy used for a manual Desk run, never saved to config.
-    var deskSourceCheck: Bool? = nil
-    var deskSourceCheckIncludeNew: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, projectFolder, reportSessionID, reportSessionTitle, agentID, assistantID
         case title, template, instructions, weekday, hour, minute, enabled, preset
-        case backend, model, effort, createdAt, deskSourceCheck, deskSourceCheckIncludeNew
+        case backend, model, effort, createdAt
     }
 
     init(
@@ -53,15 +50,14 @@ struct ProjectAutomation: Codable, Identifiable, Equatable {
         title: String, template: Template, instructions: String,
         weekday: Int = 2, hour: Int = 9, minute: Int = 0, enabled: Bool = true,
         preset: UUID? = nil, backend: String? = nil, model: String? = nil, effort: String? = nil,
-        createdAt: Date = Date(), deskSourceCheck: Bool? = nil, deskSourceCheckIncludeNew: Bool? = nil
+        createdAt: Date = Date()
     ) {
         self.id = id; self.projectFolder = projectFolder; self.reportSessionID = reportSessionID
         self.reportSessionTitle = reportSessionTitle; self.agentID = agentID
         self.title = title; self.template = template; self.instructions = instructions
         self.weekday = weekday; self.hour = hour; self.minute = minute; self.enabled = enabled
         self.preset = preset; self.backend = backend; self.model = model; self.effort = effort
-        self.createdAt = createdAt; self.deskSourceCheck = deskSourceCheck
-        self.deskSourceCheckIncludeNew = deskSourceCheckIncludeNew
+        self.createdAt = createdAt
     }
 
     init(from decoder: Decoder) throws {
@@ -83,8 +79,6 @@ struct ProjectAutomation: Codable, Identifiable, Equatable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
-        deskSourceCheck = try c.decodeIfPresent(Bool.self, forKey: .deskSourceCheck)
-        deskSourceCheckIncludeNew = try c.decodeIfPresent(Bool.self, forKey: .deskSourceCheckIncludeNew)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -106,8 +100,6 @@ struct ProjectAutomation: Codable, Identifiable, Equatable {
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(effort, forKey: .effort)
         try c.encode(createdAt, forKey: .createdAt)
-        try c.encodeIfPresent(deskSourceCheck, forKey: .deskSourceCheck)
-        try c.encodeIfPresent(deskSourceCheckIncludeNew, forKey: .deskSourceCheckIncludeNew)
     }
 }
 
@@ -142,88 +134,6 @@ struct AutomationRunState: Codable {
 }
 
 enum ProjectAutomations {
-    /// The configured intake used by this Desk. Exact identity only: never run an unrelated
-    /// maintenance routine because its instructions happen to mention mail or tasks.
-    /// The routine the Desk's Check for updates runs: the one it used last (remembered, so a
-    /// rename doesn't lose it: "ClickUp + Outlook morning priorities" became "USAA Updates" on
-    /// 2026-11-19 and the check stopped), else the one by that name, else the one that reads
-    /// ClickUp and Outlook.
-    static let deskSourceKey = "deskSourceRoutineID"
-    static func deskSourceRoutine(in automations: [ProjectAutomation]) throws -> [ProjectAutomation] {
-        let all = routines(in: automations)
-        let defaults = AppPreferences.defaults
-        if let saved = defaults.string(forKey: deskSourceKey),
-           let routine = all.first(where: { $0.contains { $0.id.uuidString == saved } }) {
-            return routine
-        }
-        var matches = all.filter {
-            $0.first?.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                .caseInsensitiveCompare("ClickUp + Outlook morning priorities") == .orderedSame
-        }
-        if matches.isEmpty {
-            matches = all.filter { routine in
-                let text = routine.first?.instructions ?? ""
-                return text.localizedCaseInsensitiveContains("ClickUp") && text.localizedCaseInsensitiveContains("Outlook")
-            }
-        }
-        guard matches.count == 1, let routine = matches.first, let first = routine.first else {
-            throw NSError(domain: "DeskSources", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                matches.isEmpty ? "Set up a routine in Automations that reads ClickUp and Outlook first." : "More than one routine reads ClickUp and Outlook. Keep one source-check routine before checking from the Desk."])
-        }
-        defaults.set(first.id.uuidString, forKey: deskSourceKey)
-        return routine
-    }
-
-    /// One always-on Desk run (plans/always-on-desk.md): just the changes the watchers saw, with
-    /// the Desk's memory, instead of re-reading every source. Same rules as a source check.
-    static func deskEventInstructions(_ configured: String, events: [DeskEvent], memory: DeskMemory) -> String {
-        let list = events.enumerated().map { index, event in
-            var lines = ["\(index + 1). [\(event.kind)] \(event.title)"]
-            if let link = event.link { lines.append("   Link: \(link)") }
-            if !event.detail.isEmpty { lines.append(event.detail.split(separator: "\n").map { "   " + $0 }.joined(separator: "\n")) }
-            lines.append("   Source ref: \(event.source):\(event.sourceEventID)")
-            return lines.joined(separator: "\n")
-        }.joined(separator: "\n\n")
-        return """
-            Always-on Desk run: \(events.count) change\(events.count == 1 ? "" : "s") since the last run. Handle only these; don't re-read every source.
-
-            \(list)
-
-            Your memory (\(memory.directory.path)):
-            \(memory.promptText())
-
-            Your standing rules, from the configured routine:
-            \(configured.trimmingCharacters(in: .whitespacesAndNewlines))
-
-            For this run:
-            - For each change: find the Desk task it belongs to (`desk list --json`, by source reference), and update its source status, or add a genuinely new task with its verified source. A comment or status change on a known task is an update, not a new task.
-            - Check drafts in Ready against the sources already in scope. Only count a verified outgoing message from Shelby matching the draft, recipient or task, and time after preparation. Never infer a send from a missing draft. For an exact match, include its `task` ID and `"status": "sent"` in `updates` without resume. Check every card currently in On hold (including Waiting for response). Only use `"resume": true` when a later incoming reply or independent resolution unblocks a card. Include the task ID, concise status and verified source reference when available. Never auto-complete or archive it. Never resume just because Shelby sent the message that started the wait.
-            - Prepare, don't act outbound: never send or draft-send email, post comments, or change ClickUp. Clear Yes tasks start by themselves.
-            - Keep notes for next time in your memory folder: what you learned about Shelby in `notes/`, per-task progress in `progress/<task>.md`, with a line in `index.md`. Keep `instructions.md` as is unless Shelby asks.
-            - If something needs Shelby now (she's asked something, or a deadline is within 48 hours), tell her with `desk notify --urgent "<one line>"`; otherwise `desk notify "<one line>"` for the morning digest, or nothing if it isn't worth her attention. Check `reported.md` first and don't repeat what she's already been told.
-            - To check back later, set `desk remind <task> --at "<when>" --note "<what to check>"`.
-            - Then submit the manifest as a source check does (below). Zero items is fine.
-
-            \(deskSourceInstructions("", includeNew: true))
-            """
-    }
-
-    static func deskSourceInstructions(_ configured: String, includeNew: Bool) -> String {
-        """
-        \(configured)
-
-        This manual run is Check for updates from the Desk. \(includeNew ? "Find new source tasks as well as updates to existing Desk cards." : "Check existing Desk cards only; do not add new tasks.")
-        - Read only the sources/accounts covered by the configured instructions above. Do not change ClickUp, send/draft email, publish, install anything, or perform the tasks themselves.
-        - Use each source's last verified coverage checkpoint in the existing reports. A last-requested or last-run timestamp is NOT a coverage checkpoint. If a previous pull was partial, resume from the last verified checkpoint; report inaccessible sources and never advance their checkpoint.
-        - Read `desk list --json` before adding anything. Compare its complete `tasks` inventory, including in-progress, waiting-for-Shelby, On hold, Review, silenced and Done tasks; never compare only incoming cards. De-duplicate by source reference, or sender/subject/date when no ID exists; preserve existing tasks and board columns. Update source status and verified links with `desk source REF --status STATUS --url URL --task DESK_ID`. Warn about mismatches; do not complete or archive existing tasks.
-        - Check drafts in Ready against the sources already in scope. Only count a verified outgoing message from Shelby matching the draft, recipient or task, and time after preparation. Never infer a send from a missing draft. For an exact match, include its `task` ID and `"status": "sent"` in `updates` without resume. Check every card currently in On hold (including Waiting for response). Only use `"resume": true` when a later incoming reply or independent resolution unblocks a card. Include the task ID, concise status and verified source reference when available. Never auto-complete or archive it. Never resume just because Shelby sent the message that started the wait.
-        - For genuinely new tasks, preserve the verified source reference/title/link, propose the correct place and score preparation confidence yes/no with a reason. Clear, bounded preparation is Yes even when publication, sending or follow-up needs final approval; score No only for a real blocker to preparation or an outbound-only task with no useful preparatory deliverable. Outbound approval remains required. Never invent IDs, links, successful coverage or new work when nothing changed.
-        - Keep each card short: `text` is the action in a few words ("Format the Tactical Plan deck"); `note` is one plain sentence under 140 characters saying who asked and when, and the one thing to know ("Nicole, Nov 24 10:35: make it cohesive, highlights per objective."). Leave out sources, links, evidence and coverage notes: the source fields and the report carry those.
-        - Parse each individual actionable request into its own Desk item. A summary in this chat is not delivery. Write a JSON manifest with `items` (Desk add fields: text, place, note, origin, originTitle, originURL, confidence, reason), `updates` (Desk source fields: ref, status, title, url, task, replyFrom, resume), and `unavailable` (source names/reasons that could not be fully checked). Use an empty array for any empty group. Do not invent source IDs; when unavailable, preserve sender, subject and date in the note and reuse the exact existing item rather than creating another.
-        - Save the manifest to a local file, then run `desk ingest FILE`. It applies the individual items/updates and returns the persisted receipt. Include every source that could not be checked in `unavailable`; zero new items is valid when nothing changed. Correct validation errors and retry the same manifest safely. Do not call the check successful unless ingestion succeeds with no unavailable sources. Leave existing verified checkpoints unchanged for every partial source.
-        - End with the receipt's counts and any unavailable sources. The service dismisses a successful check; do not ask Shelby to open another report chat or start a reporting reply.
-        """
-    }
     /// The automations, as set in the app (Automations… on a project).
     static var configFile: URL { RuntimePaths.data.appendingPathComponent("Automations.json") }
     /// Their runs, as recorded by the background service.
@@ -434,8 +344,8 @@ enum ProjectAutomations {
         return routine.map(\.id)
     }
 
-    /// Assign every weekday of a routine to a Desk Agent, routing reports to its persistent session.
-    @discardableResult static func setAgent(_ id: UUID, agent: Companion.DeskAgent,
+    /// Assign every weekday of a routine to a Hub Agent, routing reports to its persistent session.
+    @discardableResult static func setAgent(_ id: UUID, agent: Companion.Agent,
                                             in automations: inout [ProjectAutomation]) -> [UUID] {
         guard let routine = routines(in: automations).first(where: { $0.contains { $0.id == id } }) else { return [] }
         let ids = Set(routine.map(\.id))
@@ -469,9 +379,9 @@ enum ProjectAutomations {
 
     /// The message each run sends to the Automation thread.
     static func message(for automation: ProjectAutomation, manual: Bool, now: Date = Date(),
-                        agent: Companion.DeskAgent? = nil) -> String {
+                        agent: Companion.Agent? = nil) -> String {
         if let agent {
-            let memory = DeskMemory.forAgent(agent.id)
+            let memory = AgentMemory.forAgent(agent.id)
             memory.ensure(agentName: agent.name, scopeLabel: agent.scopeLabel)
             return agentRunInstructions(automation.instructions, title: automation.title,
                                         agent: agent, memory: memory, manual: manual, now: now)
@@ -482,8 +392,6 @@ enum ProjectAutomations {
         \(automation.instructions.trimmingCharacters(in: .whitespacesAndNewlines))
 
         Rules for every automation run:
-        - Before adding work, read `desk list --json` and compare the complete `tasks` inventory across every column, including work in progress, waiting for Shelby, Review, silenced and Done. Reuse existing tasks by source identity (or verified sender/subject/date without an ID); update source status with `desk source`, preserving their thread and column. A changed title or an unfinished source is not a new task.
-        - When adding email or ClickUp work to the Desk, preserve its source: `desk add ... --source email:<message id>` or `--source clickup:<task id or link>`, with `--source-title` and `--source-url` for the verified original web link. Report source status using `desk source <ref> --status "<status>" --url "<verified link>"`. Never invent an ID or URL; if the source provides neither, retain sender, subject and date in the note and explicitly report that a direct link is unavailable. Do not send email or change ClickUp to obtain a link.
         - Report what you found first, and ask before changing anything: ask with your question tool and wait for my answer.
         - Never change staging or production without my explicit approval, for that environment.
         - Back up before you change anything, and say where the backup is.
@@ -491,31 +399,25 @@ enum ProjectAutomations {
         """
     }
 
-    /// Scoped instructions for a Desk Agent automation run, including its isolated memory folder.
+    /// Scoped instructions for a Hub Agent automation run, including its isolated memory folder.
     static func agentRunInstructions(_ configured: String, title: String,
-                                     agent: Companion.DeskAgent,
-                                     memory: DeskMemory, manual: Bool, now: Date = Date()) -> String {
+                                     agent: Companion.Agent,
+                                     memory: AgentMemory, manual: Bool, now: Date = Date()) -> String {
         let body = configured.trimmingCharacters(in: .whitespacesAndNewlines)
         return """
-        Desk Agent run: \(agent.name) — \(title) (\(manual ? "started by hand" : "scheduled"), \(now.formatted(date: .abbreviated, time: .shortened))).
+        Agent run: \(agent.name) — \(title) (\(manual ? "started by hand" : "scheduled"), \(now.formatted(date: .abbreviated, time: .shortened))).
         Scope: \(agent.scopeLabel) (\(agent.scopeKind))
 
-        \(body.isEmpty ? "Check your configured sources and keep \(agent.scopeLabel) Desk cards accurate and up to date." : body)
+        \(body.isEmpty ? "Check your configured sources and keep \(agent.scopeLabel) memory and active threads accurate and up to date." : body)
 
         Your isolated memory (\(memory.directory.path)):
         \(memory.promptText())
 
         Rules for this Agent run:
-        - Start by inspecting `desk list --mine --json` (and `desk list --json` if checking for cross-scope duplicates). The JSON includes both `tasks` in your scope and `threads` (active and recently archived Chatterbox threads in \(agent.scopeLabel)). Update existing cards instead of creating duplicates.
-        - Maintain your project memory file (`\(memory.directory.appendingPathComponent("projects.md").path)`) on every run: keep `## Current Projects` and `## Past Projects` accurate with each project's name, status, Desk task ID, linked Chatterbox thread ID & title, external source references (ClickUp/email/GitHub), key stakeholders, and concise durable context. Move completed or archived projects into `## Past Projects` with their completion date and outcome so you always remember past work.
-        - Delegate new updates to the right thread when possible: whenever you pull new data (an email reply, ClickUp comment/status change, proof feedback, new asset/link, deadline change, or resolved blocker) that belongs to a project with an **active (non-archived) Chatterbox thread** (from `projects.md` or `desk list --mine --json`'s `tasks`/`threads`), send a concise, factual summary straight to that thread with `tell "<CHAT_ID>" "<what arrived, who sent it, when, and any verified links>"`. Keep delegated messages informational (never tell another thread to act outbound without Shelby's approval), never `tell` archived threads, and record what you delegated in `projects.md` or `reported.md` so you never send the same update twice.
-        - To update an existing card in your scope, use `desk update <TASK_ID> [--note ...] [--append-note ...] [--goal ...] [--hold [reason] | --resume]`.
-        - To add a genuinely new task (when no matching card or active thread already covers it), use `desk add "Short action" --note "One concise line" [--source ...] [--source-title ...] [--source-url ...]`. Cards you add automatically tag \(agent.scopeLabel) and land in To do waiting for Shelby (never auto-started).
-        - If an upstream source (ClickUp, email, GitHub, etc.) marks a tracked card complete, run `desk suggest-done <TASK_ID> --reason "Short explanation"` so Shelby gets a one-tap Mark Done button — never close or delete cards silently.
-        - Check drafts in Ready against the sources already in scope. Only count a verified outgoing message from Shelby matching the draft, recipient or task, and time after preparation. Never infer a send from a missing draft. Run `desk source --task <TASK_ID> --status sent` for a confirmed send. Her own send starts Waiting for response. Use `--resume` only for a subsequent reply or independent resolution, and `tell` its active thread if it has one.
+        - Maintain your project memory file (`\(memory.directory.appendingPathComponent("projects.md").path)`) on every run: keep `## Current Projects` and `## Past Projects` accurate with each project's name, status, linked Chatterbox thread ID & title, external source references (ClickUp/email/GitHub), key stakeholders, and concise durable context. Move completed or archived projects into `## Past Projects` with their completion date and outcome so you always remember past work.
+        - Delegate new updates to the right thread when possible: whenever you pull new data (an email reply, ClickUp comment/status change, proof feedback, new asset/link, deadline change, or resolved blocker) that belongs to a project with an **active (non-archived) Chatterbox thread**, send a concise, factual summary straight to that thread with `tell "<CHAT_ID>" "<what arrived, who sent it, when, and any verified links>"`. Keep delegated messages informational (never tell another thread to act outbound without Shelby's approval), never `tell` archived threads, and record what you delegated in `projects.md` or `reported.md` so you never send the same update twice.
         - Never act outbound: do not send emails, post comments, mutate ClickUp/GitHub, or publish anything without Shelby's explicit approval.
         - Update your memory folder (`projects.md`, `notes/`, `progress/`, `index.md`) when you learn durable context or checkpoints. Keep `instructions.md` unchanged unless Shelby asked.
-        - Only call `desk notify --urgent "..."` if something genuinely needs Shelby now or is due within 48 hours.
         - End with a tight 1–4 bullet summary of what changed (including any updates delegated to project threads), or `No changes.` if nothing changed.
         """
     }

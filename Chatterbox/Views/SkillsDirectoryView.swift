@@ -6,7 +6,7 @@ import SwiftUI
 /// create new skills, import existing folders or external CLI skills, and edit `SKILL.md` in place.
 struct SkillsDirectoryView: View {
     @Environment(AppModel.self) private var model
-    private var desk: DeskModel { .shared }
+    private var agentModel: AgentModel { .shared }
     private var catalog: SkillCatalogModel { .shared }
 
     @State private var searchText = ""
@@ -529,7 +529,7 @@ struct SkillsDirectoryView: View {
         catalog.reload()
         savedSets = ToolScopes.load()
         tagRegistry = ContextTags.load()
-        if desk.agents.isEmpty { desk.refresh() }
+        if agentModel.agents.isEmpty { agentModel.refresh() }
         Task.detached(priority: .utility) {
             let found = ToolDiscovery.discover(projectFolder: nil).filter { $0.kind == .skill }
             await MainActor.run { externalSkills = found }
@@ -662,7 +662,7 @@ private struct SkillAssignmentsPopover: View {
     let onToggle: (ToolScope, Bool) -> Void
 
     @Environment(AppModel.self) private var model
-    private var desk: DeskModel { .shared }
+    private var agentModel: AgentModel { .shared }
     @State private var filter = ""
 
     private var spaces: [(name: String, hubName: String, folder: String)] {
@@ -726,7 +726,7 @@ private struct SkillAssignmentsPopover: View {
                         }
                     }
 
-                    let agents = desk.agents.filter { matches($0.name) }
+                    let agents = agentModel.agents.filter { matches($0.name) }
                     if !agents.isEmpty {
                         section("Agents") {
                             ForEach(agents) { agent in

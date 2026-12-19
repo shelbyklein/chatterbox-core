@@ -225,7 +225,7 @@ final class ProjectIssueStore {
         }
         guard let front = frontSession(of: folder), let model else { throw Failure(status: 404, message: "This project has no open session to start from.") }
         let session: ChatSession
-        do { session = try model.newWorkThread(of: front, title: "#\(record.number) \(DeskStore.title(record.title))") }
+        do { session = try model.newWorkThread(of: front, title: "#\(record.number) \(WorkThreadStore.title(record.title))") }
         catch { throw Failure(status: 503, message: "Could not save the new work thread.") }
         if let agent, let backend = Backend(rawValue: agent.lowercased()), backend != session.record.backend { session.setBackend(backend) }
         try link(id, in: folder, to: session.id)

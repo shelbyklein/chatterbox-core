@@ -241,11 +241,8 @@ struct ConversationRecord: Codable {
     var pcErrand: Bool?
     /// Set on a project's Automation thread: the automation it runs (see ProjectAutomations).
     var automationID: UUID?
-    /// Set on a Desk Agent's persistent chat and its automation sidequest runs.
+    /// Set on a Hub Agent's persistent chat and its automation sidequest runs.
     var agentID: UUID? = nil
-    /// A manual Desk source run: its result is ingested directly, without a parent reply.
-    var deskSourceCheck: Bool? = nil
-    var deskSourceCheckIncludeNew: Bool? = nil
     /// A work thread (plans/work-threads.md): the front thread it reports to, the last reply
     /// already reported, and when it last reported by itself (`work report`), so the reply
     /// that ends that turn isn't sent again (see ChatSession+Work).
@@ -437,7 +434,6 @@ struct ConversationRecord: Codable {
         case projectFolder, worktreeOf, worktreeBranch, sidechatOf, parentContext
         case sidequestOf, sidequestTask, sidequestReturned, pcErrand, automationID
         case agentID = "assistantID"
-        case deskSourceCheck, deskSourceCheckIncludeNew
         case workOf, workReported, workReportedAt, workTurnEndedAt, workPendingSince
         case pressureHold, pendingAutomaticMessages, autoResumeQueued, autoResumePausedReason
         case sidechatFolder, sidechatProjectFolder, convertedProjectFolder

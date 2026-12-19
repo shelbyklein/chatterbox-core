@@ -14,7 +14,7 @@ struct ScopeEnablementView: View {
     let onToggle: (_ scope: ToolScope, _ parentScopes: [ToolScope], _ newValue: Bool) -> Void
 
     @Environment(AppModel.self) private var model
-    private var desk: DeskModel { .shared }
+    private var agentModel: AgentModel { .shared }
     @State private var scopeFilter = ""
     @State private var activeOnly = false
     @State private var expandedHubs: Set<UUID> = []
@@ -225,7 +225,7 @@ struct ScopeEnablementView: View {
     }
 
     @ViewBuilder private var agents: some View {
-        let visible: [(agent: Companion.DeskAgent, parents: [ToolScope])] = desk.agents.compactMap { agent in
+        let visible: [(agent: Companion.Agent, parents: [ToolScope])] = agentModel.agents.compactMap { agent in
             guard matches(agent.name) || matches(agent.displayScopeLabel) else { return nil }
             let parents = ToolScopes.agentParentScopes(for: agent)
             guard passesActiveFilter(.agent(agent.id), parents: parents) else { return nil }
@@ -237,7 +237,7 @@ struct ScopeEnablementView: View {
                     ForEach(visible, id: \.agent.id) { entry in
                         scopeCell(entry.agent.name, subtitle: entry.agent.displayScopeLabel,
                                   scope: .agent(entry.agent.id), parents: entry.parents) {
-                            DeskAgentAvatar(agent: entry.agent, size: 22).accessibilityHidden(true)
+                            AgentAvatar(agent: entry.agent, size: 22).accessibilityHidden(true)
                         }
                     }
                 }
@@ -508,7 +508,7 @@ struct ScopeEnablementView: View {
 
 struct MCPServersSettingsView: View {
     @Environment(AppModel.self) private var model
-    private var desk: DeskModel { .shared }
+    private var agentModel: AgentModel { .shared }
 
     @State private var sets: [String: ToolSet] = [:]
     @State private var tagRegistry = ContextTags.load()
@@ -999,7 +999,7 @@ struct MCPServersSettingsView: View {
     private func reload() {
         sets = ToolScopes.load()
         tagRegistry = ContextTags.load()
-        if desk.agents.isEmpty { desk.refresh() }
+        if agentModel.agents.isEmpty { agentModel.refresh() }
         Task.detached(priority: .userInitiated) {
             let found = ToolDiscovery.discover(projectFolder: nil).filter { $0.kind == .server }
             await MainActor.run { externalServers = found }
@@ -1011,7 +1011,7 @@ struct MCPServersSettingsView: View {
 
 struct ConnectorsSettingsView: View {
     @Environment(AppModel.self) private var model
-    private var desk: DeskModel { .shared }
+    private var agentModel: AgentModel { .shared }
 
     @State private var sets: [String: ToolSet] = [:]
     @State private var tagRegistry = ContextTags.load()
@@ -1266,7 +1266,7 @@ struct ConnectorsSettingsView: View {
     private func reload() {
         sets = ToolScopes.load()
         tagRegistry = ContextTags.load()
-        if desk.agents.isEmpty { desk.refresh() }
+        if agentModel.agents.isEmpty { agentModel.refresh() }
         connectors = ToolDiscovery.connectors()
     }
 }

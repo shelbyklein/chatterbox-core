@@ -68,14 +68,12 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         static let automations = NSToolbarItem.Identifier("chatterbox.automations")
         static let browser = NSToolbarItem.Identifier("chatterbox.browser")
         static let feedback = NSToolbarItem.Identifier("chatterbox.feedback")
-        /// Home's Desk (DeskView.swift): what needs you, work to place, what's working.
-        static let desk = NSToolbarItem.Identifier("chatterbox.desk")
         /// How hard the Mac is working (MacPressureViews.swift): a dot, "Mac busy" under pressure.
         static let pressure = NSToolbarItem.Identifier("chatterbox.pressure")
-        /// The main views on the left, then the Desk; usage and the
+        /// The main views on the left; usage and the
         /// terminal; Settings, then New Chat (+) by itself at the far right. The thread sidebar
         /// toggle lives inside the session header.
-        static let all: [NSToolbarItem.Identifier] = [title, views, desk, .flexibleSpace,
+        static let all: [NSToolbarItem.Identifier] = [title, views, .flexibleSpace,
                                                        pressure, browser, automations, usage, terminal, feedback, .space, settings, .space, newChat]
         static let chat: [NSToolbarItem.Identifier] = [usage, images, terminal]
     }
@@ -159,35 +157,17 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             }
         }
         track()
-        if Flavor.current == .dev, !devDemoFired {
-            devDemoFired = true
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .seconds(2))
-                guard let self, self.window?.isVisible == true else { return }
-                DeskModel.shared.triggerPreviewUpdate()
-                try? await Task.sleep(for: .seconds(4))
-                guard self.window?.isVisible == true else { return }
-                DeskModel.shared.triggerPreviewUpdate()
-            }
-        }
     }
     private var replaced: NSKeyValueObservation?
     private var pageObserver: NSObjectProtocol?
     private var lastHomePage: String?
-    /// Home's left-column choice: the Desk has its own title and button.
     private var lastHomeSelection: String?
-    private var lastDeskCount: Int?
-    private var deskIconTint: NSColor?
-    private var lastDeskUpdateSequence = 0
-    private var devDemoFired = false
-    private let deskTooltip = DeskUpdateTooltipController()
     private var lastBrowserRunning: Bool?
     private var recentReinstalls: [Date] = []
     private var lastViewCounts: Attention.ViewCounts?
     /// The view button apply() last highlighted; a click changes one, which tells pickView which.
     private var viewIndex = 0
     private var lastViewIcons: [String] = []
-    private var lastDeskIcon: String?
 
     /// Fixed-size icons reserve badge space even when the count is zero.
     private static func viewImage(_ symbol: String, count: Int, tint: NSColor? = nil) -> NSImage {
@@ -269,7 +249,6 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         let fullWorkspace = client.active && !client.inChats
         if showingStudio != fullWorkspace {
             showingStudio = fullWorkspace
-            deskTooltip.dismissImmediately()
             let next: [NSToolbarItem.Identifier] = showingStudio ? [ID.title, .flexibleSpace, ID.studioHost] : defaultItems
             for index in toolbar.items.indices.reversed() { toolbar.removeItem(at: index) }
             for (index, item) in next.enumerated() { toolbar.insertItem(withItemIdentifier: item, at: index) }
@@ -284,9 +263,8 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         }
         let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
         let session = overview || client.active ? nil : bridge.session
-        let desk = model.showingDesk
         let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
-            : model.showingHome ? (desk ? "Desk" : "Studios")
+            : model.showingHome ? "Studios"
             : client.active ? client.selectedTitle ?? ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer)
             : model.selected?.title ?? session?.title ?? (model.showingHubs ? (model.hub(model.selectedHubID)?.name ?? "Hubs") : model.showingAgentsSidebar ? "Agents" : Flavor.current.appName)
         if window?.title != title { window?.title = title }
@@ -297,7 +275,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
 
         // Which of the left-hand views is showing; none while Settings is.
         if let views = items[ID.views] as? NSToolbarItemGroup {
-            let index = model.showingArchive || model.showingSettings || model.showingAutomations || model.showingCommandCenter || desk || model.showingHome ? -1
+            let index = model.showingArchive || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome ? -1
                 : model.showingActivity ? 0
                 : model.showingAgentsSidebar ? 3
                 : model.showingHubs ? 1
@@ -318,14 +296,14 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
                     } else if i == 1 {
                         subitem.toolTip = "Hubs (⌘2)" + (values[i] > 0 ? " · \(values[i]) Hub threads need you or have new replies" : " · Hubs, Spaces, and Playbooks")
                     } else if i == 3 {
-                        subitem.toolTip = "Agents (⌘4)" + (values[i] > 0 ? " · \(values[i]) agents need you or have new replies" : " · Scoped Desk Agents")
+                        subitem.toolTip = "Agents (⌘4)" + (values[i] > 0 ? " · \(values[i]) agents need you or have new replies" : " · Scoped Hub Agents")
                     } else {
                         subitem.toolTip = MacToolbarView.segments[i].title + " (⌘3)" + (values[i] > 0 ? " · \(values[i]) sessions need you (unseen replies or pending requests)" : " · Nothing waiting for you")
                     }
                 }
             }
         }
-        let selected = model.showingSettings ? ID.settings : model.showingAutomations ? ID.automations : model.showingAgentBrowser ? ID.browser : desk ? ID.desk : nil
+        let selected = model.showingSettings ? ID.settings : model.showingAutomations ? ID.automations : model.showingAgentBrowser ? ID.browser : nil
         if toolbar.selectedItemIdentifier != selected { toolbar.selectedItemIdentifier = selected }
 
         let browserRunning = AgentBrowserClient.shared.isRunning
@@ -333,51 +311,6 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             lastBrowserRunning = browserRunning
             item.image = Self.browserImage(running: browserRunning)
             item.toolTip = "Agent Browser (⌥⌘B) — " + (browserRunning ? "Running (click to view or interact)" : "Stopped (click to open or start)")
-        }
-
-        // The Desk's badge: what needs you and what waits to be placed.
-        let deskCount = DeskModel.shared.badgeCount(in: model)
-        let deskIcon = MacViewIcons.shared.icon(for: .desk)
-        if (deskCount != lastDeskCount || deskIcon != lastDeskIcon), let item = items[ID.desk] {
-            lastDeskIcon = deskIcon
-            lastDeskCount = deskCount
-            item.image = Self.viewImage(deskIcon, count: deskCount, tint: deskIconTint)
-            item.toolTip = Self.deskTip + (deskCount > 0 ? " · \(deskCount) waiting on you or to be placed" : " · Nothing waiting")
-        }
-
-        // Animated status-change tooltip anchored to the Desk icon when items move or update.
-        let seq = DeskModel.shared.updateSequence
-        if seq != lastDeskUpdateSequence {
-            lastDeskUpdateSequence = seq
-            let events = DeskModel.shared.drainTooltipEvents()
-            if let window, window.isVisible {
-                for event in events where !desk || event.isPreview {
-                    deskTooltip.enqueue(
-                        event,
-                        in: window,
-                        anchor: { [weak self] in self?.deskButtonScreenRect() },
-                        onOpen: { [weak self] opened in
-                            guard let self else { return }
-                            if let chatID = opened.chatID, let target = self.model.sessions.first(where: { $0.id == chatID }) {
-                                self.model.openInCurrentSidebar(target)
-                            } else {
-                                self.model.showDesk()
-                            }
-                            self.apply()
-                        },
-                        onStatusColorChange: { [weak self] tint in
-                            guard let self else { return }
-                            self.deskIconTint = tint
-                            if let item = self.items[ID.desk] {
-                                item.image = Self.viewImage(MacViewIcons.shared.icon(for: .desk), count: self.lastDeskCount ?? 0, tint: tint)
-                            }
-                        }
-                    )
-                }
-            }
-        }
-        if desk, !deskTooltip.isShowingPreview {
-            deskTooltip.dismissImmediately()
         }
 
         // Global actions keep their place even when there is no single chat to act on.
@@ -396,7 +329,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { defaultItems }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { defaultItems }
     /// The view buttons mark the view that's showing.
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [ID.settings, ID.automations, ID.browser, ID.desk] }
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [ID.settings, ID.automations, ID.browser] }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -456,10 +389,6 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         case ID.browser:
             item = button(id, "globe", "Browser", "Agent Browser (⌥⌘B) — View and control the persistent headless browser", #selector(toggleAgentBrowser))
             item.image = Self.browserImage(running: AgentBrowserClient.shared.isRunning)
-        case ID.desk:
-            let symbol = MacViewIcons.shared.icon(for: .desk)
-            item = button(id, symbol, "Desk", Self.deskTip, #selector(showDeskPage))
-            item.image = Self.viewImage(symbol, count: 0)
         default:
             return nil
         }
@@ -551,28 +480,6 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         model.showingHome = true
         apply()
     }
-    @objc private func showDeskPage() { deskTooltip.dismissImmediately(); model.showDesk(); apply() }
-
-    /// Locates the native Desk toolbar button's exact screen frame so the animated status tooltip
-    /// points directly up into the Desk icon.
-    private func deskButtonScreenRect() -> NSRect? {
-        guard let window, let root = window.contentView?.superview else { return nil }
-        func findButton(in view: NSView) -> NSView? {
-            if let control = view as? NSControl,
-               control.action == #selector(showDeskPage),
-               control.target as AnyObject? === self {
-                return control
-            }
-            for sub in view.subviews {
-                if let match = findButton(in: sub) { return match }
-            }
-            return nil
-        }
-        guard let buttonView = findButton(in: root) else { return nil }
-        let inWindow = buttonView.convert(buttonView.bounds, to: nil)
-        return window.convertToScreen(inWindow)
-    }
-    private static let deskTip = "Desk: what needs you, work to place, and what's working (\u{2318}0)"
     @objc private func toggleSettings() { model.showingSettings.toggle() }
     @objc private func sendFeedback() { model.startFeedback(from: toolbar.items.first?.view?.window ?? NSApp.keyWindow ?? NSApp.mainWindow) }
     @objc private func toggleAutomations() { model.showingAutomations.toggle(); apply() }

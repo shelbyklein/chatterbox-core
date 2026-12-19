@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-19", changes: [
+            "Removed the Desk board and task columns across Mac, iPhone, and Duo, keeping Hub Agents (Archie, SKD, Playbot, Life Agent), their watchers, memory, and Work Threads in their own clean home.",
             "The Chatterbox tab, Projects list, and Feedback / Screenshot Sidechats on iPhone and Duo now find and route to whichever paired Mac owns the Chatterbox project (such as Mac Studio).",
         ]),
         Day(id: "2026-12-18", changes: [

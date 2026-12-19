@@ -180,17 +180,14 @@ struct StudioCreation: Sendable, Equatable {
     var category: UUID?
     var hub: UUID?
     var space: String?
-    var desk = false
-    var goal: String?
 
     var body: [String: Any] {
-        var values: [String: Any] = ["title": title, "desk": desk]
+        var values: [String: Any] = ["title": title]
         values["backend"] = backend
         values["studio"] = studio?.uuidString
         values["category"] = category?.uuidString
         values["hub"] = hub?.uuidString
         values["space"] = space
-        values["goal"] = goal
         return values
     }
 }
@@ -199,12 +196,12 @@ protocol StudioTransport: Sendable {
     func create(_ request: StudioCreation, operation: UUID) async throws -> StudioThread
     func snapshot(selected: UUID?, knownRevision: Int?, limit: Int) async throws -> StudioSnapshot
     func send(_ text: String, to id: UUID, operation: UUID) async throws
-    func desk(_ body: JSON, timeout: Duration) async throws -> JSON
+    func agents(_ body: JSON, timeout: Duration) async throws -> JSON
     func close() async
 }
 
 extension StudioTransport {
-    func desk(_ body: JSON, timeout: Duration) async throws -> JSON {
+    func agents(_ body: JSON, timeout: Duration) async throws -> JSON {
         throw StudioLinkError.incompatible
     }
 }
@@ -311,8 +308,8 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
         catalog = Data(base64Encoded: line).flatMap { try? decoder.decode(StudioCatalog.self, from: $0) }
         if catalog?.version != 1 { catalog = nil }
         connectedAt = Date()
-        if let hello: Hello = try? call("hello", ["role":"desk-ui"]),
-           hello.role == "desk-ui", hello.version == 1, hello.navigationSummaries == true {
+        if let hello: Hello = try? call("hello", ["role":"agents-ui"]),
+           hello.role == "agents-ui", hello.version == 1, hello.navigationSummaries == true {
             // Authenticated MacBook StudioLink peer with scoped Desk management permission.
         } else {
             let hello: Hello = try call("hello", ["role":"agent"])
@@ -443,7 +440,7 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
         }
     }
 
-    func desk(_ body: JSON, timeout: Duration) async throws -> JSON {
+    func agents(_ body: JSON, timeout: Duration) async throws -> JSON {
         try Task.checkCancellation()
         let comps = timeout.components
         let timeoutSeconds = max(5, TimeInterval(comps.seconds) + TimeInterval(comps.attoseconds) / 1e18)
@@ -457,7 +454,7 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
                     let req = JSON.object([
                         "version": .number(1),
                         "id": .string(id),
-                        "operation": .string("desk"),
+                        "operation": .string("agents"),
                         "body": body
                     ])
                     var data = try req.encoded()

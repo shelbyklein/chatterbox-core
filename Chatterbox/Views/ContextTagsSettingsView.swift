@@ -217,7 +217,7 @@ struct ContextTagsSettingsView: View {
             } header: {
                 Text("Built-in Guides")
             } footer: {
-                Text("Chatterbox keeps its CLI guides (Desk, Agent Browser, Sidequests, Snippets, PC Errands, Work Threads) on disk here so agents read them only when needed.")
+                Text("Chatterbox keeps its CLI guides (Agent Browser, Sidequests, Snippets, Work Threads) on disk here so agents read them only when needed.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

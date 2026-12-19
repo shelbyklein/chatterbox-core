@@ -1,8 +1,16 @@
 import Foundation
 
-/// The first four views share a segmented control. Desk keeps its own badge and animation.
+/// Compact single-line text truncation shared across Engine, Mac, and iOS.
+enum TextClip {
+    static func short(_ text: String, limit: Int = 240) -> String {
+        let flat = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return flat.count > limit ? String(flat.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "\u{2026}" : flat
+    }
+}
+
+/// Top-level views in the Mac toolbar segmented control.
 enum MacToolbarView: String, CaseIterable, Identifiable {
-    case activity, hubs, chats, agents, desk
+    case activity, hubs, chats, agents
     static let preferenceKey = "macToolbarViewIcons"
     static let segments: [Self] = [.activity, .hubs, .chats, .agents]
 
@@ -14,7 +22,6 @@ enum MacToolbarView: String, CaseIterable, Identifiable {
         case .hubs: "atom"
         case .chats: "bubble.left"
         case .agents: "person.2"
-        case .desk: "lamp.desk"
         }
     }
 }
@@ -373,10 +380,6 @@ enum Companion {
         var hubName: String? = nil
         var spaceName: String? = nil
         var threadFolder: String? = nil
-        /// Current open Desk status when this session is linked to an open Desk card
-        /// ("needsYou", "working", "ready", "waiting", "todo"). Nil when not linked,
-        /// completed, or from an older Mac.
-        var deskStatus: String? = nil
 
         /// Effective provider identity for colors and icons ("bedrock" when on Bedrock).
         var displayBackend: String { bedrockModel != nil ? "bedrock" : backend }
@@ -467,8 +470,6 @@ enum Companion {
         /// "working", "needsYou", "ready" (finished, its result reported) or "done" (marked
         /// complete: archived).
         var state: String
-        /// The task it carries on the Desk.
-        var task: UUID? = nil
         var backend: String
         var updatedAt: Date
         /// While it's working, the latest short status line: the step it's on, or what it said
@@ -582,11 +583,6 @@ enum Companion {
         var settings: SettingsRequest? = nil
         /// The name you gave it; empty or missing: named from the first message, as before.
         var title: String? = nil
-        /// Put on the Desk: the new chat carries a task, in the place it's made, named from
-        /// its first message (DeskTaskRequest.follow). Older services ignore it.
-        var desk: Bool? = nil
-        /// Combined goal for the Desk task when `desk == true` (what done looks like together).
-        var deskGoal: String? = nil
     }
 
     /// A model preset, for agents: its nickname and what it switches to.
@@ -663,54 +659,24 @@ enum Companion {
         var spaceFolder: String? = nil
     }
 
-    // MARK: - The Desk (plans/front-desk.md)
+    // MARK: - Hub Agents
 
-    /// The Desk: what needs Shelby, requests waiting to be placed, and what's working. It
-    /// never does work itself; starting a request opens a session in its Studio or project.
-    /// Shown as a board (plans/desk-board.md): To do (`incoming`) · Working · Needs you ·
-    /// Ready to mark complete · Done.
-    struct Desk: Codable {
+    /// Snapshot of all Hub Agents and their live running / watcher status.
+    struct AgentsSnapshot: Codable, Equatable {
         var revision: Int
-        /// What waits on Shelby, less what was silenced.
-        var needsYou: [DeskWaiting]
-        var incoming: [DeskRequest]
-        var working: [DeskWorking]
-        /// Waiting things silenced from the Desk, still waiting in their sessions (an approval
-        /// stays pending). The Mac, which finds approvals in its own sessions, leaves these out.
-        /// Nil from a service older than silencing.
-        var silenced: [DeskWaiting]? = nil
-        /// Sessions that finished their reply and ask nothing, newest first: to mark complete.
-        /// Nil from a service older than the board.
-        var ready: [DeskReady]? = nil
-        /// Tasks marked complete from the board in the last week, newest first. Nil from a
-        /// service older than the board.
-        var done: [DeskDone]? = nil
-        /// Every task linked to a thread (open, and done this week): which thread carries which
-        /// task, for thread menus and the Mac's own Working. Nil from a service older than tasks.
-        var linked: [DeskTask]? = nil
-        /// The existing source-intake routine, not a separate sync engine.
-        var sourcePull: DeskSourcePull? = nil
-        /// Manual holds; nil from services that do not support hold/resume.
-        var onHold: [DeskHeld]? = nil
-        /// Sessions put on the Desk without a task (their questions show in Needs you; other
-        /// sessions without a task don't). Nil from a service older than following.
-        var followed: [UUID]? = nil
-        /// The always-on Desk, while it's on; older Macs leave it out.
-        var watch: DeskWatch? = nil
-        /// Scoped Desk Agents; nil from services older than Agents.
-        var agents: [DeskAgent]? = nil
+        var agents: [Agent]
     }
 
     /// A per-Agent background watcher (e.g. watching Outlook Web in Agent Browser, Apple Mail,
-    /// or ClickUp) with customizable filtering, schedule, and delivery mode.
-    struct DeskAgentWatcher: Codable, Identifiable, Equatable, Hashable, Sendable {
+    /// or Assigned Threads) with customizable filtering, schedule, and delivery mode.
+    struct AgentWatcher: Codable, Identifiable, Equatable, Hashable, Sendable {
         var id: UUID = UUID()
         var name: String = "Email Watcher"
         var enabled: Bool = true
         /// "agentBrowserEmail", "appleMail", "assignedThreads", or "clickup".
         var kind: String = "agentBrowserEmail"
         /// "askInChat" (wake the Agent's chat to summarize and ask Shelby what to do) or
-        /// "quietTriage" (update Desk cards quietly without pinging unless urgent).
+        /// "quietTriage" (update memory/delegations quietly without pinging unless urgent).
         var mode: String = "askInChat"
         /// URL or saved site ID for Agent Browser (e.g. "https://outlook.cloud.microsoft/mail/inbox").
         var url: String = "https://outlook.cloud.microsoft/mail/inbox"
@@ -754,9 +720,9 @@ enum Companion {
 
         var modeLabel: String {
             if kind == "assignedThreads" {
-                return mode == "quietTriage" ? "Sync silently only" : "Quiet sync · ask on follow-ups"
+                return mode == "quietTriage" ? "Sync silently only" : "Quiet sync \u{00B7} ask on follow-ups"
             }
-            return mode == "quietTriage" ? "Quiet triage to Desk" : "Ask me in chat"
+            return mode == "quietTriage" ? "Quiet sync" : "Ask me in chat"
         }
 
         var summaryLine: String {
@@ -769,9 +735,9 @@ enum Companion {
                 parts.append(mode == "quietTriage" ? "Silent sync" : "Ask on follow-ups")
             } else {
                 if smartFilter { parts.append("Smart filter") }
-                parts.append(mode == "quietTriage" ? "Quiet triage" : "Ask in chat")
+                parts.append(mode == "quietTriage" ? "Quiet sync" : "Ask in chat")
             }
-            return parts.joined(separator: " · ")
+            return parts.joined(separator: " \u{00B7} ")
         }
 
         mutating func useOutlookSweep() {
@@ -782,8 +748,8 @@ enum Companion {
             unreadOnly = false
         }
 
-        static func defaultOutlookEmail(name: String = "Email Watcher") -> DeskAgentWatcher {
-            DeskAgentWatcher(
+        static func defaultOutlookEmail(name: String = "Email Watcher") -> AgentWatcher {
+            AgentWatcher(
                 name: name,
                 enabled: true,
                 kind: "agentBrowserEmail",
@@ -797,8 +763,8 @@ enum Companion {
             )
         }
 
-        static func defaultAssignedThreads(name: String = "Assigned Threads") -> DeskAgentWatcher {
-            DeskAgentWatcher(
+        static func defaultAssignedThreads(name: String = "Assigned Threads") -> AgentWatcher {
+            AgentWatcher(
                 name: name,
                 enabled: true,
                 kind: "assignedThreads",
@@ -813,28 +779,28 @@ enum Companion {
         }
     }
 
-    /// One assigned Studio or Project belonging to a Desk Agent.
-    struct DeskAgentScope: Codable, Identifiable, Equatable, Hashable, Sendable {
-        /// "studio" or "project".
+    /// One assigned Hub, Studio, or Project belonging to an Agent.
+    struct AgentScope: Codable, Identifiable, Equatable, Hashable, Sendable {
+        /// "hub", "studio", or "project".
         var kind: String
-        /// Studio UUID string, project folder path, or nil (fallback match by label).
+        /// Hub/Studio UUID string, project folder path, or nil (fallback match by label).
         var scopeID: String? = nil
         var label: String
 
         var id: String { "\(kind):\(scopeID ?? label.lowercased())" }
     }
 
-    /// A scoped Desk Agent: owns one or more Studios/Projects, or General work on the shared Desk.
-    struct DeskAgent: Codable, Identifiable, Equatable, Hashable {
+    /// A scoped Hub Agent: owns one or more Hubs/Studios/Projects, or General scope.
+    struct Agent: Codable, Identifiable, Equatable, Hashable {
         var id: UUID
         var name: String
-        /// Primary scope kind: "studio", "project", or "general" (kept for backwards compatibility).
+        /// Primary scope kind: "hub", "studio", "project", or "general".
         var scopeKind: String
-        /// Primary Studio UUID string, project folder path, or nil for general.
+        /// Primary Hub/Studio UUID string, project folder path, or nil for general.
         var scopeID: String? = nil
         var scopeLabel: String
-        /// All assigned Studios and Projects. Empty/nil with `scopeKind == "general"` means General (all).
-        var scopes: [DeskAgentScope]? = nil
+        /// All assigned Hubs, Studios, and Projects. Empty/nil with `scopeKind == "general"` means General (all).
+        var scopes: [AgentScope]? = nil
         var sessionID: UUID
         /// Default model backend for this agent & its runs ("claude", "codex", "gemini").
         var backend: String? = nil
@@ -844,39 +810,38 @@ enum Companion {
         var createdAt: Date = Date()
         var lastCheckedAt: Date? = nil
         var lastSummary: String? = nil
-        /// Live snapshot metadata (not persisted in desk.json).
+        /// Live snapshot metadata (not persisted in agents.json).
         var isRunning: Bool? = nil
         var automationCount: Int? = nil
         var instructions: String? = nil
         /// Timestamp of the Agent's profile picture (`avatar.png`), nil when unset.
         var avatarUpdatedAt: Date? = nil
         /// Per-Agent background watchers (email, Assigned Threads, etc.) with custom parameters.
-        var watchers: [DeskAgentWatcher]? = nil
+        var watchers: [AgentWatcher]? = nil
         /// Optional canonical skill slug assigned to the Agent card's one-tap quick-action button.
-        /// When nil, no resting "Check now" button is shown on the card.
         var quickSkillID: String? = nil
-        /// Live display name for `quickSkillID` (resolved from SkillCatalog; not persisted in desk.json).
+        /// Live display name for `quickSkillID` (resolved from SkillCatalog; not persisted in agents.json).
         var quickSkillName: String? = nil
 
         /// Resolved assigned scopes (falls back to legacy single `scopeKind`/`scopeID`/`scopeLabel`).
-        var effectiveScopes: [DeskAgentScope] {
+        var effectiveScopes: [AgentScope] {
             if let scopes, !scopes.isEmpty { return scopes }
-            if scopeKind == "studio" || scopeKind == "project" {
+            if scopeKind == "hub" || scopeKind == "studio" || scopeKind == "project" {
                 let lbl = scopeLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-                return [DeskAgentScope(kind: scopeKind, scopeID: scopeID, label: lbl.isEmpty ? name : lbl)]
+                return [AgentScope(kind: scopeKind, scopeID: scopeID, label: lbl.isEmpty ? name : lbl)]
             }
             return []
         }
 
         var isGeneralScope: Bool { effectiveScopes.isEmpty }
-        var primaryScope: DeskAgentScope? { effectiveScopes.first }
+        var primaryScope: AgentScope? { effectiveScopes.first }
 
         /// Compact subtitle for Agent cards (e.g. "USA Archery" or "USA Archery · +2").
         var displayScopeLabel: String {
             let list = effectiveScopes
             if list.isEmpty { return "General" }
             if list.count == 1 { return list[0].label }
-            return "\(list[0].label) · +\(list.count - 1)"
+            return "\(list[0].label) \u{00B7} +\(list.count - 1)"
         }
 
         /// Full comma-separated scope list for tooltips, prompts, and search.
@@ -891,47 +856,43 @@ enum Companion {
             primaryScope?.label ?? scopeLabel
         }
 
-        /// Whether any of this Agent's assigned scopes matches a place by name or Studio UUID.
+        /// Whether any of this Agent's assigned scopes matches a place by name or UUID.
         func matchesPlaceName(_ placeName: String, placeID: UUID? = nil) -> Bool {
             for scope in effectiveScopes {
                 if scope.label.caseInsensitiveCompare(placeName) == .orderedSame { return true }
-                if let placeID, scope.kind == "studio", scope.scopeID == placeID.uuidString { return true }
+                if let placeID, (scope.kind == "hub" || scope.kind == "studio"), scope.scopeID == placeID.uuidString { return true }
             }
             return false
         }
     }
 
-    struct DeskAgentCreateRequest: Codable {
+    struct AgentCreateRequest: Codable {
         var name: String
-        /// "studio", "project", or "general".
+        /// "hub", "studio", "project", or "general".
         var scopeKind: String = "general"
         var scopeID: String? = nil
         var scopeLabel: String? = nil
-        /// Optional multi-scope list (Studios and Projects). When non-empty, supersedes single scope fields.
-        var scopes: [DeskAgentScope]? = nil
+        var scopes: [AgentScope]? = nil
         var backend: String? = nil
         var model: String? = nil
         var effort: String? = nil
         var instructions: String? = nil
-        /// Optionally reuse an existing session (for migrating USAA Updates, etc.).
         var existingSessionID: UUID? = nil
-        var watchers: [DeskAgentWatcher]? = nil
+        var watchers: [AgentWatcher]? = nil
     }
 
-    struct DeskAgentUpdateRequest: Codable {
+    struct AgentUpdateRequest: Codable {
         var name: String? = nil
         var scopeKind: String? = nil
         var scopeID: String? = nil
         var scopeLabel: String? = nil
-        /// When set: empty array sets General; non-empty sets the exact assigned Studios/Projects.
-        var scopes: [DeskAgentScope]? = nil
+        var scopes: [AgentScope]? = nil
         var backend: String? = nil
         var model: String? = nil
         var effort: String? = nil
         var enabled: Bool? = nil
         var instructions: String? = nil
-        var watchers: [DeskAgentWatcher]? = nil
-        /// Set to a skill slug to assign the quick-action button, or "" to clear and hide it.
+        var watchers: [AgentWatcher]? = nil
         var quickSkillID: String? = nil
     }
 
@@ -942,175 +903,26 @@ enum Companion {
         var categories: [String]
     }
 
-    struct DeskAgentMemoryFile: Codable, Identifiable, Hashable {
+    struct AgentMemoryFile: Codable, Identifiable, Hashable {
         var path: String
         var content: String
         var updatedAt: Date? = nil
         var id: String { path }
     }
 
-    struct DeskAgentMemory: Codable {
+    struct AgentMemory: Codable {
         var agentID: UUID
         var directory: String
-        var files: [DeskAgentMemoryFile]
+        var files: [AgentMemoryFile]
     }
 
-    struct DeskAgentMemoryWriteRequest: Codable {
+    struct AgentMemoryWriteRequest: Codable {
         var path: String
         var content: String
     }
 
-    struct DeskAgentAvatarRequest: Codable {
+    struct AgentAvatarRequest: Codable {
         var data: Data
-    }
-
-    struct DeskTaskUpdateRequest: Codable {
-        var title: String? = nil
-        var note: String? = nil
-        var appendNote: String? = nil
-        var goal: String? = nil
-        var place: String? = nil
-        var hold: Bool? = nil
-        var holdReason: String? = nil
-        var resume: Bool? = nil
-        var agentID: UUID? = nil
-        var agentNote: String? = nil
-
-        enum CodingKeys: String, CodingKey {
-            case title, note, appendNote, goal, place, hold, holdReason, resume
-            case agentID, agentNote, assistantID, assistantNote
-        }
-
-        init(
-            title: String? = nil, note: String? = nil, appendNote: String? = nil,
-            goal: String? = nil, place: String? = nil, hold: Bool? = nil,
-            holdReason: String? = nil, resume: Bool? = nil,
-            agentID: UUID? = nil, agentNote: String? = nil
-        ) {
-            self.title = title; self.note = note; self.appendNote = appendNote
-            self.goal = goal; self.place = place; self.hold = hold
-            self.holdReason = holdReason; self.resume = resume
-            self.agentID = agentID; self.agentNote = agentNote
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            title = try c.decodeIfPresent(String.self, forKey: .title)
-            note = try c.decodeIfPresent(String.self, forKey: .note)
-            appendNote = try c.decodeIfPresent(String.self, forKey: .appendNote)
-            goal = try c.decodeIfPresent(String.self, forKey: .goal)
-            place = try c.decodeIfPresent(String.self, forKey: .place)
-            hold = try c.decodeIfPresent(Bool.self, forKey: .hold)
-            holdReason = try c.decodeIfPresent(String.self, forKey: .holdReason)
-            resume = try c.decodeIfPresent(Bool.self, forKey: .resume)
-            agentID = try c.decodeIfPresent(UUID.self, forKey: .agentID) ?? c.decodeIfPresent(UUID.self, forKey: .assistantID)
-            agentNote = try c.decodeIfPresent(String.self, forKey: .agentNote) ?? c.decodeIfPresent(String.self, forKey: .assistantNote)
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encodeIfPresent(title, forKey: .title)
-            try c.encodeIfPresent(note, forKey: .note)
-            try c.encodeIfPresent(appendNote, forKey: .appendNote)
-            try c.encodeIfPresent(goal, forKey: .goal)
-            try c.encodeIfPresent(place, forKey: .place)
-            try c.encodeIfPresent(hold, forKey: .hold)
-            try c.encodeIfPresent(holdReason, forKey: .holdReason)
-            try c.encodeIfPresent(resume, forKey: .resume)
-            try c.encodeIfPresent(agentID, forKey: .agentID)
-            try c.encodeIfPresent(agentNote, forKey: .agentNote)
-        }
-    }
-
-    struct DeskSuggestDoneRequest: Codable {
-        var reason: String
-        var agentID: UUID? = nil
-
-        enum CodingKeys: String, CodingKey { case reason, agentID, assistantID }
-
-        init(reason: String, agentID: UUID? = nil) {
-            self.reason = reason
-            self.agentID = agentID
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            reason = try c.decode(String.self, forKey: .reason)
-            agentID = try c.decodeIfPresent(UUID.self, forKey: .agentID) ?? c.decodeIfPresent(UUID.self, forKey: .assistantID)
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(reason, forKey: .reason)
-            try c.encodeIfPresent(agentID, forKey: .agentID)
-        }
-    }
-
-    struct DeskHeld: Codable, Identifiable, Hashable {
-        /// The task, not its linked thread.
-        var id: UUID
-        var text: String
-        var heldAt: Date
-        var place: String? = nil
-        var chatID: UUID? = nil
-        var note: String? = nil
-        /// Combined goal for this task (what done looks like together).
-        var goal: String? = nil
-        /// Why it's held: "response" when waiting for someone's reply; nil for a plain hold.
-        var reason: String? = nil
-        var isWaitingForResponse: Bool { reason == "response" }
-        /// "Waiting for response" or "On hold": the card's label.
-        var label: String { isWaitingForResponse ? "Waiting for response" : "On hold" }
-        var agentID: UUID? = nil
-        var agentName: String? = nil
-        var lastUpdatedByAgentAt: Date? = nil
-        var lastAgentNote: String? = nil
-        var suggestedDoneReason: String? = nil
-        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
-        var draftTitle: String? = nil
-    }
-
-    /// The always-on Desk's state (plans/always-on-desk.md): what it watches, when each source
-    /// was last checked and any problem, what's waiting, and the next digest. Nil when off.
-    struct DeskWatch: Codable, Equatable {
-        struct Source: Codable, Equatable {
-            var name: String
-            var lastChecked: Date?
-            var problem: String?
-        }
-        var sources: [Source]
-        var pending: Int
-        var running: Bool
-        var nextDigest: Date?
-        var changesToday: Int
-    }
-
-    struct DeskSourcePull: Codable, Equatable {
-        var routineID: UUID? = nil
-        /// When the last pull was requested; this is not a successful coverage watermark.
-        var lastRequestedAt: Date? = nil
-        var threadID: UUID? = nil
-        var isRunning = false
-        var needsYou = false
-        var result: DeskIngestResult? = nil
-        var problem: String? = nil
-    }
-
-    /// A source agent submits individual requests, never a prose report to parse later.
-    struct DeskIngestion: Codable {
-        var items: [DeskAddRequest]
-        var updates: [DeskOriginReport]
-        var unavailable: [String]
-    }
-
-    struct DeskIngestResult: Codable, Equatable {
-        var finishedAt: Date
-        var added: [UUID]
-        var updated: [UUID]
-        var unavailable: [String]
-        var fingerprint: String? = nil
-        var complete: Bool { unavailable.isEmpty }
-        var summary: String { "\(added.count) added · \(updated.count) updated" }
     }
 
     // MARK: Project issue boards (plans/project-issues.md)
@@ -1190,590 +1002,6 @@ enum Companion {
         var type: String? = nil
         var priority: String? = nil
         var status: String? = nil
-    }
-
-    /// Status of an open Desk card linked to a session, shown on Activity cards across Mac and iOS/Duo.
-    /// Raw values match `DeskStatusBadge` ("needsYou", "working", "ready", "waiting", "todo").
-    enum DeskCardStatus: String, Codable, Equatable, Hashable, Sendable {
-        case needsYou
-        case working
-        case ready
-        case waiting
-        case todo
-
-        var shortLabel: String {
-            switch self {
-            case .needsYou: "Needs you"
-            case .working: "Working"
-            case .ready: "Ready"
-            case .waiting: "Waiting"
-            case .todo: "To do"
-            }
-        }
-
-        var accessibilityLabel: String {
-            switch self {
-            case .waiting: "Waiting for response"
-            default: shortLabel
-            }
-        }
-
-        /// Derives an open Desk status from a `Companion.Desk` snapshot for a given session ID.
-        /// Returns nil when the session has no open linked Desk task.
-        static func status(for chatID: UUID, in desk: Companion.Desk?, isRunning: Bool = false) -> DeskCardStatus? {
-            guard let desk,
-                  let openTask = desk.linked?.first(where: { $0.chatID == chatID && $0.completedAt == nil }) else {
-                return nil
-            }
-            if desk.onHold?.contains(where: { $0.id == openTask.id || $0.chatID == chatID }) == true {
-                return .waiting
-            }
-            if desk.needsYou.contains(where: { $0.chatID == chatID }) {
-                return .needsYou
-            }
-            if isRunning || desk.working.contains(where: { $0.id == chatID }) {
-                return .working
-            }
-            return .ready
-        }
-    }
-
-    /// A task linked to its thread (plans/work-threads.md). One task per thread, one thread per task.
-    struct DeskTask: Codable, Identifiable, Hashable {
-        var id: UUID
-        var text: String
-        var chatID: UUID
-        /// Host computer where `chatID` runs when different from the Desk host (e.g. "MacBook").
-        var chatHost: String? = nil
-        /// Combined goal for this task (what done looks like together).
-        var goal: String? = nil
-        /// When it was marked complete (its thread archived); nil while open.
-        var completedAt: Date? = nil
-    }
-
-    /// A session waiting on Shelby, with what it asks.
-    struct DeskWaiting: Codable, Identifiable, Hashable {
-        /// The waiting item (an approval, a plan or questions); the session's id when it's
-        /// waiting on a reply in plain text.
-        var id: UUID
-        var chatID: UUID
-        /// The session's name as the session list shows it: its worktree's branch, its
-        /// project's name, or its own title.
-        var title: String
-        /// The session's Studio or project, if it has one.
-        var place: String?
-        /// "approval", "plan", "questions" or "reply".
-        var kind: String
-        /// What it asks, short.
-        var text: String
-        var questions: [Question]? = nil
-        /// The session's own title, when `title` is its project's or branch's name.
-        var subtitle: String? = nil
-        /// An approval's exact command or files, as its session's card shows them. Nil for
-        /// plans, questions and replies, and from a service older than it.
-        var detail: String? = nil
-        /// The task its thread carries, and what it says; nil: a thread that isn't a task
-        /// (shown here only because it needs you), or a service older than tasks.
-        var task: UUID? = nil
-        var taskText: String? = nil
-        /// Combined goal for this task (what done looks like together).
-        var goal: String? = nil
-        /// Where it came from (a ClickUp task, an email) and whether that agrees with the board
-        /// (plans/source-linked-tasks.md). Nil when it has no source, or from an older service.
-        var origin: DeskOrigin? = nil
-        var check: DeskOriginCheck? = nil
-        /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
-        var autoStarted: Bool? = nil
-        var agentID: UUID? = nil
-        var agentName: String? = nil
-        var lastUpdatedByAgentAt: Date? = nil
-        var lastAgentNote: String? = nil
-        var suggestedDoneReason: String? = nil
-        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
-        var draftTitle: String? = nil
-    }
-
-    /// Where work goes: a Studio, a project (its work starts as a Sidechat of it), or loose.
-    struct DeskPlace: Codable, Hashable, Identifiable {
-        /// "studio", "project" or "loose".
-        var kind: String
-        /// The Studio's id, or the project's own session id; nil for loose.
-        var id: UUID?
-        var name: String
-        /// What belongs there: the Studio's instructions or the project's brief.
-        var detail: String? = nil
-    }
-
-    /// Filtering the Desk board by a Studio/project tag, a multi-scope Agent group, or Untagged.
-    enum DeskTagFilter: Hashable {
-        case all
-        case place(String)
-        case places(label: String, names: [String])
-        case untagged
-
-        static func forAgent(_ agent: DeskAgent) -> DeskTagFilter {
-            let scopes = agent.effectiveScopes
-            if scopes.isEmpty { return .all }
-            if scopes.count == 1 { return .place(scopes[0].label) }
-            return .places(label: agent.name, names: scopes.map(\.label))
-        }
-
-        static func tag(for place: DeskPlace?) -> String? {
-            guard let place, place.kind != "loose" else { return nil }
-            let trimmed = place.name.trimmingCharacters(in: .whitespacesAndNewlines)
-            return trimmed.isEmpty ? nil : trimmed
-        }
-
-        static func tag(for placeName: String?) -> String? {
-            guard let placeName else { return nil }
-            let trimmed = placeName.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || trimmed.caseInsensitiveCompare("Loose session") == .orderedSame { return nil }
-            return trimmed
-        }
-
-        func matches(_ placeName: String?) -> Bool {
-            let normalized = Self.tag(for: placeName)
-            switch self {
-            case .all: return true
-            case .place(let target): return normalized?.caseInsensitiveCompare(target) == .orderedSame
-            case .places(_, let names):
-                guard let normalized else { return false }
-                return names.contains { normalized.caseInsensitiveCompare($0) == .orderedSame }
-            case .untagged: return normalized == nil
-            }
-        }
-
-        func matches(_ place: DeskPlace?) -> Bool {
-            matches(Self.tag(for: place))
-        }
-
-        var title: String {
-            switch self {
-            case .all: "All"
-            case .place(let name): name
-            case .places(let label, _): label
-            case .untagged: "Untagged"
-            }
-        }
-    }
-
-    /// Work waiting to be placed and started.
-    struct DeskRequest: Codable, Identifiable, Hashable {
-        var id: UUID
-        var text: String
-        /// Who asked: "you" (typed at the Desk) or "claude" (the connector); more sources later.
-        var source: String
-        var createdAt: Date
-        /// Where the Desk suggests it goes; nil when nothing clearly fits.
-        var proposed: DeskPlace?
-        /// A line from the asker (why that place, or the plan).
-        var note: String? = nil
-        /// Combined goal for this task (what done looks like together—not an autonomous agent prompt).
-        var goal: String? = nil
-        /// Where it came from (a ClickUp task, an email) and whether that agrees with the board
-        /// (plans/source-linked-tasks.md). Nil when it has no source, or from an older service.
-        var origin: DeskOrigin? = nil
-        var check: DeskOriginCheck? = nil
-        /// Can an agent prepare it for review without Shelby? Nil until it's scored.
-        var confidence: DeskConfidence? = nil
-        /// Found by a Desk check and waiting for Shelby's approval: Start approves it.
-        var suggested: Bool? = nil
-        var agentID: UUID? = nil
-        var agentName: String? = nil
-        var lastUpdatedByAgentAt: Date? = nil
-        var lastAgentNote: String? = nil
-        var suggestedDoneReason: String? = nil
-        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
-        var draftTitle: String? = nil
-    }
-
-    /// The Desk's rubric (plans/desk-confidence.md): Yes when an agent can prepare a useful
-    /// reviewable result without Shelby; No names a blocker to preparation. Final outbound
-    /// approval is separate and is never granted by this score.
-    struct DeskConfidence: Codable, Hashable {
-        var canRunAlone: Bool
-        var reason: String
-        /// Who scored it: the agent that added it ("claude", "codex"), or "quick pass".
-        var by: String? = nil
-        var at: Date? = nil
-    }
-
-    struct DeskWorking: Codable, Identifiable, Hashable {
-        var id: UUID
-        /// Named as in DeskWaiting.
-        var title: String
-        var place: String?
-        var subtitle: String? = nil
-        /// What it's doing now (the step it's on, or that it's thinking), short. Nil from a
-        /// service older than the board.
-        var activity: String? = nil
-        /// When its reply started.
-        var since: Date? = nil
-        /// The task it's doing (Working shows only threads that carry one).
-        var task: UUID? = nil
-        var taskText: String? = nil
-        /// Combined goal for this task (what done looks like together).
-        var goal: String? = nil
-        /// Where it came from (a ClickUp task, an email) and whether that agrees with the board
-        /// (plans/source-linked-tasks.md). Nil when it has no source, or from an older service.
-        var origin: DeskOrigin? = nil
-        var check: DeskOriginCheck? = nil
-        /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
-        var autoStarted: Bool? = nil
-        var agentID: UUID? = nil
-        var agentName: String? = nil
-        var lastUpdatedByAgentAt: Date? = nil
-        var lastAgentNote: String? = nil
-        var suggestedDoneReason: String? = nil
-        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
-        var draftTitle: String? = nil
-    }
-
-    /// A task whose thread finished its reply and asks nothing: Ready to mark complete. Only
-    /// threads that carry a task (plans/work-threads.md), however long ago they finished.
-    /// Silencing it (DeskSilenceRequest with its id and text) hides it until something new
-    /// happens in it.
-    struct DeskReady: Codable, Identifiable, Hashable {
-        /// The session.
-        var id: UUID
-        /// Named as in DeskWaiting.
-        var title: String
-        var place: String?
-        var subtitle: String? = nil
-        /// What its last reply says, its first sentence.
-        var text: String
-        var finishedAt: Date
-        var task: UUID? = nil
-        var taskText: String? = nil
-        /// Combined goal for this task (what done looks like together).
-        var goal: String? = nil
-        /// What its last reply made or points to, for review: images and files it names or
-        /// attached, and web links (a published page, a ClickUp task). At most six.
-        var assets: [DeskAsset]? = nil
-        /// Where it came from (a ClickUp task, an email) and whether that agrees with the board
-        /// (plans/source-linked-tasks.md). Nil when it has no source, or from an older service.
-        var origin: DeskOrigin? = nil
-        var check: DeskOriginCheck? = nil
-        /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
-        var autoStarted: Bool? = nil
-        var agentID: UUID? = nil
-        var agentName: String? = nil
-        var lastUpdatedByAgentAt: Date? = nil
-        var lastAgentNote: String? = nil
-        var suggestedDoneReason: String? = nil
-        /// Subject or label of a ready-to-send ```draft / ```email block in the latest reply, if any.
-        var draftTitle: String? = nil
-    }
-
-    struct DeskAsset: Codable, Hashable {
-        /// "image", "file" or "link".
-        var kind: String
-        var title: String
-        /// A file's path on the Mac; nil for a link.
-        var path: String? = nil
-        /// A link's address; nil for a file.
-        var url: String? = nil
-    }
-
-    /// A task marked complete (its thread archived, from the board or elsewhere); Reopen
-    /// unarchives the thread and reopens the task.
-    struct DeskDone: Codable, Identifiable, Hashable {
-        /// The session.
-        var id: UUID
-        /// Named as in DeskWaiting.
-        var title: String
-        var place: String?
-        var subtitle: String? = nil
-        var completedAt: Date
-        var task: UUID? = nil
-        var taskText: String? = nil
-        /// Combined goal for this task (what done looks like together).
-        var goal: String? = nil
-        /// Where it came from (a ClickUp task, an email) and whether that agrees with the board
-        /// (plans/source-linked-tasks.md). Nil when it has no source, or from an older service.
-        var origin: DeskOrigin? = nil
-        var check: DeskOriginCheck? = nil
-        /// Started by itself: its task was scored able to run without Shelby (plans/desk-confidence.md).
-        var autoStarted: Bool? = nil
-    }
-
-    /// Where a task came from: a ClickUp task or an email (plans/source-linked-tasks.md). Its
-    /// status is what an agent last reported (`desk source`); the app never reads ClickUp or
-    /// mail itself.
-    struct DeskOrigin: Codable, Hashable {
-        /// "clickup" or "email".
-        var kind: String
-        /// The ClickUp task's id, or the email's message id.
-        var id: String
-        var url: String? = nil
-        /// The ClickUp task's name, or the email's subject.
-        var title: String? = nil
-        /// As last reported: ClickUp's status ("in progress", "complete"); an email's "new reply",
-        /// "waiting on them" or "answered".
-        var status: String? = nil
-        var checkedAt: Date? = nil
-        /// An email's newest unanswered reply: who wrote it, and when.
-        var replyFrom: String? = nil
-        var replyAt: Date? = nil
-
-        /// "ClickUp" or "Email".
-        var sourceName: String { kind == "email" ? "Email" : "ClickUp" }
-        /// The pill: "In progress", "New reply from Lauren"; "Not checked yet" before any report.
-        var statusText: String {
-            guard let status, !status.isEmpty else { return "Not checked yet" }
-            let shown = status.prefix(1).uppercased() + status.dropFirst()
-            return kind == "email" && status.lowercased() == "new reply" ? shown + (replyFrom.map { " from " + $0 } ?? "") : shown
-        }
-        /// The pill's color, from the status's words (ClickUp statuses are each list's own).
-        var statusTone: DeskOriginTone {
-            guard let status = status?.lowercased(), !status.isEmpty else { return .unknown }
-            func has(_ words: String...) -> Bool { words.contains { status.contains($0) } }
-            if has("complete", "done", "closed", "approved", "answered", "shipped") { return .done }
-            if has("review", "proof", "feedback", "new reply") { return .review }
-            if has("block", "hold", "stuck", "waiting") { return .blocked }
-            if has("progress", "working", "doing", "active", "started") { return .active }
-            return .waiting
-        }
-        /// The link's words: "Open in ClickUp" (or the task's name there), "Open email".
-        var linkText: String {
-            if let title, !title.isEmpty { return title }
-            return kind == "email" ? "Open email" : "Open in ClickUp"
-        }
-    }
-
-    /// A session named from its first message is cut short ("Prepare a checklist of required
-    /// policies for…"). When its task says the same thing in full, a card shows that instead.
-    static func deskTitle(_ title: String, task: String?) -> String {
-        let cut = title.hasSuffix("\u{2026}") ? String(title.dropLast()) : title.hasSuffix("...") ? String(title.dropLast(3)) : nil
-        guard let cut, let task, task.count > cut.count,
-              task.lowercased().hasPrefix(cut.trimmingCharacters(in: .whitespaces).lowercased()) else { return title }
-        return task
-    }
-
-    /// Desk cards are accordions: the title and the actions, and the rest once opened. Which
-    /// ones are open is kept in preferences (`key`), as ids joined by commas, newest last.
-    enum DeskCardExpansion {
-        static let key = "deskExpandedCards"
-        static func isOpen(_ id: UUID, in stored: String) -> Bool { stored.contains(id.uuidString) }
-        static func toggled(_ id: UUID, in stored: String) -> String {
-            var ids = stored.split(separator: ",").map(String.init)
-            if let index = ids.firstIndex(of: id.uuidString) { ids.remove(at: index) } else { ids.append(id.uuidString) }
-            return ids.suffix(80).joined(separator: ",")
-        }
-    }
-
-    /// How a Desk card shows a task's source: its status as a pill, and a link to open it.
-    enum DeskOriginTone { case done, review, active, waiting, blocked, unknown }
-
-    /// The source disagreeing with where the task is on the board. Warns, never blocks; nothing
-    /// changes outside Chatterbox without Shelby's tap.
-    struct DeskOriginCheck: Codable, Hashable {
-        /// What disagrees, as the card says it ("ClickUp says Complete").
-        var warning: String
-        /// The change to offer in the source ("Mark the ClickUp task complete"); a tap asks the
-        /// task's thread (or an agent) to make it.
-        var writeBack: String? = nil
-        /// "done": the source is finished; moving the task to Done would match it.
-        var match: String? = nil
-    }
-
-    /// Socket action "origin" (agents may), POST /v1/desk/origin: what a task's source says now.
-    /// `ref` names it ("clickup:<id or url>", "email:<message id>"), or `task` the task's id.
-    /// When `resume` is true and the task is On hold, clears the hold so it returns to Review / To do.
-    struct DeskOriginReport: Codable {
-        var ref: String? = nil
-        var task: UUID? = nil
-        var status: String
-        var title: String? = nil
-        var url: String? = nil
-        var replyFrom: String? = nil
-        var resume: Bool? = nil
-    }
-
-    /// POST /v1/desk/complete (socket: action "complete"): archives the session, completing the
-    /// task it carries (into Done). POST /v1/desk/reopen (socket: action "reopen"): unarchives
-    /// it and reopens its task. POST /v1/desk/dismiss-done (socket: action "dismissDone"):
-    /// hides a completed card from Done without touching its archived session. All answer the Desk.
-    struct DeskSessionRequest: Codable {
-        var chatID: UUID
-    }
-
-    /// POST /v1/desk/clear-done (socket: action "clearDone"): dismisses all completed cards
-    /// listed in `ids` (or every card in Done when `ids` is nil or empty) without touching their
-    /// archived sessions. Answers the Desk.
-    struct DeskClearDoneRequest: Codable {
-        var ids: [UUID]? = nil
-    }
-
-    /// POST /v1/desk/<task id>/link (socket: action "link", with `id`): the task is done in that
-    /// thread. A thread carrying another open task is refused (409) unless `replace`: then that
-    /// task goes back to To do. POST /v1/desk/<task id>/unlink (socket: "unlink"): back to To do.
-    /// Both answer the Desk.
-    struct DeskLinkRequest: Codable {
-        var chatID: UUID
-        var replace: Bool? = nil
-    }
-
-    /// POST /v1/desk/task (socket: action "makeTask"): Make this a task: a new task, already
-    /// linked to the thread, named `text` or else the thread's title. Answers the Desk.
-    struct DeskTaskRequest: Codable {
-        var chatID: UUID
-        var text: String? = nil
-        /// A new thread put on the Desk as it's made: the task keeps the thread's name, named
-        /// from its first message (and renamed with the thread). Older services ignore it.
-        var follow: Bool? = nil
-        /// Optional context line (links, IDs, deadlines) attached to the linked task.
-        var note: String? = nil
-        /// Combined goal for this task (what done looks like together).
-        var goal: String? = nil
-        /// Optional Studio or project name to tag the task with (defaults to the thread's own place).
-        var place: String? = nil
-        /// Optional source reference ("clickup:<id or url>" or "email:<message id>").
-        var origin: String? = nil
-        var originTitle: String? = nil
-        var originURL: String? = nil
-        /// Host computer where `chatID` runs when forwarded from a peer Mac (e.g. "MacBook").
-        var chatHost: String? = nil
-    }
-
-    /// POST /v1/desk/<task id>/goal (socket: action "setGoal", with `id`): sets or clears the
-    /// combined goal on an open Desk task. Answers the Desk.
-    struct DeskGoalRequest: Codable {
-        var goal: String? = nil
-    }
-
-    /// POST /v1/desk: a new request. `place` names a Studio or project to propose instead of
-    /// the Desk's own guess; `placeID`/`placeKind` pin the exact Studio or project when chosen from a picker.
-    struct DeskAddRequest: Codable {
-        var text: String
-        var source: String? = nil
-        var place: String? = nil
-        var placeID: UUID? = nil
-        var placeKind: String? = nil
-        var note: String? = nil
-        /// Combined goal for this task (what done looks like together—never auto-starts without Shelby).
-        var goal: String? = nil
-        /// Where it came from: "clickup:<id or url>", "email:<message id>", or a ClickUp link.
-        var origin: String? = nil
-        /// The ClickUp task's name or the email's subject.
-        var originTitle: String? = nil
-        /// A verified browser link to the original email or task, preserved by the importer.
-        var originURL: String? = nil
-        /// The rubric's answer from whoever adds it: "yes" (an agent can finish it without
-        /// Shelby) or "no", with the reason. Without one, a quick pass scores it.
-        var confidence: String? = nil
-        var reason: String? = nil
-        /// Desk Agent that created this request (from CHATTERBOX_AGENT_ID); forces To do (never auto-starts).
-        var agentID: UUID? = nil
-        var agentNote: String? = nil
-
-        enum CodingKeys: String, CodingKey {
-            case text, source, place, placeID, placeKind, note, goal, origin, originTitle, originURL, confidence, reason
-            case agentID, agentNote, assistantID, assistantNote
-        }
-
-        init(
-            text: String, source: String? = nil, place: String? = nil, placeID: UUID? = nil,
-            placeKind: String? = nil, note: String? = nil, goal: String? = nil,
-            origin: String? = nil, originTitle: String? = nil, originURL: String? = nil,
-            confidence: String? = nil, reason: String? = nil,
-            agentID: UUID? = nil, agentNote: String? = nil
-        ) {
-            self.text = text; self.source = source; self.place = place; self.placeID = placeID
-            self.placeKind = placeKind; self.note = note; self.goal = goal
-            self.origin = origin; self.originTitle = originTitle; self.originURL = originURL
-            self.confidence = confidence; self.reason = reason
-            self.agentID = agentID; self.agentNote = agentNote
-        }
-
-        init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            text = try c.decode(String.self, forKey: .text)
-            source = try c.decodeIfPresent(String.self, forKey: .source)
-            place = try c.decodeIfPresent(String.self, forKey: .place)
-            placeID = try c.decodeIfPresent(UUID.self, forKey: .placeID)
-            placeKind = try c.decodeIfPresent(String.self, forKey: .placeKind)
-            note = try c.decodeIfPresent(String.self, forKey: .note)
-            goal = try c.decodeIfPresent(String.self, forKey: .goal)
-            origin = try c.decodeIfPresent(String.self, forKey: .origin)
-            originTitle = try c.decodeIfPresent(String.self, forKey: .originTitle)
-            originURL = try c.decodeIfPresent(String.self, forKey: .originURL)
-            confidence = try c.decodeIfPresent(String.self, forKey: .confidence)
-            reason = try c.decodeIfPresent(String.self, forKey: .reason)
-            agentID = try c.decodeIfPresent(UUID.self, forKey: .agentID) ?? c.decodeIfPresent(UUID.self, forKey: .assistantID)
-            agentNote = try c.decodeIfPresent(String.self, forKey: .agentNote) ?? c.decodeIfPresent(String.self, forKey: .assistantNote)
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(text, forKey: .text)
-            try c.encodeIfPresent(source, forKey: .source)
-            try c.encodeIfPresent(place, forKey: .place)
-            try c.encodeIfPresent(placeID, forKey: .placeID)
-            try c.encodeIfPresent(placeKind, forKey: .placeKind)
-            try c.encodeIfPresent(note, forKey: .note)
-            try c.encodeIfPresent(goal, forKey: .goal)
-            try c.encodeIfPresent(origin, forKey: .origin)
-            try c.encodeIfPresent(originTitle, forKey: .originTitle)
-            try c.encodeIfPresent(originURL, forKey: .originURL)
-            try c.encodeIfPresent(confidence, forKey: .confidence)
-            try c.encodeIfPresent(reason, forKey: .reason)
-            try c.encodeIfPresent(agentID, forKey: .agentID)
-            try c.encodeIfPresent(agentNote, forKey: .agentNote)
-        }
-    }
-
-    /// POST /v1/desk/<id>/start: start it where proposed, or in `place` instead, on `agent`
-    /// and `model` (and `effort`, or an open model on the PC) when given. With `continueChat`,
-    /// nothing new starts: the request goes to that session as its next message (queued if
-    /// it's working), and the reply is that session; the agent and model given switch it first
-    /// (its agent only between replies, else 409). Older services ignore the new fields.
-    struct DeskStartRequest: Codable {
-        var place: DeskPlace? = nil
-        var agent: String? = nil
-        var model: String? = nil
-        var effort: String? = nil
-        var openModel: String? = nil
-        var continueChat: UUID? = nil
-        /// Continuing a thread that already carries another open task: that task goes back to
-        /// To do (else 409).
-        var replace: Bool? = nil
-        /// A new name for the task, given as it starts: the task and its new thread take it.
-        var title: String? = nil
-    }
-
-    /// GET /v1/desk/<id>/threads?place=<id or "loose"> (socket: action "threads", with `place`):
-    /// sessions already in that place that look like the same work, best first. Continuing
-    /// one sends the request there instead of starting a new session. With all=1 (socket:
-    /// `all` true), every open thread there, best matches first: Link a thread's choices.
-    struct DeskThread: Codable, Identifiable, Hashable {
-        /// The session.
-        var id: UUID
-        /// Its own title.
-        var title: String
-        /// What it last said or was asked, short.
-        var detail: String? = nil
-        /// Its agent and model: "Claude · Opus 5.5 · Medium".
-        var settings: String? = nil
-        var updatedAt: Date
-        var isRunning: Bool
-        /// "clear": very likely the same work, chosen unless you pick otherwise; "possible":
-        /// it shares some of the request's words; "other" (asked for with all=1): it doesn't.
-        var match: String
-        /// The open task it already carries; linking this request to it sends that one back to To do.
-        var task: String? = nil
-    }
-
-    /// POST /v1/desk/silence (socket: action "silence"): takes one waiting thing off the Desk,
-    /// on every device, without answering it. The DeskWaiting's chatID, id and text: a new
-    /// approval, plan or questions, or a newer reply that asks something, shows again.
-    /// POST /v1/desk/unsilence (socket: action "unsilence"), the same body: puts a silenced
-    /// thing (one of the Desk's `silenced`) back on the Desk. Answers the Desk; something
-    /// not silenced is left as it is. A service older than it answers 404.
-    struct DeskSilenceRequest: Codable {
-        var chatID: UUID
-        var id: UUID
-        var text: String? = nil
     }
 
     // MARK: - Automations
@@ -3360,19 +2588,4 @@ struct BrowserLibrary: Codable {
     var message: String?
 }
 
-#if canImport(SwiftUI) && !CHATTERBOX_HEADLESS
-import SwiftUI
 
-extension Companion.DeskCardStatus {
-    /// Color palette matching `DeskStatusBadge` in `DeskUpdateTooltip.swift`.
-    var color: Color {
-        switch self {
-        case .needsYou: .orange
-        case .working: .purple
-        case .ready: .teal
-        case .waiting: .indigo
-        case .todo: .blue
-        }
-    }
-}
-#endif

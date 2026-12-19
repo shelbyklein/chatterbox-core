@@ -605,11 +605,6 @@ final class CompanionServer {
             }
             if let settings = body.settings { CompanionMapper.apply(settings, to: session) }
             if let title = body.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { session.setTitle(title) }
-            if body.desk == true {
-                // Put on the Desk: a task linked to it, named from its first message, with optional combined goal.
-                do { _ = try DeskStore.shared.makeTask(.init(chatID: session.id, follow: true, goal: body.deskGoal)) }
-                catch { RuntimeHooks.note("The new chat couldn't go on the Desk: \(error.localizedDescription)") }
-            }
             return .json(CompanionMapper.detail(session, model: model))
         case ("GET", 2) where parts[1] == "hubs":
             return .json(CompanionMapper.hubList(model))
@@ -665,204 +660,81 @@ final class CompanionServer {
             let kept = RuntimePaths.data.appendingPathComponent("IssueAttachments", isDirectory: true).standardizedFileURL.path + "/"
             guard url.path.hasPrefix(kept), FileManager.default.fileExists(atPath: url.path) else { return .error(404, "That file is gone.") }
             return HTTPResponse(status: 200, contentType: ProjectIssueStore.mediaType(url.pathExtension), body: Data(), fileURL: url)
-        case ("GET", 2) where parts[1] == "desk":
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 2) where parts[1] == "desk":
-            guard let body = try? Companion.decoder.decode(Companion.DeskAddRequest.self, from: request.body) else { return .error(400, "Say what needs doing.") }
-            do { try DeskStore.shared.add(body) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("GET", 3) where parts[1] == "desk" && parts[2] == "places":
-            return .json(DeskStore.shared.places())
-        case ("POST", 3) where parts[1] == "desk" && (parts[2] == "silence" || parts[2] == "unsilence"):
-            guard let body = try? Companion.decoder.decode(Companion.DeskSilenceRequest.self, from: request.body) else {
-                return .error(400, "Say what to \(parts[2]).")
-            }
-            if parts[2] == "silence" { DeskStore.shared.silence(body) } else { DeskStore.shared.unsilence(body) }
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 3) where parts[1] == "desk" && (parts[2] == "complete" || parts[2] == "reopen" || parts[2] == "dismiss-done"):
-            // The board's Mark complete (archives, into Done), Reopen (unarchives), and Dismiss from Done.
-            guard let body = try? Companion.decoder.decode(Companion.DeskSessionRequest.self, from: request.body) else { return .error(400, "Say which session.") }
-            do {
-                if parts[2] == "complete" { try DeskStore.shared.complete(body.chatID) }
-                else if parts[2] == "reopen" { try DeskStore.shared.reopen(body.chatID) }
-                else { try DeskStore.shared.dismissDone(body.chatID) }
-            } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 3) where parts[1] == "desk" && parts[2] == "clear-done":
-            let body = try? Companion.decoder.decode(Companion.DeskClearDoneRequest.self, from: request.body)
-            _ = DeskStore.shared.clearDone(body?.ids)
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 3) where parts[1] == "desk" && (parts[2] == "follow" || parts[2] == "unfollow"):
-            // Show on the Desk: a session without a task, its questions in Needs you.
-            guard let body = try? Companion.decoder.decode(Companion.DeskSessionRequest.self, from: request.body) else { return .error(400, "Say which session.") }
-            DeskStore.shared.setFollowed(body.chatID, parts[2] == "follow")
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 3) where parts[1] == "desk" && parts[2] == "origin":
-            // What a task's source (ClickUp, an email) says now (plans/source-linked-tasks.md).
-            guard let body = try? Companion.decoder.decode(Companion.DeskOriginReport.self, from: request.body) else { return .error(400, "Say which source and its status.") }
-            do { try DeskStore.shared.reportOrigin(body) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 3) where parts[1] == "desk" && parts[2] == "check-sources":
-            do {
-                try DeskStore.shared.checkSources()
-                return .json(DeskStore.shared.snapshot())
-            } catch { return failure(error) }
-        case ("POST", 3) where parts[1] == "desk" && parts[2] == "task":
-            // Make this a task (from a thread): a new task, already linked to it.
-            guard let body = try? Companion.decoder.decode(Companion.DeskTaskRequest.self, from: request.body) else { return .error(400, "Say which session.") }
-            do { try DeskStore.shared.makeTask(body) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 3) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants"):
-            guard let body = try? Companion.decoder.decode(Companion.DeskAgentCreateRequest.self, from: request.body) else {
+        case ("GET", 2) where parts[1] == "agents":
+            return .json(AgentStore.shared.snapshot())
+        case ("POST", 2) where parts[1] == "agents":
+            guard let body = try? Companion.decoder.decode(Companion.AgentCreateRequest.self, from: request.body) else {
                 return .error(400, "Name the Agent and choose its scope.")
             }
-            do { _ = try DeskStore.shared.createAgent(body) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 4) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[3] == "migrate-usaa":
-            do { _ = try DeskStore.shared.migrateUSAAUpdates() } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 4) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants"):
-            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
-            guard let body = try? Companion.decoder.decode(Companion.DeskAgentUpdateRequest.self, from: request.body) else {
+            do { _ = try AgentStore.shared.createAgent(body) } catch { return failure(error) }
+            return .json(AgentStore.shared.snapshot())
+        case ("POST", 3) where parts[1] == "agents":
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That Agent is gone.") }
+            guard let body = try? Companion.decoder.decode(Companion.AgentUpdateRequest.self, from: request.body) else {
                 return .error(400, "Invalid Agent changes.")
             }
-            do { try DeskStore.shared.updateAgent(id, body) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("DELETE", 4) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants"):
-            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
-            do { try DeskStore.shared.deleteAgent(id) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 5) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[4] == "run":
-            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
+            do { try AgentStore.shared.updateAgent(id, body) } catch { return failure(error) }
+            return .json(AgentStore.shared.snapshot())
+        case ("DELETE", 3) where parts[1] == "agents":
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That Agent is gone.") }
+            do { try AgentStore.shared.deleteAgent(id) } catch { return failure(error) }
+            return .json(AgentStore.shared.snapshot())
+        case ("POST", 4) where parts[1] == "agents" && parts[3] == "run":
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That Agent is gone.") }
             let jsonBody = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any]
             let automationID = (jsonBody?["automationID"] as? String).flatMap(UUID.init(uuidString:))
             let skillID = jsonBody?["skillID"] as? String
-            do { try DeskStore.shared.runAgent(id, automationID: automationID, skillID: skillID) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
+            do { try AgentStore.shared.runAgent(id, automationID: automationID, skillID: skillID) } catch { return failure(error) }
+            return .json(AgentStore.shared.snapshot())
         case ("GET", 2) where parts[1] == "skills":
             let skills = SkillCatalog.list().map {
                 Companion.SkillSummary(id: $0.id, name: $0.name, description: $0.description, categories: $0.categories)
             }
             return .json(skills)
-        case ("POST", 6) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[4] == "watchers" && parts[5] == "check":
-            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
+        case ("POST", 5) where parts[1] == "agents" && parts[3] == "watchers" && parts[4] == "check":
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That Agent is gone.") }
             let watcherID = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any])?["watcherID"]
                 .flatMap { $0 as? String }.flatMap(UUID.init(uuidString:))
-            do { try DeskStore.shared.checkAgentWatchers(id, watcherID: watcherID) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("GET", 5) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[4] == "memory":
-            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
-            do { return .json(try DeskStore.shared.agentMemory(id)) } catch { return failure(error) }
-        case ("POST", 5) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[4] == "memory":
-            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
-            guard let body = try? Companion.decoder.decode(Companion.DeskAgentMemoryWriteRequest.self, from: request.body) else {
+            do { try AgentStore.shared.checkAgentWatchers(id, watcherID: watcherID) } catch { return failure(error) }
+            return .json(AgentStore.shared.snapshot())
+        case ("GET", 4) where parts[1] == "agents" && parts[3] == "memory":
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That Agent is gone.") }
+            do { return .json(try AgentStore.shared.agentMemory(id)) } catch { return failure(error) }
+        case ("POST", 4) where parts[1] == "agents" && parts[3] == "memory":
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That Agent is gone.") }
+            guard let body = try? Companion.decoder.decode(Companion.AgentMemoryWriteRequest.self, from: request.body) else {
                 return .error(400, "Give path and content.")
             }
-            do { return .json(try DeskStore.shared.writeAgentMemory(id, path: body.path, content: body.content)) } catch { return failure(error) }
-        case ("GET", 5) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[4] == "avatar":
-            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
+            do { return .json(try AgentStore.shared.writeAgentMemory(id, path: body.path, content: body.content)) } catch { return failure(error) }
+        case ("GET", 4) where parts[1] == "agents" && parts[3] == "avatar":
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That Agent is gone.") }
             do {
-                guard let data = try DeskStore.shared.agentAvatar(id) else { return .error(404, "No profile picture.") }
+                guard let data = try AgentStore.shared.agentAvatar(id) else { return .error(404, "No profile picture.") }
                 return HTTPResponse(status: 200, contentType: "image/png", body: data)
             } catch { return failure(error) }
-        case ("POST", 5) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[4] == "avatar":
-            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
-            guard let body = try? Companion.decoder.decode(Companion.DeskAgentAvatarRequest.self, from: request.body) else {
+        case ("POST", 4) where parts[1] == "agents" && parts[3] == "avatar":
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That Agent is gone.") }
+            guard let body = try? Companion.decoder.decode(Companion.AgentAvatarRequest.self, from: request.body) else {
                 return .error(400, "Give image data.")
             }
-            do { try DeskStore.shared.setAgentAvatar(id, data: body.data) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("DELETE", 5) where parts[1] == "desk" && (parts[2] == "agents" || parts[2] == "assistants") && parts[4] == "avatar":
-            guard let id = UUID(uuidString: parts[3]) else { return .error(404, "That Agent is gone.") }
-            do { try DeskStore.shared.deleteAgentAvatar(id) } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 4) where parts[1] == "desk" && (parts[3] == "update" || parts[3] == "suggest-done"):
-            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That task is gone.") }
-            do {
-                if parts[3] == "update" {
-                    guard let body = try? Companion.decoder.decode(Companion.DeskTaskUpdateRequest.self, from: request.body) else {
-                        return .error(400, "Invalid task update.")
-                    }
-                    try DeskStore.shared.updateTask(id, body)
-                } else {
-                    guard let body = try? Companion.decoder.decode(Companion.DeskSuggestDoneRequest.self, from: request.body) else {
-                        return .error(400, "Give a reason for suggesting Done.")
-                    }
-                    try DeskStore.shared.suggestDone(id, reason: body.reason, agentID: body.agentID)
-                }
-            } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
-        case ("POST", 4) where parts[1] == "desk" && (parts[3] == "link" || parts[3] == "unlink" || parts[3] == "hold" || parts[3] == "resume" || parts[3] == "place" || parts[3] == "goal"):
-            // Link a thread to a task, unlink it (back to To do), hold/resume, or persist its Studio/project tag or combined goal.
-            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That task is gone.") }
-            do {
-                if parts[3] == "place" {
-                    let place = request.body.isEmpty ? nil : try? Companion.decoder.decode(Companion.DeskPlace.self, from: request.body)
-                    try DeskStore.shared.setPlace(id, place)
-                } else if parts[3] == "goal" {
-                    let body = request.body.isEmpty ? Companion.DeskGoalRequest() : ((try? Companion.decoder.decode(Companion.DeskGoalRequest.self, from: request.body)) ?? .init())
-                    try DeskStore.shared.setGoal(id, body.goal)
-                } else if parts[3] == "hold" {
-                    // {"reason": "response"}: waiting for someone's reply.
-                    let reason = (try? JSONSerialization.jsonObject(with: request.body) as? [String: Any])?["reason"] as? String
-                    try DeskStore.shared.hold(id, reason: reason)
-                } else if parts[3] == "resume" {
-                    try DeskStore.shared.resume(id)
-                } else if parts[3] == "unlink" {
-                    try DeskStore.shared.unlink(id)
-                } else {
-                    guard let body = try? Companion.decoder.decode(Companion.DeskLinkRequest.self, from: request.body) else { return .error(400, "Say which session.") }
-                    try DeskStore.shared.link(id, body)
-                }
-            } catch { return failure(error) }
-            return .json(DeskStore.shared.snapshot())
+            do { try AgentStore.shared.setAgentAvatar(id, data: body.data) } catch { return failure(error) }
+            return .json(AgentStore.shared.snapshot())
+        case ("DELETE", 4) where parts[1] == "agents" && parts[3] == "avatar":
+            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That Agent is gone.") }
+            do { try AgentStore.shared.deleteAgentAvatar(id) } catch { return failure(error) }
+            return .json(AgentStore.shared.snapshot())
         case ("GET", 4) where parts[1] == "chats" && parts[3] == "work":
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
             let front = session.record.workOf.flatMap { id in model.sessions.first { $0.id == id } } ?? session
-            return .json(front.record.agentID == nil ? DeskStore.shared.workThreads(of: front) : [])
+            return .json(front.record.agentID == nil ? WorkThreadStore.shared.workThreads(of: front) : [])
         case ("POST", 4) where parts[1] == "chats" && parts[3] == "work":
             // Start a work thread (plans/work-threads.md): you stay in the front thread.
             guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
             guard let body = try? Companion.decoder.decode(Companion.WorkStartRequest.self, from: request.body) else {
                 return .error(400, "Name the work thread and give it a brief.")
             }
-            do { return .json(CompanionMapper.detail(try DeskStore.shared.startWork(from: session, body, source: "you"), model: model)) }
+            do { return .json(CompanionMapper.detail(try WorkThreadStore.shared.startWork(from: session, body, source: "you"), model: model)) }
             catch { return failure(error) }
-        case ("GET", 4) where parts[1] == "desk" && parts[3] == "threads":
-            // ?place=<a Studio's or project's id, or "loose">; else where it was proposed. all=1: every thread there.
-            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That request is gone.") }
-            var place: Companion.DeskPlace?
-            if let wanted = request.query["place"] {
-                guard let found = wanted == "loose" ? DeskStore.loose : DeskStore.shared.places().first(where: { $0.id?.uuidString.lowercased() == wanted.lowercased() }) else {
-                    return .error(404, "That place is gone.")
-                }
-                place = found
-            }
-            do { return .json(try DeskStore.shared.threads(for: id, place: place, all: request.query["all"] == "1")) } catch { return failure(error) }
-        case ("POST", 4) where parts[1] == "desk" && (parts[3] == "start" || parts[3] == "ignore" || parts[3] == "done" || parts[3] == "writeback" || parts[3] == "sync"):
-            guard let id = UUID(uuidString: parts[2]) else { return .error(404, "That request is gone.") }
-            do {
-                if parts[3] == "writeback" {
-                    // A card's offer to change its source (ClickUp, an email reply): an agent does it.
-                    return .json(CompanionMapper.detail(try DeskStore.shared.writeBack(id), model: model))
-                }
-                if parts[3] == "sync" {
-                    // Per-task email & ClickUp update check: runs in the task's thread or a fresh session.
-                    return .json(CompanionMapper.detail(try DeskStore.shared.syncTask(id), model: model))
-                }
-                if parts[3] == "ignore" {
-                    try DeskStore.shared.ignore(id)
-                    return .json(DeskStore.shared.snapshot())
-                }
-                if parts[3] == "done" {
-                    try DeskStore.shared.markDone(id)
-                    return .json(DeskStore.shared.snapshot())
-                }
-                guard let body = request.body.isEmpty ? Companion.DeskStartRequest() : try? Companion.decoder.decode(Companion.DeskStartRequest.self, from: request.body) else {
-                    return .error(400, "Bad place.")
-                }
-                return .json(CompanionMapper.detail(try DeskStore.shared.start(id, body), model: model))
-            } catch { return failure(error) }
         case ("GET", 2) where parts[1] == "automations":
             return .json(CompanionMapper.automations(model))
         case ("POST", 3) where parts[1] == "automations":
@@ -1379,7 +1251,7 @@ final class CompanionServer {
 
     /// Runs a routine now, as Run Now on the Mac does, in a new session reporting to its
     /// project's. The day that ran last is the one run, so a run of it still going is left alone.
-    func runAutomation(_ id: UUID, deskSources: Bool = false, includeNew: Bool = true) throws -> ChatSession {
+    func runAutomation(_ id: UUID) throws -> ChatSession {
         guard let model else { throw Failure(status: 503, message: "Chatterbox is starting.") }
         guard let routine = ProjectAutomations.routines(in: ProjectAutomations.load()).first(where: { $0.contains { $0.id == id } }) else {
             throw Failure(status: 404, message: "That automation is gone.")
@@ -1387,12 +1259,7 @@ final class CompanionServer {
         #if CHATTERBOX_HEADLESS
         guard let runner = AutomationRunner.shared else { throw Failure(status: 503, message: "Automations aren't running yet.") }
         let state = ProjectAutomations.loadState()
-        var latest = routine.max { (state[$0.id.uuidString]?.lastRun ?? .distantPast) < (state[$1.id.uuidString]?.lastRun ?? .distantPast) } ?? routine[0]
-        if deskSources {
-            latest.instructions = ProjectAutomations.deskSourceInstructions(latest.instructions, includeNew: includeNew)
-            latest.deskSourceCheck = true
-            latest.deskSourceCheckIncludeNew = includeNew
-        }
+        let latest = routine.max { (state[$0.id.uuidString]?.lastRun ?? .distantPast) < (state[$1.id.uuidString]?.lastRun ?? .distantPast) } ?? routine[0]
         let thread: UUID
         do { thread = try runner.run(latest, manual: true) } catch { throw Failure(status: 409, message: error.localizedDescription) }
         model.automationsChanged()
@@ -1400,30 +1267,6 @@ final class CompanionServer {
         return run
         #else
         throw Failure(status: 503, message: "Automations run in Chatterbox's background service, which isn't running.")
-        #endif
-    }
-
-    /// One always-on Desk run for a batch of events (plans/always-on-desk.md): a source-check
-    /// run of the configured routine, told only these changes and the Desk's memory.
-    func runDeskEvents(_ events: [DeskEvent], memory: DeskMemory = DeskMemory()) throws -> ChatSession {
-        guard let model else { throw Failure(status: 503, message: "Chatterbox is starting.") }
-        let routine: [ProjectAutomation]
-        do { routine = try ProjectAutomations.deskSourceRoutine(in: ProjectAutomations.load()) }
-        catch { throw Failure(status: 409, message: error.localizedDescription) }
-        #if CHATTERBOX_HEADLESS
-        guard let runner = AutomationRunner.shared else { throw Failure(status: 503, message: "Automations aren't running yet.") }
-        var run = routine[0]
-        run.instructions = ProjectAutomations.deskEventInstructions(run.instructions, events: events, memory: memory)
-        run.deskSourceCheck = true
-        run.deskSourceCheckIncludeNew = true
-        let thread: UUID
-        do { thread = try runner.run(run, manual: false) } catch { throw Failure(status: 409, message: error.localizedDescription) }
-        model.automationsChanged()
-        guard let session = model.sessions.first(where: { $0.id == thread }) else { throw Failure(status: 503, message: "The run started, but its session isn't there.") }
-        return session
-        #else
-        _ = model; _ = routine
-        throw Failure(status: 503, message: "The Desk runs in Chatterbox's background service, which isn't running.")
         #endif
     }
 
@@ -1609,15 +1452,14 @@ enum CompanionMapper {
         return result
     }
 
-    static func chatList(_ model: AppModel, viewIcons: [String: String]? = nil, desk: DeskStore = .shared) -> Companion.ChatList {
+    static func chatList(_ model: AppModel, viewIcons: [String: String]? = nil) -> Companion.ChatList {
         var groups: [Companion.ChatGroup] = []
         let pinned = AppPreferences.defaults.stringArray(forKey: "macPinnedThreads") ?? []
         let activeHubs = (Hubs.lookup?() ?? Hubs.load()).filter { $0.archivedAt == nil }
-        let deskStatuses = desk.openTaskStatuses(in: model)
         func summary(_ session: ChatSession) -> Companion.ChatSummary {
             Self.summary(session, revision: model.companionRevision(of: session.id), pinned: pinned,
                          worktreeOf: model.worktreeParent(of: session)?.id,
-                         hubs: activeHubs, deskStatuses: deskStatuses)
+                         hubs: activeHubs)
         }
         if summaries.count > model.sessions.count * 2 {
             let ids = Set(model.sessions.map(\.id))
@@ -1690,7 +1532,7 @@ enum CompanionMapper {
         let run = last?.thread.flatMap { id in model.sessions.first { $0.id == id } }
         let on = days.filter(\.enabled)
         let paused = Array(Set(days.filter { !$0.enabled }.map(\.weekday))).sorted()
-        let agentName = first.agentID.flatMap { DeskStore.shared.agent(id: $0)?.name }
+        let agentName = first.agentID.flatMap { AgentStore.shared.agent(id: $0)?.name }
         let projectLabel: String
         if let agentName {
             projectLabel = agentName
@@ -1764,7 +1606,7 @@ enum CompanionMapper {
 
     /// `revision` caches it; without one it's worked out afresh.
     static func summary(_ session: ChatSession, revision: Int? = nil, pinned: [String]? = nil, worktreeOf: UUID? = nil,
-                        hubs: [Hub]? = nil, deskStatuses: [UUID: String]? = nil) -> Companion.ChatSummary {
+                        hubs: [Hub]? = nil) -> Companion.ChatSummary {
         let running = session.isRunning || session.hasBackgroundWork
         var summary: Companion.ChatSummary
         if let revision, let cached = summaries[session.id], cached.revision == revision, cached.running == running,
@@ -1825,11 +1667,6 @@ enum CompanionMapper {
                 summary.spaceName = resolveSpace(for: pf, fallbackToSubfolder: false)
             }
         }
-        if let deskStatuses {
-            summary.deskStatus = deskStatuses[session.id]
-        } else {
-            summary.deskStatus = DeskStore.shared.openTaskStatus(for: session)?.rawValue
-        }
         let subagents = session.backgroundTasks
             .filter { $0.kind == .agent }
             .map { Companion.BackgroundTask(id: $0.id, kind: $0.kind.rawValue, title: $0.title, detail: $0.detail, startedAt: $0.startedAt) }
@@ -1887,7 +1724,7 @@ enum CompanionMapper {
         let registry = ContextTags.load()
         let spaceSymbols = loadSpaceStrings("SpaceIcons.json")
         let spaceNames = loadSpaceStrings("SpaceNames.json")
-        let agents = DeskStore.shared.snapshot().agents ?? []
+        let agents = AgentStore.shared.snapshot().agents
         let byID = Dictionary(
             model.activeSessions.filter { $0.record.agentID == nil }.map { ($0.id, $0) },
             uniquingKeysWith: { a, _ in a }
@@ -2184,7 +2021,7 @@ enum CompanionMapper {
                      folder: session.workingFolder,
                      commands: commands(session).map { .init(name: $0.name, detail: $0.description, argumentHint: $0.argumentHint) },
                      nextSteps: NextSteps.shared.suggestions(for: session).nilIfEmpty,
-                     work: session.record.agentID == nil && session.record.workOf == nil ? DeskStore.shared.workThreads(of: session).nilIfEmpty : nil,
+                     work: session.record.agentID == nil && session.record.workOf == nil ? WorkThreadStore.shared.workThreads(of: session).nilIfEmpty : nil,
                      workOfTitle: model.isAgentWork(session) ? nil : session.record.workOf.flatMap { id in model.sessions.first { $0.id == id }?.title },
                      branch: branch(session), machine: session.runMachine?.name,
                      studio: session.record.studioID.flatMap { model.studio($0) }?.name,

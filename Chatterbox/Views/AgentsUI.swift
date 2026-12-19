@@ -3,153 +3,21 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct DeskAgentsSheet: View {
+struct AgentEditorSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    let desk: DeskModel
-    let places: [Companion.DeskPlace]
-    let onOpenChat: (UUID) -> Void
-    let onOpenAutomations: (Companion.DeskAgent) -> Void
-
-    @State private var adding = false
-    @State private var editing: Companion.DeskAgent?
-    @State private var migrating = false
-
-    private var canMigrateLegacyUSAA: Bool {
-        desk.agents.isEmpty && (try? ProjectAutomations.deskSourceRoutine(in: ProjectAutomations.load())) != nil
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Desk Agents").font(.title2.weight(.semibold))
-                    Text("Scoped Agents keep your shared Desk organized without mixing accounts or rules.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button { adding = true } label: { Label("New Agent", systemImage: "plus") }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            .padding(20)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if canMigrateLegacyUSAA {
-                        HStack(spacing: 12) {
-                            Image(systemName: "sparkles").font(.title3).foregroundStyle(Color.accentColor)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Migrate existing USAA Updates routine").font(.headline)
-                                Text("Turns your current Desk source routine and memory into a scoped USA Archery Agent.")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button(migrating ? "Migrating…" : "Migrate") {
-                                migrating = true
-                                Task {
-                                    _ = await desk.migrateUSAAUpdates()
-                                    migrating = false
-                                }
-                            }
-                            .disabled(migrating)
-                            .buttonStyle(.borderedProminent)
-                        }
-                        .padding(14)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(Color.accentColor.opacity(0.10)))
-                        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1))
-                    }
-
-                    if desk.agents.isEmpty {
-                        ContentUnavailableView {
-                            Label("No Desk Agents yet", systemImage: "person.2")
-                        } description: {
-                            Text("Create an Agent for a Studio (like USA Archery or PlayCase), a project, or General work. Each gets its own chat, isolated memory, and automations.")
-                        } actions: {
-                            Button("New Agent") { adding = true }
-                        }
-                        .padding(.vertical, 32)
-                    } else {
-                        ForEach(desk.agents) { agent in
-                            let running = agent.isRunning == true || desk.runningAgents.contains(agent.id)
-                            HStack(alignment: .top, spacing: 12) {
-                                DeskAgentAvatar(agent: agent, size: 34)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 8) {
-                                        Text(agent.name).font(.headline)
-                                        Text(agent.displayScopeLabel)
-                                            .font(.caption2.weight(.medium))
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 7).padding(.vertical, 2)
-                                            .background(Capsule().fill(Color.primary.opacity(0.07)))
-                                            .help(agent.allScopesLabel)
-                                        if !agent.enabled {
-                                            Text("Paused").font(.caption2).foregroundStyle(.orange)
-                                        }
-                                    }
-                                    let status = [
-                                        agent.lastCheckedAt.map { "Checked \(DeskText.ago($0))" },
-                                        agent.lastSummary,
-                                        "\(agent.automationCount ?? 0) automation\((agent.automationCount ?? 0) == 1 ? "" : "s")"
-                                    ].compactMap { $0 }.joined(separator: " \u{00B7} ")
-                                    Text(status).font(.caption).foregroundStyle(Color.metadata)
-                                }
-                                Spacer(minLength: 8)
-                                HStack(spacing: 6) {
-                                    Button {
-                                        Task { await desk.runAgent(agent.id) }
-                                    } label: {
-                                        if running { ProgressView().controlSize(.mini) }
-                                        else { Text("Check now") }
-                                    }
-                                    .controlSize(.small)
-                                    .disabled(running)
-                                    Button("Automations") { onOpenAutomations(agent) }
-                                        .controlSize(.small)
-                                    Button("Chat") { onOpenChat(agent.sessionID) }
-                                        .controlSize(.small)
-                                        .buttonStyle(.borderedProminent)
-                                    Button { editing = agent } label: { Image(systemName: "slider.horizontal.3") }
-                                        .controlSize(.small)
-                                        .help("Edit Agent settings and standing instructions")
-                                }
-                            }
-                            .padding(14)
-                            .background(RoundedRectangle(cornerRadius: 12).fill(Color.primary.opacity(0.04)))
-                            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
-                        }
-                    }
-                }
-                .padding(20)
-            }
-        }
-        .frame(width: 660, height: 500)
-        .sheet(isPresented: $adding) {
-            DeskAgentEditorSheet(existing: nil, initialPlace: nil, places: places, desk: desk)
-                .environment(model)
-        }
-        .sheet(item: $editing) { agent in
-            DeskAgentEditorSheet(existing: agent, initialPlace: nil, places: places, desk: desk)
-                .environment(model)
-        }
-    }
-}
-
-struct DeskAgentEditorSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    let existing: Companion.DeskAgent?
-    let initialPlace: Companion.DeskPlace?
-    let places: [Companion.DeskPlace]
-    let desk: DeskModel
+    let existing: Companion.Agent?
+    let initialScope: Companion.AgentScope?
+    let agentModel: AgentModel
 
     @State private var name = ""
     @State private var isGeneral = true
-    @State private var selectedScopes: [Companion.DeskAgentScope] = []
+    @State private var selectedScopes: [Companion.AgentScope] = []
     @State private var backend = ""
     @State private var instructions = ""
     @State private var enabled = true
-    @State private var watchers: [Companion.DeskAgentWatcher] = []
-    @State private var editingWatcher: Companion.DeskAgentWatcher?
+    @State private var watchers: [Companion.AgentWatcher] = []
+    @State private var editingWatcher: Companion.AgentWatcher?
     @State private var saving = false
     @State private var avatarImage: NSImage?
     @State private var pendingAvatarData: Data?
@@ -157,15 +25,14 @@ struct DeskAgentEditorSheet: View {
     @State private var editingTools = false
     @State private var toolSummaryText = ""
 
-    private var studioPlaces: [Companion.DeskPlace] { places.filter { $0.kind == "studio" && $0.id != nil } }
-    private var projectFolders: [(name: String, folder: String)] {
+        private var projectFolders: [(name: String, folder: String)] {
         model.sidebarProjects.compactMap { s in s.record.projectFolder.map { (s.projectName, $0) } }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(existing == nil ? "New Desk Agent" : "Edit \(existing?.name ?? "Agent")")
+                Text(existing == nil ? "New Agent" : "Edit \(existing?.name ?? "Agent")")
                     .font(.title3.weight(.semibold))
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -219,7 +86,7 @@ struct DeskAgentEditorSheet: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                 ForEach(model.activeHubs) { hub in
-                                    let scope = Companion.DeskAgentScope(kind: "hub", scopeID: hub.id.uuidString, label: hub.name)
+                                    let scope = Companion.AgentScope(kind: "hub", scopeID: hub.id.uuidString, label: hub.name)
                                     scopeCheckboxRow(scope: scope, icon: hub.kind == .tagBacked ? "books.vertical" : "atom")
                                 }
                             }
@@ -230,7 +97,7 @@ struct DeskAgentEditorSheet: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(.secondary)
                                 ForEach(projectFolders, id: \.folder) { item in
-                                    let scope = Companion.DeskAgentScope(kind: "project", scopeID: item.folder, label: item.name)
+                                    let scope = Companion.AgentScope(kind: "project", scopeID: item.folder, label: item.name)
                                     scopeCheckboxRow(scope: scope, icon: "folder")
                                 }
                             }
@@ -242,11 +109,11 @@ struct DeskAgentEditorSheet: View {
                         } else if selectedScopes.count == 1 {
                             Text(selectedScopes[0].kind == "hub"
                                  ? "Lives at \(selectedScopes[0].label)'s Hub root (agent/) and covers every Space & Thread inside it."
-                                 : "Covers threads, Desk cards, watchers, and tools for \(selectedScopes[0].label).")
+                                 : "Covers threads, watchers, and tools for \(selectedScopes[0].label).")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text("\(selectedScopes.count) scopes selected · Primary (default folder & Desk place): \(selectedScopes[0].label).")
+                            Text("\(selectedScopes.count) scopes selected · Primary: \(selectedScopes[0].label).")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -305,7 +172,7 @@ struct DeskAgentEditorSheet: View {
                                 if let existing {
                                     Button("Check") {
                                         let wid = watcher.id
-                                        Task { await desk.checkAgentWatchers(existing.id, watcherID: wid) }
+                                        Task { await agentModel.checkAgentWatchers(existing.id, watcherID: wid) }
                                     }
                                     .controlSize(.small)
                                 }
@@ -327,7 +194,7 @@ struct DeskAgentEditorSheet: View {
                     }
                     Menu {
                         Button {
-                            let fresh = Companion.DeskAgentWatcher.defaultOutlookEmail(
+                            let fresh = Companion.AgentWatcher.defaultOutlookEmail(
                                 name: watchers.contains { $0.kind != "assignedThreads" } ? "Email Watcher \(watchers.count + 1)" : "Email Watcher"
                             )
                             watchers.append(fresh)
@@ -336,7 +203,7 @@ struct DeskAgentEditorSheet: View {
                             Label("Email Watcher", systemImage: "envelope")
                         }
                         Button {
-                            let fresh = Companion.DeskAgentWatcher.defaultAssignedThreads(
+                            let fresh = Companion.AgentWatcher.defaultAssignedThreads(
                                 name: watchers.contains { $0.kind == "assignedThreads" } ? "Assigned Threads \(watchers.count + 1)" : "Assigned Threads"
                             )
                             watchers.append(fresh)
@@ -366,7 +233,7 @@ struct DeskAgentEditorSheet: View {
                         Spacer()
                         Button("Remove Agent", role: .destructive) {
                             Task {
-                                await desk.deleteAgent(existing.id)
+                                await agentModel.deleteAgent(existing.id)
                                 dismiss()
                             }
                         }
@@ -383,7 +250,7 @@ struct DeskAgentEditorSheet: View {
             }
         }
         .sheet(item: $editingWatcher) { draft in
-            DeskAgentWatcherEditorSheet(watcher: draft) { updated in
+            AgentWatcherEditorSheet(watcher: draft) { updated in
                 if let idx = watchers.firstIndex(where: { $0.id == updated.id }) {
                     watchers[idx] = updated
                 } else {
@@ -401,35 +268,23 @@ struct DeskAgentEditorSheet: View {
                 instructions = existing.instructions ?? ""
                 enabled = existing.enabled
                 watchers = existing.watchers ?? []
-                if let data = DeskMemory.forAgent(existing.id).readAvatar() {
+                if let data = AgentMemory.forAgent(existing.id).readAvatar() {
                     avatarImage = NSImage(data: data)
                 }
                 refreshToolSummary()
-            } else if let initialPlace {
-                name = "\(initialPlace.name) Agent"
-                if initialPlace.kind == "hub", let hid = initialPlace.id?.uuidString {
-                    isGeneral = false
-                    selectedScopes = [Companion.DeskAgentScope(kind: "hub", scopeID: hid, label: initialPlace.name)]
-                } else if initialPlace.kind == "studio", let sid = initialPlace.id?.uuidString {
-                    isGeneral = false
-                    selectedScopes = [Companion.DeskAgentScope(kind: "studio", scopeID: sid, label: initialPlace.name)]
-                } else if initialPlace.kind == "project",
-                          let folder = model.sidebarProjects.first(where: { $0.id == initialPlace.id || $0.projectName.caseInsensitiveCompare(initialPlace.name) == .orderedSame })?.record.projectFolder {
-                    isGeneral = false
-                    selectedScopes = [Companion.DeskAgentScope(kind: "project", scopeID: folder, label: initialPlace.name)]
-                } else {
-                    isGeneral = true
-                    selectedScopes = []
-                }
+            } else if let initialScope {
+                name = "\(initialScope.label) Agent"
+                isGeneral = false
+                selectedScopes = [initialScope]
             }
         }
     }
 
-    private func isScopeSelected(_ scope: Companion.DeskAgentScope) -> Bool {
+    private func isScopeSelected(_ scope: Companion.AgentScope) -> Bool {
         selectedScopes.contains { matchesScope($0, scope) }
     }
 
-    private func matchesScope(_ a: Companion.DeskAgentScope, _ b: Companion.DeskAgentScope) -> Bool {
+    private func matchesScope(_ a: Companion.AgentScope, _ b: Companion.AgentScope) -> Bool {
         guard a.kind == b.kind else { return false }
         if let aid = a.scopeID, let bid = b.scopeID {
             return aid.caseInsensitiveCompare(bid) == .orderedSame
@@ -437,7 +292,7 @@ struct DeskAgentEditorSheet: View {
         return a.label.caseInsensitiveCompare(b.label) == .orderedSame
     }
 
-    private func toggleScope(_ scope: Companion.DeskAgentScope, selected: Bool) {
+    private func toggleScope(_ scope: Companion.AgentScope, selected: Bool) {
         if selected {
             if !isScopeSelected(scope) { selectedScopes.append(scope) }
         } else {
@@ -445,14 +300,14 @@ struct DeskAgentEditorSheet: View {
         }
     }
 
-    private func makePrimary(_ scope: Companion.DeskAgentScope) {
+    private func makePrimary(_ scope: Companion.AgentScope) {
         guard let idx = selectedScopes.firstIndex(where: { matchesScope($0, scope) }), idx > 0 else { return }
         let item = selectedScopes.remove(at: idx)
         selectedScopes.insert(item, at: 0)
     }
 
     @ViewBuilder
-    private func scopeCheckboxRow(scope: Companion.DeskAgentScope, icon: String) -> some View {
+    private func scopeCheckboxRow(scope: Companion.AgentScope, icon: String) -> some View {
         let checked = isScopeSelected(scope)
         let isPrimary = checked && selectedScopes.count > 1 && selectedScopes.first.map { matchesScope($0, scope) } == true
         HStack(spacing: 8) {
@@ -488,7 +343,7 @@ struct DeskAgentEditorSheet: View {
 
     private func save() {
         saving = true
-        let scopesToSave: [Companion.DeskAgentScope] = isGeneral ? [] : selectedScopes
+        let scopesToSave: [Companion.AgentScope] = isGeneral ? [] : selectedScopes
         let primary = scopesToSave.first
         let kind = primary?.kind ?? "general"
         let scopeID = primary?.scopeID
@@ -504,7 +359,7 @@ struct DeskAgentEditorSheet: View {
             defer { saving = false }
             let targetID: UUID?
             if let existing {
-                await desk.updateAgent(existing.id, .init(
+                await agentModel.updateAgent(existing.id, .init(
                     name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                     scopes: scopesToSave,
                     backend: backend.isEmpty ? "" : backend, enabled: enabled,
@@ -512,7 +367,7 @@ struct DeskAgentEditorSheet: View {
                 ))
                 targetID = existing.id
             } else {
-                let created = await desk.createAgent(.init(
+                let created = await agentModel.createAgent(.init(
                     name: name, scopeKind: kind, scopeID: scopeID, scopeLabel: label,
                     scopes: scopesToSave,
                     backend: backend.isEmpty ? nil : backend,
@@ -523,16 +378,16 @@ struct DeskAgentEditorSheet: View {
             }
             if let targetID {
                 if let data = pendingAvatarData {
-                    await desk.setAgentAvatar(targetID, data: data)
+                    await agentModel.setAgentAvatar(targetID, data: data)
                 } else if pendingRemoveAvatar {
-                    await desk.deleteAgentAvatar(targetID)
+                    await agentModel.deleteAgentAvatar(targetID)
                 }
             }
             dismiss()
         }
     }
 
-    private func agentFolder(for agent: Companion.DeskAgent) -> String? {
+    private func agentFolder(for agent: Companion.Agent) -> String? {
         guard let primary = agent.primaryScope else { return nil }
         if primary.kind == "hub", let hid = primary.scopeID, let id = UUID(uuidString: hid) {
             return model.hub(id)?.folder
@@ -575,10 +430,10 @@ struct DeskAgentEditorSheet: View {
     }
 }
 
-struct DeskAgentWatcherEditorSheet: View {
+struct AgentWatcherEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
-    @State var watcher: Companion.DeskAgentWatcher
-    let onSave: (Companion.DeskAgentWatcher) -> Void
+    @State var watcher: Companion.AgentWatcher
+    let onSave: (Companion.AgentWatcher) -> Void
 
     @State private var useActiveHours = false
     @State private var startHour = 8
@@ -656,10 +511,10 @@ struct DeskAgentWatcherEditorSheet: View {
                     Picker(isThreadsWatcher ? "When threads change" : "When new items arrive", selection: $watcher.mode) {
                         if isThreadsWatcher {
                             Text("Quiet sync · ask on follow-ups").tag("askInChat")
-                            Text("Sync memory & Desk silently only").tag("quietTriage")
+                            Text("Sync memory silently only").tag("quietTriage")
                         } else {
                             Text("Ask me in chat").tag("askInChat")
-                            Text("Quiet triage to Desk").tag("quietTriage")
+                            Text("Quiet sync").tag("quietTriage")
                         }
                     }
                 }
@@ -687,7 +542,7 @@ struct DeskAgentWatcherEditorSheet: View {
                 Section(isThreadsWatcher ? "Filtering & Guidance" : "Smart Filtering") {
                     if isThreadsWatcher {
                         Toggle("Stay silent when nothing needs you", isOn: $watcher.smartFilter)
-                        Text("Silently keeps memory and Desk cards synced without pinging you unless an external follow-up or cross-thread handoff comes up.")
+                        Text("Silently keeps memory synced without pinging you unless an external follow-up or cross-thread handoff comes up.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         TextField("Ignore threads (titles)", text: $ignoreText, prompt: Text("Scratchpad, Test"))
@@ -757,9 +612,9 @@ struct DeskAgentWatcherEditorSheet: View {
     }
 }
 
-/// Circular profile picture for a Desk Agent on Mac, falling back to its scope icon.
-struct DeskAgentAvatar: View {
-    let agent: Companion.DeskAgent
+/// Circular profile picture for a Hub Agent on Mac, falling back to its scope icon.
+struct AgentAvatar: View {
+    let agent: Companion.Agent
     var size: CGFloat = 32
     @State private var loadedImage: NSImage?
 
@@ -827,7 +682,7 @@ struct DeskAgentAvatar: View {
             }
             let agentID = agent.id
             let decoded = await Task.detached(priority: .utility) { () -> NSImage? in
-                guard let data = DeskMemory.forAgent(agentID).readAvatar() else { return nil }
+                guard let data = AgentMemory.forAgent(agentID).readAvatar() else { return nil }
                 return Self.decodeDownsampled(data)
             }.value
             guard !Task.isCancelled else { return }
@@ -850,27 +705,14 @@ struct AgentsSidebar: View {
     let menu: (ChatSession) -> AnyView
 
     @State private var adding = false
-    @State private var editing: Companion.DeskAgent?
-    @State private var viewingMemoryFor: Companion.DeskAgent?
-    @State private var managingAutomationsFor: Companion.DeskAgent?
-    @State private var migrating = false
-
-    private var desk: DeskModel { .shared }
-
-    private var knownPlaces: [Companion.DeskPlace] {
-        if !desk.places.isEmpty { return desk.places }
-        let hubs = model.activeHubs.map { Companion.DeskPlace(kind: "hub", id: $0.id, name: $0.name, detail: $0.summary) }
-        let projects = model.sidebarProjects.map { Companion.DeskPlace(kind: "project", id: $0.id, name: $0.projectName, detail: $0.record.brief) }
-        return hubs + projects
-    }
-
-    private var canMigrateLegacyUSAA: Bool {
-        desk.agents.isEmpty && (try? ProjectAutomations.deskSourceRoutine(in: ProjectAutomations.load())) != nil
-    }
+    @State private var editing: Companion.Agent?
+    @State private var viewingMemoryFor: Companion.Agent?
+    @State private var managingAutomationsFor: Companion.Agent?
+    private var agentModel: AgentModel { .shared }
 
     private var needle: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    private func childSessions(for agent: Companion.DeskAgent) -> [ChatSession] {
+    private func childSessions(for agent: Companion.Agent) -> [ChatSession] {
         var seen = Set<UUID>([agent.sessionID])
         var kids: [ChatSession] = []
         for session in model.activeSessions where session.id != agent.sessionID && session.record.workOf == nil {
@@ -887,9 +729,9 @@ struct AgentsSidebar: View {
         }
     }
 
-    private var visibleAgents: [Companion.DeskAgent] {
-        guard !needle.isEmpty else { return desk.agents }
-        return desk.agents.filter { agent in
+    private var visibleAgents: [Companion.Agent] {
+        guard !needle.isEmpty else { return agentModel.agents }
+        return agentModel.agents.filter { agent in
             let sessionTitle = model.sessions.first(where: { $0.id == agent.sessionID })?.title ?? ""
             let childMatch = childSessions(for: agent).contains { $0.title.localizedCaseInsensitiveContains(needle) }
             return agent.name.localizedCaseInsensitiveContains(needle)
@@ -900,10 +742,10 @@ struct AgentsSidebar: View {
         }
     }
 
-    /// Fallback for Agent sessions present in AppModel before the Desk snapshot has loaded (or in unit tests).
+    /// Fallback for Agent sessions present in AppModel before the Agents snapshot has loaded (or in unit tests).
     private var unlistedSessions: [ChatSession] {
-        let knownSessionIDs = Set(desk.agents.map(\.sessionID))
-        let knownAgentIDs = Set(desk.agents.map(\.id))
+        let knownSessionIDs = Set(agentModel.agents.map(\.sessionID))
+        let knownAgentIDs = Set(agentModel.agents.map(\.id))
         return model.sidebarAgents.filter { session in
             guard !knownSessionIDs.contains(session.id) else { return false }
             if let aid = session.record.agentID, knownAgentIDs.contains(aid) { return false }
@@ -915,7 +757,7 @@ struct AgentsSidebar: View {
     }
 
     private var scopeColors: [String: Color] {
-        DeskScopeColor.assign(desk.agents.map(\.primaryScopeColorKey))
+        ScopeColor.assign(agentModel.agents.map(\.primaryScopeColorKey))
     }
 
     var body: some View {
@@ -925,13 +767,13 @@ struct AgentsSidebar: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
-                let total = desk.agents.count + unlistedSessions.count
+                let total = agentModel.agents.count + unlistedSessions.count
                 if total > 0 {
                     Text("\(total)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.tertiary)
                 }
-                if desk.usesStudioDesk {
+                if agentModel.usesStudioAgents {
                     ComputerIcon(Flavor.otherComputer)
                 }
                 Spacer()
@@ -946,21 +788,18 @@ struct AgentsSidebar: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    if desk.studioOffline {
+                    if agentModel.studioOffline {
                         HStack(spacing: 6) {
                             Image(systemName: "wifi.slash").foregroundStyle(.secondary)
                             Text("\(Flavor.otherComputer) offline · Last known Agents")
                                 .font(.caption).foregroundStyle(.secondary)
                             Spacer(minLength: 4)
-                            Button("Retry") { desk.refresh() }
+                            Button("Retry") { agentModel.refresh() }
                                 .buttonStyle(.link)
                                 .font(.caption)
                         }
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
-                    }
-                    if canMigrateLegacyUSAA {
-                        migrationBanner
                     }
 
                     if visibleAgents.isEmpty && unlistedSessions.isEmpty {
@@ -998,23 +837,23 @@ struct AgentsSidebar: View {
             .accessibilityLabel("Agents")
             .accessibilityIdentifier("agents-sidebar")
         }
-        .environment(\.deskScopeColors, scopeColors)
+        .environment(\.scopeColors, scopeColors)
         .onAppear {
-            desk.appeared()
-            Task { await desk.loadPlaces() }
+            agentModel.appeared()
+            Task { await agentModel.loadPlaces() }
         }
         .task {
             if SkillCatalogModel.shared.entries.isEmpty {
                 SkillCatalogModel.shared.reload()
             }
         }
-        .onDisappear { desk.disappeared() }
+        .onDisappear { agentModel.disappeared() }
         .sheet(isPresented: $adding) {
-            DeskAgentEditorSheet(existing: nil, initialPlace: nil, places: knownPlaces, desk: desk)
+            AgentEditorSheet(existing: nil, initialScope: nil, agentModel: agentModel)
                 .environment(model)
         }
         .sheet(item: $editing) { agent in
-            DeskAgentEditorSheet(existing: agent, initialPlace: nil, places: knownPlaces, desk: desk)
+            AgentEditorSheet(existing: agent, initialScope: nil, agentModel: agentModel)
                 .environment(model)
         }
         .sheet(item: $managingAutomationsFor) { agent in
@@ -1022,57 +861,32 @@ struct AgentsSidebar: View {
                 .environment(model)
         }
         .sheet(item: $viewingMemoryFor) { agent in
-            DeskAgentMemorySheet(agent: agent, desk: desk)
+            AgentMemorySheet(agent: agent, agentModel: agentModel)
         }
     }
 
-    private var migrationBanner: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
-                Text("Migrate USAA Updates").font(.callout.weight(.semibold))
-            }
-            Text("Move your existing Desk source routine and memory into a scoped USA Archery Agent.")
-                .font(.caption).foregroundStyle(.secondary)
-            Button(migrating ? "Migrating…" : "Migrate") {
-                migrating = true
-                Task {
-                    _ = await desk.migrateUSAAUpdates()
-                    migrating = false
-                }
-            }
-            .disabled(migrating)
-            .controlSize(.small)
-            .buttonStyle(.borderedProminent)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.accentColor.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.accentColor.opacity(0.28), lineWidth: 1))
-    }
-
-    private func agentCard(_ agent: Companion.DeskAgent) -> some View {
+    private func agentCard(_ agent: Companion.Agent) -> some View {
         let session = model.sessions.first(where: { $0.id == agent.sessionID })
         let selected = model.selectedID == agent.sessionID
             || (StudioClient.shared.active && StudioClient.shared.selected == agent.sessionID)
-        let running = agent.isRunning == true || desk.runningAgents.contains(agent.id) || session?.isRunning == true
+        let running = agent.isRunning == true || agentModel.runningAgents.contains(agent.id) || session?.isRunning == true
         let waiting = session?.isWaitingOnYou == true
         let unread = Attention.shared.unread.contains(agent.sessionID) && !running
 
         let children = childSessions(for: agent)
         return VStack(alignment: .leading, spacing: 2) {
-            DeskAgentCardRow(
+            AgentCardRow(
                 agent: agent,
                 session: session,
-                desk: desk,
+                agentModel: agentModel,
                 selected: selected,
                 running: running,
                 waiting: waiting,
                 unread: unread,
                 onOpen: {
-                    desk.open(agent.sessionID, in: model)
+                    agentModel.open(agent.sessionID, in: model)
                 },
-                onRunSkill: { skillID in Task { await desk.runAgent(agent.id, skillID: skillID) } },
+                onRunSkill: { skillID in Task { await agentModel.runAgent(agent.id, skillID: skillID) } },
                 onMemory: { viewingMemoryFor = agent },
                 onAutomations: { managingAutomationsFor = agent },
                 onEdit: { editing = agent }
@@ -1120,12 +934,12 @@ struct AgentsSidebar: View {
     }
 
     @ViewBuilder
-    private func quickSkillMenu(for agent: Companion.DeskAgent) -> some View {
+    private func quickSkillMenu(for agent: Companion.Agent) -> some View {
         let entries = SkillCatalogModel.shared.entries
         let categories = SkillCatalogModel.shared.categories
         Menu {
             Button {
-                Task { await desk.updateAgent(agent.id, .init(quickSkillID: "")) }
+                Task { await agentModel.updateAgent(agent.id, .init(quickSkillID: "")) }
             } label: {
                 if agent.quickSkillID == nil {
                     Label("None (hide button)", systemImage: "checkmark")
@@ -1172,9 +986,9 @@ struct AgentsSidebar: View {
     }
 
     @ViewBuilder
-    private func quickSkillMenuItem(_ entry: SkillEntry, agent: Companion.DeskAgent) -> some View {
+    private func quickSkillMenuItem(_ entry: SkillEntry, agent: Companion.Agent) -> some View {
         Button {
-            Task { await desk.updateAgent(agent.id, .init(quickSkillID: entry.id)) }
+            Task { await agentModel.updateAgent(agent.id, .init(quickSkillID: entry.id)) }
         } label: {
             if agent.quickSkillID == entry.id {
                 Label(entry.name, systemImage: "checkmark")
@@ -1206,11 +1020,11 @@ struct AgentsSidebar: View {
 
 /// Compact one-row Agent card for the Mac Agents sidebar: avatar + name/scope on the left,
 /// hover-revealed tool icons (Memory, Automations, Settings) and an interactive status chip on the right.
-struct DeskAgentCardRow: View {
-    @Environment(\.deskScopeColors) private var scopeColors
-    let agent: Companion.DeskAgent
+struct AgentCardRow: View {
+    @Environment(\.scopeColors) private var scopeColors
+    let agent: Companion.Agent
     let session: ChatSession?
-    let desk: DeskModel
+    let agentModel: AgentModel
     let selected: Bool
     let running: Bool
     let waiting: Bool
@@ -1224,7 +1038,7 @@ struct DeskAgentCardRow: View {
     @State private var hovered = false
 
     private var scopeTint: Color {
-        DeskScopeColor.color(agent.primaryScopeColorKey, in: scopeColors)
+        ScopeColor.color(agent.primaryScopeColorKey, in: scopeColors)
     }
 
     private var scopeSubtitle: String? {
@@ -1250,10 +1064,6 @@ struct DeskAgentCardRow: View {
             return problem.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         if waiting {
-            if let waitingItem = desk.snapshot?.needsYou.first(where: { $0.chatID == agent.sessionID }) {
-                let text = waitingItem.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty { return text }
-            }
             if let pending = session?.pendingRequests.last {
                 switch pending.kind {
                 case .questions: return "Question"
@@ -1269,7 +1079,7 @@ struct DeskAgentCardRow: View {
         let finding = inlineFinding
         HStack(spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
-                DeskAgentAvatar(agent: agent, size: 38)
+                AgentAvatar(agent: agent, size: 38)
                 if waiting || unread {
                     Circle()
                         .fill(waiting ? Color.attention : Color.accentColor)
@@ -1433,19 +1243,19 @@ struct DeskAgentCardRow: View {
 }
 
 /// Viewer and editor for an Agent's memory folder (`projects.md`, `instructions.md`, `index.md`, `reported.md`, and notes).
-struct DeskAgentMemorySheet: View {
+struct AgentMemorySheet: View {
     @Environment(\.dismiss) private var dismiss
-    let agent: Companion.DeskAgent
-    let desk: DeskModel
+    let agent: Companion.Agent
+    let agentModel: AgentModel
 
-    @State private var memory: Companion.DeskAgentMemory?
+    @State private var memory: Companion.AgentMemory?
     @State private var selectedPath: String?
     @State private var editing = false
     @State private var draft = ""
     @State private var loading = false
     @State private var saving = false
 
-    private var selectedFile: Companion.DeskAgentMemoryFile? {
+    private var selectedFile: Companion.AgentMemoryFile? {
         guard let files = memory?.files else { return nil }
         if let selectedPath, let match = files.first(where: { $0.path == selectedPath }) { return match }
         return files.first
@@ -1546,7 +1356,7 @@ struct DeskAgentMemorySheet: View {
                         HStack(spacing: 8) {
                             Text(file.path).font(.headline.monospaced())
                             if let updated = file.updatedAt {
-                                Text("Updated \(DeskText.ago(updated))")
+                                Text("Updated \(ApprovalContext.ago(updated))")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -1605,7 +1415,7 @@ struct DeskAgentMemorySheet: View {
     private func reload() async {
         loading = true
         defer { loading = false }
-        if let loaded = await desk.agentMemory(agent.id, name: agent.name, scopeLabel: agent.scopeLabel) {
+        if let loaded = await agentModel.agentMemory(agent.id, name: agent.name, scopeLabel: agent.scopeLabel) {
             memory = loaded
             if selectedPath == nil || !loaded.files.contains(where: { $0.path == selectedPath }) {
                 selectedPath = loaded.files.first?.path
@@ -1618,7 +1428,7 @@ struct DeskAgentMemorySheet: View {
         saving = true
         Task {
             defer { saving = false }
-            if let updated = await desk.writeAgentMemory(agent.id, path: path, content: draft, name: agent.name, scopeLabel: agent.scopeLabel) {
+            if let updated = await agentModel.writeAgentMemory(agent.id, path: path, content: draft, name: agent.name, scopeLabel: agent.scopeLabel) {
                 memory = updated
                 editing = false
             }
@@ -1626,13 +1436,3 @@ struct DeskAgentMemorySheet: View {
     }
 }
 
-/// The session a Desk card's task runs in, as its own card (Shelby, 2026-12-08): the sidebar's
-/// card (icon, agent, title, time, queue and spinner); a click runs `open`.
-struct DeskSessionCard: View {
-    let session: ChatSession
-    let open: () -> Void
-    var body: some View {
-        ThreadCard(session: session, open: open)
-            .accessibilityIdentifier("desk-session-card")
-    }
-}

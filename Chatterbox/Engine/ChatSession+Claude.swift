@@ -211,7 +211,7 @@ extension ChatSession {
                 ? ([Attachments.directory.path]
                    + (capabilitiesDir.map { [$0] } ?? [])
                    + (sidechatDir.map { [$0] } ?? [])
-                   + (record.agentID.map { [DeskMemory.forAgent($0).directory.path] } ?? [])
+                   + (record.agentID.map { [AgentMemory.forAgent($0).directory.path] } ?? [])
                    + ((record.threadFolder != nil ? studio?.folder : nil).map { [$0] } ?? [])
                    + Hubs.extraMountDirectories(for: resolvedHub)
                    + resolvedTags.map(\.folder).filter { FileManager.default.fileExists(atPath: $0) })

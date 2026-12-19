@@ -83,7 +83,9 @@ struct MobileHubsView: View {
         .accessibilityIdentifier("hubs-workspace")
         .task {
             if store.hubList == nil { await store.loadHubs() }
-            if store.latestDesk == nil { _ = try? await store.desk() }
+            let agentHost = store.hosts?.primaryStudioHost ?? store
+            if agentHost.latestAgents == nil { _ = try? await agentHost.loadAgents() }
+            if agentHost !== store, store.latestAgents == nil { _ = try? await store.loadAgents() }
         }
         .onChange(of: selectedHubID) { _, _ in
             selectedSpaceID = nil
@@ -350,14 +352,15 @@ struct MobileHubsView: View {
         }
     }
 
-    private func hubAgentsStrip(_ agents: [Companion.DeskAgent]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+    private func hubAgentsStrip(_ agents: [Companion.Agent]) -> some View {
+        let agentHost = store.hosts?.primaryStudioHost ?? store
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 14) {
                 ForEach(agents) { agent in
                     MobileHubAgentCircle(agent: agent) {
                         openAgentChat(agent.sessionID)
                     }
-                    .environment(store)
+                    .environment(agentHost)
                 }
             }
             .padding(.horizontal, 2)
@@ -675,17 +678,19 @@ struct MobileHubsView: View {
         return result
     }
 
-    private func resolvedAgents(for hub: Companion.HubSummary) -> [Companion.DeskAgent] {
+    private func resolvedAgents(for hub: Companion.HubSummary) -> [Companion.Agent] {
         guard let ids = hub.agentIDs, !ids.isEmpty else { return [] }
         let wanted = Set(ids)
-        return (store.latestDesk?.agents ?? []).filter { wanted.contains($0.id) }
+        let combined = (store.latestAgents?.agents ?? []) + ((store.hosts?.primaryStudioHost.latestAgents?.agents) ?? [])
+        var seen = Set<UUID>()
+        return combined.filter { wanted.contains($0.id) && seen.insert($0.id).inserted }
     }
 }
 
 /// Renders a Hub-scoped Agent circle with its real avatar photo (matching Activity's Agents row).
 private struct MobileHubAgentCircle: View {
     @Environment(MobileStore.self) private var store
-    let agent: Companion.DeskAgent
+    let agent: Companion.Agent
     let open: () -> Void
     @State private var avatar: UIImage?
 
@@ -721,7 +726,7 @@ private struct MobileHubAgentCircle: View {
         }
         .buttonStyle(.plain)
         .task(id: "\(agent.id)|\(agent.avatarUpdatedAt?.timeIntervalSince1970 ?? 0)") {
-            avatar = await store.deskAgentAvatar(agent.id, updatedAt: agent.avatarUpdatedAt)
+            avatar = await store.agentAvatar(agent.id, updatedAt: agent.avatarUpdatedAt)
         }
     }
 }

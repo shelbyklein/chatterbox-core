@@ -60,7 +60,7 @@ struct WorkThreadForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Start a Work Thread").font(.headline)
-            Text("A fresh thread in this folder that starts from your brief alone, not this conversation. It goes on the Desk as a task, and its result comes back here when it finishes.")
+            Text("A fresh thread in this folder that starts from your brief alone, not this conversation. Its result comes back here when it finishes.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("Name", text: $title, prompt: Text("What it's doing, in a few words"))
                 .textFieldStyle(.roundedBorder)
@@ -200,37 +200,5 @@ struct WorkThreadBanner: View {
         .background(Color.accentColor.opacity(0.10))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("workBanner")
-    }
-}
-
-/// A session menu's task items (plans/work-threads.md): Show on the Desk (its questions in
-/// Needs you without a task), Make This a Task, Link to a Task (a To do one), or Unlink from
-/// its task. Nothing from a service older than tasks.
-struct ThreadTaskMenu: View {
-    let session: ChatSession
-    var desk: DeskModel = .shared
-
-    var body: some View {
-        if desk.hasTasks, session.record.sidequestOf == nil, session.record.automationID == nil, session.record.archivedAt == nil {
-            if let task = desk.task(of: session.id) {
-                Button("Unlink from Task \u{201C}\(DeskStore.short(task.text, limit: 40))\u{201D}", systemImage: "minus.circle") { Task { await desk.unlink(task.id) } }
-            } else {
-                // A session without a task reports to the Desk only when put on it.
-                if desk.canFollow {
-                    Toggle("Show on the Desk", systemImage: "lamp.desk", isOn: Binding(get: { desk.isFollowed(session.id) },
-                                                                                       set: { on in Task { await desk.setFollowed(session.id, on) } }))
-                    Divider()
-                }
-                Button("Make This a Task", systemImage: "checklist") { Task { await desk.makeTask(session.id) } }
-                let todo = desk.snapshot?.incoming ?? []
-                if !todo.isEmpty {
-                    Menu("Link to a Task", systemImage: "link") {
-                        ForEach(todo) { request in
-                            Button(DeskStore.short(request.text, limit: 60)) { Task { await desk.link(request.id, to: session.id) } }
-                        }
-                    }
-                }
-            }
-        }
     }
 }

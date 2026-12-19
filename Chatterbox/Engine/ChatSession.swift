@@ -250,13 +250,13 @@ final class ChatSession: Identifiable {
         // Sidechat gets its own brief, even if it shares the Agent's folder.
         guard let id = record.agentID, record.automationID == nil, !isSidequest,
               record.workOf == nil, record.sidechatOf == nil,
-              let agent = DeskStore.shared.agent(id: id), agent.sessionID == self.id else {
+              let agent = AgentStore.shared.agent(id: id), agent.sessionID == self.id else {
             guard lastAgentProfile != nil else { return nil }
             lastAgentProfile = nil
-            return "<app_note>Discard the previous Desk Agent profile and standing instructions for this chat.</app_note>"
+            return "<app_note>Discard the previous Hub Agent profile and standing instructions for this chat.</app_note>"
         }
-        let instructions = DeskMemory.forAgent(id).read("instructions.md").trimmingCharacters(in: .whitespacesAndNewlines)
-        let profile = Prompts.deskAgentProfile(agent, personality: record.personality, instructions: instructions)
+        let instructions = AgentMemory.forAgent(id).read("instructions.md").trimmingCharacters(in: .whitespacesAndNewlines)
+        let profile = Prompts.agentProfile(agent, personality: record.personality, instructions: instructions)
         guard lastAgentProfile?.backend != record.backend || lastAgentProfile?.text != profile else { return nil }
         lastAgentProfile = (record.backend, profile)
         return profile

@@ -1146,7 +1146,7 @@ struct ChatView: View {
                 ItemView(item: item, agent: session.record.backend,
                          onApproval: session.resolveApproval, onAnswer: session.answerQuestions)
                     .environment(\.cardFillsWidth, true)
-                    .environment(\.approvalContext, DeskText.context(of: session, in: model))
+                    .environment(\.approvalContext, ApprovalContext.context(of: session, in: model))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .id(item.id)
             }
@@ -1263,11 +1263,11 @@ struct ChatView: View {
     /// The thread's name, large, with its Studio or project and its agent's color.
     private var titleHeader: some View {
         let headerAgent = session.record.agentID.flatMap { aid in
-            DeskModel.shared.agent(id: aid)
+            AgentModel.shared.agent(id: aid)
         }
         return HStack(alignment: .center, spacing: 10) {
             if let headerAgent {
-                DeskAgentAvatar(agent: headerAgent, size: 26)
+                AgentAvatar(agent: headerAgent, size: 26)
             } else {
                 Circle()
                     .fill(appearance.style.agentColor(for: session))

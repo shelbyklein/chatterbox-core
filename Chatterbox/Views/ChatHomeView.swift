@@ -94,8 +94,8 @@ struct ThreadCard: View {
         guard let folder = session.record.projectFolder else { return nil }
         return ProjectIcons.shared.icons[folder] ?? loadedProjectIcon
     }
-    private var deskAgent: Companion.DeskAgent? {
-        DeskModel.shared.agent(for: session)
+    private var hubAgent: Companion.Agent? {
+        AgentModel.shared.agent(for: session)
     }
     private var gitDrift: (text: String, behind: Int)? {
         guard let status = GitStatusStore.shared.status(for: session.record.projectFolder),
@@ -111,7 +111,6 @@ struct ThreadCard: View {
     var showsThumbnail = false
     var showOrigin = false
     var showHubOriginBelowTitle = false
-    var deskStatus: Companion.DeskCardStatus? = nil
     var onOpenContext: (() -> Void)? = nil
     let open: () -> Void
     @State private var hovered = false
@@ -133,7 +132,7 @@ struct ThreadCard: View {
         if showsTagPills && !model.allTags.isEmpty {
             return (hasCompactFooter ? 104 : 98) * scale
         }
-        if inPinnedSection || hasCompactFooter || showsInlineStudioProjectBadge || hubOriginText != nil || deskStatus != nil {
+        if inPinnedSection || hasCompactFooter || showsInlineStudioProjectBadge || hubOriginText != nil {
             return 82 * scale
         }
         return 68 * scale
@@ -180,9 +179,9 @@ struct ThreadCard: View {
         let iconSide: CGFloat = (expanded ? 32 : 22) * scale
         let radius: CGFloat = (expanded ? 8 : 5.5) * scale
         return HStack(alignment: .center, spacing: 6) {
-            if let agent = deskAgent {
+            if let agent = hubAgent {
                 HStack(spacing: 6 * scale) {
-                    DeskAgentAvatar(agent: agent, size: iconSide)
+                    AgentAvatar(agent: agent, size: iconSide)
                     SessionProviderIcon(session: session, size: (expanded ? 16 : 14) * scale)
                 }
             } else if let icon = projectIcon {
@@ -280,35 +279,14 @@ struct ThreadCard: View {
         }
     }
 
-    /// Compact rounded tinted pill showing an open linked Desk card's status.
-    private func deskStatusRow(_ status: Companion.DeskCardStatus) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 7 * scale, style: .continuous)
-        return HStack(spacing: 5 * scale) {
-            Image(systemName: MacViewIcons.shared.icon(for: .desk))
-                .font(.system(size: 10 * scale, weight: .semibold))
-            Text(status.shortLabel)
-                .font(.system(size: 10.5 * scale, weight: .semibold))
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(status.color)
-        .padding(.horizontal, 7 * scale)
-        .padding(.vertical, 3.5 * scale)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(status.color.opacity(0.14)))
-        .overlay(shape.strokeBorder(status.color.opacity(0.28), lineWidth: 0.75))
-        .help("Desk: \(status.accessibilityLabel)")
-        .accessibilityLabel("Desk: \(status.accessibilityLabel)")
-    }
-
     private var ageLabel: some View {
         ageText
     }
 
     private var backendIcon: some View {
         HStack(spacing: 5) {
-            if let agent = deskAgent {
-                DeskAgentAvatar(agent: agent, size: (expanded ? 24 : 16) * scale)
+            if let agent = hubAgent {
+                AgentAvatar(agent: agent, size: (expanded ? 24 : 16) * scale)
             } else if let icon = projectIcon {
                 Image(nsImage: icon).resizable().scaledToFit()
                     .frame(width: (expanded ? 24 : 16) * scale, height: (expanded ? 24 : 16) * scale)
@@ -358,8 +336,8 @@ struct ThreadCard: View {
                 .overlay {
                     if let thumbnail = thumbnailImage {
                         Image(nsImage: thumbnail).resizable().scaledToFill()
-                    } else if let agent = deskAgent {
-                        DeskAgentAvatar(agent: agent, size: 32 * scale)
+                    } else if let agent = hubAgent {
+                        AgentAvatar(agent: agent, size: 32 * scale)
                     } else if let icon = projectIcon {
                         Image(nsImage: icon).resizable().scaledToFit()
                             .frame(width: 30 * scale, height: 30 * scale)
@@ -385,8 +363,8 @@ struct ThreadCard: View {
                 .accessibilityLabel(thumbnailImage != nil ? "Latest image in " + title : title)
             HStack(spacing: 5) {
                 HStack(spacing: 5 * scale) {
-                    if let agent = deskAgent {
-                        DeskAgentAvatar(agent: agent, size: (expanded ? 24 : 16) * scale)
+                    if let agent = hubAgent {
+                        AgentAvatar(agent: agent, size: (expanded ? 24 : 16) * scale)
                         SessionProviderIcon(session: session, size: (expanded ? 16 : 12) * scale)
                     } else if let icon = projectIcon {
                         Image(nsImage: icon).resizable().scaledToFit()
@@ -474,12 +452,6 @@ struct ThreadCard: View {
             }
             if !subagents.isEmpty {
                 subagentsSection(subagents)
-            }
-            if let deskStatus {
-                if !expanded && children.isEmpty && !hasCompactFooter {
-                    Spacer(minLength: 0)
-                }
-                deskStatusRow(deskStatus)
             }
             if !children.isEmpty {
                 childrenSection(children)

@@ -232,7 +232,7 @@ enum ToolScopes {
     }
 
     /// The broader levels an Agent inherits from before its own `.agent(id)` set applies.
-    static func agentParentScopes(for agent: Companion.DeskAgent) -> [ToolScope] {
+    static func agentParentScopes(for agent: Companion.Agent) -> [ToolScope] {
         var list: [ToolScope] = [.chatterbox]
         for scope in agent.effectiveScopes {
             if scope.kind == "hub", let raw = scope.scopeID, let id = UUID(uuidString: raw) {

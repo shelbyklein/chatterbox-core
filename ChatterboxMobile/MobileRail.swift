@@ -118,7 +118,7 @@ struct MobileRailColumn: View {
                     if let session {
                         session.openBrowser()
                     } else if tab == ChatListView.Page.agents.rawValue {
-                        (store.hosts?.deskHost ?? store).openAgentBrowser()
+                        (store.hosts?.primaryStudioHost ?? store).openAgentBrowser()
                     } else {
                         store.openAgentBrowser()
                     }

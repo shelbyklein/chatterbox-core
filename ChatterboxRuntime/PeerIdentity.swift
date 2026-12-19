@@ -94,10 +94,10 @@ enum RuntimePeerIdentity {
         return isTrustedIdentifier(info.bundleID, allowDaemon: allowDaemon)
     }
 
-    /// Scoped Desk management role for the signed Mac app OR the authenticated MacBook
-    /// StudioLink / Desk-forwarding SSH peer on Mac Studio (which connects via `sshd` → `/usr/bin/nc`).
+    /// Scoped Agent management role for the signed Mac app OR the authenticated MacBook
+    /// StudioLink / Agent-forwarding SSH peer on Mac Studio (which connects via `sshd` → `/usr/bin/nc`).
     /// Never grants session approval, answer, shell, or preference privileges.
-    static func permitsDeskUIRole(_ fd: Int32, root: URL) -> Bool {
+    static func permitsAgentUIRole(_ fd: Int32, root: URL) -> Bool {
         if trustedUI(fd, root: root, allowDaemon: true) { return true }
         guard ProcessInfo.processInfo.environment[Flavor.current.studioServiceMarker] == "1" else { return false }
         var pid: pid_t = 0

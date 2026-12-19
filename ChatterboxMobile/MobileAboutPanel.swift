@@ -11,8 +11,7 @@ import SwiftUI
 
 /// What the About panel asks its session to do.
 enum MobileAboutAction: Equatable {
-    case settings, brief, sidequest, startSidechat, startWork, linkTask, makeTask, terminal
-    case unlinkTask(UUID)
+    case settings, brief, sidequest, startSidechat, startWork, terminal
     case change(Companion.SettingsRequest)
     /// Scroll the transcript to a message (a file or draft it holds).
     case reveal(UUID)
@@ -310,43 +309,13 @@ struct MobileAboutPanel: View {
         }
     }
 
-    private var carriedTask: Companion.DeskTask? {
-        store.latestDesk?.linked?.first { $0.chatID == summary.id && $0.completedAt == nil }
-    }
-    private var taskColumn: MobileDeskColumn {
-        if let taskID = carriedTask?.id,
-           store.latestDesk?.onHold?.contains(where: { $0.id == taskID }) == true {
-            return .waiting
-        }
-        if store.latestDesk?.ready?.contains(where: { $0.id == summary.id }) == true
-            || store.latestDesk?.needsYou.contains(where: { $0.chatID == summary.id && $0.kind == "reply" }) == true {
-            return .ready
-        }
-        return .working
-    }
     private var canStartWork: Bool { !summary.isSidequest && summary.workOf == nil && detail?.isArchived != true }
-    private var tasksKept: Bool { store.latestDesk?.linked != nil && !summary.isSidequest && detail?.isArchived != true }
 
     @ViewBuilder private var work: some View {
         let threads = summary.agentID == nil ? (detail?.work ?? []) : []
-        // Its task and work threads, then everything you can do with the session: the Desk,
-        // starting work, and the session itself (what the ⋯ menu has).
+        // Work threads, then everything you can do with the session: starting work and the
+        // session itself (what the ⋯ menu has).
         card(.work, "Actions") {
-                if let task = carriedTask {
-                    row(icon: "checklist") {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(task.text).lineLimit(2)
-                            if let goal = task.goal, !goal.isEmpty {
-                                Label("Goal: \(goal)", systemImage: "target")
-                                    .font(.caption)
-                                    .foregroundStyle(Color.accentColor)
-                                    .lineLimit(3)
-                            }
-                            Text("On the Desk \u{00B7} \(taskColumn.title)").font(.caption).foregroundStyle(Color.metadata)
-                        }
-                    }
-                    .accessibilityIdentifier("about-task")
-                }
                 if let front = summary.workOf, summary.sidechatOf != nil {
                     let listed = chats.first { $0.id == front }
                     let title = listed?.title ?? detail?.workOfTitle ?? "its front thread"
@@ -385,26 +354,6 @@ struct MobileAboutPanel: View {
                     .accessibilityIdentifier("work-chip-\(thread.id.uuidString)")
                 }
                 // Two to a row, filling the width: a narrow column (an open Duo) never cuts one off.
-                if tasksKept {
-                    chipGroup("Desk") {
-                        if let task = carriedTask {
-                            actionChip("Unlink Task", "Unlink from Task", "link", "about-unlink-task") { perform(.unlinkTask(task.id)) }
-                        } else {
-                            // No task: its questions show in the Desk's Needs you only when on.
-                            if let followed = store.latestDesk?.followed {
-                                let on = followed.contains(summary.id)
-                                actionChip(on ? "On Desk" : "Show on Desk", on ? "Shown on the Desk, on" : "Show on the Desk, off",
-                                           on ? "checkmark.circle.fill" : "rectangle.stack", "about-show-on-desk", active: on) {
-                                    Task { try? await store.followDesk(summary.id, !on) }
-                                }
-                            }
-                            actionChip("Make Task", "Make This a Task", "checklist", "about-make-task") { perform(.makeTask) }
-                            if !(store.latestDesk?.incoming ?? []).isEmpty {
-                                actionChip("Link Task", "Link to a Task", "link.badge.plus", "about-link-task") { perform(.linkTask) }
-                            }
-                        }
-                    }
-                }
                 if canStartWork || (!summary.isSidequest && detail?.isArchived != true) || detail?.canFork == true {
                     chipGroup("Start") {
                         if !summary.isSidequest, detail?.isArchived != true {

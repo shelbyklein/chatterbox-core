@@ -133,7 +133,7 @@ struct ActivitySidebar: View {
     @AppStorage("macActivityRecentCards") private var recentCards = true
     @Environment(\.readerStyle) private var readerStyle
 
-    private var desk: DeskModel { .shared }
+    private var agentModel: AgentModel { .shared }
     private var dismissals: MacActivityDismissals { MacActivityDismissals.shared }
     private var machineFilter: MacMachineFilter { .shared }
     private var trimmedSearch: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -143,7 +143,7 @@ struct ActivitySidebar: View {
         let sessionID: UUID
         let name: String
         let scopeLabel: String
-        let agent: Companion.DeskAgent?
+        let agent: Companion.Agent?
         let session: ChatSession?
     }
 
@@ -152,7 +152,7 @@ struct ActivitySidebar: View {
         var items: [ActivityAgentItem] = []
         var seenSessions = Set<UUID>()
 
-        for agent in desk.agents {
+        for agent in agentModel.agents {
             let session = model.session(id: agent.sessionID)
             if !needle.isEmpty {
                 let haystack = [agent.name, agent.scopeLabel, agent.lastSummary ?? "", session?.title ?? ""]
@@ -282,7 +282,7 @@ struct ActivitySidebar: View {
         let showLocal = machineFilter.showsLocal
         let showPeer = machineFilter.showsPeer
         let dockedIDs = hideDockedChatterbox ? model.chatterboxFamilyIDs : []
-        let agentSessionIDs = Set(desk.agents.map(\.sessionID))
+        let agentSessionIDs = Set(agentModel.agents.map(\.sessionID))
 
         let localWorking: [Entry]
         let replies: [Entry]
@@ -561,10 +561,10 @@ struct ActivitySidebar: View {
         .accessibilityLabel("Activity")
         .accessibilityIdentifier("mac-activity-sidebar")
         .onAppear {
-            desk.appeared()
+            agentModel.appeared()
             dismissals.reconcile(model.sessions)
         }
-        .onDisappear { desk.disappeared() }
+        .onDisappear { agentModel.disappeared() }
     }
 
     // MARK: - Agents section
@@ -738,7 +738,7 @@ struct ActivitySidebar: View {
         let open: (ChatSession) -> Void
         let menu: (ChatSession) -> AnyView
 
-        private var desk: DeskModel { .shared }
+        private var agentModel: AgentModel { .shared }
 
         var body: some View {
             // The picture fills the cell inside its model ring (3.5pt gap each side).
@@ -746,7 +746,7 @@ struct ActivitySidebar: View {
             let session = item.session
             let selected = model.selectedID == item.sessionID
             let modelColor = session.map { readerStyle.color(for: $0) } ?? Color.accentColor
-            let running = session?.isRunning == true || (item.agent.map { $0.isRunning == true || desk.runningAgents.contains($0.id) } ?? false)
+            let running = session?.isRunning == true || (item.agent.map { $0.isRunning == true || agentModel.runningAgents.contains($0.id) } ?? false)
             let waiting = session?.isWaitingOnYou == true
             let unread = Attention.shared.unread.contains(item.sessionID)
             let hasQueued = !(session?.queuedItems.isEmpty ?? true)
@@ -761,13 +761,13 @@ struct ActivitySidebar: View {
                 if let session {
                     open(session)
                 } else {
-                    Task { await desk.openWhenListed(item.sessionID, in: model) }
+                    agentModel.open(item.sessionID, in: model)
                 }
             } label: {
                 ZStack(alignment: .bottomTrailing) {
                     ZStack {
                         if let agent = item.agent {
-                            DeskAgentAvatar(agent: agent, size: avatar)
+                            AgentAvatar(agent: agent, size: avatar)
                         } else {
                             Circle()
                                 .fill(modelColor.opacity(0.16))
@@ -833,7 +833,7 @@ struct ActivitySidebar: View {
                     }
                 }
                 if let agent = item.agent {
-                    Button("Check Now") { Task { await desk.runAgent(agent.id) } }
+                    Button("Check Now") { Task { await agentModel.runAgent(agent.id) } }
                         .disabled(running)
                 }
                 if let session {
@@ -851,11 +851,6 @@ struct ActivitySidebar: View {
         let entryMenu: () -> AnyView
 
         var body: some View {
-            let deskStatus = Companion.DeskCardStatus.status(
-                for: entry.session.id,
-                in: DeskModel.shared.snapshot,
-                isRunning: entry.session.isRunning
-            )
             ThreadCard(
                 session: entry.session,
                 expanded: false,
@@ -863,8 +858,7 @@ struct ActivitySidebar: View {
                 selected: model.selectedID == entry.session.id,
                 showsThumbnail: false,
                 showOrigin: false,
-                showHubOriginBelowTitle: true,
-                deskStatus: deskStatus
+                showHubOriginBelowTitle: true
             ) {
                 open(entry.session)
             }

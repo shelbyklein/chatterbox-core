@@ -394,8 +394,8 @@ struct SidebarRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             if Flavor.studioConfigured && !compact { ComputerIcon(Flavor.localComputer) }
-            if let agent = DeskModel.shared.agent(for: session) {
-                DeskAgentAvatar(agent: agent, size: 17)
+            if let agent = AgentModel.shared.agent(for: session) {
+                AgentAvatar(agent: agent, size: 17)
                     .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 4 }
             } else if let folder = session.record.projectFolder, let icon = ProjectIcons.shared.icons[folder] ?? loadedProjectIcon {
                 Image(nsImage: icon).resizable().scaledToFit().frame(width: 15, height: 15)
@@ -1071,10 +1071,6 @@ struct NewSessionSheet: View {
     @State private var operation = UUID()
     private var canChooseHost: Bool { request.sidechatOf == nil && Flavor.studioConfigured }
 
-    /// Put on the Desk: the new thread carries a task there, named from the first message.
-    @State private var putOnDesk = false
-    /// Combined goal for that Desk task (what done looks like together).
-    @State private var deskGoal = ""
     @FocusState private var focused: Bool
 
     private var parent: ChatSession? { request.sidechatOf.flatMap { id in model.sessions.first { $0.id == id } } }
@@ -1114,25 +1110,6 @@ struct NewSessionSheet: View {
                 .accessibilityIdentifier("new-session-host")
                 .onChange(of: useStudio) { _, _ in problem = nil }
             }
-            Toggle(isOn: $putOnDesk) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Put on the Desk")
-                    Text("A task for it on the Desk, named from your first message.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .toggleStyle(.checkbox)
-            .accessibilityIdentifier("new-session-desk")
-            if putOnDesk {
-                VStack(alignment: .leading, spacing: 4) {
-                    TextField("Our goal (optional — what does done look like together?)", text: $deskGoal)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit(start)
-                        .accessibilityLabel("Combined goal")
-                        .accessibilityIdentifier("new-session-desk-goal")
-                    Text("Your shared goal for this task, shown on its Desk card.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
             if let problem { Text(problem).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 if creating { ProgressView().controlSize(.small) }
@@ -1154,8 +1131,7 @@ struct NewSessionSheet: View {
         if canChooseHost && useStudio {
             let choice = StudioCreation(title: name.trimmingCharacters(in: .whitespacesAndNewlines),
                 backend: request.backend?.rawValue, studio: request.studio, category: request.chatCategoryID,
-                hub: request.hubID, space: request.spaceFolder.map { ($0 as NSString).abbreviatingWithTildeInPath },
-                desk: putOnDesk, goal: putOnDesk ? deskGoal : nil)
+                hub: request.hubID, space: request.spaceFolder.map { ($0 as NSString).abbreviatingWithTildeInPath })
             // A retry of the same request uses the daemon's existing receipt.
             if previous != choice { operation = UUID(); previous = choice }
             creating = true
@@ -1185,7 +1161,7 @@ struct NewSessionSheet: View {
             return
         }
         if client.active { client.leave() }
-        model.startNewSession(request, name: name, putOnDesk: putOnDesk, deskGoal: putOnDesk ? deskGoal : nil)
+        model.startNewSession(request, name: name)
         dismiss()
     }
 }
@@ -1485,7 +1461,7 @@ struct ChatterboxProjectDock: View {
     private func subtitle(for session: ChatSession) -> String? {
         if session.isWaitingOnYou { return "Needs you" }
         if session.isRunning, let step = session.lastActionSummary, !step.isEmpty {
-            return DeskStore.short(step, limit: 60)
+            return TextClip.short(step, limit: 60)
         }
         return nil
     }

@@ -5,7 +5,7 @@ import SwiftUI
 struct AutomationsSheet: View {
     let projectFolder: String?
     let projectName: String
-    let agent: Companion.DeskAgent?
+    let agent: Companion.Agent?
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var automations: [ProjectAutomation] = []
@@ -16,7 +16,7 @@ struct AutomationsSheet: View {
     @State private var problem: String?
     @State private var running: UUID?
 
-    init(projectFolder: String?, projectName: String, agent: Companion.DeskAgent? = nil, initiallyEditing: UUID? = nil) {
+    init(projectFolder: String?, projectName: String, agent: Companion.Agent? = nil, initiallyEditing: UUID? = nil) {
         self.projectFolder = agent != nil ? nil : projectFolder
         self.projectName = agent?.name ?? projectName
         self.agent = agent
@@ -68,7 +68,7 @@ struct AutomationsSheet: View {
                     Label("No automations yet", systemImage: "clock.arrow.circlepath")
                 } description: {
                     Text(agent != nil
-                         ? "Add scheduled checks for \(agent?.name ?? "this Agent"). Each run uses its isolated memory, updates Desk cards in scope, and stays quiet when nothing changed."
+                         ? "Add scheduled checks for \(agent?.name ?? "this Agent"). Each run uses its isolated memory, delegates updates to active threads, and stays quiet when nothing changed."
                          : projectFolder == nil ? "A general automation runs on a schedule and reports to its own session, with no project required." : "An automation runs on a schedule as a sidequest of this project's main session, with the model you pick. Each run reports back to the session, asks before changing anything, and then archives itself.")
                 } actions: {
                     Button((projectFolder == nil || agent != nil) ? "Add Automation" : "Keep WordPress Updated") { add((projectFolder == nil || agent != nil) ? .custom : .wordpress) }
@@ -157,7 +157,7 @@ struct AutomationsSheet: View {
                     .font(.callout)
                     .frame(minHeight: 160)
                 Text(automation.isAgent
-                     ? "Runs with \(agent?.name ?? "this Agent")'s isolated memory, updates Desk cards in scope (new cards always land in To do), suggests Done when sources finish, and stays quiet when nothing changed."
+                     ? "Runs with \(agent?.name ?? "this Agent")'s isolated memory, delegates relevant updates to active threads, and stays quiet when nothing changed."
                      : "Every run also follows these rules: report first and ask before changing anything, never touch staging or production without your approval, and back up first. Its report goes to \(automation.isGeneral ? automation.reportingTitle : "this project’s session"), and the run archives itself.")
                     .font(.caption).foregroundStyle(Color.metadata)
             }
@@ -253,7 +253,7 @@ struct AutomationsSheet: View {
         commit()
     }
 
-    private func adopt(_ routine: ProjectAutomation, into agent: Companion.DeskAgent) {
+    private func adopt(_ routine: ProjectAutomation, into agent: Companion.Agent) {
         var all = ProjectAutomations.load()
         _ = ProjectAutomations.setAgent(routine.id, agent: agent, in: &all)
         do { try ProjectAutomations.save(all); reload(); problem = nil }
@@ -312,7 +312,7 @@ struct AutomationsSheet: View {
 
 private struct AutomationScope: Identifiable {
     var folder: String?
-    var agent: Companion.DeskAgent? = nil
+    var agent: Companion.Agent? = nil
     var id: String { agent.map { "agent:\($0.id.uuidString)" } ?? folder ?? "general" }
 }
 
@@ -326,8 +326,8 @@ struct AutomationsCenter: View {
     @State private var problem: String?
     /// The automation whose provider and model are being picked.
     @State private var pickingModel: UUID?
-    private var agents: [Companion.DeskAgent] { DeskModel.shared.snapshot?.agents ?? [] }
-    private var agentGroups: [Companion.DeskAgent] {
+    private var agents: [Companion.Agent] { AgentModel.shared.snapshot?.agents ?? [] }
+    private var agentGroups: [Companion.Agent] {
         let idsWithRoutines = Set(routines.compactMap(\.agentID))
         return agents.filter { idsWithRoutines.contains($0.id) }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -346,7 +346,7 @@ struct AutomationsCenter: View {
     }
     private func reload() { routines = ProjectAutomations.routines(in: ProjectAutomations.load()).compactMap(\.first); runs = ProjectAutomations.loadState() }
     /// A project's own model backend: what an automation uses when it names none.
-    private func projectBackend(_ folder: String?, agent: Companion.DeskAgent? = nil) -> Backend {
+    private func projectBackend(_ folder: String?, agent: Companion.Agent? = nil) -> Backend {
         if let agent, let preferred = agent.backend.flatMap(Backend.init(rawValue:)) { return preferred }
         guard folder != nil else { return Backend(rawValue: AppPreferences.defaults.string(forKey: "defaultBackend") ?? "") ?? .claude }
         return model.activeSessions.first { $0.record.projectFolder == folder && $0.record.worktreeOf == nil && $0.record.sidechatOf == nil }?.record.backend ?? .claude
@@ -370,7 +370,7 @@ struct AutomationsCenter: View {
                 Spacer()
                 Menu {
                     if !agents.isEmpty {
-                        Section("Desk Agents") {
+                        Section("Hub Agents") {
                             ForEach(agents) { agent in
                                 Button(agent.name) { editingTarget = AutomationScope(folder: nil, agent: agent) }
                             }
@@ -388,7 +388,7 @@ struct AutomationsCenter: View {
             if let problem { Text(problem).font(.callout).foregroundStyle(.orange) }
             if routines.isEmpty {
                 ContentUnavailableView("No automations yet", systemImage: "clock.arrow.circlepath",
-                    description: Text("Choose a Desk Agent, General, or a project with Add Automation to create a routine."))
+                    description: Text("Choose a Hub Agent, General, or a project with Add Automation to create a routine."))
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
@@ -432,7 +432,7 @@ struct AutomationsCenter: View {
                 .environment(model)
         }
         .task {
-            DeskModel.shared.refresh()
+            AgentModel.shared.refresh()
             while !Task.isCancelled { reload(); do { try await Task.sleep(for: .seconds(15)) } catch { return } }
         }
         .onChange(of: model.automationsRevision) { reload() }

@@ -13,7 +13,7 @@ struct HubsSidebarView: View {
     var onDeleteSession: ((ChatSession) -> Void)? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.readerStyle) private var readerStyle
-    private var desk: DeskModel { .shared }
+    private var agentModel: AgentModel { .shared }
     @State private var tagRegistry = ContextTags.load()
     @State private var agentsWidth: CGFloat = 0
     @State private var editingHub: Hub?
@@ -24,9 +24,9 @@ struct HubsSidebarView: View {
     @State private var editingMarkdownFile: EditableMarkdownFile?
     @State private var pickingIconFor: SpaceIconTarget?
     @State private var renamingSpace: RenameSpaceTarget?
-    @State private var editingAgent: Companion.DeskAgent?
+    @State private var editingAgent: Companion.Agent?
     @State private var creatingAgentForHub: Hub?
-    @State private var viewingAgentMemory: Companion.DeskAgent?
+    @State private var viewingAgentMemory: Companion.Agent?
     @State private var selectedSpaceFilter: String? = nil
     @State private var showAllThreads = false
     @State private var spacesExpanded = true
@@ -63,7 +63,7 @@ struct HubsSidebarView: View {
         .onAppear {
             tagRegistry = ContextTags.load()
             if model.selectedHubID == nil { model.selectedHubID = model.activeHubs.first?.id }
-            if desk.snapshot == nil { desk.refresh() }
+            if agentModel.snapshot == nil { agentModel.refresh() }
         }
         .onChange(of: model.showingSettings) { _, showing in
             if !showing { tagRegistry = ContextTags.load() }
@@ -100,20 +100,19 @@ struct HubsSidebarView: View {
             }
         }
         .sheet(item: $editingAgent) { agent in
-            DeskAgentEditorSheet(existing: agent, initialPlace: nil, places: desk.places, desk: desk)
+            AgentEditorSheet(existing: agent, initialScope: nil, agentModel: agentModel)
                 .environment(model)
         }
         .sheet(item: $creatingAgentForHub) { hub in
-            DeskAgentEditorSheet(
+            AgentEditorSheet(
                 existing: nil,
-                initialPlace: Companion.DeskPlace(kind: "hub", id: hub.id, name: hub.name),
-                places: desk.places,
-                desk: desk
+                initialScope: Companion.AgentScope(kind: "hub", scopeID: hub.id.uuidString, label: hub.name),
+                agentModel: agentModel
             )
             .environment(model)
         }
         .sheet(item: $viewingAgentMemory) { agent in
-            DeskAgentMemorySheet(agent: agent, desk: desk)
+            AgentMemorySheet(agent: agent, agentModel: agentModel)
         }
         .alert("Remove \(removingHub?.name ?? "") Hub?", isPresented: Binding(get: { removingHub != nil }, set: { if !$0 { removingHub = nil } })) {
             Button("Remove", role: .destructive) {
@@ -522,7 +521,7 @@ struct HubsSidebarView: View {
 
     // MARK: - Agents Section (matches ActivitySidebar Agents circles)
 
-    private func agentsSection(hub: Hub, agents: [Companion.DeskAgent], threadSessions: [ChatSession]) -> some View {
+    private func agentsSection(hub: Hub, agents: [Companion.Agent], threadSessions: [ChatSession]) -> some View {
         let grid = ActivitySidebar.agentGrid(width: max(0, agentsWidth - 3))
         let columns = Array(repeating: GridItem(.fixed(grid.cell), spacing: 10, alignment: .topLeading), count: grid.columns)
         return VStack(alignment: .leading, spacing: 10) {
@@ -598,7 +597,7 @@ struct HubsSidebarView: View {
                         hub: hub,
                         session: model.session(id: singleAgent.sessionID),
                         threadSessions: threadSessions,
-                        desk: desk
+                        agentModel: agentModel
                     ) {
                         openAgent(singleAgent)
                     }
@@ -620,21 +619,21 @@ struct HubsSidebarView: View {
         }
     }
 
-    private func openAgent(_ agent: Companion.DeskAgent) {
+    private func openAgent(_ agent: Companion.Agent) {
         if let session = model.session(id: agent.sessionID) {
             Attention.shared.markSeen(session.id)
             model.selectedID = session.id
         } else {
-            Task { await desk.openWhenListed(agent.sessionID, in: model) }
+            agentModel.open(agent.sessionID, in: model)
         }
     }
 
-    private func agentCircle(_ agent: Companion.DeskAgent, hub: Hub, size: CGFloat) -> some View {
+    private func agentCircle(_ agent: Companion.Agent, hub: Hub, size: CGFloat) -> some View {
         let avatar = max(32, size - 8)
         let session = model.session(id: agent.sessionID)
         let selected = model.selectedID == agent.sessionID
         let modelColor = session.map { readerStyle.color(for: $0) } ?? Color.accentColor
-        let running = session?.isRunning == true || agent.isRunning == true || desk.runningAgents.contains(agent.id)
+        let running = session?.isRunning == true || agent.isRunning == true || agentModel.runningAgents.contains(agent.id)
         let waiting = session?.isWaitingOnYou == true
         let unread = Attention.shared.unread.contains(agent.sessionID)
         let hasQueued = !(session?.queuedItems.isEmpty ?? true)
@@ -650,11 +649,11 @@ struct HubsSidebarView: View {
                 model.selectedID = session.id
                 Attention.shared.markSeen(session.id)
             } else {
-                Task { await desk.openWhenListed(agent.sessionID, in: model) }
+                agentModel.open(agent.sessionID, in: model)
             }
         } label: {
             ZStack(alignment: .bottomTrailing) {
-                DeskAgentAvatar(agent: agent, size: avatar)
+                AgentAvatar(agent: agent, size: avatar)
                     .padding(3.5)
                     .background(
                         Circle()
@@ -711,7 +710,7 @@ struct HubsSidebarView: View {
                 Label("Memory (agent/)\u{2026}", systemImage: "brain")
             }
             Button {
-                let mem = DeskMemory.forAgent(agent.id)
+                let mem = AgentMemory.forAgent(agent.id)
                 mem.ensure(agentName: agent.name, scopeLabel: agent.scopeLabel)
                 editingMarkdownFile = EditableMarkdownFile(
                     title: "\(agent.name) · instructions.md",
@@ -725,7 +724,7 @@ struct HubsSidebarView: View {
                 Label("Agent Settings\u{2026}", systemImage: "slider.horizontal.3")
             }
             Divider()
-            Button("Check Now") { Task { await desk.runAgent(agent.id) } }
+            Button("Check Now") { Task { await agentModel.runAgent(agent.id) } }
                 .disabled(running)
             if let session {
                 Divider()
@@ -1106,11 +1105,11 @@ struct HubsSidebarView: View {
         return byNorm.values.sorted { $0.0.localizedCaseInsensitiveCompare($1.0) == .orderedAscending }
     }
 
-    private func matchingAgents(for hub: Hub, spokes: [DisplaySpoke]) -> [Companion.DeskAgent] {
+    private func matchingAgents(for hub: Hub, spokes: [DisplaySpoke]) -> [Companion.Agent] {
         let studioIDs = Set(spokes.compactMap { $0.studio?.id.uuidString.uppercased() })
         let projectPaths = Set(spokes.compactMap { $0.projectFolder.map(RuntimePaths.normalize) })
         let hubIDString = hub.id.uuidString.uppercased()
-        return desk.agents.filter { agent in
+        return agentModel.agents.filter { agent in
             agent.effectiveScopes.contains { scope in
                 if scope.kind == "hub", let sid = scope.scopeID, sid.uppercased() == hubIDString { return true }
                 if scope.kind == "studio", let sid = scope.scopeID, studioIDs.contains(sid.uppercased()) { return true }
@@ -1208,7 +1207,7 @@ struct HubsSidebarView: View {
         var seen = Set<UUID>()
         var entries: [HubThreadEntry] = []
 
-        let agentSessionIDs = Set(desk.agents.map(\.sessionID))
+        let agentSessionIDs = Set(agentModel.agents.map(\.sessionID))
         func appendSession(_ session: ChatSession, key: String, name: String, icon: String) {
             guard session.record.archivedAt == nil,
                   session.record.agentID == nil,
@@ -1497,7 +1496,7 @@ private struct HubRailBadge: View {
     let tagRegistry: ContextTagRegistry
 
     private var count: Int {
-        let agentSessionIDs = Set(DeskModel.shared.agents.map(\.sessionID))
+        let agentSessionIDs = Set(AgentModel.shared.agents.map(\.sessionID))
         var seen = Set<UUID>()
         var total = 0
 
@@ -2563,17 +2562,17 @@ struct MoveToSpaceSheet: View {
 /// Speech bubble beside a single Hub Agent's avatar showing their latest check-in summary,
 /// recent reply, active step, or a quick pulse of the Hub's latest work.
 private struct HubAgentSpeechBubble: View {
-    let agent: Companion.DeskAgent
+    let agent: Companion.Agent
     let hub: Hub
     let session: ChatSession?
     let threadSessions: [ChatSession]
-    let desk: DeskModel
+    let agentModel: AgentModel
     let action: () -> Void
 
     @State private var hovered = false
 
     private var isRunning: Bool {
-        session?.isRunning == true || agent.isRunning == true || desk.runningAgents.contains(agent.id)
+        session?.isRunning == true || agent.isRunning == true || agentModel.runningAgents.contains(agent.id)
     }
 
     private var isWaiting: Bool {
@@ -2589,7 +2588,7 @@ private struct HubAgentSpeechBubble: View {
         if waitingCount > 0 { hubFooterParts.append("\(waitingCount) waiting") }
         if workingCount > 0 { hubFooterParts.append("\(workingCount) working") }
         if hubFooterParts.isEmpty, let latest = threadSessions.first {
-            hubFooterParts.append("Latest: \(DeskStore.short(latest.title, limit: 30)) \u{00B7} \(ShortAge.string(since: latest.lastActivity))")
+            hubFooterParts.append("Latest: \(TextClip.short(latest.title, limit: 30)) \u{00B7} \(ShortAge.string(since: latest.lastActivity))")
         }
         let hubFooter = hubFooterParts.isEmpty ? nil : hubFooterParts.joined(separator: " \u{00B7} ")
 
@@ -2654,7 +2653,7 @@ private struct HubAgentSpeechBubble: View {
             .replacingOccurrences(of: "# ", with: "")
             .replacingOccurrences(of: "  ", with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return DeskStore.short(joined, limit: limit)
+        return TextClip.short(joined, limit: limit)
     }
 
     var body: some View {

@@ -90,16 +90,11 @@ extension ChatSession {
     /// An automation's run: a sidequest of its project's chat on the automation's agent, told
     /// what it is rather than handed the chat's transcript.
     static func automationRunRecord(_ automation: ProjectAutomation, of project: ChatSession, number: Int, manual: Bool,
-                                    agent: Companion.DeskAgent? = nil) -> ConversationRecord {
+                                    agent: Companion.Agent? = nil) -> ConversationRecord {
         var record = sidequestRecord(of: project, anchor: project, number: number, backend: automationBackend(automation, project: project),
                                      task: ProjectAutomations.message(for: automation, manual: manual, agent: agent))
         record.automationID = automation.id
         record.agentID = automation.agentID ?? agent?.id ?? project.record.agentID
-        record.deskSourceCheck = automation.deskSourceCheck
-        record.deskSourceCheckIncludeNew = automation.deskSourceCheckIncludeNew
-        if automation.deskSourceCheck == true {
-            record.sidequestTask = (record.sidequestTask ?? "") + "\n\nFor this check, submit the manifest with `desk ingest FILE --chat \(record.id.uuidString)`. This is the check's run ID, not a task or source ID."
-        }
         record.title = "Automation \u{00B7} " + automation.title
         record.parentContext = nil
         record.pendingHandoff = Prompts.automationStart(title: automation.title, project: (automation.isGeneral || automation.isAgent) ? nil : project.projectName)
@@ -176,27 +171,18 @@ extension ChatSession {
         ensureHistory()
         parent.ensureHistory()
         guard let reply = unreturnedSidequestReply else { return }
-        if record.deskSourceCheck == true {
-            // A final paragraph alone is not successful intake. Partial/failed runs remain
-            // available for retry and never start a second agent in the reporting chat.
-            guard RuntimeHooks.sourceCheckComplete(id), !isWaitingOnYou else { return }
-            record.sidequestReturned = reply.id
-            setArchived(true)
-            onChange?(self)
-            return
-        }
         if let agentID = record.agentID, record.automationID != nil {
             // Agent automation runs stay quiet when nothing changed and post a concise
-            // notice (never waking a second AI turn) when Desk cards were added or updated.
+            // notice (never waking a second AI turn) when updates were delegated or reported.
             let summary = reply.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let deskChanged = RuntimeHooks.agentRunEnded(agentID, id, summary)
+            let changed = RuntimeHooks.agentRunEnded(agentID, id, summary)
             let looksQuiet = summary.isEmpty
                 || summary.lowercased() == "no changes"
                 || summary.lowercased() == "no changes."
                 || summary.lowercased().hasPrefix("no changes")
             record.sidequestReturned = reply.id
-            if deskChanged || !looksQuiet {
-                let note = "\(title): \(summary.isEmpty ? "Updated the Desk." : summary)"
+            if changed || !looksQuiet {
+                let note = "\(title): \(summary.isEmpty ? "Finished check." : summary)"
                 parent.record.items.append(DisplayItem(kind: .notice, text: note, sidequest: id))
                 parent.onChange?(parent)
             }

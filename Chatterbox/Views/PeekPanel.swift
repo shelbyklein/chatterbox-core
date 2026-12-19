@@ -301,7 +301,7 @@ private struct PeekStatus: View {
 
     var body: some View {
         let state = WorkThreadState(session)
-        let step = state == .working ? session.lastActionSummary.map { DeskStore.short($0, limit: 120) } : nil
+        let step = state == .working ? session.lastActionSummary.map { TextClip.short($0, limit: 120) } : nil
         let kind = session.isWorkThread ? "Work thread" : session.isSidequest ? "Sidequest" : "Sidechat"
         HStack(spacing: 6) {
             if state == .working { ProgressView().controlSize(.mini) } else { Image(systemName: state.icon).foregroundStyle(state.color) }

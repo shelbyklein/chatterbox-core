@@ -7,7 +7,7 @@ import SwiftUI
 struct ToolsSettingsView: View {
     @AppStorage("toolsSettingsScope") private var scopeName = "chatterbox"
     @Environment(AppModel.self) private var model
-    private var desk: DeskModel { .shared }
+    private var agentModel: AgentModel { .shared }
     @State private var searchText = ""
     @State private var savedSets: [String: ToolSet] = [:]
 
@@ -18,12 +18,12 @@ struct ToolsSettingsView: View {
         var folder: String?
         var parentScopes: [ToolScope]
         var icon: String
-        var agent: Companion.DeskAgent?
+        var agent: Companion.Agent?
         var id: String { scope.key }
     }
 
     private var studios: [Studio] { model.activeStudios }
-    private var agents: [Companion.DeskAgent] { desk.agents }
+    private var agents: [Companion.Agent] { agentModel.agents }
     @State private var tagRegistry = ContextTags.load()
 
     private var projectItems: [(name: String, folder: String)] {
@@ -173,7 +173,7 @@ struct ToolsSettingsView: View {
         .task {
             savedSets = ToolScopes.load()
             tagRegistry = ContextTags.load()
-            if desk.agents.isEmpty { desk.refresh() }
+            if agentModel.agents.isEmpty { agentModel.refresh() }
         }
     }
 
@@ -288,7 +288,7 @@ struct ToolsSettingsView: View {
         } label: {
             HStack(spacing: 7) {
                 if let agent = segment.agent {
-                    DeskAgentAvatar(agent: agent, size: 17)
+                    AgentAvatar(agent: agent, size: 17)
                 } else {
                     Image(systemName: segment.icon)
                         .font(.caption)
@@ -361,7 +361,7 @@ extension ToolsSheet {
         let parents: [ToolScope] = [.chatterbox] + (hub.tagSlug.map { [.tag($0)] } ?? [])
         return ToolsSheet(scope: .hub(hub.id), folder: hub.folder, name: hub.name, parentScopes: parents)
     }
-    static func agent(_ agent: Companion.DeskAgent, folder: String?) -> ToolsSheet {
+    static func agent(_ agent: Companion.Agent, folder: String?) -> ToolsSheet {
         ToolsSheet(
             scope: .agent(agent.id),
             folder: folder,
@@ -496,7 +496,7 @@ struct ToolsPanel: View {
         case .studio(let id): return model.studio(id)?.name ?? "Studio"
         case .project(let folder): return URL(fileURLWithPath: folder).lastPathComponent
         case .chats: return "All Standalone Chats"
-        case .agent(let id): return DeskModel.shared.agent(id: id)?.name ?? "Agent"
+        case .agent(let id): return AgentModel.shared.agent(id: id)?.name ?? "Agent"
         case .chat(let id): return model.sessions.first(where: { $0.id == id })?.title ?? "Chat"
         }
     }
@@ -1164,14 +1164,14 @@ struct SessionToolsSummary: View {
     @Environment(AppModel.self) private var model
     @State private var editingProject = false
     @State private var editingStudio: Studio?
-    @State private var editingAgent: Companion.DeskAgent?
+    @State private var editingAgent: Companion.Agent?
     @State private var editingChat = false
     @State private var servers: [ToolDiscovery.LoadedServer]?
     @State private var scopedSkills: [String] = []
 
-    private var deskAgent: Companion.DeskAgent? {
+    private var deskAgent: Companion.Agent? {
         guard let aid = session.record.agentID else { return nil }
-        return DeskModel.shared.agent(id: aid)
+        return AgentModel.shared.agent(id: aid)
     }
 
     var body: some View {

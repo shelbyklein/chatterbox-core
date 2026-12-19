@@ -206,7 +206,7 @@ struct ThreadSidebar: View {
                 }
             }
             if state == .working, let step = session.lastActionSummary {
-                Text(DeskStore.short(step, limit: 160)).font(.caption).foregroundStyle(Color.metadata).lineLimit(3)
+                Text(TextClip.short(step, limit: 160)).font(.caption).foregroundStyle(Color.metadata).lineLimit(3)
             }
             SidebarRowButton(icon: session.record.backend.iconName, assetIcon: true, title: modelSummary,
                              help: "Model and effort. Click to change (\u{2318}\u{21E7}M).") {
@@ -330,19 +330,16 @@ struct ThreadSidebar: View {
         }
     }
 
-    // MARK: - Task & work
+    // MARK: - Work
 
-    private var desk: DeskModel { .shared }
-    private var task: Companion.DeskTask? { desk.task(of: session.id) }
     private var front: ChatSession? { model.isAgentWork(session) ? nil : session.record.workOf.flatMap { id in model.sessions.first { $0.id == id } } }
     private var workThreads: [ChatSession] { session.isWorkThread ? [] : model.workThreads(of: session) }
     /// Starting things from here: work threads, sidequests, sidechats, presets.
     private var canStart: Bool { !session.isSidequest && session.record.archivedAt == nil }
-    private var hasWork: Bool { canStart || task != nil || front != nil || !workThreads.isEmpty }
+    private var hasWork: Bool { canStart || front != nil || !workThreads.isEmpty }
 
     private var workSummary: String {
         var parts: [String] = []
-        if task != nil { parts.append("Task \u{00B7} " + Self.column(for: state)) }
         if let front { parts.append("Work for \(front.title)") }
         if !workThreads.isEmpty {
             let working = workThreads.filter { WorkThreadState($0) == .working }.count
@@ -351,25 +348,8 @@ struct ThreadSidebar: View {
         return parts.isEmpty ? "Start work, a sidequest or a sidechat" : parts.joined(separator: " \u{00B7} ")
     }
 
-    /// The Desk column a task's thread puts it in.
-    static func column(for state: WorkThreadState) -> String {
-        switch state {
-        case .working: "Working"
-        case .needsYou: "Needs you"
-        case .ready: "Review"
-        case .done: "Done"
-        }
-    }
-
     private var workDetail: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let task {
-                VStack(alignment: .leading, spacing: 2) {
-                    SidebarRowButton(icon: "checklist", title: DeskStore.short(task.text, limit: 90), lines: 2,
-                                     help: "This thread's task on the Desk. Click to open the Desk.") { model.showDesk() }
-                    Text("On the Desk \u{00B7} " + Self.column(for: state)).font(.caption).foregroundStyle(Color.metadata).padding(.leading, 24)
-                }
-            }
             if let front {
                 SidebarRowButton(icon: "arrow.uturn.backward", title: "Works for \(front.title)",
                                  help: "The front thread this work thread reports back to. Click to open it.") { model.selectedID = front.id }
@@ -637,7 +617,7 @@ struct WorkThreadRow: View {
 
     var body: some View {
         let state = WorkThreadState(thread)
-        let status = state == .working ? thread.lastActionSummary.map { DeskStore.short($0, limit: 160) } : nil
+        let status = state == .working ? thread.lastActionSummary.map { TextClip.short($0, limit: 160) } : nil
         // A peek beside the front thread (PeekPanel.swift), as the transcript's links do.
         Button { model.peek(thread.id, from: thread.record.workOf ?? thread.id) } label: {
             HStack(alignment: .top, spacing: 8) {

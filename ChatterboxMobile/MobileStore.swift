@@ -66,12 +66,6 @@ final class MobileHosts {
             s.showingAgentBrowser = false
         }
     }
-    struct DeskRevealRequest: Equatable {
-        let token = UUID()
-        let chatID: UUID
-    }
-
-    var pendingDeskReveal: DeskRevealRequest?
     var primary: MobileStore? { stores.first { $0.hostID == nil && $0.isPaired } }
     var paired: [MobileStore] { stores.filter(\.isPaired) }
     var visiblePaired: [MobileStore] {
@@ -80,9 +74,9 @@ final class MobileHosts {
         return matched.isEmpty ? paired : matched
     }
 
-    /// The single authoritative Desk host when multiple Macs are paired: prefers Mac Studio,
-    /// falling back to whichever paired Mac has Desk agents/tasks, else the active store.
-    var deskHost: MobileStore {
+    /// The primary Mac Studio host when multiple Macs are paired: prefers Mac Studio,
+    /// falling back to whichever paired Mac hosts agents, else the active store.
+    var primaryStudioHost: MobileStore {
         guard paired.count > 1 else { return active }
         if let studio = paired.first(where: {
             $0.defaultComputerLabel.localizedCaseInsensitiveContains("studio")
@@ -91,8 +85,8 @@ final class MobileHosts {
             return studio
         }
         if let populated = paired.first(where: { mac in
-            guard let desk = mac.latestDesk else { return false }
-            return !(desk.agents ?? []).isEmpty || !desk.incoming.isEmpty || !(desk.linked ?? []).isEmpty
+            guard let agents = mac.latestAgents else { return false }
+            return !agents.agents.isEmpty
         }) {
             return populated
         }
@@ -112,14 +106,14 @@ final class MobileHosts {
         }
     }
 
-    /// Fetch the latest Desk snapshot from every paired Mac in parallel.
-    func refreshDesks() async {
+    /// Fetch the latest Agents snapshot from every paired Mac in parallel.
+    func refreshAllAgents() async {
         let targets = paired
         guard !targets.isEmpty else { return }
         await withTaskGroup(of: Void.self) { group in
             for mac in targets {
                 group.addTask { @MainActor in
-                    _ = try? await mac.desk()
+                    _ = try? await mac.loadAgents()
                 }
             }
         }
@@ -212,50 +206,6 @@ final class MobileStore {
     /// When `pendingChat` belongs to a specific paired Mac (e.g. Chatterbox on Mac Studio),
     /// keeps the owning host's `computerKey` so navigation opens it on the right store.
     var pendingChatOwnerKey: String?
-    var pendingDeskReveal: MobileHosts.DeskRevealRequest?
-
-    var activeDeskReveal: MobileHosts.DeskRevealRequest? {
-        hosts?.pendingDeskReveal ?? pendingDeskReveal
-    }
-
-    /// True when this thread currently has a card on the Desk (either on this Mac or the unified Desk host).
-    func hasDeskCard(for chat: Companion.ChatSummary) -> Bool {
-        if let raw = chat.deskStatus, Companion.DeskCardStatus(rawValue: raw) != nil {
-            return true
-        }
-        let desk = (hosts?.deskHost ?? self).latestDesk ?? latestDesk
-        guard let desk else { return false }
-        if desk.needsYou.contains(where: { $0.chatID == chat.id }) { return true }
-        if desk.working.contains(where: { $0.id == chat.id }) { return true }
-        if (desk.ready ?? []).contains(where: { $0.id == chat.id }) { return true }
-        if (desk.onHold ?? []).contains(where: { $0.chatID == chat.id }) { return true }
-        if (desk.done ?? []).contains(where: { $0.id == chat.id }) { return true }
-        if (desk.linked ?? []).contains(where: { $0.chatID == chat.id }) { return true }
-        return false
-    }
-
-    /// Opens the Desk tab, switches to this thread's column, scrolls to its card, and highlights it.
-    func revealOnDesk(chatID: UUID) {
-        let request = MobileHosts.DeskRevealRequest(chatID: chatID)
-        if let hosts {
-            hosts.pendingDeskReveal = request
-            hosts.deskHost.pendingDeskReveal = request
-        } else {
-            pendingDeskReveal = request
-        }
-    }
-
-    func clearDeskReveal(_ token: UUID) {
-        if hosts?.pendingDeskReveal?.token == token {
-            hosts?.pendingDeskReveal = nil
-        }
-        if hosts?.deskHost.pendingDeskReveal?.token == token {
-            hosts?.deskHost.pendingDeskReveal = nil
-        }
-        if pendingDeskReveal?.token == token {
-            pendingDeskReveal = nil
-        }
-    }
     #if CHATTERBOX_RELAY
     private let keychain: DevKeychain
     private var authority: Data?
@@ -447,11 +397,11 @@ final class MobileStore {
     }
 
     /// The Chatterbox project root session across paired Macs (checks this Mac first, then
-    /// the unified Desk host / remaining paired Macs so moving Chatterbox to Mac Studio works).
+    /// the primary Studio host / remaining paired Macs so moving Chatterbox to Mac Studio works).
     var chatterboxProject: (owner: MobileStore, chat: Companion.ChatSummary)? {
         var candidates: [MobileStore] = [self]
         if let hosts {
-            for mac in [hosts.deskHost] + hosts.paired where !candidates.contains(where: { $0 === mac }) {
+            for mac in [hosts.primaryStudioHost] + hosts.paired where !candidates.contains(where: { $0 === mac }) {
                 candidates.append(mac)
             }
         }
@@ -1089,7 +1039,7 @@ final class MobileStore {
         token = nil
         connection = nil
         chatList = nil
-        latestDesk = nil
+        latestAgents = nil
         if hostID == nil { AppPreferences.defaults.removeObject(forKey: "connection") }
         chatsUpdatedAt = nil
         AppPreferences.defaults.removeObject(forKey: scoped("chatsUpdatedAt"))
@@ -1565,19 +1515,14 @@ final class MobileStore {
 
     // MARK: Chat settings and management
 
-    /// `desk`: put it on the Desk, a task named from its first message, with an optional combined goal.
-    func newChat(in studio: UUID?, hub: UUID? = nil, spaceFolder: String? = nil, backend: String?, preset: UUID? = nil, settings: Companion.SettingsRequest? = nil, title: String? = nil,
-                 desk: Bool = false, deskGoal: String? = nil) async throws -> Companion.ChatDetail {
-        let trimmedGoal = deskGoal?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = try JSONEncoder().encode(Companion.NewChatRequest(studio: studio, hub: hub, spaceFolder: spaceFolder, backend: backend, preset: preset, settings: settings, title: title,
-                                                                     desk: desk ? true : nil,
-                                                                     deskGoal: desk && trimmedGoal?.isEmpty == false ? trimmedGoal : nil))
+    func newChat(in studio: UUID?, hub: UUID? = nil, spaceFolder: String? = nil, backend: String?, preset: UUID? = nil, settings: Companion.SettingsRequest? = nil, title: String? = nil) async throws -> Companion.ChatDetail {
+        let body = try JSONEncoder().encode(Companion.NewChatRequest(studio: studio, hub: hub, spaceFolder: spaceFolder, backend: backend, preset: preset, settings: settings, title: title))
         return try await call("/v1/chats", method: "POST", body: body)
     }
 
     /// What a new chat would start with, given the choices so far (nothing is created).
     /// `project`: as a new Sidechat of that project's session would start. `chat`: what that
-    /// session would run on with the choices instead (the Desk's Continue); it isn't changed.
+    /// session would run on with the choices instead; it isn't changed.
     func newChatOptions(_ picks: Companion.SettingsRequest, studio: UUID?, project: UUID? = nil, chat: UUID? = nil) async throws -> Companion.ChatOptions {
         var query = URLComponents()
         query.queryItems = [("backend", picks.backend), ("model", picks.model), ("effort", picks.effort), ("mode", picks.mode),
@@ -2040,186 +1985,8 @@ final class MobileStore {
         throw MobileError(message: "Couldn't download from \(connection.macName). Check that your Mac is awake and reachable. \(lastError.localizedDescription)")
     }
 
-    // MARK: The Desk (plans/front-desk.md)
+    // MARK: Work Threads (plans/work-threads.md)
 
-    /// The Desk as last fetched or changed here; nil until the Mac first answers.
-    private(set) var latestDesk: Companion.Desk?
-    /// Bumped when a Desk change starts and ends: a read that overlapped one may be older
-    /// than the change's own answer, so it doesn't replace it.
-    @ObservationIgnored private var deskChanges = 0
-
-    @discardableResult
-    func desk() async throws -> Companion.Desk {
-        let before = deskChanges
-        let fresh: Companion.Desk = try await call("/v1/desk")
-        if before == deskChanges || latestDesk == nil { latestDesk = fresh }
-        return latestDesk ?? fresh
-    }
-
-    /// Puts a request on the Desk; the answer shows where the Desk proposes it goes.
-    @discardableResult
-    func addToDesk(_ text: String, source: String = "you", place: String? = nil, placeID: UUID? = nil, placeKind: String? = nil, note: String? = nil, goal: String? = nil) async throws -> Companion.Desk {
-        let trimmedGoal = goal?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = try JSONEncoder().encode(Companion.DeskAddRequest(text: text, source: source, place: place, placeID: placeID, placeKind: placeKind, note: note, goal: trimmedGoal?.isEmpty == false ? trimmedGoal : nil))
-        return try await changeDesk { try await self.call("/v1/desk", method: "POST", body: body) }
-    }
-
-    /// Persists a Studio or project tag on an open Desk task (To do or On hold).
-    @discardableResult
-    func setDeskPlace(_ task: UUID, place: Companion.DeskPlace) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(place)
-        return try await changeDesk { try await self.call("/v1/desk/\(task.uuidString)/place", method: "POST", body: body) }
-    }
-
-    /// Saves or clears the combined goal on an open Desk task.
-    @discardableResult
-    func setDeskGoal(_ task: UUID, goal: String?) async throws -> Companion.Desk {
-        let cleaned = goal?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = try JSONEncoder().encode(Companion.DeskGoalRequest(goal: cleaned?.isEmpty == false ? cleaned : nil))
-        return try await changeDesk { try await self.call("/v1/desk/\(task.uuidString)/goal", method: "POST", body: body) }
-    }
-
-    /// Starts a request where it was proposed, or in `body.place` instead, on the model chosen;
-    /// or, with `body.continueChat`, sends it to that session. Returns the session it went to.
-    func startDesk(_ request: UUID, _ start: Companion.DeskStartRequest = .init()) async throws -> Companion.ChatDetail {
-        let body = try JSONEncoder().encode(start)
-        deskChanges += 1
-        defer { deskChanges += 1 }
-        let started: Companion.ChatDetail = try await call("/v1/desk/\(request.uuidString)/start", method: "POST", body: body)
-        latestDesk?.incoming.removeAll { $0.id == request }
-        return started
-    }
-
-    /// Done outside Chatterbox: straight to Done, no thread.
-    @discardableResult
-    func markDeskDone(_ request: UUID) async throws -> Companion.Desk {
-        try await changeDesk { try await self.call("/v1/desk/\(request.uuidString)/done", method: "POST", body: Data("{}".utf8)) }
-    }
-
-    @discardableResult
-    func ignoreDesk(_ request: UUID) async throws -> Companion.Desk {
-        try await changeDesk { try await self.call("/v1/desk/\(request.uuidString)/ignore", method: "POST", body: Data("{}".utf8)) }
-    }
-
-    /// Silence: takes one waiting thing off the Desk, on every device, without answering it.
-    /// A reply's id is its session's, so what it asks goes along to say which reply.
-    @discardableResult
-    func silenceDesk(_ item: Companion.DeskWaiting) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskSilenceRequest(chatID: item.chatID, id: item.id, text: item.text))
-        return try await changeDesk { try await self.call("/v1/desk/silence", method: "POST", body: body) }
-    }
-
-    /// Unsilences: back on the Desk, on every device (Undo, and the silenced list). An older Mac
-    /// answers 404.
-    @discardableResult
-    func unsilenceDesk(_ item: Companion.DeskWaiting) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskSilenceRequest(chatID: item.chatID, id: item.id, text: item.text))
-        return try await changeDesk { try await self.call("/v1/desk/unsilence", method: "POST", body: body) }
-    }
-
-    /// Silences a session Review: off the board until something new happens in it.
-    @discardableResult
-    func silenceDesk(_ ready: Companion.DeskReady) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskSilenceRequest(chatID: ready.id, id: ready.id, text: ready.text))
-        return try await changeDesk { try await self.call("/v1/desk/silence", method: "POST", body: body) }
-    }
-
-    /// Write-back (plans/source-linked-tasks.md): the Mac asks an agent to make the change a
-    /// card offers in the task's source (ClickUp, or draft the email reply). Answers the session.
-    func writeBackDesk(_ task: UUID) async throws -> Companion.ChatDetail {
-        deskChanges += 1
-        defer { deskChanges += 1 }
-        return try await call("/v1/desk/\(task.uuidString)/writeback", method: "POST", body: Data("{}".utf8))
-    }
-
-    /// Sync: the Mac asks an agent to check email and ClickUp just for this task. Answers the session.
-    func syncDeskTask(_ id: UUID) async throws -> Companion.ChatDetail {
-        deskChanges += 1
-        defer { deskChanges += 1 }
-        return try await call("/v1/desk/\(id.uuidString)/sync", method: "POST", body: Data("{}".utf8))
-    }
-
-    /// Mark complete: the Mac archives the session and lists it in Done.
-    @discardableResult
-    func completeDesk(_ chat: UUID) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskSessionRequest(chatID: chat))
-        return try await changeDesk { try await self.call("/v1/desk/complete", method: "POST", body: body) }
-    }
-
-    /// Reopen: unarchives a session marked complete.
-    @discardableResult
-    func reopenDesk(_ chat: UUID) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskSessionRequest(chatID: chat))
-        return try await changeDesk { try await self.call("/v1/desk/reopen", method: "POST", body: body) }
-    }
-
-    /// Dismiss a single card from Done without touching its archived session.
-    @discardableResult
-    func dismissDeskDone(_ id: UUID) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskSessionRequest(chatID: id))
-        return try await changeDesk { try await self.call("/v1/desk/dismiss-done", method: "POST", body: body) }
-    }
-
-    /// Dismiss all cards in Done (or only the listed IDs) without touching their archived sessions.
-    @discardableResult
-    func clearDeskDone(_ ids: [UUID]? = nil) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskClearDoneRequest(ids: ids))
-        return try await changeDesk { try await self.call("/v1/desk/clear-done", method: "POST", body: body) }
-    }
-
-    /// Sessions already in `place` (else where it was proposed) that look like the same work,
-    /// best first. An older Mac has none to offer.
-    func deskThreads(_ request: UUID, place: Companion.DeskPlace? = nil) async throws -> [Companion.DeskThread] {
-        let wanted = place.map { $0.kind == "loose" ? "loose" : $0.id?.uuidString ?? "loose" }
-        return try await call("/v1/desk/\(request.uuidString)/threads" + (wanted.map { "?place=" + $0 } ?? ""))
-    }
-
-    /// Link a thread's choices: every open thread in `place`, best matches first, each with the
-    /// task it already carries.
-    func deskAllThreads(_ request: UUID, place: Companion.DeskPlace) async throws -> [Companion.DeskThread] {
-        let wanted = place.kind == "loose" ? "loose" : place.id?.uuidString ?? "loose"
-        return try await call("/v1/desk/\(request.uuidString)/threads?place=\(wanted)&all=1")
-    }
-
-    // MARK: Tasks and work threads (plans/work-threads.md)
-
-    /// Link a thread to a task. A thread carrying another open task answers 409 unless
-    /// `replace` (that task goes back to To do).
-    @discardableResult
-    func linkDesk(_ task: UUID, to chat: UUID, replace: Bool = false) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskLinkRequest(chatID: chat, replace: replace ? true : nil))
-        return try await changeDesk { try await self.call("/v1/desk/\(task.uuidString)/link", method: "POST", body: body) }
-    }
-
-    @discardableResult
-    func holdDesk(_ task: UUID, resume: Bool = false, waiting: Bool = false) async throws -> Companion.Desk {
-        let action = resume ? "resume" : "hold"
-        // Waiting for someone's response is a reason on the hold.
-        let body = Data((waiting && !resume ? #"{"reason":"response"}"# : "{}").utf8)
-        return try await changeDesk { try await self.call("/v1/desk/\(task.uuidString)/\(action)", method: "POST", body: body) }
-    }
-
-    /// Unlink: the task goes back to To do.
-    @discardableResult
-    func unlinkDesk(_ task: UUID) async throws -> Companion.Desk {
-        try await changeDesk { try await self.call("/v1/desk/\(task.uuidString)/unlink", method: "POST", body: Data("{}".utf8)) }
-    }
-
-    /// Show on the Desk: a session without a task, its questions in Needs you (or off again).
-    @discardableResult
-    func followDesk(_ chat: UUID, _ on: Bool) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskSessionRequest(chatID: chat))
-        return try await changeDesk { try await self.call("/v1/desk/\(on ? "follow" : "unfollow")", method: "POST", body: body) }
-    }
-
-    /// Make this a task: a new task, already linked to the thread.
-    @discardableResult
-    func makeTask(_ chat: UUID, text: String? = nil) async throws -> Companion.Desk {
-        let body = try JSONEncoder().encode(Companion.DeskTaskRequest(chatID: chat, text: text))
-        return try await changeDesk { try await self.call("/v1/desk/task", method: "POST", body: body) }
-    }
-
-    /// A work thread from `chat` (its front thread), started with the brief; returns it.
     /// A work thread waiting while the Mac is under pressure: start it anyway.
     func startHeldWork(_ chat: UUID) async throws -> Companion.ChatDetail {
         let work: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/work/start-now", method: "POST", body: Data("{}".utf8))
@@ -2230,47 +1997,47 @@ final class MobileStore {
     func startWork(from chat: UUID, _ request: Companion.WorkStartRequest) async throws -> Companion.ChatDetail {
         let work: Companion.ChatDetail = try await call("/v1/chats/\(chat.uuidString)/work", method: "POST", body: try JSONEncoder().encode(request))
         await loadChats()
-        _ = try? await desk()
         return work
     }
 
-    /// Where Desk work can go: Studios and projects, each with what belongs there.
-    func deskPlaces() async throws -> [Companion.DeskPlace] {
-        try await call("/v1/desk/places")
+    // MARK: Hub Agents
+
+    /// The Agents snapshot as last fetched or changed here; nil until the Mac first answers.
+    private(set) var latestAgents: Companion.AgentsSnapshot?
+    /// Bumped when an Agent change starts and ends so overlapping reads don't overwrite a newer change.
+    @ObservationIgnored private var agentChanges = 0
+
+    @discardableResult
+    func loadAgents() async throws -> Companion.AgentsSnapshot {
+        let before = agentChanges
+        let fresh: Companion.AgentsSnapshot = try await call("/v1/agents")
+        if before == agentChanges || latestAgents == nil { latestAgents = fresh }
+        return latestAgents ?? fresh
     }
 
-    private func changeDesk(_ send: () async throws -> Companion.Desk) async throws -> Companion.Desk {
-        deskChanges += 1
-        defer { deskChanges += 1 }
+    private func changeAgents(_ send: () async throws -> Companion.AgentsSnapshot) async throws -> Companion.AgentsSnapshot {
+        agentChanges += 1
+        defer { agentChanges += 1 }
         let fresh = try await send()
-        latestDesk = fresh
+        latestAgents = fresh
         return fresh
     }
 
-    // MARK: Automations
-
-    func checkDeskSources() async throws {
-        let fresh: Companion.Desk = try await call("/v1/desk/check-sources", method: "POST", body: Data("{}".utf8))
-        latestDesk = fresh
-    }
-
-    // MARK: Desk Agents
-
     @discardableResult
-    func createDeskAgent(_ request: Companion.DeskAgentCreateRequest) async throws -> Companion.Desk {
+    func createAgent(_ request: Companion.AgentCreateRequest) async throws -> Companion.AgentsSnapshot {
         let body = try Companion.encoder.encode(request)
-        return try await changeDesk { try await self.call("/v1/desk/agents", method: "POST", body: body) }
+        return try await changeAgents { try await self.call("/v1/agents", method: "POST", body: body) }
     }
 
     @discardableResult
-    func updateDeskAgent(_ id: UUID, _ request: Companion.DeskAgentUpdateRequest) async throws -> Companion.Desk {
+    func updateAgent(_ id: UUID, _ request: Companion.AgentUpdateRequest) async throws -> Companion.AgentsSnapshot {
         let body = try Companion.encoder.encode(request)
-        return try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)", method: "POST", body: body) }
+        return try await changeAgents { try await self.call("/v1/agents/\(id.uuidString)", method: "POST", body: body) }
     }
 
     @discardableResult
-    func deleteDeskAgent(_ id: UUID) async throws -> Companion.Desk {
-        try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)", method: "DELETE") }
+    func deleteAgent(_ id: UUID) async throws -> Companion.AgentsSnapshot {
+        try await changeAgents { try await self.call("/v1/agents/\(id.uuidString)", method: "DELETE") }
     }
 
     func loadSkills() async {
@@ -2281,60 +2048,57 @@ final class MobileStore {
     }
 
     @discardableResult
-    func runDeskAgent(_ id: UUID, automationID: UUID? = nil, skillID: String? = nil) async throws -> Companion.Desk {
+    func runAgent(_ id: UUID, automationID: UUID? = nil, skillID: String? = nil) async throws -> Companion.AgentsSnapshot {
         var dict: [String: String] = [:]
         if let automationID { dict["automationID"] = automationID.uuidString }
         if let skillID, !skillID.isEmpty { dict["skillID"] = skillID }
         let body = try JSONEncoder().encode(dict)
-        return try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)/run", method: "POST", body: body) }
+        return try await changeAgents { try await self.call("/v1/agents/\(id.uuidString)/run", method: "POST", body: body) }
     }
 
     @discardableResult
-    func checkDeskAgentWatchers(_ id: UUID, watcherID: UUID? = nil) async throws -> Companion.Desk {
+    func checkAgentWatchers(_ id: UUID, watcherID: UUID? = nil) async throws -> Companion.AgentsSnapshot {
         var dict: [String: String] = [:]
         if let watcherID { dict["watcherID"] = watcherID.uuidString }
         let body = try JSONEncoder().encode(dict)
-        return try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)/watchers/check", method: "POST", body: body) }
+        return try await changeAgents { try await self.call("/v1/agents/\(id.uuidString)/watchers/check", method: "POST", body: body) }
     }
 
-    @discardableResult
-    func migrateDeskUSAA() async throws -> Companion.Desk {
-        try await changeDesk { try await self.call("/v1/desk/agents/migrate-usaa", method: "POST", body: Data("{}".utf8)) }
+    func agentMemory(_ id: UUID) async throws -> Companion.AgentMemory {
+        try await call("/v1/agents/\(id.uuidString)/memory")
     }
 
-    func deskAgentMemory(_ id: UUID) async throws -> Companion.DeskAgentMemory {
-        try await call("/v1/desk/agents/\(id.uuidString)/memory")
-    }
-
-    func writeDeskAgentMemory(_ id: UUID, path: String, content: String) async throws -> Companion.DeskAgentMemory {
-        let body = try Companion.encoder.encode(Companion.DeskAgentMemoryWriteRequest(path: path, content: content))
-        return try await call("/v1/desk/agents/\(id.uuidString)/memory", method: "POST", body: body)
+    func writeAgentMemory(_ id: UUID, path: String, content: String) async throws -> Companion.AgentMemory {
+        let body = try Companion.encoder.encode(Companion.AgentMemoryWriteRequest(path: path, content: content))
+        return try await call("/v1/agents/\(id.uuidString)/memory", method: "POST", body: body)
     }
 
     static func agentAvatarCacheKey(id: UUID, updatedAt: Date?) -> String {
         "agent-avatar|\(id.uuidString)|\(Int((updatedAt?.timeIntervalSince1970 ?? 0).rounded()))"
     }
 
-    func deskAgentAvatar(_ id: UUID, updatedAt: Date?) async -> UIImage? {
+    func agentAvatar(_ id: UUID, updatedAt: Date?) async -> UIImage? {
         guard updatedAt != nil else { return nil }
         let key = Self.agentAvatarCacheKey(id: id, updatedAt: updatedAt)
         if let cached = await imageCache.loadImage(key, maxPixels: 256) {
             return cached
         }
-        guard let data = try? await raw("/v1/desk/agents/\(id.uuidString)/avatar") else { return nil }
+        guard let data = try? await raw("/v1/agents/\(id.uuidString)/avatar") else { return nil }
         return await imageCache.store(data, as: key, maxPixels: 256)
     }
 
     @discardableResult
-    func setDeskAgentAvatar(_ id: UUID, data: Data) async throws -> Companion.Desk {
-        let body = try Companion.encoder.encode(Companion.DeskAgentAvatarRequest(data: data))
-        return try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)/avatar", method: "POST", body: body) }
+    func setAgentAvatar(_ id: UUID, data: Data) async throws -> Companion.AgentsSnapshot {
+        let body = try Companion.encoder.encode(Companion.AgentAvatarRequest(data: data))
+        return try await changeAgents { try await self.call("/v1/agents/\(id.uuidString)/avatar", method: "POST", body: body) }
     }
 
     @discardableResult
-    func deleteDeskAgentAvatar(_ id: UUID) async throws -> Companion.Desk {
-        try await changeDesk { try await self.call("/v1/desk/agents/\(id.uuidString)/avatar", method: "DELETE") }
+    func deleteAgentAvatar(_ id: UUID) async throws -> Companion.AgentsSnapshot {
+        try await changeAgents { try await self.call("/v1/agents/\(id.uuidString)/avatar", method: "DELETE") }
     }
+
+    // MARK: Automations
 
     /// Every project's routines, the soonest to run first.
     func automations() async throws -> [Companion.AutomationRoutine] {

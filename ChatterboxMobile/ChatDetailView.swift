@@ -555,9 +555,8 @@ struct ChatDetailView: View {
     @State private var askingSidechat = false
     @State private var creatingSidechat = false
     @State private var sidequestTask = ""
-    /// Start a Work Thread's sheet (plans/work-threads.md), and Link to a Task's list.
+    /// Start a Work Thread's sheet (plans/work-threads.md).
     @State private var startingWork = false
-    @State private var linkingTask = false
     /// About this thread, dropped down from the title (MobileAboutPanel.swift). On a wide layout
     /// the list gives it a column instead, and this chat follows the column's requests.
     @State private var showingAbout = false
@@ -631,8 +630,9 @@ struct ChatDetailView: View {
             error = nil
         }
         .onChange(of: composerState.sendPending) { _, pending in if pending { sendIfPending() } }
-        // The Desk says which task this session carries (its menu's task items).
-        .task(id: chat.id) { _ = try? await store.desk() }
+        .task(id: chat.id) {
+            if store.latestAgents == nil { _ = try? await store.loadAgents() }
+        }
         .safeAreaInset(edge: .bottom) { ChatDetailSection { AnyView(composer) } }
         .overlay {
             if showingAbout, aboutColumn == nil {
@@ -859,12 +859,6 @@ struct ChatDetailView: View {
                 await refresh(force: true)
             }
         }
-        .confirmationDialog("Link to a Task", isPresented: $linkingTask, titleVisibility: .visible) {
-            ForEach(store.latestDesk?.incoming ?? []) { request in
-                Button(request.text.count > 60 ? String(request.text.prefix(59)) + "\u{2026}" : request.text) { linkTask(request.id) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("This session does the task you pick, and it moves across the Desk with it.") }
         .alert("Rename Session", isPresented: $renaming) {
             TextField("Title", text: $newTitle)
             Button("Rename") {
@@ -1585,7 +1579,7 @@ struct ChatDetailView: View {
     /// Tap the name for About this thread: its status and model, where it works, its task
     /// and work threads, what it made, its notes and tools.
     private var titleButton: some View {
-        let headerAgent = store.latestDesk?.agents?.first(where: { $0.sessionID == chat.id })
+        let headerAgent = store.latestAgents?.agents.first(where: { $0.sessionID == chat.id })
         return Button { toggleAbout() } label: {
             HStack(spacing: 6) {
                 if let headerAgent {
@@ -1695,7 +1689,6 @@ struct ChatDetailView: View {
                 Button { startingWork = true } label: { Label("Start a Work Thread\u{2026}", systemImage: "arrow.triangle.branch") }
                     .accessibilityIdentifier("menu-start-work")
             }
-            taskMenuItems
             if summary.canPromote == true, detail?.isArchived != true {
                 Button { promoting = .init(chat: summary, kind: .studio) } label: { Label("Move to Studio…", systemImage: "paintpalette") }
                     .disabled(summary.isRunning || controllingSession)
@@ -1758,9 +1751,6 @@ struct ChatDetailView: View {
         case .sidequest: sidequestTask = ""; askingSidequest = true
         case .startSidechat: if !creatingSidechat { askingSidechat = true }
         case .startWork: startingWork = true
-        case .linkTask: linkingTask = true
-        case .makeTask: deskChange { try await store.makeTask(chat.id) }
-        case .unlinkTask(let task): deskChange { try await store.unlinkDesk(task) }
         case .change(let change): perform { try await store.change(change, in: chat.id) }
         case .terminal:
             // A `!` command runs in the session's folder on the Mac.
@@ -1794,53 +1784,11 @@ struct ChatDetailView: View {
         }
     }
 
-    /// Changes made in place (the model, the Desk task) leave the drop-down open.
+    /// Changes made in place (the model) leave the drop-down open.
     private func staysOpen(_ action: MobileAboutAction) -> Bool {
         switch action {
-        case .change, .makeTask, .unlinkTask: true
+        case .change: true
         default: false
-        }
-    }
-
-    /// The Desk task this session carries, if the Mac keeps tasks.
-    private var carriedTask: Companion.DeskTask? {
-        store.latestDesk?.linked?.first { $0.chatID == chat.id && $0.completedAt == nil }
-    }
-
-    /// Make This a Task, Link to a Task, or Unlink (plans/work-threads.md); nothing from a Mac
-    /// older than tasks, or for a sidequest.
-    @ViewBuilder private var taskMenuItems: some View {
-        if store.latestDesk?.linked != nil, !summary.isSidequest, detail?.isArchived != true {
-            if let task = carriedTask {
-                Button { deskChange { try await store.unlinkDesk(task.id) } } label: { Label("Unlink from Task", systemImage: "link") }
-                    .accessibilityIdentifier("menu-unlink-task")
-            } else {
-                // Without a task, a session reports to the Desk only when put on it.
-                if let followed = store.latestDesk?.followed {
-                    Toggle(isOn: Binding(get: { followed.contains(chat.id) },
-                                         set: { on in deskChange { try await store.followDesk(chat.id, on) } })) {
-                        Label("Show on the Desk", systemImage: "lamp.desk")
-                    }
-                    .accessibilityIdentifier("menu-show-on-desk")
-                }
-                Button { deskChange { try await store.makeTask(chat.id) } } label: { Label("Make This a Task", systemImage: "checklist") }
-                    .accessibilityIdentifier("menu-make-task")
-                if !(store.latestDesk?.incoming ?? []).isEmpty {
-                    Button { linkingTask = true } label: { Label("Link to a Task\u{2026}", systemImage: "link.badge.plus") }
-                        .accessibilityIdentifier("menu-link-task")
-                }
-            }
-        }
-    }
-
-    private func linkTask(_ task: UUID) {
-        deskChange { try await store.linkDesk(task, to: chat.id) }
-    }
-
-    /// A Desk change from this session's menu; problems show as the session's.
-    private func deskChange(_ call: @escaping () async throws -> Companion.Desk) {
-        Task {
-            do { _ = try await call(); error = nil } catch { self.error = error.localizedDescription }
         }
     }
 

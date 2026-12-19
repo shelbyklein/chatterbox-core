@@ -199,10 +199,6 @@ struct MobileNewChatSheet: View {
     @FocusState private var typing: Bool
     /// Its name; empty: named from the first message.
     @State private var name = ""
-    /// Put on the Desk: a task for it there, named from the first message.
-    @State private var putOnDesk = false
-    /// Combined goal for the Desk task (what done looks like together).
-    @State private var deskGoal = ""
     /// New Project's folder on the Mac: the folder itself, or the parent of a new subfolder.
     @State private var folder = ""
     @State private var createFolder = true
@@ -332,7 +328,7 @@ struct MobileNewChatSheet: View {
     }
 
     private var hasDraft: Bool {
-        hasContent || !name.isEmpty || !folderName.isEmpty || !deskGoal.isEmpty
+        hasContent || !name.isEmpty || !folderName.isEmpty
     }
 
     private var ready: Bool {
@@ -351,18 +347,6 @@ struct MobileNewChatSheet: View {
                     HStack(spacing: 10) {
                         destinationMenu
                         Spacer(minLength: 0)
-                        Button {
-                            putOnDesk.toggle()
-                        } label: {
-                            Label("Desk", systemImage: putOnDesk ? "checkmark" : "lamp.desk")
-                                .font(.subheadline.weight(.medium)).fixedSize()
-                                .padding(.horizontal, 14).frame(minHeight: 42)
-                                .foregroundStyle(putOnDesk ? Color(uiColor: .systemBackground) : .primary)
-                                .background(putOnDesk ? Color.primary : Color.primary.opacity(0.07), in: Capsule())
-                        }
-                        .accessibilityLabel("Put on the Desk")
-                        .accessibilityAddTraits(putOnDesk ? .isSelected : [])
-                        .accessibilityIdentifier("new-chat-desk")
                     }
                     if let hub {
                         HStack {
@@ -390,13 +374,6 @@ struct MobileNewChatSheet: View {
                             .id(showingSettings)
                     }
                     if !newProject { nameField }
-                    if putOnDesk {
-                        Label("This chat will be added to your Desk.", systemImage: "lamp.desk")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                        TextField("Goal for this task (optional)", text: $deskGoal, axis: .vertical)
-                            .lineLimit(1...4).accessibilityIdentifier("new-chat-desk-goal")
-                            .padding(14).background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
-                    }
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: 550)
@@ -794,7 +771,7 @@ struct MobileNewChatSheet: View {
                                                       hub: newProject ? nil : hub,
                                                       spaceFolder: newProject ? nil : spaceFolder,
                                                       backend: options.backend, preset: picks.preset,
-                                                      settings: settings, title: name, desk: putOnDesk, deskGoal: putOnDesk ? deskGoal : nil)
+                                                      settings: settings, title: name)
                 if newProject {
                     // The fresh chat becomes the folder's project chat, before its first message.
                     do {

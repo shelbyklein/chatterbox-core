@@ -58,14 +58,13 @@ struct StudioSessionSummary {
     }
 }
 
-/// Which entry is chosen in Home's left column: the Desk (DeskView.swift), Pinned, or a Studio.
+/// Which entry is chosen in Home's left column: Pinned or a Studio.
 enum StudioSelection: Hashable {
-    case desk, pinned, studio(UUID)
+    case pinned, studio(UUID)
 
-    init(_ raw: String) { self = raw == "desk" ? .desk : UUID(uuidString: raw).map(StudioSelection.studio) ?? .pinned }
+    init(_ raw: String) { self = UUID(uuidString: raw).map(StudioSelection.studio) ?? .pinned }
     var raw: String {
         switch self {
-        case .desk: "desk"
         case .pinned: "pinned"
         case .studio(let id): id.uuidString
         }
@@ -109,9 +108,6 @@ struct ChatHomeView: View {
             StudioColumn(selection: selection, newStudio: newStudio) { savedSelection = $0.raw }
                 .frame(width: 230)
             Divider()
-            if selection == .desk {
-                DeskView()
-            } else {
             VStack(spacing: 0) {
                 header.padding(.horizontal, 28).padding(.top, 24).padding(.bottom, 16)
                 Divider()
@@ -133,13 +129,12 @@ struct ChatHomeView: View {
                     }
                 }
             }
-            }
         }
         // The window's theme (Settings → Appearance), else the system's window color.
         .background(Theme.currentBackground ?? Color(nsColor: .windowBackgroundColor))
         // Studios returns here, not to a session, until one is opened again.
         .onAppear { model.rememberStudiosOverview() }
-        .accessibilityLabel(selection == .desk ? "Desk" : selectedStudio.map { "Studio \($0.name)" } ?? "Pinned Studio sessions")
+        .accessibilityLabel(selectedStudio.map { "Studio \($0.name)" } ?? "Pinned Studio sessions")
     }
 
     private var isFiltering: Bool { !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || filter != .all }
@@ -263,11 +258,6 @@ private struct StudioColumn: View {
                 #endif
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
-                    // Home's first page: what needs you, work to place, and what's working.
-                    let desk = DeskModel.shared.badgeCount(in: model)
-                    entry(.desk, title: "Desk", count: nil, attention: desk, icon: "lamp.desk",
-                          badgeHelp: "\(desk) waiting on you or to be placed")
-                        .padding(.bottom, 12)
                     HStack {
                         Text("STUDIOS").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         Spacer()
@@ -314,7 +304,7 @@ private struct StudioColumn: View {
         let selected = selection == value
         return Button { withAnimation(.smooth(duration: 0.2)) { select(value) } } label: {
             HStack(spacing: 8) {
-                Image(systemName: selected && (value == .pinned || value == .desk) ? icon + ".fill" : icon).frame(width: 18).foregroundStyle(.secondary)
+                Image(systemName: selected && value == .pinned ? icon + ".fill" : icon).frame(width: 18).foregroundStyle(.secondary)
                 Text(title).lineLimit(1)
                 Spacer(minLength: 4)
                 // As on the toolbar's Studios button: which Studio has something for you.

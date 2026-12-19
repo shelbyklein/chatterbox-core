@@ -15,8 +15,8 @@ struct ChatRow: View {
         guard let rev = chat.projectIcon else { return nil }
         return store.imageCache.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
     }
-    private var resolvedAgent: Companion.DeskAgent? {
-        guard chat.worktreeBranch == nil, let agents = store.latestDesk?.agents else { return nil }
+    private var resolvedAgent: Companion.Agent? {
+        guard chat.worktreeBranch == nil, let agents = store.latestAgents?.agents else { return nil }
         if let aid = chat.agentID, let match = agents.first(where: { $0.id == aid }) { return match }
         return agents.first(where: { $0.sessionID == chat.id })
     }
@@ -512,8 +512,8 @@ struct ChatCard: View {
         guard let rev = chat.projectIcon, chat.worktreeBranch == nil else { return nil }
         return store.imageCache.memoryImage(MobileStore.projectIconCacheKey(chat: chat.id, key: rev))
     }
-    private var resolvedAgent: Companion.DeskAgent? {
-        guard chat.worktreeBranch == nil, let agents = store.latestDesk?.agents else { return nil }
+    private var resolvedAgent: Companion.Agent? {
+        guard chat.worktreeBranch == nil, let agents = store.latestAgents?.agents else { return nil }
         if let aid = chat.agentID, let match = agents.first(where: { $0.id == aid }) { return match }
         return agents.first(where: { $0.sessionID == chat.id })
     }
@@ -525,11 +525,9 @@ struct ChatCard: View {
     var status: String? = nil
     /// Hub › Space subtitle shown directly below the title on Activity cards (Hub-only).
     var originText: String? = nil
-    /// Open linked Desk card status rendered as a tinted pill row on Activity cards.
-    var deskStatus: Companion.DeskCardStatus? = nil
     /// Inside a family card (ChatListView.familyCard), which draws the card around it.
     var embedded = false
-    /// Its accessibility name, when not "chat-<id>" (a Desk card's session: its Open's name).
+    /// Its accessibility name, when not "chat-<id>".
     var identifier: String? = nil
     var open: () -> Void
 
@@ -564,31 +562,12 @@ struct ChatCard: View {
         }
     }
 
-    private func deskStatusRow(_ status: Companion.DeskCardStatus) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-        return HStack(spacing: 5) {
-            Image(systemName: store.viewIcon(.desk))
-                .font(.system(size: 11, weight: .semibold))
-            Text(status.shortLabel)
-                .font(.caption2.weight(.semibold))
-                .lineLimit(1)
-            Spacer(minLength: 0)
-        }
-        .foregroundStyle(status.color)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(shape.fill(status.color.opacity(0.14)))
-        .overlay(shape.strokeBorder(status.color.opacity(0.28), lineWidth: 0.75))
-        .accessibilityLabel("Desk: \(status.accessibilityLabel)")
-    }
-
     var body: some View {
         Button(action: open) {
             if showsThumbnail { studioCard } else {
             let hasOrigin = !(originText?.isEmpty ?? true)
-            let hasBottomMeta = activity != nil || status != nil || deskStatus != nil
-            let cardHeight: CGFloat = activity != nil ? 90 : (hasOrigin || deskStatus != nil) ? 84 : 72
+            let hasBottomMeta = activity != nil || status != nil
+            let cardHeight: CGFloat = activity != nil ? 90 : hasOrigin ? 84 : 72
             VStack(alignment: .leading, spacing: hasBottomMeta ? 5 : 8) {
                 HStack(alignment: .center, spacing: 6) {
                     if let agent = resolvedAgent {
@@ -652,9 +631,6 @@ struct ChatCard: View {
                             .font(.caption2)
                             .foregroundStyle(chat.isWaitingOnYou ? Color.attention : .secondary)
                             .lineLimit(1)
-                    }
-                    if let deskStatus {
-                        deskStatusRow(deskStatus)
                     }
                 }
             }
