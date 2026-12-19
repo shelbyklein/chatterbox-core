@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-18", changes: [
+            "Added Go to Desk to thread card menus on iPhone and Duo — tapping it jumps straight to that thread's card on the Desk and highlights it.",
             "Fixed iPhone and Duo scroll-down arrow quirks: tapping ↓ inside a long reply now jumps straight to the bottom (⤓) instead of upward, short-reply tail padding clears automatically on hide or drag, tapping while coasting stays hidden at the bottom, and reversing drag direction mid-swipe immediately flips between ↑ and ↓.",
             "Fixed Agent Browser not opening on iPhone and Duo from threads on your other Mac (such as Mac Studio agents while MacBook is active), and routed the Duo rail and ⋯ menu buttons to the open thread's Mac.",
             "Linked threads can now move their own Desk card to Waiting for response (and resume it) via `desk update --waiting` / `--resume` on both MacBook and Mac Studio.",

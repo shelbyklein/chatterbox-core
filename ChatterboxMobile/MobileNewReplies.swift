@@ -1087,9 +1087,10 @@ struct MobileNewReplies: View {
         if let raw = chat.deskStatus, let parsed = Companion.DeskCardStatus(rawValue: raw) {
             return parsed
         }
+        let desk = owner.hosts?.deskHost.latestDesk ?? owner.latestDesk
         return Companion.DeskCardStatus.status(
             for: chat.id,
-            in: owner.latestDesk,
+            in: desk,
             isRunning: !owner.isStale && chat.isRunning
         )
     }
@@ -1212,6 +1213,11 @@ struct MobileNewReplies: View {
         .environment(owner)
         .accessibilityIdentifier(idPrefix + chat.id.uuidString)
         .contextMenu {
+            if desk != nil || owner.hasDeskCard(for: chat) {
+                Button { owner.revealOnDesk(chatID: chat.id) } label: {
+                    Label("Go to Desk", systemImage: "lamp.desk")
+                }
+            }
             Button { togglePin(chat, on: owner) } label: {
                 Label(chat.pinnedRank == nil ? "Pin to Top" : "Unpin", systemImage: chat.pinnedRank == nil ? "pin" : "pin.slash")
             }
@@ -1311,6 +1317,11 @@ struct MobileNewReplies: View {
             .accessibilityAction(named: "Dismiss from Activity") { dismiss(entry) }
             .accessibilityAction(named: "Rename Session") { renameChat(entry.chat, on: owner) }
             .contextMenu {
+                if desk != nil || owner.hasDeskCard(for: entry.chat) {
+                    Button { owner.revealOnDesk(chatID: entry.chat.id) } label: {
+                        Label("Go to Desk", systemImage: "lamp.desk")
+                    }
+                }
                 if entry.reply != nil {
                     Button { markRead(entry.chat.id, on: owner) } label: { Label("Mark as Read", systemImage: "checkmark.circle") }
                 }

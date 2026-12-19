@@ -310,6 +310,11 @@ struct ChatListView: View {
                 open(detail.summary); store.pendingChat = nil
             }
         }
+        .onChange(of: store.activeDeskReveal, initial: true) { _, request in
+            guard request != nil, showsInlineDesk else { return }
+            inlineDeskFilter = .all
+            showThreadList()
+        }
         .sheet(item: $promoting) { owned in
             ChatPromotionSheet(target: owned.target) { result in
                 showChat(result.summary, initial: result, on: owned.owner)
@@ -1697,6 +1702,11 @@ struct ChatListView: View {
 
     @ViewBuilder private func chatActions(_ chat: Companion.ChatSummary, on owner: MobileStore? = nil) -> some View {
         let target = owner ?? store
+        if target.hasDeskCard(for: chat) {
+            Button { target.revealOnDesk(chatID: chat.id) } label: {
+                Label("Go to Desk", systemImage: "lamp.desk")
+            }
+        }
         // Pins are the Mac's: worktrees, sidechats and work threads stay with their session there.
         if chat.worktreeBranch == nil, chat.sidechatOf == nil, chat.workOf == nil {
             Button { pin(chat, chat.pinnedRank == nil, on: target) } label: {

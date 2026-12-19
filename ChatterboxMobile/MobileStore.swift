@@ -66,6 +66,12 @@ final class MobileHosts {
             s.showingAgentBrowser = false
         }
     }
+    struct DeskRevealRequest: Equatable {
+        let token = UUID()
+        let chatID: UUID
+    }
+
+    var pendingDeskReveal: DeskRevealRequest?
     var primary: MobileStore? { stores.first { $0.hostID == nil && $0.isPaired } }
     var paired: [MobileStore] { stores.filter(\.isPaired) }
     var visiblePaired: [MobileStore] {
@@ -203,6 +209,50 @@ final class MobileStore {
     let seenReplies: MobileSeenReplies
     let dismissals: MobileActivityDismissals
     var pendingChat: UUID?
+    var pendingDeskReveal: MobileHosts.DeskRevealRequest?
+
+    var activeDeskReveal: MobileHosts.DeskRevealRequest? {
+        hosts?.pendingDeskReveal ?? pendingDeskReveal
+    }
+
+    /// True when this thread currently has a card on the Desk (either on this Mac or the unified Desk host).
+    func hasDeskCard(for chat: Companion.ChatSummary) -> Bool {
+        if let raw = chat.deskStatus, Companion.DeskCardStatus(rawValue: raw) != nil {
+            return true
+        }
+        let desk = (hosts?.deskHost ?? self).latestDesk ?? latestDesk
+        guard let desk else { return false }
+        if desk.needsYou.contains(where: { $0.chatID == chat.id }) { return true }
+        if desk.working.contains(where: { $0.id == chat.id }) { return true }
+        if (desk.ready ?? []).contains(where: { $0.id == chat.id }) { return true }
+        if (desk.onHold ?? []).contains(where: { $0.chatID == chat.id }) { return true }
+        if (desk.done ?? []).contains(where: { $0.id == chat.id }) { return true }
+        if (desk.linked ?? []).contains(where: { $0.chatID == chat.id }) { return true }
+        return false
+    }
+
+    /// Opens the Desk tab, switches to this thread's column, scrolls to its card, and highlights it.
+    func revealOnDesk(chatID: UUID) {
+        let request = MobileHosts.DeskRevealRequest(chatID: chatID)
+        if let hosts {
+            hosts.pendingDeskReveal = request
+            hosts.deskHost.pendingDeskReveal = request
+        } else {
+            pendingDeskReveal = request
+        }
+    }
+
+    func clearDeskReveal(_ token: UUID) {
+        if hosts?.pendingDeskReveal?.token == token {
+            hosts?.pendingDeskReveal = nil
+        }
+        if hosts?.deskHost.pendingDeskReveal?.token == token {
+            hosts?.deskHost.pendingDeskReveal = nil
+        }
+        if pendingDeskReveal?.token == token {
+            pendingDeskReveal = nil
+        }
+    }
     #if CHATTERBOX_RELAY
     private let keychain: DevKeychain
     private var authority: Data?

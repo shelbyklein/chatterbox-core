@@ -128,6 +128,15 @@ struct MobileDeskView: View {
     @State private var runningAgents: Set<UUID> = []
     /// A run's session picked in Automations: opened once the sheet has closed.
     @State private var automationPick: UUID?
+    private struct DeskScrollTarget: Equatable {
+        let token: UUID
+        let column: MobileDeskColumn
+        let cardID: UUID
+    }
+
+    @State private var highlightedCardID: UUID?
+    @State private var highlightClearTask: Task<Void, Never>?
+    @State private var scrollTarget: DeskScrollTarget?
     @State private var checkingSources = false
 
     /// What the Desk's tab counts, as of its last answer: what needs you and requests
@@ -304,6 +313,10 @@ struct MobileDeskView: View {
         .navigationTitle("Desk")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: initialFilter) { _, next in tagFilter = next }
+        .onChange(of: store.activeDeskReveal?.token, initial: true) { _, _ in
+            guard let request = store.activeDeskReveal else { return }
+            Task { @MainActor in await handleDeskReveal(request) }
+        }
         .modifier(WideListHeader(on: !embedded) {
             HStack(spacing: 0) {
                 if let onBack {
@@ -629,26 +642,37 @@ struct MobileDeskView: View {
     /// A phone: the ask box, then the column tabs (they stay at the top as the cards scroll),
     /// then one column's cards.
     private var tabbed: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                VStack(alignment: .leading, spacing: 8) { top }
-                    .padding(.top, 4)
-                    .padding(.bottom, 2)
-                Section {
-                    VStack(alignment: .leading, spacing: 10) { cards(shown) }
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    VStack(alignment: .leading, spacing: 8) { top }
                         .padding(.top, 4)
-                        .animation(.easeOut(duration: 0.2), value: ids(shown))
-                } header: {
-                    tabs
+                        .padding(.bottom, 2)
+                    Section {
+                        VStack(alignment: .leading, spacing: 10) { cards(shown) }
+                            .padding(.top, 4)
+                            .animation(.easeOut(duration: 0.2), value: ids(shown))
+                    } header: {
+                        tabs
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 24)
+                .frame(maxWidth: 760, alignment: .leading)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .refreshable { await refresh() }
+            .onChange(of: scrollTarget, initial: true) { _, target in
+                guard let target else { return }
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(120))
+                    withAnimation(.easeInOut(duration: 0.3)) {
+                        proxy.scrollTo(target.cardID, anchor: .center)
+                    }
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 24)
-            .frame(maxWidth: 760, alignment: .leading)
-            .frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .refreshable { await refresh() }
     }
 
     /// The columns as tabs, each with its count; the one shown is raised.
@@ -720,9 +744,19 @@ struct MobileDeskView: View {
                 }
                 .scrollIndicators(.hidden)
                 .onChange(of: needsYou.isEmpty, initial: true) { _, empty in
-                    guard !empty, !showedNeedsYou else { return }
+                    guard !empty, !showedNeedsYou, scrollTarget == nil else { return }
                     showedNeedsYou = true
                     proxy.scrollTo(!readyNeedsYou.isEmpty ? MobileDeskColumn.ready : MobileDeskColumn.working, anchor: .center)
+                }
+                .onChange(of: scrollTarget, initial: true) { _, target in
+                    guard let target else { return }
+                    showedNeedsYou = true
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(80))
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            proxy.scrollTo(target.column, anchor: .center)
+                        }
+                    }
                 }
             }
         }
@@ -752,16 +786,89 @@ struct MobileDeskView: View {
             .accessibilityLabel("\(column.title), \(count(column))")
             .accessibilityAddTraits(.isHeader)
             .accessibilityIdentifier("desk-section-\(column.id)")
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 10) { cards(column) }
-                    .padding(.horizontal, 10).padding(.bottom, 12)
-                    .animation(.easeOut(duration: 0.2), value: ids(column))
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) { cards(column) }
+                        .padding(.horizontal, 10).padding(.bottom, 12)
+                        .animation(.easeOut(duration: 0.2), value: ids(column))
+                }
+                .refreshable { await refresh() }
+                .onChange(of: scrollTarget, initial: true) { _, target in
+                    guard let target, target.column == column else { return }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(120))
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            proxy.scrollTo(target.cardID, anchor: .center)
+                        }
+                    }
+                }
             }
-            .refreshable { await refresh() }
         }
         .frame(width: Self.columnWidth)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.primary.opacity(0.04)))
+    }
+
+    // MARK: Reveal & Highlight
+
+    private func cardLocation(for chatID: UUID) -> (column: MobileDeskColumn, cardID: UUID)? {
+        if let item = workingNeedsYou.first(where: { $0.chatID == chatID }) { return (.working, item.id) }
+        if let item = working.first(where: { $0.id == chatID }) { return (.working, item.id) }
+        if let item = readyNeedsYou.first(where: { $0.chatID == chatID }) { return (.ready, item.id) }
+        if let item = ready.first(where: { $0.id == chatID }) { return (.ready, item.id) }
+        if let item = held.first(where: { $0.chatID == chatID }) { return (.waiting, item.id) }
+        if let item = done.first(where: { $0.id == chatID }) { return (.done, item.id) }
+        return nil
+    }
+
+    private func handleDeskReveal(_ request: MobileHosts.DeskRevealRequest) async {
+        tagFilter = .all
+        var match = cardLocation(for: request.chatID)
+        if match == nil {
+            await refresh()
+            match = cardLocation(for: request.chatID)
+        }
+        guard let (targetColumn, cardID) = match else {
+            store.clearDeskReveal(request.token)
+            return
+        }
+        withAnimation(.snappy(duration: 0.22)) {
+            column = targetColumn
+        }
+        scrollTarget = DeskScrollTarget(token: request.token, column: targetColumn, cardID: cardID)
+        highlightClearTask?.cancel()
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.72)) {
+            highlightedCardID = cardID
+        }
+        highlightClearTask = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3.5))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.65)) {
+                if highlightedCardID == cardID { highlightedCardID = nil }
+            }
+        }
+        store.clearDeskReveal(request.token)
+    }
+
+    private func highlightCard<V: View>(_ content: V, id: UUID) -> some View {
+        let active = highlightedCardID == id
+        return content
+            .id(id)
+            .overlay {
+                if active {
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.blue.opacity(0.16))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.blue, lineWidth: 2.5)
+                        )
+                        .allowsHitTesting(false)
+                        .accessibilityIdentifier("desk-highlighted-card")
+                }
+            }
+            .shadow(color: active ? Color.blue.opacity(0.42) : .clear, radius: active ? 12 : 0, y: 2)
+            .scaleEffect(active ? 1.015 : 1.0)
+            .animation(.spring(response: 0.32, dampingFraction: 0.72), value: active)
     }
 
     // MARK: Cards
@@ -788,64 +895,79 @@ struct MobileDeskView: View {
             }
         case .working:
             ForEach(workingNeedsYou) { item in
-                DeskWaitingCard(item: item, busy: busy.contains(item.id) || busy.contains(item.task ?? item.chatID), swipes: !wide,
-                                open: { open(item.chatID) },
-                                decide: { decide($0, item) },
-                                silence: { silence(item) },
-                                hasTasks: hasTasks,
-                                makeTask: { makeTask(item.chatID) },
-                                unlink: item.task.map { task in { unlink(task) } },
-                                writeBack: item.task.map { task in { writeBack(task) } },
-                                sync: { syncTask(item.task ?? item.chatID) },
-                                completeChat: { completeChat(item.chatID) },
-                                editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
-                                hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
-                                wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil)
+                highlightCard(
+                    DeskWaitingCard(item: item, busy: busy.contains(item.id) || busy.contains(item.task ?? item.chatID), swipes: !wide,
+                                    open: { open(item.chatID) },
+                                    decide: { decide($0, item) },
+                                    silence: { silence(item) },
+                                    hasTasks: hasTasks,
+                                    makeTask: { makeTask(item.chatID) },
+                                    unlink: item.task.map { task in { unlink(task) } },
+                                    writeBack: item.task.map { task in { writeBack(task) } },
+                                    sync: { syncTask(item.task ?? item.chatID) },
+                                    completeChat: { completeChat(item.chatID) },
+                                    editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
+                                    hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
+                                    wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil),
+                    id: item.id
+                )
             }
             ForEach(working) { item in
-                DeskWorkingCard(item: item, open: { open(item.id) }, stale: store.isStale || loadProblem != nil,
-                                unlink: item.task.map { task in { unlink(task) } },
-                                writeBack: item.task.map { task in { writeBack(task) } },
-                                editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } })
+                highlightCard(
+                    DeskWorkingCard(item: item, open: { open(item.id) }, stale: store.isStale || loadProblem != nil,
+                                    unlink: item.task.map { task in { unlink(task) } },
+                                    writeBack: item.task.map { task in { writeBack(task) } },
+                                    editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } }),
+                    id: item.id
+                )
             }
         case .ready:
             ForEach(readyNeedsYou) { item in
-                DeskWaitingCard(item: item, busy: busy.contains(item.id) || busy.contains(item.task ?? item.chatID), swipes: !wide,
-                                open: { open(item.chatID) },
-                                decide: { decide($0, item) },
-                                silence: { silence(item) },
-                                hasTasks: hasTasks,
-                                makeTask: { makeTask(item.chatID) },
-                                unlink: item.task.map { task in { unlink(task) } },
-                                writeBack: item.task.map { task in { writeBack(task) } },
-                                sync: { syncTask(item.task ?? item.chatID) },
-                                completeChat: { completeChat(item.chatID) },
-                                editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
-                                hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
-                                wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil)
+                highlightCard(
+                    DeskWaitingCard(item: item, busy: busy.contains(item.id) || busy.contains(item.task ?? item.chatID), swipes: !wide,
+                                    open: { open(item.chatID) },
+                                    decide: { decide($0, item) },
+                                    silence: { silence(item) },
+                                    hasTasks: hasTasks,
+                                    makeTask: { makeTask(item.chatID) },
+                                    unlink: item.task.map { task in { unlink(task) } },
+                                    writeBack: item.task.map { task in { writeBack(task) } },
+                                    sync: { syncTask(item.task ?? item.chatID) },
+                                    completeChat: { completeChat(item.chatID) },
+                                    editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
+                                    hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
+                                    wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil),
+                    id: item.id
+                )
             }
             ForEach(ready) { item in
-                DeskReadyCard(item: item, busy: busy.contains(item.task ?? item.id), swipes: !wide, open: { open(item.id) }, complete: { complete(item) }, silence: { silence(item) },
-                              unlink: item.task.map { task in { unlink(task) } },
-                              writeBack: item.task.map { task in { writeBack(task) } },
-                              sync: { syncTask(item.task ?? item.id) },
-                              editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
-                              hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
-                              wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil)
+                highlightCard(
+                    DeskReadyCard(item: item, busy: busy.contains(item.task ?? item.id), swipes: !wide, open: { open(item.id) }, complete: { complete(item) }, silence: { silence(item) },
+                                  unlink: item.task.map { task in { unlink(task) } },
+                                  writeBack: item.task.map { task in { writeBack(task) } },
+                                  sync: { syncTask(item.task ?? item.id) },
+                                  editGoal: item.task.map { task in { editingGoal = GoalDraft(id: task, title: item.taskText ?? item.title, goal: item.goal ?? "") } },
+                                  hold: supportsHold ? item.task.map { task in { setHold(task) } } : nil,
+                                  wait: supportsHold ? item.task.map { task in { setHold(task, waiting: true) } } : nil),
+                    id: item.id
+                )
             }
             if !silenced.isEmpty {
                 DeskSilencedList(items: silenced, busy: unsilencing) { unsilence($0) }
             }
         case .waiting:
             ForEach(held) { item in
-                MobileDeskHeldCard(item: item, busy: busy.contains(item.id),
-                    resume: { setHold(item.id, resume: true) },
-                    open: item.chatID.map { chat in { open(chat) } },
-                    sync: { syncTask(item.id) },
-                    setWaiting: supportsHold ? { setHold(item.id, waiting: $0) } : nil,
-                    changePlace: item.chatID == nil ? { retaggingHeld = item } : nil,
-                    editGoal: { editingGoal = GoalDraft(id: item.id, title: item.text, goal: item.goal ?? "") },
-                    markDone: item.chatID.map { chat in { completeChat(chat) } } ?? { markDoneTask(item.id) })
+                highlightCard(
+                    MobileDeskHeldCard(item: item, busy: busy.contains(item.id),
+                        resume: { setHold(item.id, resume: true) },
+                        open: item.chatID.map { chat in { open(chat) } },
+                        sync: { syncTask(item.id) },
+                        setWaiting: supportsHold ? { setHold(item.id, waiting: $0) } : nil,
+                        changePlace: item.chatID == nil ? { retaggingHeld = item } : nil,
+                        editGoal: { editingGoal = GoalDraft(id: item.id, title: item.text, goal: item.goal ?? "") },
+                        markDone: item.chatID.map { chat in { completeChat(chat) } } ?? { markDoneTask(item.id) }),
+                    id: item.id
+                )
             }
         case .done:
             if !wide, !done.isEmpty {
@@ -859,9 +981,12 @@ struct MobileDeskView: View {
                 .padding(.horizontal, 4)
             }
             ForEach(done) { item in
-                DeskDoneCard(item: item, busy: reopening.contains(item.id) || dismissingDone.contains(item.id),
-                             swipes: !wide, reopen: { reopen(item) }, dismiss: { dismissDone(item) },
-                             writeBack: item.task.map { task in { writeBack(task) } })
+                highlightCard(
+                    DeskDoneCard(item: item, busy: reopening.contains(item.id) || dismissingDone.contains(item.id),
+                                 swipes: !wide, reopen: { reopen(item) }, dismiss: { dismissDone(item) },
+                                 writeBack: item.task.map { task in { writeBack(task) } }),
+                    id: item.id
+                )
             }
         }
     }
