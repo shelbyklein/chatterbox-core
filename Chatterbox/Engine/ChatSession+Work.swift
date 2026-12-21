@@ -20,6 +20,7 @@ extension ChatSession {
         var record = sidechatRecord(of: front, anchor: anchor, number: 1)
         record.title = title
         let delegatedByAgent = front.record.agentID != nil
+        let folder: String
         if delegatedByAgent {
             record.workOf = nil
             record.sidechatOf = nil
@@ -37,9 +38,7 @@ extension ChatSession {
             } else if record.hubID == nil, record.studioID == nil {
                 record.chatFolder = front.workingFolder
             }
-            let folder = destination?.folder ?? record.studioWorkingFolder ?? record.hubFolder ?? record.studioFolder ?? front.workingFolder
-            PermissionModes.applyNewStudioDefaults(to: &record, folder: folder)
-            record.codex?.folder = folder
+            folder = destination?.folder ?? record.studioWorkingFolder ?? record.hubFolder ?? record.studioFolder ?? front.workingFolder
         } else {
             record.workOf = front.id
             if let destination {
@@ -50,9 +49,12 @@ extension ChatSession {
                 record.studioWorkingFolder = destination.folder
                 record.sidechatFolder = destination.folder
                 record.sidechatProjectFolder = nil
-                record.codex?.folder = destination.folder
             }
+            folder = destination?.folder ?? front.workingFolder
         }
+        // Work threads always run with bypass permissions (unlike read-only Planning Sidechats).
+        PermissionModes.applyNewStudioDefaults(to: &record, folder: folder)
+        record.codex?.folder = folder
         // What it's for, not the front thread's transcript.
         record.parentContext = nil
         if delegatedByAgent {

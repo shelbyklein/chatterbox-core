@@ -79,17 +79,19 @@ enum PermissionModes {
         sidechatPermission
     }
 
-    /// Only for Studio creation (including New Chat reusing an empty slot).
-    /// Initialize both agents so applying the first-chat preset keeps this default.
+    /// Only for Studio creation (including New Chat reusing an empty slot) and work threads.
+    /// Initialize all agents so switching or applying presets keeps bypass permissions.
     static func applyNewStudioDefaults(to record: inout ConversationRecord, folder: String) {
         let backend = record.backend
         record.claudeMode = "bypassPermissions"
+        record.claudeCanEdit = true
         if record.codex == nil {
             let defaults = AppPreferences.defaults
             record.codex = CodexSettings(folder: folder, canEdit: true, mode: "fullAccess")
             record.codex?.model = defaults.string(forKey: "codexDefaultModel").flatMap { $0.isEmpty ? nil : $0 }
             record.codex?.effort = defaults.string(forKey: "codexDefaultEffort").flatMap { $0.isEmpty ? nil : $0 }
         } else {
+            record.codex?.canEdit = true
             record.codex?.mode = "fullAccess"
         }
         if record.gemini == nil { record.gemini = GeminiSettings() }
