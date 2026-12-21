@@ -1222,6 +1222,21 @@ final class MobileStore {
         return try await call("/v1/hubs/\(hubID.uuidString)/context", method: "POST", body: body)
     }
 
+    /// Makes a new Space in one of this Mac's Hubs and shows it right away: the reply carries the
+    /// Hubs as they are now. A Mac whose service is older than this answers 404.
+    func createSpace(hubID: UUID, name: String, role: String? = nil) async throws -> Companion.HubSpaceSummary {
+        let body = try Companion.encoder.encode(Companion.HubSpaceCreateRequest(name: name, role: role))
+        let created: Companion.HubSpaceCreated
+        do {
+            created = try await call("/v1/hubs/\(hubID.uuidString)/spaces", method: "POST", body: body)
+        } catch let error as MobileError where error.status == 404 || error.message == "Not found" {
+            throw MobileError(message: "Update Chatterbox on \(computerFullDisplayName) to make Spaces from your phone.")
+        }
+        hubList = created.hubs
+        transcripts.saveHubs(created.hubs)
+        return created.space
+    }
+
     func spaceIconData(folder: String) async -> Data? {
         guard let encoded = folder.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return nil }
         return try? await raw("/v1/hubs/space-icon?folder=\(encoded)")

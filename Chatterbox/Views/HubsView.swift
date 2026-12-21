@@ -79,7 +79,8 @@ struct HubsSidebarView: View {
             HubSpokePickerSheet(
                 hub: hub,
                 studios: model.activeStudios,
-                projects: linkableStandaloneProjects()
+                projects: linkableStandaloneProjects(),
+                onCreate: { name, role in _ = try model.createSpace(named: name, role: role, inHub: hub.id) }
             ) { spoke in
                 addSpoke(spoke, to: hub.id)
             }
@@ -2256,9 +2257,12 @@ private struct HubSpokePickerSheet: View {
     let hub: Hub
     let studios: [Studio]
     let projects: [(name: String, folder: String, session: ChatSession?)]
+    /// Makes the Space (AppModel.createSpace); throws Hub.SpaceCreationError to show.
+    let onCreate: (_ name: String, _ role: String?) throws -> Void
     let onAdd: (HubSpoke) -> Void
     @State private var newName = ""
     @State private var role = ""
+    @State private var createError: String?
 
     private var existingIDs: Set<String> { Set(hub.spokes.map(\.id)) }
     private var trimmedNewName: String { newName.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -2269,19 +2273,12 @@ private struct HubSpokePickerSheet: View {
 
     private func createNewSpace() {
         guard !trimmedNewName.isEmpty else { return }
-        hub.ensureFolderStructure()
-        let baseSlug = Studio.threadFolderSlug(from: trimmedNewName)
-        let slug = baseSlug.isEmpty ? "space" : baseSlug
-        let fm = FileManager.default
-        var candidate = (hub.folder as NSString).appendingPathComponent(slug)
-        var n = 2
-        while fm.fileExists(atPath: candidate) && existingIDs.contains("project:\(RuntimePaths.normalize(candidate))") {
-            candidate = (hub.folder as NSString).appendingPathComponent("\(slug)-\(n)")
-            n += 1
+        do {
+            try onCreate(trimmedNewName, trimmedRole)
+            dismiss()
+        } catch {
+            createError = (error as? Hub.SpaceCreationError)?.message ?? error.localizedDescription
         }
-        _ = Studio.ensureThreadFolder(at: candidate, name: trimmedNewName, parentName: hub.name)
-        onAdd(HubSpoke(kind: .project, target: candidate, label: trimmedNewName, role: trimmedRole))
-        dismiss()
     }
 
     var body: some View {
@@ -2291,6 +2288,9 @@ private struct HubSpokePickerSheet: View {
                     TextField("Space name", text: $newName, prompt: Text("e.g. Dogear, Marketing, Website"))
                     TextField("Optional role", text: $role, prompt: Text("e.g. iOS App, Client Site, Ads"))
                     HStack {
+                        if let createError {
+                            Text(createError).font(.caption).foregroundStyle(.orange)
+                        }
                         Spacer()
                         Button("Create Space") { createNewSpace() }
                             .disabled(trimmedNewName.isEmpty)
@@ -2357,6 +2357,7 @@ struct MoveToSpaceSheet: View {
     @State private var selectedSpaceFolder: String = ""
     @State private var newSpaceName = ""
     @State private var creatingNewSpace = false
+    @State private var createError: String?
 
     private var verticalHubs: [Hub] {
         model.activeHubs.filter { $0.kind == .vertical }
@@ -2469,6 +2470,10 @@ struct MoveToSpaceSheet: View {
                             if creatingNewSpace {
                                 TextField("Space name (e.g. Website, Marketing)", text: $newSpaceName)
                                     .padding(.leading, 22)
+                                if let createError {
+                                    Text(createError).font(.caption).foregroundStyle(.orange)
+                                        .padding(.leading, 22)
+                                }
                             }
                         }
                     }
@@ -2535,20 +2540,14 @@ struct MoveToSpaceSheet: View {
         if creatingNewSpace {
             let name = trimmedNewSpaceName
             guard !name.isEmpty else { return }
-            let slug = ContextTag.normalizeSlug(name)
-            let safeSlug = slug.isEmpty ? "space" : slug
-            let folder = RuntimePaths.normalize((hub.folder as NSString).appendingPathComponent(safeSlug))
-            hub.ensureFolderStructure()
-            try? FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-            let spoke = HubSpoke(kind: .project, target: folder, label: name, role: nil)
-            if let idx = model.hubs.firstIndex(where: { $0.id == hub.id }) {
-                if !model.hubs[idx].spokes.contains(where: { $0.id == spoke.id }) {
-                    model.hubs[idx].spokes.append(spoke)
-                    model.saveHubs()
-                }
-                _ = model.hubs[idx].ensureSpaceContextFile(for: spoke, displayName: name)
+            let folder: String
+            do {
+                folder = try model.createSpace(named: name, inHub: hub.id).normalizedTarget
+            } catch {
+                createError = (error as? Hub.SpaceCreationError)?.message ?? error.localizedDescription
+                return
             }
-            model.move(session, toHub: hub, spaceFolder: folder)
+            model.move(session, toHub: model.hub(hub.id) ?? hub, spaceFolder: folder)
         } else {
             let folder = selectedSpaceFolder.isEmpty ? nil : selectedSpaceFolder
             model.move(session, toHub: hub, spaceFolder: folder)

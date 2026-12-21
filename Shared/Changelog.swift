@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-21", changes: [
+            "You can now make a Space from your iPhone or Duo: tap + on a Hub's Spaces heading, long-press a Hub card and choose New Space…, or pick New Space… from the Space menu in New Chat. It makes the same folder, CONTEXT.md and guide the Mac's Add Space does, and Hubs with no Spaces yet now show the Spaces heading so you can add the first one.",
             "The Claude option in the iPhone New Chat widget (and its quick start) now opens a chat on Opus 5.6 instead of Opus 5.5.",
             "Work threads started from a session now start in bypass permissions mode (instead of inheriting Planning Sidechat's read-only permissions).",
             "Mac Activity now keeps showing your other Mac's most recent cached threads (dimmed to 30%) in All machines mode even when it has been offline for more than 12 hours.",

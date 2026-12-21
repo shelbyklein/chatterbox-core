@@ -193,6 +193,8 @@ struct MobileNewChatSheet: View {
     @State private var confirmingDiscard = false
     @State private var unpromotedChat: Companion.ChatDetail?
     @State private var showingSettings = false
+    /// New Space…, from the Space menu: made in the chosen Hub on the chosen Mac, then picked.
+    @State private var addingSpace = false
     @AppStorage(MobileAppearance.keyboardButtonKey, store: AppPreferences.defaults)
     private var keyboardButton: MobileAppearance.KeyboardButtonPosition = .right
     @Environment(\.layoutDirection) private var direction
@@ -291,14 +293,29 @@ struct MobileNewChatSheet: View {
         let spaces = store.hubList?.hubs.first { $0.id == hubID }?.spaces.filter {
             $0.folder?.isEmpty == false
         } ?? []
-        return Picker("Space", selection: $spaceFolder) {
-            Text("Hub only").tag(nil as String?)
-            ForEach(spaces) { space in
-                Text(space.name).tag(space.folder)
+        let current = spaces.first { $0.folder == spaceFolder }?.name ?? "Hub only"
+        // A menu, not a bare Picker, so it can offer New Space… under the choices.
+        return Menu {
+            Picker("Space", selection: $spaceFolder) {
+                Text("Hub only").tag(nil as String?)
+                ForEach(spaces) { space in
+                    Text(space.name).tag(space.folder)
+                }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Button { addingSpace = true } label: {
+                Label("New Space\u{2026}", systemImage: "folder.badge.plus")
+            }
+            .accessibilityIdentifier("new-chat-new-space")
+        } label: {
+            HStack(spacing: 4) {
+                Text(current).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
             }
         }
-        .pickerStyle(.menu)
-        .disabled(spaces.isEmpty)
+        .accessibilityLabel("Space, \(current)")
+        .accessibilityValue(current)
         .accessibilityIdentifier("new-chat-space")
         .onChange(of: spaces.map(\.folder)) { _, folders in
             if !folders.contains(spaceFolder) { spaceFolder = nil }
@@ -410,6 +427,14 @@ struct MobileNewChatSheet: View {
             .sheet(isPresented: $showingSettings) {
                 if let options {
                     ChatSettingsSheet(options: options, apply: choose)
+                }
+            }
+            .sheet(isPresented: $addingSpace) {
+                if let hub {
+                    MobileNewSpaceSheet(hubID: hub, hubName: hubs.first { $0.id == hub }?.name ?? "this Hub") { space in
+                        spaceFolder = space.folder
+                    }
+                    .environment(store)
                 }
             }
             .fullScreenCover(item: $sketch) { request in

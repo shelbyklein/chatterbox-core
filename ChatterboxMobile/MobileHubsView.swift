@@ -24,6 +24,14 @@ struct MobileHubsView: View {
     @AppStorage("mobileHubSpacesAsPills") private var spacesAsPills = true
     @State private var showAllThreads = false
     @State private var viewingContext: ContextTarget? = nil
+    @State private var newSpaceHub: NewSpaceTarget? = nil
+    /// A Space made from the Hubs index, selected once its Hub opens (opening resets the Space).
+    @State private var pendingSpaceID: String? = nil
+
+    private struct NewSpaceTarget: Identifiable {
+        let id: UUID
+        let name: String
+    }
 
     private struct ContextTarget: Identifiable {
         let id = UUID()
@@ -88,12 +96,25 @@ struct MobileHubsView: View {
             if agentHost !== store, store.latestAgents == nil { _ = try? await store.loadAgents() }
         }
         .onChange(of: selectedHubID) { _, _ in
-            selectedSpaceID = nil
+            selectedSpaceID = pendingSpaceID
+            pendingSpaceID = nil
             showAllThreads = false
         }
         .sheet(item: $viewingContext) { target in
             MobileHubContextSheet(hubID: target.hubID, spaceFolder: target.spaceFolder)
                 .environment(store)
+        }
+        .sheet(item: $newSpaceHub) { target in
+            MobileNewSpaceSheet(hubID: target.id, hubName: target.name) { space in
+                spacesExpanded = true
+                if selectedHubID == target.id {
+                    filterSpace(space.id)
+                } else {
+                    pendingSpaceID = space.id
+                    withAnimation(.easeOut(duration: 0.2)) { selectedHubID = target.id }
+                }
+            }
+            .environment(store)
         }
     }
 
@@ -183,6 +204,25 @@ struct MobileHubsView: View {
         .buttonStyle(.plain)
         .opacity(store.isStale ? 0.3 : 1)
         .accessibilityIdentifier("hub-card-\(hub.name)")
+        .contextMenu {
+            if !hub.isPlaybookView {
+                Button {
+                    newSpaceHub = NewSpaceTarget(id: hub.id, name: hub.name)
+                } label: {
+                    Label("New Space\u{2026}", systemImage: "folder.badge.plus")
+                }
+                Button {
+                    startNewThread(hub.id, nil)
+                } label: {
+                    Label("New Thread in \(hub.name)", systemImage: "square.and.pencil")
+                }
+            }
+            Button {
+                viewingContext = ContextTarget(hubID: hub.id, spaceFolder: nil)
+            } label: {
+                Label("View CONTEXT.md", systemImage: "doc.text")
+            }
+        }
     }
 
     // MARK: - Hub Detail
@@ -271,10 +311,15 @@ struct MobileHubsView: View {
                 hubAgentsStrip(hubAgents)
             }
 
-            if !hub.spaces.isEmpty {
+            if !hub.spaces.isEmpty || !hub.isPlaybookView {
                 VStack(alignment: .leading, spacing: 6) {
-                    spacesHeader(count: hub.spaces.count, filtered: activeSpace != nil)
-                    if spacesExpanded {
+                    spacesHeader(hub, filtered: activeSpace != nil)
+                    if spacesExpanded && hub.spaces.isEmpty {
+                        Text("No Spaces yet. Add one for each area of work, like Website or Marketing.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 2)
+                    } else if spacesExpanded {
                         if spacesAsPills {
                             AboutFlow(spacing: 6) { spaceButtons(in: hub) }
                         } else {
@@ -368,8 +413,9 @@ struct MobileHubsView: View {
         }
     }
 
-    private func spacesHeader(count: Int, filtered: Bool) -> some View {
-        HStack(spacing: 8) {
+    private func spacesHeader(_ hub: Companion.HubSummary, filtered: Bool) -> some View {
+        let count = hub.spaces.count
+        return HStack(spacing: 8) {
             Button {
                 withAnimation(.easeOut(duration: 0.18)) { spacesExpanded.toggle() }
             } label: {
@@ -391,13 +437,26 @@ struct MobileHubsView: View {
                     .foregroundStyle(Color.accentColor)
                     .frame(minHeight: 44)
             }
-            if spacesExpanded {
+            if spacesExpanded && count > 0 {
                 HStack(spacing: 0) {
                     layoutOption(pills: true)
                     layoutOption(pills: false)
                 }
                 .padding(.horizontal, 3)
                 .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)).padding(.vertical, 4))
+            }
+            if !hub.isPlaybookView {
+                Button {
+                    newSpaceHub = NewSpaceTarget(id: hub.id, name: hub.name)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .foregroundStyle(Color.accentColor)
+                .accessibilityLabel("New Space in \(hub.name)")
+                .accessibilityIdentifier("hub-new-space")
             }
         }
         .buttonStyle(.plain)
@@ -789,6 +848,88 @@ private struct MobileHubSpaceIcon: View {
 }
 
 /// In-app CONTEXT.md reader & editor sheet for any Hub or Space on iPhone and Duo.
+/// A new Space's name (and optional role), made in a Hub on this Mac (POST /v1/hubs/<id>/spaces,
+/// the Mac's own Create Space) and handed back already listed in the store's Hubs.
+struct MobileNewSpaceSheet: View {
+    @Environment(MobileStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let hubID: UUID
+    let hubName: String
+    let created: (Companion.HubSpaceSummary) -> Void
+
+    @State private var name = ""
+    @State private var role = ""
+    @State private var saving = false
+    @State private var error: String?
+    @FocusState private var naming: Bool
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Space name", text: $name, prompt: Text("e.g. Website, Marketing"))
+                        .focused($naming)
+                        .submitLabel(.done)
+                        .onSubmit(create)
+                        .accessibilityIdentifier("new-space-name")
+                    TextField("Role (optional)", text: $role, prompt: Text("Role (optional), e.g. iOS App"))
+                        .submitLabel(.done)
+                        .onSubmit(create)
+                        .accessibilityIdentifier("new-space-role")
+                } footer: {
+                    Text("Makes a folder with its own CONTEXT.md in \(hubName) on \(store.computerFullDisplayName).")
+                }
+                if let error {
+                    Section {
+                        Label(error, systemImage: "exclamationmark.triangle")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                            .accessibilityIdentifier("new-space-error")
+                    }
+                }
+            }
+            .navigationTitle("New Space")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }.disabled(saving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if saving {
+                        ProgressView()
+                    } else {
+                        Button("Create", action: create)
+                            .disabled(trimmedName.isEmpty)
+                            .accessibilityIdentifier("new-space-create")
+                    }
+                }
+            }
+            .interactiveDismissDisabled(saving)
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear { naming = true }
+    }
+
+    private func create() {
+        guard !trimmedName.isEmpty, !saving else { return }
+        saving = true
+        error = nil
+        let role = role.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { @MainActor in
+            defer { saving = false }
+            do {
+                let space = try await store.createSpace(hubID: hubID, name: trimmedName, role: role.isEmpty ? nil : role)
+                dismiss()
+                created(space)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
 struct MobileHubContextSheet: View {
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss

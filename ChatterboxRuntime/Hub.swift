@@ -246,6 +246,59 @@ struct Hub: Codable, Identifiable, Equatable, Hashable {
         return (fullPath, relative)
     }
 
+    /// Why a new Space couldn't be made; `message` is what the Mac sheet and the phone show.
+    struct SpaceCreationError: Error, Equatable {
+        let message: String
+        static let notAHub = Self(message: "Spaces can only be added to a Hub, not a Playbook view.")
+        static let noName = Self(message: "Give the Space a name.")
+        static let tooLong = Self(message: "That name is too long. Keep it under 80 characters.")
+        static func taken(_ name: String) -> Self { Self(message: "This Hub already has a Space called \u{201C}\(name)\u{201D}.") }
+    }
+
+    /// Makes a new Space in this Hub, the one way the Mac's sheets and the phone (through the
+    /// service) do it: a `<hub>/<slug>` folder with a starter `CONTEXT.md`, its guide in
+    /// `domains/<slug>.md`, and the Space linked in. A folder already on disk that isn't one of
+    /// this Hub's Spaces is adopted; one that is gets `-2`, `-3`. Nothing existing is overwritten.
+    /// The caller saves the Hub.
+    @discardableResult
+    mutating func createSpace(named rawName: String, role rawRole: String? = nil) throws -> HubSpoke {
+        guard kind == .vertical else { throw SpaceCreationError.notAHub }
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw SpaceCreationError.noName }
+        guard name.count <= 80 else { throw SpaceCreationError.tooLong }
+        let trimmedRole = rawRole?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let role: String? = trimmedRole.isEmpty ? nil : trimmedRole
+        let spaceNames = spokes.filter { $0.kind == .project }.map {
+            ($0.trimmedLabel ?? URL(fileURLWithPath: $0.target).lastPathComponent).lowercased()
+        }
+        guard !spaceNames.contains(name.lowercased()) else { throw SpaceCreationError.taken(name) }
+        ensureFolderStructure()
+        let base = Studio.threadFolderSlug(from: name)
+        let fm = FileManager.default
+        let linkedFolders = Set(spokes.filter { $0.kind == .project }.map(\.normalizedTarget))
+        let usedGuides = Set(spokes.compactMap { $0.domainFile?.lowercased() })
+        // A slug is free when no Space of this Hub uses its folder or guide, and a guide left on
+        // disk without its folder (another Space's, renamed) isn't picked up by accident.
+        func taken(_ slug: String) -> Bool {
+            let path = (folder as NSString).appendingPathComponent(slug)
+            let guide = (domainsDirectory as NSString).appendingPathComponent("\(slug).md")
+            return linkedFolders.contains(RuntimePaths.normalize(path))
+                || usedGuides.contains("domains/\(slug).md")
+                || (fm.fileExists(atPath: guide) && !fm.fileExists(atPath: path))
+        }
+        var slug = base, n = 2
+        while taken(slug) {
+            slug = "\(base)-\(n)"
+            n += 1
+        }
+        let spaceFolder = (folder as NSString).appendingPathComponent(slug)
+        Studio.ensureThreadFolder(at: spaceFolder, name: name, parentName: self.name)
+        let spoke = HubSpoke(kind: .project, target: spaceFolder, label: name, role: role, domainFile: "domains/\(slug).md")
+        _ = ensureSpaceContextFile(for: spoke, displayName: name)
+        spokes.append(spoke)
+        return spoke
+    }
+
     /// Lists non-hidden subfolders inside `<hub>/work/` (newest modified first).
     func workInitiatives() -> [(name: String, path: String, modified: Date)] {
         let fm = FileManager.default

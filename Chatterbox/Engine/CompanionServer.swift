@@ -626,6 +626,23 @@ final class CompanionServer {
                 return .error(404, "That Hub is gone.")
             }
             return .json(CompanionMapper.hubContextDocument(for: hub, spaceFolder: request.query["spaceFolder"]))
+        case ("POST", 4) where parts[1] == "hubs" && parts[3] == "spaces":
+            guard let id = UUID(uuidString: parts[2]), let hub = model.hub(id), hub.archivedAt == nil else {
+                return .error(404, "That Hub is gone.")
+            }
+            guard let body = try? Companion.decoder.decode(Companion.HubSpaceCreateRequest.self, from: request.body),
+                  body.name.utf8.count <= 4096, (body.role?.utf8.count ?? 0) <= 4096 else {
+                return .error(400, "Bad Space request.")
+            }
+            let spoke: HubSpoke
+            do { spoke = try model.createSpace(named: body.name, role: body.role, inHub: id) }
+            catch let failure as Hub.SpaceCreationError { return .error(400, failure.message) }
+            catch { return .error(503, "Couldn\u{2019}t save the new Space. Try again.") }
+            let hubs = CompanionMapper.hubList(model)
+            guard let space = hubs.hubs.first(where: { $0.id == id })?.spaces.first(where: { $0.id == spoke.id }) else {
+                return .error(503, "The Space was made but couldn\u{2019}t be listed. Refresh Hubs.")
+            }
+            return .json(Companion.HubSpaceCreated(space: space, hubs: hubs))
         case ("POST", 4) where parts[1] == "hubs" && parts[3] == "context":
             guard let id = UUID(uuidString: parts[2]), let hub = model.hub(id), hub.archivedAt == nil else {
                 return .error(404, "That Hub is gone.")

@@ -1482,6 +1482,18 @@ final class AppModel {
         studios = (try? Data(contentsOf: studiosFile)).flatMap { try? decoder.decode([Studio].self, from: $0) } ?? []
     }
 
+    /// A new Space in a Hub (Hub.createSpace), saved. The Mac's Add Space and Move sheets and,
+    /// in-process, the phone's POST /v1/hubs/<id>/spaces all come here.
+    @discardableResult
+    func createSpace(named name: String, role: String? = nil, inHub id: UUID) throws -> HubSpoke {
+        guard let index = hubs.firstIndex(where: { $0.id == id }), hubs[index].archivedAt == nil else {
+            throw Hub.SpaceCreationError(message: "That Hub is gone.")
+        }
+        let spoke = try hubs[index].createSpace(named: name, role: role)
+        saveHubs()
+        return spoke
+    }
+
     func saveHubs() {
         if RuntimeClient.usesDaemon {
             RuntimeOutbox.shared.enqueue(nil, op: "hubs", value: (try? .value(hubs)) ?? [])

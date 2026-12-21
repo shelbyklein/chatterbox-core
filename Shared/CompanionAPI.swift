@@ -659,6 +659,20 @@ enum Companion {
         var spaceFolder: String? = nil
     }
 
+    /// POST /v1/hubs/<id>/spaces: make a new Space in a Hub, as the Mac's Add Space does (its
+    /// folder with a CONTEXT.md, and its guide in the Hub's domains/). A Mac whose service
+    /// predates it answers 404.
+    struct HubSpaceCreateRequest: Codable {
+        var name: String
+        var role: String? = nil
+    }
+
+    /// The new Space, and the Hubs as they are now (so the phone needn't fetch them again).
+    struct HubSpaceCreated: Codable {
+        var space: HubSpaceSummary
+        var hubs: HubList
+    }
+
     // MARK: - Hub Agents
 
     /// Snapshot of all Hub Agents and their live running / watcher status.
