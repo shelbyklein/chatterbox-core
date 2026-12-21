@@ -1871,6 +1871,7 @@ private extension ChatListView {
                 .overlay(shape.fill(LinearGradient(colors: [accent.opacity(0.14), .clear], startPoint: .topLeading, endPoint: .bottomTrailing)))
         }
         .overlay(shape.strokeBorder(accent.opacity(owner === detailOwner && selection == root.id ? 0.75 : 0.28)).allowsHitTesting(false))
+        .opacity(owner.isStale ? 0.3 : 1)
     }
 
     @ViewBuilder func threadActions(_ root: Companion.ChatSummary, on owner: MobileStore) -> some View {
@@ -1928,7 +1929,9 @@ private extension ChatListView {
                                       Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                         .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain).accessibilityIdentifier("chat-\(chat.id.uuidString)")
+                    .buttonStyle(.plain)
+                    .opacity(owner.isStale ? 0.3 : 1)
+                    .accessibilityIdentifier("chat-\(chat.id.uuidString)")
                     .contextMenu { chatActions(chat, on: owner) }
                 }
             }

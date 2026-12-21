@@ -930,6 +930,7 @@ struct AgentsSidebar: View {
                     .padding(.leading, 8)
             }
         }
+        .opacity(agentModel.studioOffline ? 0.3 : 1)
         .accessibilityIdentifier("agent-sidebar-\(agent.id.uuidString)")
     }
 

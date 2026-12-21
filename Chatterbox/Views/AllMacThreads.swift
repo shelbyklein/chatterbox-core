@@ -130,6 +130,7 @@ struct PeerChatCell: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .opacity(offline ? 0.3 : 1)
         .onHover { hovered = $0 }
         .help(row.title + " · " + ComputerNames.shared.displayName(for: row.label, fallback: row.label))
         .accessibilityLabel(row.title + ", " + ComputerNames.shared.displayName(for: row.label, fallback: row.label))

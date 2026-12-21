@@ -300,6 +300,7 @@ struct MobileAdaptiveCardGrid<Item: Identifiable, Content: View>: View {
 /// Collapsed: standard half-width card with a compact `N nested ▸` pill showing live child badges.
 /// Expanded: full-width two-column split card (~44% parent left, ~56% nested chats right).
 struct MobileFamilyCard<Header: View, Nested: View>: View {
+    @Environment(MobileStore.self) private var store
     @Environment(\.dynamicTypeSize) private var typeSize
     let parentID: UUID
     let childCount: Int
@@ -445,6 +446,7 @@ struct MobileFamilyCard<Header: View, Nested: View>: View {
         .clipShape(shape)
         .overlay(shape.strokeBorder(selected ? Color.accentColor : Color.primary.opacity(borderOpacity),
                                     lineWidth: selected ? 1.5 : 1))
+        .opacity(store.isStale ? 0.3 : 1)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(accessibilityID)
     }
@@ -646,6 +648,7 @@ struct ChatCard: View {
             }
         }
         .buttonStyle(.plain)
+        .opacity(!embedded && store.isStale ? 0.3 : 1)
         .accessibilityIdentifier(identifier ?? "chat-\(chat.id.uuidString)")
         .modifier(ComputerChatLabel(chat: chat))
         // Restarts on another address too, as a chat's images do (RemoteImage); a picture
@@ -787,6 +790,7 @@ struct StudioIndexCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(.plain)
+        .opacity(store.isStale ? 0.3 : 1)
         .accessibilityIdentifier("studio-select-" + group.id)
         .accessibilityLabel("\(group.title), \(group.chats.count) sessions\(waiting > 0 ? ", \(waiting) need you" : "")")
         .task(id: coverChat.map { "\($0.id)|\($0.thumbnail?.id.uuidString ?? "")|\($0.thumbnail?.revision ?? "")" } ?? "") {

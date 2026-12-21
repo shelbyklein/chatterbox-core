@@ -181,6 +181,7 @@ struct MobileHubsView: View {
             .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
+        .opacity(store.isStale ? 0.3 : 1)
         .accessibilityIdentifier("hub-card-\(hub.name)")
     }
 
@@ -531,6 +532,7 @@ struct MobileHubsView: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(isSelected ? Color.primary.opacity(0.45) : Color.clear, lineWidth: 1.5)
         )
+        .opacity(store.isStale ? 0.3 : 1)
     }
 
     // MARK: - Threads List / Cards
@@ -725,6 +727,7 @@ private struct MobileHubAgentCircle: View {
             }
         }
         .buttonStyle(.plain)
+        .opacity(store.isStale ? 0.3 : 1)
         .task(id: "\(agent.id)|\(agent.avatarUpdatedAt?.timeIntervalSince1970 ?? 0)") {
             avatar = await store.agentAvatar(agent.id, updatedAt: agent.avatarUpdatedAt)
         }

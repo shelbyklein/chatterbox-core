@@ -715,6 +715,7 @@ struct MobileNewReplies: View {
             }
         }
         .buttonStyle(.plain)
+        .opacity(owner.isStale ? 0.3 : 1)
         .accessibilityLabel(isMultiHost ? "\(item.name), \(owner.computerLabel)" : item.name)
         .accessibilityIdentifier("activity-agent-\(item.agentID.uuidString)")
         .contextMenu {

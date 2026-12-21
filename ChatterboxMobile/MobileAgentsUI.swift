@@ -1046,6 +1046,7 @@ struct MobileAgentsList: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(waiting ? Color.orange.opacity(0.6) : isSelected ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: waiting || isSelected ? 1.5 : 1)
         )
+        .opacity(owner.isStale ? 0.3 : 1)
         .contextMenu {
             quickSkillMenu(for: item)
             Button { viewingMemoryFor = item } label: {
@@ -1220,6 +1221,7 @@ struct MobileAgentsList: View {
             )
         }
         .buttonStyle(.plain)
+        .opacity(owner.isStale ? 0.3 : 1)
         .accessibilityIdentifier("agent-chat-\(chat.id.uuidString)")
     }
 }
