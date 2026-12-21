@@ -556,6 +556,7 @@ struct MobileHubsView: View {
                             .contextMenu { chatActions(family.parent) }
                         if !family.children.isEmpty {
                             MobileSidequestIcons(quests: family.children, open: open)
+                                .opacity(store.isStale ? 0.3 : 1)
                                 .padding(.leading, 26)
                         }
                     }

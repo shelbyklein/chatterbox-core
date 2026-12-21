@@ -106,6 +106,24 @@ final class MobileHosts {
         }
     }
 
+    /// Poll each paired Mac on its own independent loop so an offline Mac timing out
+    /// across dead routes never stalls live refreshes for an online Mac.
+    func pollAll() async {
+        let targets = paired
+        guard !targets.isEmpty else { return }
+        await withTaskGroup(of: Void.self) { group in
+            for mac in targets {
+                group.addTask { @MainActor in
+                    while !Task.isCancelled {
+                        await mac.loadChats(force: false)
+                        let delay: Int = mac.problem != nil ? 10 : 4
+                        do { try await Task.sleep(for: .seconds(delay)) } catch { break }
+                    }
+                }
+            }
+        }
+    }
+
     /// Fetch the latest Agents snapshot from every paired Mac in parallel.
     func refreshAllAgents() async {
         let targets = paired
@@ -753,6 +771,9 @@ final class MobileStore {
         transcripts.compactExistingTranscripts()
         if isPaired {
             chatList = transcripts.loadList()
+            if AppPreferences.defaults.bool(forKey: scoped("wasOffline")) {
+                problem = "Can't reach \(connection?.macName ?? "your Mac")."
+            }
             syncExtensionAccess()
         }
         let saved = AppPreferences.defaults.dictionary(forKey: scoped("drafts")) as? [String: String] ?? [:]
@@ -850,6 +871,7 @@ final class MobileStore {
             connection = Connection(macName: record.macName, hosts: DevRoute.hosts(verifiedHosts))
             saveConnection()
             problem = nil
+            setOfflineState(false)
             syncedPush = nil
             Task {
                 await syncPushRegistration(force: true)
@@ -874,6 +896,7 @@ final class MobileStore {
         connection = Connection(macName: reply.macName, hosts: hosts)
         saveConnection()
         problem = nil
+        setOfflineState(false)
         syncedPush = nil
         await syncPushRegistration(force: true)
     }
@@ -1043,6 +1066,7 @@ final class MobileStore {
         if hostID == nil { AppPreferences.defaults.removeObject(forKey: "connection") }
         chatsUpdatedAt = nil
         AppPreferences.defaults.removeObject(forKey: scoped("chatsUpdatedAt"))
+        setOfflineState(false)
         AppPreferences.defaults.removeObject(forKey: scoped("drafts"))
         drafts.removeAll()
         hosts?.removed(self)
@@ -1893,6 +1917,7 @@ final class MobileStore {
                 lastAnswered = (host, Date())
                 if host != connection.hosts.first { moveToFront(host) }
                 if problem != nil { problem = nil }
+                setOfflineState(false)
                 let nextSeq = http.value(forHTTPHeaderField: "X-Frame-Seq").flatMap(Int.init) ?? seq
                 let vw = http.value(forHTTPHeaderField: "X-Viewport-Width").flatMap(Int.init) ?? 1440
                 let vh = http.value(forHTTPHeaderField: "X-Viewport-Height").flatMap(Int.init) ?? 960
@@ -2162,6 +2187,7 @@ final class MobileStore {
             lastAnswered = (result.host, Date())
             if result.host != connection.hosts.first { moveToFront(result.host) }
             if problem != nil { problem = nil }
+            setOfflineState(false)
             if !offlineQueue.isEmpty, !flushingOfflineQueue, !path.hasSuffix("/messages") {
                 Task { @MainActor [weak self] in await self?.flushOfflineQueue() }
             }
@@ -2219,7 +2245,7 @@ final class MobileStore {
         // Images take longer to send than a message.
         // So do files coming back, such as an original image over a slow connection.
         // The quick check that an address answers at all: a dead one fails in seconds.
-        request.timeoutInterval = path == "/v1/addresses" ? 4
+        request.timeoutInterval = (path == "/v1/addresses" || (method == "GET" && path.hasPrefix("/v1/chats"))) ? 4
             : path.hasPrefix("/v1/browser/start") ? 25
             : path.hasPrefix("/v1/browser/frame") ? 8
             : (body?.count ?? 0) > 5_000_000 ? 180
@@ -2284,10 +2310,19 @@ final class MobileStore {
         MobileSharedMedia.saveAccess(.init(hosts: connection.hosts, port: Self.port, token: token))
     }
 
+    private func setOfflineState(_ offline: Bool) {
+        if offline {
+            AppPreferences.defaults.set(true, forKey: scoped("wasOffline"))
+        } else {
+            AppPreferences.defaults.removeObject(forKey: scoped("wasOffline"))
+        }
+    }
+
     private func note(_ error: Error) {
         // A refresh cancelled by a newer one (or by leaving the screen) isn't a problem to show.
         if error is CancellationError || (error as? URLError)?.code == .cancelled { return }
         problem = error.localizedDescription
+        setOfflineState(true)
     }
 }
 

@@ -565,8 +565,9 @@ struct MobileNewReplies: View {
                         }
                     }
                     if (dedicated || expanded) && !entries.isEmpty {
+                        let staleHosts = Set(activeStores.filter(\.isStale).map(\.computerKey))
                         TimelineView(.periodic(from: .now, by: 60)) { context in
-                            MobileActivityRows(entries: entries, busy: busy, now: context.date, stale: allStale,
+                            MobileActivityRows(entries: entries, busy: busy, now: context.date, staleHosts: staleHosts,
                                                open: { openChat($0.chat, on: $0.owner) },
                                                rename: { renameChat($0.chat, on: $0.owner) },
                                                dismiss: dismiss,
@@ -837,7 +838,11 @@ struct MobileNewReplies: View {
                 } else {
                     expandedEntry(entry, card: false)
                 }
-                if !row.quests.isEmpty { questIcons(row.quests).padding(.leading, 26) }
+                if !row.quests.isEmpty {
+                    questIcons(row.quests)
+                        .opacity(entry.owner.isStale ? 0.3 : 1)
+                        .padding(.leading, 26)
+                }
             }
             .padding(.vertical, 8)
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
@@ -1193,7 +1198,11 @@ struct MobileNewReplies: View {
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     ChatRow(chat: display) { openChat(chat, on: owner) }
-                    if !children.isEmpty { MobileSidequestIcons(quests: children, open: { openChat($0, on: owner) }).padding(.leading, 26) }
+                    if !children.isEmpty {
+                        MobileSidequestIcons(quests: children, open: { openChat($0, on: owner) })
+                            .opacity(owner.isStale ? 0.3 : 1)
+                            .padding(.leading, 26)
+                    }
                 }
             }
         }
@@ -1515,8 +1524,8 @@ private struct MobileActivityRows: UIViewRepresentable {
     let entries: [MobileActivityEntry]
     let busy: Set<String>
     let now: Date
-    /// The Mac can't be reached: working rows show as last seen, not spinning.
-    let stale: Bool
+    /// Hosts that can't be reached: their rows dim to 30% and show as last seen, not spinning.
+    let staleHosts: Set<String>
     let open: (MobileActivityEntry) -> Void
     let rename: (MobileActivityEntry) -> Void
     let dismiss: (MobileActivityEntry) -> Void
@@ -1541,7 +1550,7 @@ private struct MobileActivityRows: UIViewRepresentable {
         context.coordinator.parent = self
         if previous.entries.map(\.id) != entries.map(\.id) || table.numberOfRows(inSection: 0) != entries.count {
             table.reloadData()
-        } else if previous.entries != entries || previous.busy != busy || previous.now != now || previous.stale != stale {
+        } else if previous.entries != entries || previous.busy != busy || previous.now != now || previous.staleHosts != staleHosts {
             for path in table.indexPathsForVisibleRows ?? [] {
                 if let cell = table.cellForRow(at: path) { context.coordinator.configure(cell, at: path) }
             }
@@ -1746,6 +1755,7 @@ private final class MobileActivityCell: UITableViewCell {
         accessibilityValue = [entry.subtitle, time.text].compactMap { $0 }.joined(separator: ", ")
         accessibilityHint = "Opens the chat. Swipe left to clear it from Activity, right to archive or delete."
         accessibilityTraits = busy ? [.button, .notEnabled] : .button
+        contentView.alpha = stale ? 0.3 : 1
     }
 }
 

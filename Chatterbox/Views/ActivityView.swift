@@ -359,12 +359,13 @@ struct ActivitySidebar: View {
         let recent: [DisplayEntry]
         if includeRecent {
             let cutoff = Date().addingTimeInterval(-12 * 3600)
-            let idlePeers = matchingPeers.filter { !$0.running && !$0.waiting }
+            let idlePeers = matchingPeers
+                .filter { !$0.running && !$0.waiting }
+                .sorted { $0.date > $1.date }
             let recentPeers = idlePeers.filter { $0.date >= cutoff }
-            let chosenPeers = (!recentPeers.isEmpty || showLocal) ? recentPeers : Array(idlePeers.prefix(12))
-            recent = Array((localRecent.map(DisplayEntry.local) + chosenPeers.map { DisplayEntry.peer($0, "recent") })
+            let chosenPeers = !recentPeers.isEmpty ? Array(recentPeers.prefix(12)) : Array(idlePeers.prefix(12))
+            recent = (localRecent.map(DisplayEntry.local) + chosenPeers.map { DisplayEntry.peer($0, "recent") })
                 .sorted { $0.sortDate > $1.sortDate }
-                .prefix(12))
         } else {
             recent = []
         }

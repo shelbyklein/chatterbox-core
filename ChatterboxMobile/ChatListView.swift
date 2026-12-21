@@ -1240,7 +1240,11 @@ struct ChatListView: View {
                                         VStack(alignment: .leading, spacing: 8) {
                                             ChatRow(chat: family.parent) { open(family.parent) }
                                                 .contextMenu { chatActions(family.parent) }
-                                            if !family.children.isEmpty { MobileSidequestIcons(quests: family.children, open: open).padding(.leading, 26) }
+                                            if !family.children.isEmpty {
+                                                MobileSidequestIcons(quests: family.children, open: open)
+                                                    .opacity(store.isStale ? 0.3 : 1)
+                                                    .padding(.leading, 26)
+                                            }
                                         }
                                         .padding(12)
                                         if family.id != studioFamilies.last?.id { Divider().padding(.leading, 38) }
@@ -1653,7 +1657,7 @@ struct ChatListView: View {
         let regular = sizeClass == .regular
         return content.environment(owner)
             .listRowBackground(regular ? (owner === detailOwner && selection == chat.id ? AnyView(Color.primary.opacity(0.08)) : nil)
-                               : AnyView(rowShape(top: top, bottom: bottom, selected: false)))
+                               : AnyView(rowShape(top: top, bottom: bottom, selected: false, stale: owner.isStale)))
             .listRowSeparator(regular ? .automatic : .hidden)
             .contextMenu { chatActions(chat, on: owner) }
             .swipeActions(edge: .trailing) {
@@ -1665,10 +1669,11 @@ struct ChatListView: View {
 
     /// A row's part of its family's card on iPhone: rounded at the family's top and bottom
     /// only, 14 pt as the card view's cards.
-    private func rowShape(top: Bool, bottom: Bool, selected: Bool) -> some View {
+    private func rowShape(top: Bool, bottom: Bool, selected: Bool, stale: Bool = false) -> some View {
         UnevenRoundedRectangle(topLeadingRadius: top ? 14 : 0, bottomLeadingRadius: bottom ? 14 : 0,
                                bottomTrailingRadius: bottom ? 14 : 0, topTrailingRadius: top ? 14 : 0, style: .continuous)
             .fill(selected ? Color.primary.opacity(0.08) : Color(uiColor: .secondarySystemGroupedBackground))
+            .opacity(stale ? 0.3 : 1)
             // 16 pt from the screen's edges, and 10 pt below a family's last row.
             .padding(.horizontal, 16)
             .padding(.bottom, bottom ? 10 : 0)

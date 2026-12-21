@@ -21,6 +21,10 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-21", changes: [
+            "Mac Activity now keeps showing your other Mac's most recent cached threads (dimmed to 30%) in All machines mode even when it has been offline for more than 12 hours.",
+            "On iPhone and Duo, an offline Mac's cards and list rows now stay dimmed to 30% immediately on reopen instead of waiting for dead routes to time out, and each paired Mac refreshes on its own independent poll loop so an offline Mac never slows down an online one.",
+        ]),
         Day(id: "2026-12-20", changes: [
             "Cards for an offline Mac now dim to 30% opacity across Mac, iPhone, and Duo so you can tell at a glance which threads belong to a machine that's off.",
         ]),

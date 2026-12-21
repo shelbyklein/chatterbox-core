@@ -119,6 +119,7 @@ struct ChatRow: View {
         .padding(.vertical, 2)
         // A worktree sits indented under its project.
         .padding(.leading, chat.worktreeBranch != nil ? 22 : 0)
+        .opacity(store.isStale ? 0.3 : 1)
         .task(id: "\(chat.id.uuidString)|\(chat.projectIcon ?? "")|\(store.connection?.hosts.first ?? "")") {
             guard let rev = chat.projectIcon, chat.worktreeBranch == nil else { projectIcon = nil; projectIconShown = nil; return }
             if projectIcon != nil, projectIconShown == rev { return }
@@ -454,6 +455,7 @@ struct MobileFamilyCard<Header: View, Nested: View>: View {
 
 /// A worktree, work thread, sidequest, or Sidechat as a row inside its session's card: its name, latest line and state.
 struct NestedChatRow: View {
+    @Environment(MobileStore.self) private var store
     let chat: Companion.ChatSummary
     let parent: Companion.ChatSummary
     var selected = false
@@ -496,6 +498,7 @@ struct NestedChatRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .opacity(store.isStale ? 0.3 : 1)
         .accessibilityIdentifier("chat-\(chat.id.uuidString)")
         .accessibilityHint("\(chat.nestedShortKind) of \(parent.project ?? parent.title)")
     }
