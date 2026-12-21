@@ -5,8 +5,8 @@ enum WidgetChatShortcut: String, CaseIterable, Identifiable {
     case codex, claude
     var id: String { rawValue }
     var title: String { self == .codex ? "Codex" : "Claude" }
-    var modelTitle: String { self == .codex ? "Sol" : "Opus 5.5" }
-    var model: String { self == .codex ? "gpt-6.1-sol" : "claude-opus-5-5" }
+    var modelTitle: String { self == .codex ? "Sol" : "Opus 5.6" }
+    var model: String { self == .codex ? "gpt-6.1-sol" : "claude-opus-5-6" }
     var effort: String { "medium" }
     var link: URL { URL(string: "\(Flavor.current.urlScheme)://new-chat/\(rawValue)")! }
     static let widgetKind = "ChatterboxNewChat"
