@@ -132,6 +132,8 @@ struct CommandReceipt: Codable {
     private(set) var sessions: [ChatSession] = []
     private(set) var studios: [Studio] = []
     private(set) var hubs: [Hub] = []
+    /// Hubs.json as last read or written here, to notice when the workspace sync rewrites it.
+    private var hubsOnDisk: Data?
     private(set) var chatCategories = ChatCategoryConfig()
     private(set) var state: RuntimeState
     /// How many `Conversations/*.json` files were decoded during `init` (0 on a warm indexed start).
@@ -187,7 +189,8 @@ struct CommandReceipt: Codable {
         }
         let initDecoder = self.decoder
         studios = (try? Data(contentsOf: root.appendingPathComponent("Studios.json"))).flatMap { try? initDecoder.decode([Studio].self, from: $0) } ?? []
-        hubs = Hubs.load(from: root)
+        hubsOnDisk = try? Data(contentsOf: root.appendingPathComponent("Hubs.json"))
+        hubs = hubsOnDisk.flatMap(Hubs.decode) ?? []
         chatCategories = ChatCategories.load(from: root)
         let folder = root.appendingPathComponent("Conversations")
         let files = try FileManager.default.contentsOfDirectory(
@@ -816,8 +819,21 @@ struct CommandReceipt: Codable {
     }
     func updateHubs(_ hubs: [Hub]) throws {
         try Hubs.save(hubs, to: root)
+        hubsOnDisk = try? Data(contentsOf: root.appendingPathComponent("Hubs.json"))
         self.hubs = hubs
         publishConfiguration()
+    }
+    /// Takes in Hubs.json when something else rewrote it: the workspace sync does when a Space is
+    /// made on another Mac. Without this the Space stayed hidden until the service restarted, and
+    /// the next Hub change here saved over it. A missing or unreadable file changes nothing.
+    @discardableResult
+    func refreshHubs() -> Bool {
+        guard let data = try? Data(contentsOf: root.appendingPathComponent("Hubs.json")), data != hubsOnDisk,
+              let fresh = Hubs.decode(data) else { return false }
+        hubsOnDisk = data
+        hubs = fresh
+        publishConfiguration()
+        return true
     }
     func updateChatCategories(_ config: ChatCategoryConfig) throws {
         try ChatCategories.save(config, to: root)

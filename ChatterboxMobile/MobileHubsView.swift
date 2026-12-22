@@ -848,7 +848,8 @@ private struct MobileHubSpaceIcon: View {
 }
 
 /// In-app CONTEXT.md reader & editor sheet for any Hub or Space on iPhone and Duo.
-/// A new Space's name (and optional role), made in a Hub on this Mac (POST /v1/hubs/<id>/spaces,
+/// A new Space's name (and optional role), made in a Hub through the selected Mac and carried to
+/// the others by the workspace sync (POST /v1/hubs/<id>/spaces,
 /// the Mac's own Create Space) and handed back already listed in the store's Hubs.
 struct MobileNewSpaceSheet: View {
     @Environment(MobileStore.self) private var store
@@ -879,7 +880,10 @@ struct MobileNewSpaceSheet: View {
                         .onSubmit(create)
                         .accessibilityIdentifier("new-space-role")
                 } footer: {
-                    Text("Makes a folder with its own CONTEXT.md in \(hubName) on \(store.computerFullDisplayName).")
+                    Text((store.hosts?.paired.count ?? 1) > 1
+                         ? "Makes a folder with its own CONTEXT.md in \(hubName), synced between your Macs."
+                         : "Makes a folder with its own CONTEXT.md in \(hubName).")
+                        .accessibilityIdentifier("new-space-note")
                 }
                 if let error {
                     Section {

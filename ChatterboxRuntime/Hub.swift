@@ -255,6 +255,17 @@ struct Hub: Codable, Identifiable, Equatable, Hashable {
         static func taken(_ name: String) -> Self { Self(message: "This Hub already has a Space called \u{201C}\(name)\u{201D}.") }
     }
 
+    /// Folder names a Space can't have: the Hub's own folders, and the ones the workspace sync
+    /// between Macs keeps local. It stops syncing altogether when a Space uses one, so a Space
+    /// called "Notes" gets `notes-space`.
+    static let reservedSpaceFolders: Set<String> = [
+        "agent", "domains",
+        "work", "drafts", "draft", "tasks", "plans", "notes", "instructions", "output", "outputs",
+        "progress", "history", "sessions", "private", "secrets", "credentials", "archives", "archive",
+        "build", "dist", "node_modules", "cache", "tmp", "temp", "backups", "logs", "renders",
+        "deliverables", "recordings", "__pycache__", "venv",
+    ]
+
     /// Makes a new Space in this Hub, the one way the Mac's sheets and the phone (through the
     /// service) do it: a `<hub>/<slug>` folder with a starter `CONTEXT.md`, its guide in
     /// `domains/<slug>.md`, and the Space linked in. A folder already on disk that isn't one of
@@ -273,7 +284,8 @@ struct Hub: Codable, Identifiable, Equatable, Hashable {
         }
         guard !spaceNames.contains(name.lowercased()) else { throw SpaceCreationError.taken(name) }
         ensureFolderStructure()
-        let base = Studio.threadFolderSlug(from: name)
+        let plain = Studio.threadFolderSlug(from: name)
+        let base = Self.reservedSpaceFolders.contains(plain) ? "\(plain)-space" : plain
         let fm = FileManager.default
         let linkedFolders = Set(spokes.filter { $0.kind == .project }.map(\.normalizedTarget))
         let usedGuides = Set(spokes.compactMap { $0.domainFile?.lowercased() })
@@ -321,12 +333,15 @@ enum Hubs {
     static var file: URL { RuntimePaths.data.appendingPathComponent("Hubs.json") }
 
     static func load(from root: URL = RuntimePaths.data) -> [Hub] {
-        let url = root.appendingPathComponent("Hubs.json")
-        guard let data = try? Data(contentsOf: url) else { return [] }
+        (try? Data(contentsOf: root.appendingPathComponent("Hubs.json"))).flatMap(decode) ?? []
+    }
+
+    /// nil when the data isn't a list of Hubs (as opposed to an empty one).
+    static func decode(_ data: Data) -> [Hub]? {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         if let decoded = try? decoder.decode([Hub].self, from: data) { return decoded }
-        return (try? JSONDecoder().decode([Hub].self, from: data)) ?? []
+        return try? JSONDecoder().decode([Hub].self, from: data)
     }
 
     static func save(_ hubs: [Hub], to root: URL = RuntimePaths.data) throws {

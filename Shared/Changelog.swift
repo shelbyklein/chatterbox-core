@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-21", changes: [
+            "A Space made on one Mac now shows up on the other as soon as it syncs, without restarting Chatterbox, and New Space on your iPhone or Duo says it's synced instead of naming one Mac. Spaces called things like Notes, Plans or Work now get a folder that syncs (notes-space).",
             "You can now make a Space from your iPhone or Duo: tap + on a Hub's Spaces heading, long-press a Hub card and choose New Space…, or pick New Space… from the Space menu in New Chat. It makes the same folder, CONTEXT.md and guide the Mac's Add Space does, and Hubs with no Spaces yet now show the Spaces heading so you can add the first one.",
             "The Claude option in the iPhone New Chat widget (and its quick start) now opens a chat on Opus 5.6 instead of Opus 5.5.",
             "Work threads started from a session now start in bypass permissions mode (instead of inheriting Planning Sidechat's read-only permissions).",
