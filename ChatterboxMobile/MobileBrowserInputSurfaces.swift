@@ -526,6 +526,7 @@ struct BrowserTrackpadView: UIViewRepresentable {
     let showHint: Bool
     let isHoldingLeft: Bool
     let onMove: (CGSize) -> Void
+    let onTouchDown: () -> Void
     let onTap: (Int) -> Void
     let onRightClick: () -> Void
     let onScroll: (CGSize) -> Void
@@ -543,6 +544,7 @@ struct BrowserTrackpadView: UIViewRepresentable {
 
     private func apply(to view: TrackpadSurfaceView) {
         view.onMove = onMove
+        view.onTouchDown = onTouchDown
         view.onTap = onTap
         view.onRightClick = onRightClick
         view.onScroll = onScroll
@@ -555,6 +557,7 @@ struct BrowserTrackpadView: UIViewRepresentable {
 
 final class TrackpadSurfaceView: UIView {
     var onMove: (CGSize) -> Void = { _ in }
+    var onTouchDown: () -> Void = {}
     var onTap: (Int) -> Void = { _ in }
     var onRightClick: () -> Void = {}
     var onScroll: (CGSize) -> Void = { _ in }
@@ -575,6 +578,10 @@ final class TrackpadSurfaceView: UIView {
     private var padStartTime = Date.distantPast
     private var padMaxTouchCount = 0
     private var padTotalMovement: CGFloat = 0
+    /// How far the fingers have got from where they landed (not the length of their path, which a
+    /// finger's jitter alone runs up).
+    private var padOffset = CGSize.zero
+    private var padFarthest: CGFloat = 0
     private var lastSingleTapAt = Date.distantPast
     private var pendingTapAndDrag = false
     private var tapAndDragActive = false
@@ -689,6 +696,9 @@ final class TrackpadSurfaceView: UIView {
                 padStartTime = Date()
                 padMaxTouchCount = 0
                 padTotalMovement = 0
+                padOffset = .zero
+                padFarthest = 0
+                onTouchDown()
                 // Quick second touch: becomes click-and-drag if moved, or clean double-click if lifted.
                 pendingTapAndDrag = Date().timeIntervalSince(lastSingleTapAt) < 0.30
             }
@@ -716,6 +726,9 @@ final class TrackpadSurfaceView: UIView {
         let avgDX = sumDX / CGFloat(movedPadTouches.count)
         let avgDY = sumDY / CGFloat(movedPadTouches.count)
         padTotalMovement += hypot(avgDX, avgDY)
+        padOffset.width += avgDX
+        padOffset.height += avgDY
+        padFarthest = max(padFarthest, hypot(padOffset.width, padOffset.height))
 
         if padTouches.count >= 2 {
             // Cancel tap-and-drag if a second finger lands for scrolling.
@@ -764,7 +777,7 @@ final class TrackpadSurfaceView: UIView {
                 if tapAndDragActive {
                     tapAndDragActive = false
                     onLeftButtonChanged(false)
-                } else if !cancelled && padTotalMovement < 10 && elapsed < 0.28 {
+                } else if !cancelled && padFarthest < 14 && elapsed < 0.35 {
                     haptic.impactOccurred(intensity: 0.65)
                     if padMaxTouchCount >= 2 {
                         onRightClick()

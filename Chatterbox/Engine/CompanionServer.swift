@@ -2713,6 +2713,20 @@ final class DaemonBrowserBridge {
     private var canGoForward = false
     private var viewportWidth = 1440
     private var viewportHeight = 960
+    /// How far Chrome shrank (or zoomed) the page to fit: 0.4 for a page that isn't made for phones.
+    private var pageScale = 1.0
+    /// While Chrome takes a screenshot it doubles the page's size (at 2×), for its frames and for
+    /// where taps land. So input waits for one to finish, its frames are skipped, and it keeps clear
+    /// of a press. Cut off by a navigation, it never answers and the page stays doubled: see
+    /// `repairAfterScreenshot`.
+    private var screenshot: Int?
+    /// The last live frame, to tell a page that changed from Chrome sending the same picture again
+    /// (it does after every screenshot, which used to bring on the next one, without end).
+    private var lastLiveFrame: String?
+    private var pressing = false
+    private var pressedAt = Date.distantPast
+    /// When the page last left a touch unanswered: the next taps don't wait on it all over again.
+    private var foundBusy = Date.distantPast
     private struct ViewportEmulation: Equatable {
         var width: Int
         var height: Int
@@ -3096,19 +3110,30 @@ final class DaemonBrowserBridge {
         return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
     }
 
+    private static func metrics(_ vp: ViewportEmulation) -> [String: Any] {
+        ["width": vp.width, "height": vp.height, "deviceScaleFactor": vp.dpr, "mobile": vp.mobile,
+         "screenWidth": vp.width, "screenHeight": vp.height]
+    }
+
+    /// The page went elsewhere while Chrome took its picture: that screenshot never answers, and every
+    /// tap after it lands in the wrong place until the page's size is set again.
+    private func repairAfterScreenshot() {
+        guard let id = screenshot else { return }
+        screenshot = nil
+        if let vp = desiredViewport { sendCDPFireAndForget("Emulation.setDeviceMetricsOverride", params: Self.metrics(vp)) }
+        pendingCalls.removeValue(forKey: id)?.resume(throwing: CancellationError())
+        if let connectedTabID { scheduleSettlePNG(forTabID: connectedTabID, after: .milliseconds(1200)) }
+    }
+
     private func applyViewportEmulation(reloadIfModeChanged: Bool) async {
+        // A size set while Chrome takes a picture is undone when it finishes.
+        let start = Date()
+        while screenshot != nil, Date().timeIntervalSince(start) < 1 { try? await Task.sleep(for: .milliseconds(10)) }
         guard let vp = desiredViewport, let tabID = connectedTabID, wsTask != nil else { return }
         let previousMobile = appliedModeByTab[tabID]
         viewportWidth = vp.width
         viewportHeight = vp.height
-        _ = try? await sendCDP("Emulation.setDeviceMetricsOverride", params: [
-            "width": vp.width,
-            "height": vp.height,
-            "deviceScaleFactor": vp.dpr,
-            "mobile": vp.mobile,
-            "screenWidth": vp.width,
-            "screenHeight": vp.height,
-        ])
+        _ = try? await sendCDP("Emulation.setDeviceMetricsOverride", params: Self.metrics(vp))
         _ = try? await sendCDP("Emulation.setTouchEmulationEnabled", params: [
             "enabled": vp.mobile,
             "maxTouchPoints": vp.mobile ? 5 : 1,
@@ -3160,9 +3185,26 @@ final class DaemonBrowserBridge {
     }
 
     private func captureInitialFrame(forTabID tabID: String) async {
-        guard connectedTabID == tabID,
-              let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "png"]),
-              connectedTabID == tabID,
+        // A screenshot doesn't say how far the page is shrunk, as the live frames do. (Page.getLayoutMetrics
+        // counts the screen's density in its scale, so it's the page that's asked.)
+        if connectedTabID == tabID,
+           let reply = try? await sendCDP("Runtime.evaluate", params: ["expression": "window.visualViewport?.scale ?? 1", "returnByValue": true]),
+           connectedTabID == tabID, let scale = (reply["result"] as? [String: Any])?["value"] as? Double, scale > 0 {
+            pageScale = scale
+        }
+        // One at a time, and never under a press.
+        while screenshot != nil || pressing || Date().timeIntervalSince(pressedAt) < 0.2 {
+            guard connectedTabID == tabID, !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        guard connectedTabID == tabID else { return }
+        let id = nextMessageID   // the one sendCDP gives it
+        screenshot = id
+        let shot = try? await sendCDP("Page.captureScreenshot", params: ["format": "png"], atMost: .seconds(1))
+        if screenshot == id {
+            if shot == nil { repairAfterScreenshot() } else { screenshot = nil }
+        }
+        guard let res = shot, connectedTabID == tabID,
               let b64 = res["data"] as? String else { return }
         frameDecodeTicket += 1
         let ticket = frameDecodeTicket
@@ -3176,11 +3218,11 @@ final class DaemonBrowserBridge {
     }
 
     /// Captures a lossless PNG frame shortly after motion settles so text stays razor-sharp while reading on phone.
-    private func scheduleSettlePNG(forTabID tabID: String) {
+    private func scheduleSettlePNG(forTabID tabID: String, after delay: Duration = .milliseconds(350)) {
         settleCaptureTask?.cancel()
         let seqAtSchedule = frameSeq
         settleCaptureTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(350))
+            try? await Task.sleep(for: delay)
             guard !Task.isCancelled, let self, self.connectedTabID == tabID, self.frameSeq == seqAtSchedule else { return }
             await self.captureInitialFrame(forTabID: tabID)
         }
@@ -3290,7 +3332,10 @@ final class DaemonBrowserBridge {
         for w in waiters { w.cont.resume(returning: false) }
         settleCaptureTask?.cancel()
         settleCaptureTask = nil
-        if clearFrame { latestFrame = nil }
+        pressing = false
+        screenshot = nil
+        lastLiveFrame = nil
+        if clearFrame { latestFrame = nil; pageScale = 1 }
     }
 
     private func startReceiveLoop(for task: URLSessionWebSocketTask, tabID: String) {
@@ -3334,10 +3379,17 @@ final class DaemonBrowserBridge {
             guard let sessionId = params["sessionId"] as? Int,
                   let b64 = params["data"] as? String else { return }
             sendCDPFireAndForget("Page.screencastFrameAck", params: ["sessionId": sessionId])
+            // A frame of the page while a screenshot (this one's or an agent's) has it at another size.
+            if screenshot != nil { return }
+            if let vp = desiredViewport, vp.dpr > 1, let w = (params["metadata"] as? [String: Any])?["deviceWidth"] as? Double,
+               abs(w - Double(vp.width) * vp.dpr) < 2 { return }
             if let meta = params["metadata"] as? [String: Any] {
                 if let w = meta["deviceWidth"] as? Double, w > 0 { viewportWidth = Int(w.rounded()) }
                 if let h = meta["deviceHeight"] as? Double, h > 0 { viewportHeight = Int(h.rounded()) }
+                if let scale = meta["pageScaleFactor"] as? Double, scale > 0 { pageScale = scale }
             }
+            if latestFrame != nil, b64 == lastLiveFrame { return }
+            lastLiveFrame = b64
             frameDecodeTicket += 1
             let ticket = frameDecodeTicket
             Task { @MainActor [weak self] in
@@ -3350,9 +3402,14 @@ final class DaemonBrowserBridge {
                 self.notifyFrameWaiters()
                 self.scheduleSettlePNG(forTabID: tabID)
             }
+        case "Page.javascriptDialogOpening":
+            // Nothing here can show the page's own pop-up, and the page is frozen (every tap lost)
+            // until it's answered. Closing it never agrees to anything: an alert's OK, or Cancel.
+            sendCDPFireAndForget("Page.handleJavaScriptDialog", params: ["accept": (params["type"] as? String) == "alert"])
         case "Page.frameNavigated":
             if let frame = params["frame"] as? [String: Any], frame["parentId"] == nil,
                let url = frame["url"] as? String {
+                repairAfterScreenshot()
                 currentURL = url
                 handleNavigationForStagedLogin(url: url)
                 Task { await refreshNavigationHistory() }
@@ -3663,20 +3720,14 @@ final class DaemonBrowserBridge {
             return .json(Companion.BrowserActionResponse(ok: true))
 
         case "tap":
-            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+            guard await ensureConnected(preferredTabID: action.tabID), let (x, y) = await pagePoint(action) else {
                 return .error(400, "Missing coordinates")
             }
-            let count = max(1, action.clickCount ?? 1)
-            let btn = action.button ?? "left"
-            let buttons = btn == "right" ? 2 : 1
-            let mods = action.modifiers ?? 0
-            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0, "modifiers": mods])
-            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mousePressed", "x": x, "y": y, "button": btn, "buttons": buttons, "clickCount": count, "modifiers": mods])
-            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseReleased", "x": x, "y": y, "button": btn, "buttons": 0, "clickCount": count, "modifiers": mods])
+            await click(x: x, y: y, button: action.button ?? "left", count: max(1, action.clickCount ?? 1), modifiers: action.modifiers ?? 0)
             return .json(Companion.BrowserActionResponse(ok: true))
 
         case "move":
-            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+            guard await ensureConnected(preferredTabID: action.tabID), let (x, y) = await pagePoint(action) else {
                 return .error(400, "Missing coordinates")
             }
             let btn = action.button ?? "none"
@@ -3687,9 +3738,10 @@ final class DaemonBrowserBridge {
             return .json(Companion.BrowserActionResponse(ok: true))
 
         case "mouseDown":
-            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+            guard await ensureConnected(preferredTabID: action.tabID), let (x, y) = await pagePoint(action) else {
                 return .error(400, "Missing coordinates")
             }
+            pressing = true
             let btn = action.button ?? "left"
             let buttons = btn == "right" ? 2 : 1
             let count = max(1, action.clickCount ?? 1)
@@ -3701,9 +3753,10 @@ final class DaemonBrowserBridge {
             return .json(Companion.BrowserActionResponse(ok: true))
 
         case "mouseUp":
-            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+            guard await ensureConnected(preferredTabID: action.tabID), let (x, y) = await pagePoint(action) else {
                 return .error(400, "Missing coordinates")
             }
+            pressing = false; pressedAt = Date()
             let btn = action.button ?? "left"
             let count = max(1, action.clickCount ?? 1)
             sendCDPFireAndForget("Input.dispatchMouseEvent", params: [
@@ -3712,17 +3765,14 @@ final class DaemonBrowserBridge {
             return .json(Companion.BrowserActionResponse(ok: true))
 
         case "rightClick":
-            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+            guard await ensureConnected(preferredTabID: action.tabID), let (x, y) = await pagePoint(action) else {
                 return .error(400, "Missing coordinates")
             }
-            let mods = action.modifiers ?? 0
-            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseMoved", "x": x, "y": y, "button": "none", "buttons": 0, "modifiers": mods])
-            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mousePressed", "x": x, "y": y, "button": "right", "buttons": 2, "clickCount": 1, "modifiers": mods])
-            sendCDPFireAndForget("Input.dispatchMouseEvent", params: ["type": "mouseReleased", "x": x, "y": y, "button": "right", "buttons": 0, "clickCount": 1, "modifiers": mods])
+            await click(x: x, y: y, button: "right", count: 1, modifiers: action.modifiers ?? 0)
             return .json(Companion.BrowserActionResponse(ok: true))
 
         case "scroll":
-            guard await ensureConnected(preferredTabID: action.tabID), let x = action.x, let y = action.y else {
+            guard await ensureConnected(preferredTabID: action.tabID), let (x, y) = await pagePoint(action) else {
                 return .error(400, "Missing coordinates")
             }
             sendCDPFireAndForget("Input.dispatchMouseEvent", params: [
@@ -3795,6 +3845,62 @@ final class DaemonBrowserBridge {
         }
     }
 
+    /// Where an action's point is on the page. The phone sends points in the frame it shows; Chrome
+    /// takes them in the page's own measure, which differs once it has shrunk the page to fit.
+    private func pagePoint(_ action: Companion.BrowserActionRequest) async -> (Double, Double)? {
+        guard let x = action.x, let y = action.y else { return nil }
+        let start = Date()
+        while screenshot != nil {
+            // A page too busy to be pictured still gets its taps; the picture is taken again later.
+            if Date().timeIntervalSince(start) > 0.4 { repairAfterScreenshot(); break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return (x / pageScale, y / pageScale)
+    }
+
+    /// One click, press before release. A mobile site gets a real touch (Chrome makes the click from
+    /// it): it was told it's on a touchscreen, and its touch-only buttons ignored a mouse. Double,
+    /// right and modified clicks have no touch of their own and stay with the mouse.
+    private func click(x: Double, y: Double, button: String, count: Int, modifiers: Int) async {
+        guard let socket = wsTask else { return }
+        pressing = true
+        defer { pressing = false; pressedAt = Date() }
+        var touched = false, busy = false
+        if Date().timeIntervalSince(foundBusy) < 1 {
+            busy = true
+        } else if button == "left", count == 1, modifiers == 0, appliedModeByTab[connectedTabID ?? ""] == true {
+            let finger: [String: Any] = ["x": x, "y": y, "radiusX": 12, "radiusY": 12, "force": 1, "id": 1]
+            touched = (try? await sendCDP("Input.dispatchTouchEvent", params: ["type": "touchStart", "touchPoints": [finger]], atMost: .milliseconds(300))) != nil
+            guard wsTask === socket else { return }
+            // Chrome drops a touch on a page too busy to take it. A mouse click waits its turn.
+            if !touched {
+                busy = true
+                foundBusy = Date()
+                sendCDPFireAndForget("Input.dispatchTouchEvent", params: ["type": "touchCancel", "touchPoints": [[String: Any]]()])
+            }
+        }
+        if !touched {
+            let mouse: [String: Any] = ["x": x, "y": y, "modifiers": modifiers]
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: mouse.merging(["type": "mouseMoved", "button": "none", "buttons": 0]) { $1 })
+            let press = mouse.merging([
+                "type": "mousePressed", "button": button, "buttons": button == "right" ? 2 : 1, "clickCount": count,
+            ]) { $1 }
+            if busy { sendCDPFireAndForget("Input.dispatchMouseEvent", params: press) }
+            else { _ = try? await sendCDP("Input.dispatchMouseEvent", params: press, atMost: .milliseconds(300)) }
+        }
+        try? await Task.sleep(for: .milliseconds(25))
+        // Another tab by now: its page has no press to release.
+        guard wsTask === socket else { return }
+        // Not waited for: the page answers once its click handlers finish, however slow they are.
+        if touched {
+            sendCDPFireAndForget("Input.dispatchTouchEvent", params: ["type": "touchEnd", "touchPoints": [[String: Any]]()])
+        } else {
+            sendCDPFireAndForget("Input.dispatchMouseEvent", params: [
+                "type": "mouseReleased", "x": x, "y": y, "button": button, "buttons": 0, "clickCount": count, "modifiers": modifiers,
+            ])
+        }
+    }
+
     private func normalizedURL(_ rawInput: String) -> String {
         let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "" }
@@ -3830,7 +3936,7 @@ final class DaemonBrowserBridge {
     }
 
     @discardableResult
-    private func sendCDP(_ method: String, params: [String: Any] = [:]) async throws -> [String: Any] {
+    private func sendCDP(_ method: String, params: [String: Any] = [:], atMost limit: Duration? = nil) async throws -> [String: Any] {
         guard let task = wsTask else {
             throw NSError(domain: "DaemonBrowserBridge", code: -2, userInfo: [NSLocalizedDescriptionKey: "Not connected to browser tab."])
         }
@@ -3841,6 +3947,12 @@ final class DaemonBrowserBridge {
         let text = String(decoding: data, as: UTF8.self)
         return try await withCheckedThrowingContinuation { cont in
             pendingCalls[id] = cont
+            if let limit {
+                Task { [weak self] in
+                    try? await Task.sleep(for: limit)
+                    self?.pendingCalls.removeValue(forKey: id)?.resume(throwing: CancellationError())
+                }
+            }
             task.send(.string(text)) { [weak self] err in
                 if let err {
                     Task { @MainActor in

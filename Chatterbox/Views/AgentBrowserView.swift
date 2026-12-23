@@ -822,7 +822,8 @@ private struct AgentBrowserCanvasView: NSViewRepresentable {
     }
 }
 
-private final class AgentBrowserNSView: NSView {
+/// The live page in the Mac pane. Internal so tests/browser-taps can click it.
+final class AgentBrowserNSView: NSView {
     weak var client: AgentBrowserClient?
     var onFocusAddressBar: (() -> Void)?
     var frameImage: NSImage?
@@ -865,6 +866,8 @@ private final class AgentBrowserNSView: NSView {
     }
 
     override var acceptsFirstResponder: Bool { true }
+    /// The click that brings Chatterbox forward also reaches the page, as in any browser.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var isOpaque: Bool { true }
 
     override func updateTrackingAreas() {
@@ -922,13 +925,16 @@ private final class AgentBrowserNSView: NSView {
         // Rendered directly via GPU-composited `imageLayer.contents` (CGImage).
     }
 
-    private func cdpPoint(for event: NSEvent) -> (Double, Double)? {
+    /// `clamped`: the nearest point on the page for one outside it. A drag that leaves the page still
+    /// has to let go of it, or the page thinks the button is held and ignores the next clicks.
+    private func cdpPoint(for event: NSEvent, clamped: Bool = false) -> (Double, Double)? {
         let local = convert(event.locationInWindow, from: nil)
         let dest = renderedRect()
         guard dest.width > 0, dest.height > 0 else { return nil }
-        let nx = (local.x - dest.minX) / dest.width
+        var nx = (local.x - dest.minX) / dest.width
         // AppKit Y is bottom-up; CDP Y is top-down.
-        let ny = 1.0 - ((local.y - dest.minY) / dest.height)
+        var ny = 1.0 - ((local.y - dest.minY) / dest.height)
+        if clamped { nx = min(max(nx, 0), 1); ny = min(max(ny, 0), 1) }
         guard nx >= 0, nx <= 1, ny >= 0, ny <= 1 else { return nil }
         let x = Double(nx * viewportSize.width)
         let y = Double(ny * viewportSize.height)
@@ -948,14 +954,16 @@ private final class AgentBrowserNSView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        pressedButtonsMask |= 1
         guard let (x, y) = cdpPoint(for: event) else { return }
+        point(at: x, y, event)
+        pressedButtonsMask |= 1
         client?.dispatchMouse(type: "mousePressed", x: x, y: y, button: "left", buttons: pressedButtonsMask, clickCount: max(1, event.clickCount), modifiers: cdpModifiers(event.modifierFlags))
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard pressedButtonsMask & 1 != 0 else { return }
         pressedButtonsMask &= ~1
-        guard let (x, y) = cdpPoint(for: event) else { return }
+        guard let (x, y) = cdpPoint(for: event, clamped: true) else { return }
         client?.dispatchMouse(type: "mouseReleased", x: x, y: y, button: "left", buttons: pressedButtonsMask, clickCount: max(1, event.clickCount), modifiers: cdpModifiers(event.modifierFlags))
     }
 
@@ -966,14 +974,16 @@ private final class AgentBrowserNSView: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        pressedButtonsMask |= 2
         guard let (x, y) = cdpPoint(for: event) else { return }
+        point(at: x, y, event)
+        pressedButtonsMask |= 2
         client?.dispatchMouse(type: "mousePressed", x: x, y: y, button: "right", buttons: pressedButtonsMask, clickCount: max(1, event.clickCount), modifiers: cdpModifiers(event.modifierFlags))
     }
 
     override func rightMouseUp(with event: NSEvent) {
+        guard pressedButtonsMask & 2 != 0 else { return }
         pressedButtonsMask &= ~2
-        guard let (x, y) = cdpPoint(for: event) else { return }
+        guard let (x, y) = cdpPoint(for: event, clamped: true) else { return }
         client?.dispatchMouse(type: "mouseReleased", x: x, y: y, button: "right", buttons: pressedButtonsMask, clickCount: max(1, event.clickCount), modifiers: cdpModifiers(event.modifierFlags))
     }
 
@@ -984,15 +994,23 @@ private final class AgentBrowserNSView: NSView {
 
     override func otherMouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        pressedButtonsMask |= 4
         guard let (x, y) = cdpPoint(for: event) else { return }
+        point(at: x, y, event)
+        pressedButtonsMask |= 4
         client?.dispatchMouse(type: "mousePressed", x: x, y: y, button: "middle", buttons: pressedButtonsMask, clickCount: max(1, event.clickCount), modifiers: cdpModifiers(event.modifierFlags))
     }
 
     override func otherMouseUp(with event: NSEvent) {
+        guard pressedButtonsMask & 4 != 0 else { return }
         pressedButtonsMask &= ~4
-        guard let (x, y) = cdpPoint(for: event) else { return }
+        guard let (x, y) = cdpPoint(for: event, clamped: true) else { return }
         client?.dispatchMouse(type: "mouseReleased", x: x, y: y, button: "middle", buttons: pressedButtonsMask, clickCount: max(1, event.clickCount), modifiers: cdpModifiers(event.modifierFlags))
+    }
+
+    /// Moves the page's pointer under the cursor before a press, when it isn't there already (the
+    /// first click after coming back from another app): menus that open on hover need it.
+    private func point(at x: Double, _ y: Double, _ event: NSEvent) {
+        client?.dispatchMouse(type: "mouseMoved", x: x, y: y, button: "none", buttons: pressedButtonsMask, modifiers: cdpModifiers(event.modifierFlags))
     }
 
     override func mouseMoved(with event: NSEvent) {

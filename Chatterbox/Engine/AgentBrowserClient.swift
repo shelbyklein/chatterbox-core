@@ -124,6 +124,8 @@ final class AgentBrowserClient {
     @ObservationIgnored private var statusMonitorTask: Task<Void, Never>?
     @ObservationIgnored private var fitDebounceTask: Task<Void, Never>?
     @ObservationIgnored private var nextMessageID = 1
+    /// The screenshot Chrome is taking, by its message.
+    @ObservationIgnored private var stillID: Int?
     @ObservationIgnored private var pendingCalls: [Int: CheckedContinuation<[String: Any], Error>] = [:]
     @ObservationIgnored private var lastFitSize: CGSize = .zero
     @ObservationIgnored private var lastBackingScale: CGFloat = max(1, NSScreen.main?.backingScaleFactor ?? 2)
@@ -496,7 +498,7 @@ final class AgentBrowserClient {
                     navigate(to: pending)
                 }
                 // Seed an immediate lossless frame for static background tabs so switching tabs never stalls.
-                if let res = try? await sendCDP("Page.captureScreenshot", params: ["format": "png"]),
+                if let res = await captureStill(),
                    isAttached, connectedTabID == tab.id,
                    let b64 = res["data"] as? String,
                    let data = Data(base64Encoded: b64),
@@ -554,6 +556,7 @@ final class AgentBrowserClient {
                   let b64 = params["data"] as? String else { return }
             // Ack immediately so Chrome continues delivering frames smoothly.
             sendCDPFireAndForget("Page.screencastFrameAck", params: ["sessionId": sessionId])
+            if stillID != nil { return }
             if let meta = params["metadata"] as? [String: Any] {
                 if let w = meta["deviceWidth"] as? Double, w > 0 { viewportWidth = CGFloat(w) }
                 if let h = meta["deviceHeight"] as? Double, h > 0 { viewportHeight = CGFloat(h) }
@@ -570,9 +573,14 @@ final class AgentBrowserClient {
                     self.currentFrame = image
                 }
             }
+        case "Page.javascriptDialogOpening":
+            // Nothing here can show the page's own pop-up, and the page is frozen until it's answered.
+            // Closing it never agrees to anything: an alert's OK, or Cancel.
+            sendCDPFireAndForget("Page.handleJavaScriptDialog", params: ["accept": (params["type"] as? String) == "alert"])
         case "Page.frameNavigated":
             if let frame = params["frame"] as? [String: Any], frame["parentId"] == nil,
                let url = frame["url"] as? String {
+                repairAfterStill()
                 currentURL = url
                 handleNavigationForStagedLogin(url: url)
                 Task {
@@ -638,6 +646,25 @@ final class AgentBrowserClient {
 
     // MARK: - Viewport & Screencast
 
+    /// The page at its sharpest. While Chrome takes it the page is doubled in size, for the live
+    /// frames and for clicks; cut off by a navigation it stays that way until the size is set again
+    /// (`frameNavigated`), so every later click would miss.
+    private func captureStill() async -> [String: Any]? {
+        while stillID != nil { try? await Task.sleep(for: .milliseconds(10)) }
+        let id = nextMessageID   // the one sendCDP gives it
+        stillID = id
+        let still = try? await sendCDP("Page.captureScreenshot", params: ["format": "png"])
+        if stillID == id { stillID = nil }
+        return still
+    }
+
+    private func repairAfterStill() {
+        guard let id = stillID else { return }
+        stillID = nil
+        pendingCalls.removeValue(forKey: id)?.resume(throwing: CancellationError())
+        Task { try? await applyViewportMode() }
+    }
+
     func updateFitContainerSize(_ size: CGSize, backingScale: CGFloat? = nil) {
         let clamped = CGSize(width: max(360, floor(size.width)), height: max(280, floor(size.height)))
         let nextScale = max(1, backingScale ?? lastBackingScale)
@@ -656,6 +683,9 @@ final class AgentBrowserClient {
     }
 
     private func applyViewportMode() async throws {
+        // A size set while Chrome takes a picture is undone when it finishes.
+        let start = Date()
+        while stillID != nil, Date().timeIntervalSince(start) < 1 { try? await Task.sleep(for: .milliseconds(10)) }
         guard wsTask != nil else { return }
         let targetWidth: Int
         let targetHeight: Int
@@ -702,7 +732,7 @@ final class AgentBrowserClient {
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(120))
             guard let self, self.isAttached, self.connectedTabID == tabAtResize, self.frameDecodeSeq == seqBefore else { return }
-            if let res = try? await self.sendCDP("Page.captureScreenshot", params: ["format": "png"]),
+            if let res = await self.captureStill(),
                self.isAttached, self.connectedTabID == tabAtResize,
                let b64 = res["data"] as? String,
                let data = Data(base64Encoded: b64),

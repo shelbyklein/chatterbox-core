@@ -328,13 +328,13 @@ struct MobileAgentBrowserView: View {
             .accessibilityLabel("Close Agent Browser")
 
             if laptopMode {
-                Button { sendAction(.init(kind: "back", tabID: status?.selectedTabID)) } label: {
+                Button { sendAction(.init(kind: "back", tabID: activeTabID)) } label: {
                     Image(systemName: "chevron.left").font(.body).frame(width: 26, height: 30)
                 }
                 .disabled(!(status?.canGoBack ?? false) || !isRunning)
                 .accessibilityLabel("Back")
 
-                Button { sendAction(.init(kind: "forward", tabID: status?.selectedTabID)) } label: {
+                Button { sendAction(.init(kind: "forward", tabID: activeTabID)) } label: {
                     Image(systemName: "chevron.right").font(.body).frame(width: 26, height: 30)
                 }
                 .disabled(!(status?.canGoForward ?? false) || !isRunning)
@@ -356,7 +356,7 @@ struct MobileAgentBrowserView: View {
                     .onSubmit {
                         urlFocused = false
                         let target = urlDraft
-                        sendAction(.init(kind: "navigate", tabID: status?.selectedTabID, url: target))
+                        sendAction(.init(kind: "navigate", tabID: activeTabID, url: target))
                     }
                 if urlFocused, !urlDraft.isEmpty {
                     Button { urlDraft = "" } label: {
@@ -383,7 +383,7 @@ struct MobileAgentBrowserView: View {
             .accessibilityIdentifier("browser-viewport-mode")
 
             Button {
-                sendAction(.init(kind: "reload", tabID: status?.selectedTabID))
+                sendAction(.init(kind: "reload", tabID: activeTabID))
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .font(.body)
@@ -399,7 +399,7 @@ struct MobileAgentBrowserView: View {
                 } else {
                     ForEach(sites) { site in
                         Button(site.name) {
-                            sendAction(.init(kind: "navigate", tabID: status?.selectedTabID, url: site.url))
+                            sendAction(.init(kind: "navigate", tabID: activeTabID, url: site.url))
                         }
                     }
                     Divider()
@@ -507,6 +507,7 @@ struct MobileAgentBrowserView: View {
                     onDragChanged: { value, fitted in handleDragChanged(value, fitted: fitted) },
                     onDragEnded: { value, fitted in handleDragEnded(value, fitted: fitted) },
                     onPinchChanged: { value in
+                        gestureScratch.pinched = true
                         zoomScale = min(3.5, max(1.0, baseZoomScale * value))
                         if zoomScale <= 1.02 { panOffset = .zero }
                     },
@@ -649,6 +650,7 @@ struct MobileAgentBrowserView: View {
                     showHint: !trackpadHintDismissed,
                     isHoldingLeft: leftMouseHeld,
                     onMove: { delta in handleTrackpadMove(delta) },
+                    onTouchDown: { gestureScratch.pointerAtTouch = canvas.cursorCDP },
                     onTap: { clicks in handleTrackpadTap(clickCount: clicks) },
                     onRightClick: { handleTrackpadRightClick() },
                     onScroll: { delta in handleTrackpadScroll(delta) },
@@ -668,28 +670,28 @@ struct MobileAgentBrowserView: View {
             deckPill("Copy", icon: "doc.on.doc") { copyFromPage() }
             deckPill("Paste", icon: "doc.on.clipboard") { pasteToPage() }
             deckPill("Select All", icon: nil) {
-                sendAction(.init(kind: "selectAll", tabID: status?.selectedTabID))
+                sendAction(.init(kind: "selectAll", tabID: activeTabID))
             }
             deckPill("Undo", icon: "arrow.uturn.backward") {
-                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "z", code: "KeyZ", vk: 90, modifiers: 4, commands: ["undo"]))
+                sendAction(.init(kind: "key", tabID: activeTabID, key: "z", code: "KeyZ", vk: 90, modifiers: 4, commands: ["undo"]))
             }
 
             Spacer(minLength: 4)
 
             deckPill("Esc", icon: nil) {
-                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "Escape", code: "Escape", vk: 27))
+                sendAction(.init(kind: "key", tabID: activeTabID, key: "Escape", code: "Escape", vk: 27))
             }
             deckIconPill("arrow.left", label: "Left") {
-                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "ArrowLeft", code: "ArrowLeft", vk: 37))
+                sendAction(.init(kind: "key", tabID: activeTabID, key: "ArrowLeft", code: "ArrowLeft", vk: 37))
             }
             deckIconPill("arrow.up", label: "Up") {
-                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "ArrowUp", code: "ArrowUp", vk: 38))
+                sendAction(.init(kind: "key", tabID: activeTabID, key: "ArrowUp", code: "ArrowUp", vk: 38))
             }
             deckIconPill("arrow.down", label: "Down") {
-                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "ArrowDown", code: "ArrowDown", vk: 40))
+                sendAction(.init(kind: "key", tabID: activeTabID, key: "ArrowDown", code: "ArrowDown", vk: 40))
             }
             deckIconPill("arrow.right", label: "Right") {
-                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "ArrowRight", code: "ArrowRight", vk: 39))
+                sendAction(.init(kind: "key", tabID: activeTabID, key: "ArrowRight", code: "ArrowRight", vk: 39))
             }
         }
         .padding(.horizontal, 12)
@@ -764,19 +766,19 @@ struct MobileAgentBrowserView: View {
                 HStack(spacing: 6) {
                     quickKeyButton("Paste", icon: "doc.on.clipboard") { pasteToPage() }
                     quickKeyButton("Enter", icon: "return") {
-                        sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "Enter", code: "Enter", vk: 13))
+                        sendAction(.init(kind: "key", tabID: activeTabID, key: "Enter", code: "Enter", vk: 13))
                     }
                     quickKeyButton("Backspace", icon: "delete.left") {
-                        sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "Backspace", code: "Backspace", vk: 8))
+                        sendAction(.init(kind: "key", tabID: activeTabID, key: "Backspace", code: "Backspace", vk: 8))
                     }
                     quickKeyButton("Tab", icon: "arrow.right.to.line") {
-                        sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "Tab", code: "Tab", vk: 9))
+                        sendAction(.init(kind: "key", tabID: activeTabID, key: "Tab", code: "Tab", vk: 9))
                     }
                     quickKeyButton("Esc", icon: nil) {
-                        sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "Escape", code: "Escape", vk: 27))
+                        sendAction(.init(kind: "key", tabID: activeTabID, key: "Escape", code: "Escape", vk: 27))
                     }
                     quickKeyButton("Select All", icon: nil) {
-                        sendAction(.init(kind: "selectAll", tabID: status?.selectedTabID))
+                        sendAction(.init(kind: "selectAll", tabID: activeTabID))
                     }
                     quickKeyButton("Copy", icon: "doc.on.doc") { copyFromPage() }
                 }
@@ -804,12 +806,12 @@ struct MobileAgentBrowserView: View {
 
     private func bottomBar(leadingPadding: CGFloat, trailingPadding: CGFloat) -> some View {
         HStack {
-            Button { sendAction(.init(kind: "back", tabID: status?.selectedTabID)) } label: {
+            Button { sendAction(.init(kind: "back", tabID: activeTabID)) } label: {
                 Image(systemName: "chevron.left").frame(width: 40, height: 34)
             }
             .disabled(!(status?.canGoBack ?? false) || !isRunning)
 
-            Button { sendAction(.init(kind: "forward", tabID: status?.selectedTabID)) } label: {
+            Button { sendAction(.init(kind: "forward", tabID: activeTabID)) } label: {
                 Image(systemName: "chevron.right").frame(width: 40, height: 34)
             }
             .disabled(!(status?.canGoForward ?? false) || !isRunning)
@@ -840,14 +842,14 @@ struct MobileAgentBrowserView: View {
             Spacer()
 
             Button {
-                sendAction(.init(kind: "scroll", tabID: status?.selectedTabID, x: Double(viewportSize.width / 2), y: Double(viewportSize.height / 2), deltaX: 0, deltaY: -360))
+                sendAction(.init(kind: "scroll", tabID: activeTabID, x: Double(viewportSize.width / 2), y: Double(viewportSize.height / 2), deltaX: 0, deltaY: -360))
             } label: {
                 Image(systemName: "arrow.up").frame(width: 34, height: 34)
             }
             .disabled(!isRunning)
 
             Button {
-                sendAction(.init(kind: "scroll", tabID: status?.selectedTabID, x: Double(viewportSize.width / 2), y: Double(viewportSize.height / 2), deltaX: 0, deltaY: 360))
+                sendAction(.init(kind: "scroll", tabID: activeTabID, x: Double(viewportSize.width / 2), y: Double(viewportSize.height / 2), deltaX: 0, deltaY: 360))
             } label: {
                 Image(systemName: "arrow.down").frame(width: 34, height: 34)
             }
@@ -1463,17 +1465,17 @@ struct MobileAgentBrowserView: View {
                 copyFromPage()
                 return
             case "a":
-                sendAction(.init(kind: "selectAll", tabID: status?.selectedTabID))
+                sendAction(.init(kind: "selectAll", tabID: activeTabID))
                 return
             case "z":
                 let command = shift ? "redo" : "undo"
-                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "z", code: "KeyZ", vk: 90, modifiers: mods, commands: [command]))
+                sendAction(.init(kind: "key", tabID: activeTabID, key: "z", code: "KeyZ", vk: 90, modifiers: mods, commands: [command]))
                 return
             case "x":
-                sendAction(.init(kind: "key", tabID: status?.selectedTabID, key: "x", code: "KeyX", vk: 88, modifiers: mods, commands: ["cut"]))
+                sendAction(.init(kind: "key", tabID: activeTabID, key: "x", code: "KeyX", vk: 88, modifiers: mods, commands: ["cut"]))
                 return
             case "r":
-                sendAction(.init(kind: "reload", tabID: status?.selectedTabID))
+                sendAction(.init(kind: "reload", tabID: activeTabID))
                 return
             case "l":
                 urlFocused = true
@@ -1483,10 +1485,10 @@ struct MobileAgentBrowserView: View {
                 sendAction(.init(kind: "newTab", url: "about:blank"))
                 return
             case "[":
-                sendAction(.init(kind: "back", tabID: status?.selectedTabID))
+                sendAction(.init(kind: "back", tabID: activeTabID))
                 return
             case "]":
-                sendAction(.init(kind: "forward", tabID: status?.selectedTabID))
+                sendAction(.init(kind: "forward", tabID: activeTabID))
                 return
             default:
                 break
@@ -1494,13 +1496,13 @@ struct MobileAgentBrowserView: View {
         }
 
         if !cmd && !ctrl && !alt && event.vk == 0, let text = event.text, !text.isEmpty {
-            sendAction(.init(kind: "insertText", tabID: status?.selectedTabID, text: text))
+            sendAction(.init(kind: "insertText", tabID: activeTabID, text: text))
             return
         }
 
         sendAction(.init(
             kind: "key",
-            tabID: status?.selectedTabID,
+            tabID: activeTabID,
             text: (!cmd && !ctrl && !alt) ? event.text : nil,
             key: event.key,
             code: event.code,
@@ -1530,7 +1532,7 @@ struct MobileAgentBrowserView: View {
             gestureScratch.lastMoveSend = now
             sendAction(.init(
                 kind: "move",
-                tabID: status?.selectedTabID,
+                tabID: activeTabID,
                 x: Double(nx),
                 y: Double(ny),
                 button: leftMouseHeld ? "left" : "none"
@@ -1540,12 +1542,14 @@ struct MobileAgentBrowserView: View {
 
     private func handleTrackpadTap(clickCount: Int) {
         guard isRunning else { return }
+        // The finger's wobble moved the pointer a little; the click is for what it was on.
+        if let aimed = gestureScratch.pointerAtTouch { canvas.cursorCDP = aimed }
         if !trackpadHintDismissed { trackpadHintDismissed = true }
         canvas.cursorVisible = true
         pulseCursor()
         sendAction(.init(
             kind: "tap",
-            tabID: status?.selectedTabID,
+            tabID: activeTabID,
             x: Double(canvas.cursorCDP.x),
             y: Double(canvas.cursorCDP.y),
             clickCount: clickCount
@@ -1559,7 +1563,7 @@ struct MobileAgentBrowserView: View {
         pulseCursor()
         sendAction(.init(
             kind: "rightClick",
-            tabID: status?.selectedTabID,
+            tabID: activeTabID,
             x: Double(canvas.cursorCDP.x),
             y: Double(canvas.cursorCDP.y)
         ))
@@ -1573,7 +1577,7 @@ struct MobileAgentBrowserView: View {
         if down { pulseCursor() }
         sendAction(.init(
             kind: down ? "mouseDown" : "mouseUp",
-            tabID: status?.selectedTabID,
+            tabID: activeTabID,
             x: Double(canvas.cursorCDP.x),
             y: Double(canvas.cursorCDP.y),
             clickCount: 1,
@@ -1595,7 +1599,7 @@ struct MobileAgentBrowserView: View {
             gestureScratch.lastTrackpadScrollSend = now
             sendAction(.init(
                 kind: "scroll",
-                tabID: status?.selectedTabID,
+                tabID: activeTabID,
                 x: Double(canvas.cursorCDP.x),
                 y: Double(canvas.cursorCDP.y),
                 deltaX: sendDX,
@@ -1614,7 +1618,7 @@ struct MobileAgentBrowserView: View {
 
     private func pasteToPage() {
         if let clip = UIPasteboard.general.string, !clip.isEmpty {
-            sendAction(.init(kind: "insertText", tabID: status?.selectedTabID, text: clip))
+            sendAction(.init(kind: "insertText", tabID: activeTabID, text: clip))
             showToast("Pasted to page")
         } else {
             showToast("Clipboard is empty")
@@ -1623,7 +1627,7 @@ struct MobileAgentBrowserView: View {
 
     private func copyFromPage() {
         Task {
-            if let resp = try? await store.browserAction(.init(kind: "copy", tabID: status?.selectedTabID)),
+            if let resp = try? await store.browserAction(.init(kind: "copy", tabID: activeTabID)),
                let copied = resp.text, !copied.isEmpty {
                 UIPasteboard.general.string = copied
                 showToast("Copied selection")
@@ -1671,51 +1675,65 @@ struct MobileAgentBrowserView: View {
         return CGPoint(x: nx * viewportSize.width, y: ny * viewportSize.height)
     }
 
+    /// A finger on the page: a tap until it has slid past `tapSlop`, then a scroll (or a pan when
+    /// zoomed in) from where it landed. There's nothing in between, so no touch is lost: a thumb
+    /// rolls 10-14 pt on an ordinary tap.
+    private static let tapSlop: CGFloat = 14
+
     private func handleDragChanged(_ value: DragGesture.Value, fitted: CGRect) {
+        gestureScratch.begin(at: value.startLocation)
+        guard !gestureScratch.pinched else { return }
         let distance = hypot(value.translation.width, value.translation.height)
-        guard distance > 8 else { return }
+        if distance > Self.tapSlop { gestureScratch.sliding = true }
+        guard gestureScratch.sliding else { return }
         if zoomScale > 1.05 {
             panOffset = CGSize(width: basePanOffset.width + value.translation.width,
                                height: basePanOffset.height + value.translation.height)
             return
         }
         let prev = gestureScratch.lastDragLocation ?? value.startLocation
-        let dx = value.location.x - prev.x
-        let dy = value.location.y - prev.y
         gestureScratch.lastDragLocation = value.location
-        gestureScratch.scrollAccumulator.width += dx
-        gestureScratch.scrollAccumulator.height += dy
-        let now = Date()
-        if now.timeIntervalSince(gestureScratch.lastScrollSend) >= 0.08,
-           let pt = cdpPoint(from: value.location, fitted: fitted) {
-            let scaleX = viewportSize.width / max(1, fitted.width)
-            let scaleY = viewportSize.height / max(1, fitted.height)
-            let sendDX = -Double(gestureScratch.scrollAccumulator.width * scaleX)
-            let sendDY = -Double(gestureScratch.scrollAccumulator.height * scaleY)
-            gestureScratch.scrollAccumulator = .zero
-            gestureScratch.lastScrollSend = now
-            sendAction(.init(kind: "scroll", tabID: status?.selectedTabID, x: Double(pt.x), y: Double(pt.y), deltaX: sendDX, deltaY: sendDY))
-        }
+        gestureScratch.scrollAccumulator.width += value.location.x - prev.x
+        gestureScratch.scrollAccumulator.height += value.location.y - prev.y
+        if Date().timeIntervalSince(gestureScratch.lastScrollSend) >= 0.08 { sendScroll(at: value.location, fitted: fitted) }
+    }
+
+    private func sendScroll(at location: CGPoint, fitted: CGRect) {
+        let moved = gestureScratch.scrollAccumulator
+        guard moved != .zero, let pt = cdpPoint(from: location, fitted: fitted) else { return }
+        gestureScratch.scrollAccumulator = .zero
+        gestureScratch.lastScrollSend = Date()
+        sendAction(.init(kind: "scroll", tabID: activeTabID, x: Double(pt.x), y: Double(pt.y),
+                         deltaX: -Double(moved.width * viewportSize.width / max(1, fitted.width)),
+                         deltaY: -Double(moved.height * viewportSize.height / max(1, fitted.height))))
     }
 
     private func handleDragEnded(_ value: DragGesture.Value, fitted: CGRect) {
-        gestureScratch.lastDragLocation = nil
-        gestureScratch.scrollAccumulator = .zero
-        let distance = hypot(value.translation.width, value.translation.height)
-        if zoomScale > 1.05, distance > 8 {
-            basePanOffset = panOffset
+        gestureScratch.begin(at: value.startLocation)
+        defer { gestureScratch.end() }
+        guard !gestureScratch.pinched else { return }
+        if gestureScratch.sliding || hypot(value.translation.width, value.translation.height) > Self.tapSlop {
+            if zoomScale > 1.05 {
+                basePanOffset = panOffset
+            } else {
+                // The last bit of the scroll, and all of a quick short one.
+                let prev = gestureScratch.lastDragLocation ?? value.startLocation
+                gestureScratch.scrollAccumulator.width += value.location.x - prev.x
+                gestureScratch.scrollAccumulator.height += value.location.y - prev.y
+                sendScroll(at: value.location, fitted: fitted)
+            }
             return
         }
-        if distance <= 10, let pt = cdpPoint(from: value.location, fitted: fitted) {
-            urlFocused = false
-            canvas.cursorCDP = pt
-            canvas.tapRipple = value.location
-            Task {
-                try? await Task.sleep(for: .milliseconds(260))
-                canvas.tapRipple = nil
-            }
-            sendAction(.init(kind: "tap", tabID: status?.selectedTabID, x: Double(pt.x), y: Double(pt.y), clickCount: 1))
+        // Where the finger landed is what it aimed at.
+        guard let pt = cdpPoint(from: value.startLocation, fitted: fitted) else { return }
+        urlFocused = false
+        canvas.cursorCDP = pt
+        canvas.tapRipple = value.startLocation
+        Task {
+            try? await Task.sleep(for: .milliseconds(260))
+            canvas.tapRipple = nil
         }
+        sendAction(.init(kind: "tap", tabID: activeTabID, x: Double(pt.x), y: Double(pt.y), clickCount: 1))
     }
 
     // MARK: - Networking & Loops
@@ -1844,10 +1862,10 @@ struct MobileAgentBrowserView: View {
         textInput = ""
         Task {
             if !text.isEmpty {
-                _ = try? await store.browserAction(.init(kind: "insertText", tabID: status?.selectedTabID, text: text))
+                _ = try? await store.browserAction(.init(kind: "insertText", tabID: activeTabID, text: text))
             }
             if pressEnter {
-                _ = try? await store.browserAction(.init(kind: "key", tabID: status?.selectedTabID, key: "Enter", code: "Enter", vk: 13))
+                _ = try? await store.browserAction(.init(kind: "key", tabID: activeTabID, key: "Enter", code: "Enter", vk: 13))
             }
         }
     }
@@ -1890,6 +1908,25 @@ private final class BrowserGestureScratch {
     var scrollAccumulator = CGSize.zero
     var lastScrollSend = Date.distantPast
     var lastDragLocation: CGPoint?
+    /// This touch has moved too far to be a tap.
+    var sliding = false
+    /// A second finger zoomed during this touch, so it's neither a tap nor a scroll.
+    var pinched = false
+    private var touchStart: CGPoint?
+    /// Where the trackpad's pointer was when a finger landed on the pad.
+    var pointerAtTouch: CGPoint?
+
+    /// Starts afresh for a new touch, also when the last one was taken away without ending.
+    func begin(at start: CGPoint) {
+        guard touchStart != start else { return }
+        end()
+        touchStart = start
+    }
+
+    func end() {
+        touchStart = nil; lastDragLocation = nil; scrollAccumulator = .zero
+        sliding = false; pinched = false
+    }
 
     private var actionTask: Task<Void, Never>?
     private var pendingMove: Companion.BrowserActionRequest?
@@ -2022,6 +2059,9 @@ private struct BrowserLiveCanvas: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
             .clipped()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Web page")
+            .accessibilityIdentifier("browser-live-page")
             .onAppear { onContainerSizeChange(geo.size) }
             .onChange(of: geo.size) { _, next in onContainerSizeChange(next) }
             .onChange(of: isRunning) { _, running in onRunningChanged(running) }

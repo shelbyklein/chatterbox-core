@@ -21,6 +21,10 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-22", changes: [
+            "Taps in Agent Browser land where you aim, on iPhone, Duo and Mac: right after a page loads, on touch-only buttons, on sites that aren't made for phones, and when your finger rolls a little. Short scrolls go all the way, tapping just after switching tabs stays on the new tab, and a trackpad tap clicks what the pointer was on.",
+            "A website's pop-up message no longer freezes Agent Browser: messages are closed for you, and OK/Cancel questions are answered Cancel.",
+        ]),
         Day(id: "2026-12-21", changes: [
             "A Space made on one Mac now shows up on the other as soon as it syncs, without restarting Chatterbox, and New Space on your iPhone or Duo says it's synced instead of naming one Mac. Spaces called things like Notes, Plans or Work now get a folder that syncs (notes-space).",
             "You can now make a Space from your iPhone or Duo: tap + on a Hub's Spaces heading, long-press a Hub card and choose New Space…, or pick New Space… from the Space menu in New Chat. It makes the same folder, CONTEXT.md and guide the Mac's Add Space does, and Hubs with no Spaces yet now show the Spaces heading so you can add the first one.",
