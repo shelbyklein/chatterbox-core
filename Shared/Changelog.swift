@@ -22,6 +22,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-22", changes: [
+            "Typing in Agent Browser on the closed Duo keeps the page in view above the keyboard, showing the spot you last tapped. Slide the page to see the rest of it, and press Done when you're finished.",
+            "Agent Browser's buttons stay clear of the Duo's camera, whichever way you hold it.",
             "On the Mac, the What's New note no longer stops Chatterbox from quitting, so an update can reopen the app even if you haven't pressed Done. The note comes back when it reopens.",
             "Taps in Agent Browser land where you aim, on iPhone, Duo and Mac: right after a page loads, on touch-only buttons, on sites that aren't made for phones, and when your finger rolls a little. Short scrolls go all the way, tapping just after switching tabs stays on the new tab, and a trackpad tap clicks what the pointer was on.",
             "A website's pop-up message no longer freezes Agent Browser: messages are closed for you, and OK/Cancel questions are answered Cancel.",

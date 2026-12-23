@@ -116,36 +116,52 @@ struct MobileAgentBrowserView: View {
             let isPortraitDuo = fold != nil || (sizeClass == .regular && totalH > totalW)
             let showDeck = isPortraitDuo && deckEnabled && !urlFocused && !showingSystemInput
             let regularFullBleed = sizeClass == .regular
+            // `outer` is already shorter by the keyboard, and `insets.bottom` is then its height:
+            // taking it off again left the page no room at all on the closed Duo.
+            let keyboardUp = insets.bottom >= 120
+            let bottomInset = keyboardUp ? 0 : insets.bottom
+            let cameras = cameraAreas(outer)
+            // Typing leaves the page its size and shows the part being typed in (BrowserLiveCanvas).
+            let typing = keyboardUp || showingKeyboardBar || showingSystemInput
             // Fill the screen edge to edge (including across the Duo's trailing rail strip) and
             // hide the status bar, while keeping top header controls clear of rounded corners and
             // any hardware camera cutout.
             let topPad: CGFloat = regularFullBleed ? 8 : max(8, insets.top + 2)
-            let leadingPad: CGFloat = max(regularFullBleed ? 14 : 8, insets.leading)
-            let trailingPad: CGFloat = regularFullBleed
-                ? max(insets.top >= 40 ? 64 : 14, insets.trailing)
-                : max(10, insets.trailing)
-            let titleSidePad = min(max(leadingPad, trailingPad), totalW * 0.22)
-            let bottomLeadingPad: CGFloat = insets.leading >= 40 ? 14 : max(10, insets.leading)
-            let bottomTrailingPad: CGFloat = insets.trailing >= 40 ? 14 : max(10, insets.trailing)
             let titleRowHeight: CGFloat = 28
             let headerHeight: CGFloat = topPad + titleRowHeight + 36
+            let headerCamera = Self.clearance(of: cameras, from: topPad, to: headerHeight, width: totalW)
+            let bottomCamera = Self.clearance(of: cameras, from: totalH - bottomInset - Self.bottomBarHeight, to: totalH, width: totalW)
+            let leadingPad: CGFloat = max(regularFullBleed ? 14 : 8, insets.leading, headerCamera.leading)
+            let trailingPad: CGFloat = max(regularFullBleed
+                ? max(insets.top >= 40 ? 64 : 14, insets.trailing)
+                : max(10, insets.trailing), headerCamera.trailing)
+            let titleSidePad = min(max(leadingPad, trailingPad), totalW * 0.22)
+            let bottomLeadingPad: CGFloat = max(insets.leading >= 40 ? 14 : max(10, insets.leading), bottomCamera.leading)
+            let bottomTrailingPad: CGFloat = max(insets.trailing >= 40 ? 14 : max(10, insets.trailing), bottomCamera.trailing)
+            let restingPage: CGFloat = abs(viewportContainerSize.width - totalW) < 2
+                ? viewportContainerSize.height
+                : totalH + (keyboardUp ? insets.bottom : 0) - headerHeight - 2 - Self.bottomBarHeight
             let deckBottomPad = max(10, insets.bottom * 0.45)
+            // A phone on its side has no room for the address too: typing gets one row, the page the rest.
+            let short = keyboardUp && !urlFocused && !isPortraitDuo && totalH - headerHeight < 240
 
             VStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    sessionTitleBar(topPadding: topPad, leadingPadding: titleSidePad, trailingPadding: titleSidePad)
-                        .frame(height: topPad + titleRowHeight, alignment: .bottom)
-                    topBar(
-                        laptopMode: isPortraitDuo,
-                        deckShown: showDeck,
-                        leadingPadding: leadingPad,
-                        trailingPadding: trailingPad
-                    )
-                    .frame(height: 36, alignment: .center)
+                if !short {
+                    VStack(spacing: 0) {
+                        sessionTitleBar(topPadding: topPad, leadingPadding: titleSidePad, trailingPadding: titleSidePad)
+                            .frame(height: topPad + titleRowHeight, alignment: .bottom)
+                        topBar(
+                            laptopMode: isPortraitDuo,
+                            deckShown: showDeck,
+                            leadingPadding: leadingPad,
+                            trailingPadding: trailingPad
+                        )
+                        .frame(height: 36, alignment: .center)
+                    }
+                    .frame(height: headerHeight, alignment: .top)
+                    .background(Color(uiColor: .secondarySystemBackground))
+                    Divider()
                 }
-                .frame(height: headerHeight, alignment: .top)
-                .background(Color(uiColor: .secondarySystemBackground))
-                Divider()
 
                 if showDeck {
                     let availableH = max(240, outer.size.height - headerHeight - 1)
@@ -172,18 +188,18 @@ struct MobileAgentBrowserView: View {
                     laptopDeck(totalHeight: outer.size.height, bottomPadding: deckBottomPad)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    tabbedViewport(alignTop: false, leadingInset: insets.leading)
+                    tabbedViewport(alignTop: false, leadingInset: insets.leading, pageHeight: typing && !isPortraitDuo ? restingPage : nil)
                     if showingSystemInput || showingKeyboardBar {
                         Divider()
-                        keyboardInputBar
+                        keyboardInputBar(oneRow: short)
                     }
-                    if !isPortraitDuo {
+                    if isPortraitDuo {
+                        Color.clear.frame(height: bottomInset)
+                    } else if !keyboardUp { // its room goes to the page while typing
                         Divider()
                         bottomBar(leadingPadding: bottomLeadingPad, trailingPadding: bottomTrailingPad)
-                            .padding(.bottom, insets.bottom)
+                            .padding(.bottom, bottomInset)
                             .background(Color(uiColor: .secondarySystemBackground))
-                    } else {
-                        Color.clear.frame(height: insets.bottom)
                     }
                 }
             }
@@ -215,6 +231,10 @@ struct MobileAgentBrowserView: View {
             store.agentBrowserPendingURL = nil
             Task { await openPendingURL(target) }
         }
+        .onChange(of: urlFocused) { _, focused in
+            if focused { canvas.shift = nil; canvas.focusY = nil }
+        }
+        .onChange(of: "\(activeTabID ?? "") \(status?.currentURL ?? "")") { canvas.lastTap = nil }
         .onChange(of: status?.currentURL ?? "") { _, next in
             if !urlFocused, !next.isEmpty { urlDraft = next }
         }
@@ -270,6 +290,24 @@ struct MobileAgentBrowserView: View {
             )
             .environment(store)
         }
+    }
+
+    private static let bottomBarHeight: CGFloat = 46
+
+    /// Where iOS says the camera is. Its safe area leaves the closed Duo's camera out.
+    private func cameraAreas(_ outer: GeometryProxy) -> [CGRect] {
+        guard #available(iOS 27.1, *) else { return [] }
+        return outer.reservedRegions(kind: .occlusion).filter(\.isActive).map(\.frame)
+    }
+
+    /// How far in from each side a bar between two heights starts, to have its buttons beside the camera.
+    private static func clearance(of cameras: [CGRect], from top: CGFloat, to bottom: CGFloat, width: CGFloat) -> (leading: CGFloat, trailing: CGFloat) {
+        var sides: (leading: CGFloat, trailing: CGFloat) = (0, 0)
+        for camera in cameras where camera.maxY > top && camera.minY < bottom && camera.width < width * 0.4 {
+            if camera.midX < width / 3 { sides.leading = max(sides.leading, camera.maxX + 4) }
+            else if camera.midX > width * 2 / 3 { sides.trailing = max(sides.trailing, width - camera.minX + 4) }
+        }
+        return sides
     }
 
     private func horizontalDivision(in size: CGSize) -> CGRect? {
@@ -459,7 +497,7 @@ struct MobileAgentBrowserView: View {
 
     // MARK: - Viewport
 
-    private func viewportArea(alignTop: Bool) -> some View {
+    private func viewportArea(alignTop: Bool, pageHeight: CGFloat?) -> some View {
         ZStack {
             Color(white: 0.08)
 
@@ -493,6 +531,7 @@ struct MobileAgentBrowserView: View {
                     canvas: canvas,
                     viewportSize: viewportSize,
                     alignTop: alignTop,
+                    pageHeight: pageHeight,
                     zoomScale: zoomScale,
                     panOffset: panOffset,
                     leftMouseHeld: leftMouseHeld,
@@ -504,8 +543,8 @@ struct MobileAgentBrowserView: View {
                             scheduleViewportSync(immediate: true)
                         }
                     },
-                    onDragChanged: { value, fitted in handleDragChanged(value, fitted: fitted) },
-                    onDragEnded: { value, fitted in handleDragEnded(value, fitted: fitted) },
+                    onDragChanged: { value, place in handleDragChanged(value, place: place) },
+                    onDragEnded: { value, place in handleDragEnded(value, place: place) },
                     onPinchChanged: { value in
                         gestureScratch.pinched = true
                         zoomScale = min(3.5, max(1.0, baseZoomScale * value))
@@ -727,8 +766,9 @@ struct MobileAgentBrowserView: View {
 
     // MARK: - Keyboard & Quick Keys Bar (Compact / System AutoFill Fallback)
 
-    private var keyboardInputBar: some View {
-        VStack(spacing: 8) {
+    private func keyboardInputBar(oneRow: Bool) -> some View {
+        let layout = oneRow ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 8))
+        return layout {
             HStack(spacing: 8) {
                 TextField("Type, dictate, or AutoFill to page…", text: $textInput)
                     .font(.subheadline)
@@ -753,13 +793,13 @@ struct MobileAgentBrowserView: View {
                 }
                 .disabled(textInput.isEmpty)
 
-                if showingSystemInput {
-                    Button("Done") {
-                        inputFocused = false
-                        showingSystemInput = false
-                    }
-                    .font(.subheadline.weight(.medium))
+                Button("Done") {
+                    inputFocused = false
+                    showingSystemInput = false
+                    showingKeyboardBar = false
                 }
+                .font(.subheadline.weight(.medium))
+                .accessibilityIdentifier("browser-typing-done")
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -783,6 +823,7 @@ struct MobileAgentBrowserView: View {
                     quickKeyButton("Copy", icon: "doc.on.doc") { copyFromPage() }
                 }
             }
+            .frame(maxWidth: oneRow ? 230 : .infinity)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -819,6 +860,7 @@ struct MobileAgentBrowserView: View {
             Spacer()
 
             Button {
+                if !showingKeyboardBar { showWhereTyping() }
                 withAnimation(.snappy(duration: 0.2)) {
                     showingKeyboardBar.toggle()
                     if showingKeyboardBar { inputFocused = true } else { inputFocused = false }
@@ -879,10 +921,10 @@ struct MobileAgentBrowserView: View {
 
     // MARK: - Full-width viewport + slide-over tabs drawer
 
-    private func tabbedViewport(alignTop: Bool, leadingInset: CGFloat = 0) -> some View {
+    private func tabbedViewport(alignTop: Bool, leadingInset: CGFloat = 0, pageHeight: CGFloat? = nil) -> some View {
         GeometryReader { area in
             ZStack(alignment: .leading) {
-                viewportArea(alignTop: alignTop)
+                viewportArea(alignTop: alignTop, pageHeight: pageHeight)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if tabsExpanded {
                     Color.black.opacity(0.32)
@@ -1680,7 +1722,28 @@ struct MobileAgentBrowserView: View {
     /// rolls 10-14 pt on an ordinary tap.
     private static let tapSlop: CGFloat = 14
 
-    private func handleDragChanged(_ value: DragGesture.Value, fitted: CGRect) {
+    /// Typing hides part of the page behind the keyboard: start at the field, the last place tapped.
+    private func showWhereTyping() {
+        canvas.shift = nil
+        canvas.focusY = canvas.lastTap.map {
+            screenPoint(from: $0, fitted: aspectFitRect(imageSize: viewportSize, in: viewportContainerSize)).y
+        }
+    }
+
+    /// The finger moved this far. While typing, it first uncovers the rest of the page, then scrolls it.
+    private func slide(by moved: CGSize, place: BrowserPagePlace) {
+        var moved = moved
+        if place.hidden > 0 {
+            let from = canvas.shift ?? place.shift
+            let to = min(place.hidden, max(0, from - moved.height))
+            canvas.shift = to
+            moved.height += to - from
+        }
+        gestureScratch.scrollAccumulator.width += moved.width
+        gestureScratch.scrollAccumulator.height += moved.height
+    }
+
+    private func handleDragChanged(_ value: DragGesture.Value, place: BrowserPagePlace) {
         gestureScratch.begin(at: value.startLocation)
         guard !gestureScratch.pinched else { return }
         let distance = hypot(value.translation.width, value.translation.height)
@@ -1693,14 +1756,13 @@ struct MobileAgentBrowserView: View {
         }
         let prev = gestureScratch.lastDragLocation ?? value.startLocation
         gestureScratch.lastDragLocation = value.location
-        gestureScratch.scrollAccumulator.width += value.location.x - prev.x
-        gestureScratch.scrollAccumulator.height += value.location.y - prev.y
-        if Date().timeIntervalSince(gestureScratch.lastScrollSend) >= 0.08 { sendScroll(at: value.location, fitted: fitted) }
+        slide(by: CGSize(width: value.location.x - prev.x, height: value.location.y - prev.y), place: place)
+        if Date().timeIntervalSince(gestureScratch.lastScrollSend) >= 0.08 { sendScroll(at: value.location, fitted: place.fitted) }
     }
 
     private func sendScroll(at location: CGPoint, fitted: CGRect) {
         let moved = gestureScratch.scrollAccumulator
-        guard moved != .zero, let pt = cdpPoint(from: location, fitted: fitted) else { return }
+        guard hypot(moved.width, moved.height) >= 0.5, let pt = cdpPoint(from: location, fitted: fitted) else { return }
         gestureScratch.scrollAccumulator = .zero
         gestureScratch.lastScrollSend = Date()
         sendAction(.init(kind: "scroll", tabID: activeTabID, x: Double(pt.x), y: Double(pt.y),
@@ -1708,7 +1770,8 @@ struct MobileAgentBrowserView: View {
                          deltaY: -Double(moved.height * viewportSize.height / max(1, fitted.height))))
     }
 
-    private func handleDragEnded(_ value: DragGesture.Value, fitted: CGRect) {
+    private func handleDragEnded(_ value: DragGesture.Value, place: BrowserPagePlace) {
+        let fitted = place.fitted
         gestureScratch.begin(at: value.startLocation)
         defer { gestureScratch.end() }
         guard !gestureScratch.pinched else { return }
@@ -1718,8 +1781,7 @@ struct MobileAgentBrowserView: View {
             } else {
                 // The last bit of the scroll, and all of a quick short one.
                 let prev = gestureScratch.lastDragLocation ?? value.startLocation
-                gestureScratch.scrollAccumulator.width += value.location.x - prev.x
-                gestureScratch.scrollAccumulator.height += value.location.y - prev.y
+                slide(by: CGSize(width: value.location.x - prev.x, height: value.location.y - prev.y), place: place)
                 sendScroll(at: value.location, fitted: fitted)
             }
             return
@@ -1728,6 +1790,7 @@ struct MobileAgentBrowserView: View {
         guard let pt = cdpPoint(from: value.startLocation, fitted: fitted) else { return }
         urlFocused = false
         canvas.cursorCDP = pt
+        canvas.lastTap = pt
         canvas.tapRipple = value.startLocation
         Task {
             try? await Task.sleep(for: .milliseconds(260))
@@ -1898,6 +1961,19 @@ private final class BrowserLiveCanvasState {
     var cursorVisible = false
     var cursorClicking = false
     var tapRipple: CGPoint?
+    /// The last place tapped, on the page.
+    var lastTap: CGPoint?
+    /// While typing: the height of the field on the whole page's area, and how far the page has been
+    /// moved up by hand (nil: wherever shows the field).
+    var focusY: CGFloat?
+    var shift: CGFloat?
+}
+
+/// Where the page is drawn, and while typing, how much of it is out of sight and how far it's moved up.
+private struct BrowserPagePlace {
+    var fitted: CGRect
+    var hidden: CGFloat
+    var shift: CGFloat
 }
 
 @MainActor
@@ -1986,14 +2062,16 @@ private struct BrowserLiveCanvas: View {
     let canvas: BrowserLiveCanvasState
     let viewportSize: CGSize
     let alignTop: Bool
+    /// The page's area without the keyboard, kept while typing so the page isn't laid out again.
+    let pageHeight: CGFloat?
     let zoomScale: CGFloat
     let panOffset: CGSize
     let leftMouseHeld: Bool
     let isRunning: Bool
     let onContainerSizeChange: (CGSize) -> Void
     let onRunningChanged: (Bool) -> Void
-    let onDragChanged: (DragGesture.Value, CGRect) -> Void
-    let onDragEnded: (DragGesture.Value, CGRect) -> Void
+    let onDragChanged: (DragGesture.Value, BrowserPagePlace) -> Void
+    let onDragEnded: (DragGesture.Value, BrowserPagePlace) -> Void
     let onPinchChanged: (CGFloat) -> Void
     let onPinchEnded: () -> Void
 
@@ -2008,6 +2086,14 @@ private struct BrowserLiveCanvas: View {
         return CGRect(x: (container.width - w) / 2, y: y, width: w, height: h)
     }
 
+    private func place(in area: CGSize, visible: CGFloat) -> BrowserPagePlace {
+        let hidden = max(0, area.height - visible)
+        let wanted = canvas.shift ?? canvas.focusY.map { $0 - visible * 0.45 } ?? 0
+        let shift = min(hidden, max(0, wanted))
+        let fitted = aspectFitRect(imageSize: canvas.frameImage?.size ?? viewportSize, in: area)
+        return BrowserPagePlace(fitted: fitted.offsetBy(dx: 0, dy: -shift), hidden: hidden, shift: shift)
+    }
+
     private func screenPoint(from cdp: CGPoint, fitted: CGRect) -> CGPoint {
         let nx = cdp.x / max(1, viewportSize.width)
         let ny = cdp.y / max(1, viewportSize.height)
@@ -2020,7 +2106,9 @@ private struct BrowserLiveCanvas: View {
 
     var body: some View {
         GeometryReader { geo in
-            let fitted = aspectFitRect(imageSize: canvas.frameImage?.size ?? viewportSize, in: geo.size)
+            let area = CGSize(width: geo.size.width, height: max(geo.size.height, pageHeight ?? 0))
+            let place = place(in: area, visible: geo.size.height)
+            let fitted = place.fitted
             ZStack {
                 if let image = canvas.frameImage {
                     Image(uiImage: image)
@@ -2062,13 +2150,13 @@ private struct BrowserLiveCanvas: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Web page")
             .accessibilityIdentifier("browser-live-page")
-            .onAppear { onContainerSizeChange(geo.size) }
-            .onChange(of: geo.size) { _, next in onContainerSizeChange(next) }
+            .onAppear { onContainerSizeChange(area) }
+            .onChange(of: area) { _, next in onContainerSizeChange(next) }
             .onChange(of: isRunning) { _, running in onRunningChanged(running) }
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { value in onDragChanged(value, fitted) }
-                    .onEnded { value in onDragEnded(value, fitted) }
+                    .onChanged { value in onDragChanged(value, place) }
+                    .onEnded { value in onDragEnded(value, place) }
             )
             .simultaneousGesture(
                 MagnificationGesture()
