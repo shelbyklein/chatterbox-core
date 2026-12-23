@@ -22,6 +22,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-22", changes: [
+            "On the Mac, the What's New note no longer stops Chatterbox from quitting, so an update can reopen the app even if you haven't pressed Done. The note comes back when it reopens.",
             "Taps in Agent Browser land where you aim, on iPhone, Duo and Mac: right after a page loads, on touch-only buttons, on sites that aren't made for phones, and when your finger rolls a little. Short scrolls go all the way, tapping just after switching tabs stays on the new tab, and a trackpad tap clicks what the pointer was on.",
             "A website's pop-up message no longer freezes Agent Browser: messages are closed for you, and OK/Cancel questions are answered Cancel.",
         ]),
@@ -699,9 +700,21 @@ struct WhatsNewNote: View {
         }
         #if os(macOS)
         .frame(width: 520, height: 460)
+        .quitsWithNote()
         #endif
     }
 }
+
+#if os(macOS)
+private extension View {
+    /// Lets the app quit with the note still up. macOS refuses to quit under a sheet, so a note
+    /// nobody had closed kept an update from reopening the app. Quitting doesn't mark it seen: it's
+    /// back, with the update's own lines, when the app reopens.
+    @ViewBuilder func quitsWithNote() -> some View {
+        if #available(macOS 15.4, *) { presentationPreventsAppTermination(false) } else { self }
+    }
+}
+#endif
 
 extension View {
     /// The What's New note, once per update with new lines (the newest day on the first launch
