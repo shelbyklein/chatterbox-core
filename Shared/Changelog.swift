@@ -20,6 +20,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-24", changes: [
+            "Replies you've already read on the Mac no longer show as new on the iPhone and Duo. Each phone clears them the next time it checks in with that Mac.",
+        ]),
         Day(id: "2026-12-23", changes: [
             "Chatterbox now has a version number, the same on every device with the same update. Settings → What's New lists your Macs, iPhone and Duo with their versions, and says which ones need an update and what they're missing. It also says when a Mac is updated but its window still needs reopening.",
         ]),

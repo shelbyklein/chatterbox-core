@@ -1427,6 +1427,7 @@ extension Companion.ChatList {
         pins = try c.decodeIfPresent([Companion.Pin].self, forKey: .pins)
         activity = try c.decodeIfPresent([Companion.TurnCompletion].self, forKey: .activity)
         pressure = try? c.decodeIfPresent(Companion.Pressure.self, forKey: .pressure)
+        seenAt = try? c.decodeIfPresent([String: Date].self, forKey: .seenAt)
         viewIcons = try? c.decodeIfPresent([String: String].self, forKey: .viewIcons)
         modelColors = try? c.decodeIfPresent(Companion.ModelColors.self, forKey: .modelColors)
         if modelColors?.isValid == false { modelColors = nil }
