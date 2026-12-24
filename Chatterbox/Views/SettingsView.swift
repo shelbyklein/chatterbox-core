@@ -146,7 +146,7 @@ struct SettingsView: View {
         case .pins: PinsSettingsView()
         case .mcpServers: MCPServersSettingsView()
         case .connectors: ConnectorsSettingsView()
-        case .whatsNew: ChangelogList()
+        case .whatsNew: MacWhatsNew()
         case .notifications: notificationsPane
         case .models: modelsPane
         case .newChats: newChatsPane

@@ -26,6 +26,8 @@ import Darwin
     private(set) var supportsNavigationSummaries=false
     /// The service's "metadata" op takes only the fields that changed (RuntimeOutbox).
     private(set) var supportsMetadataFields=false
+    /// The version the service runs; the window's own can be older or newer until it's reopened.
+    private(set) var serviceVersion:AppVersion?
     private(set) var problem:String?
     var onEvent:((RuntimeEvent)->Void)?
     @ObservationIgnored private var socket:RuntimeSocket?
@@ -47,7 +49,8 @@ import Darwin
                 if self.socket==nil {
                     do {
                         try self.connect()
-                        let hello = try await self.request("hello",body:["role":.string(self.role)])
+                        let hello = try await self.request("hello",body:["role":.string(self.role),"appVersion":.string(AppVersion.current.text)])
+                        self.serviceVersion = AppVersion(hello["appVersion"]?.string) ?? .unversioned
                         self.supportsPriorityList = hello["priorityList"]?.bool == true
                         self.supportsNavigationSummaries = hello["navigationSummaries"]?.bool == true
                         self.supportsMetadataFields = hello["metadataFields"]?.bool == true

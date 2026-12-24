@@ -1181,8 +1181,18 @@ struct MobileSettingsSheet: View {
                 }
                 Section {
                     NavigationLink {
-                        ChangelogList().navigationTitle("What's New").navigationBarTitleDisplayMode(.inline)
-                    } label: { Label("What's New", systemImage: "sparkles") }
+                        MobileWhatsNew().environment(store).navigationTitle("What's New").navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        let versions = DeviceVersion.summary(DeviceVersion.phoneAndMacs(store))
+                        let attention = versions.state == .behind || versions.state == .reopen
+                        Label {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("What's New")
+                                Text(attention ? versions.text : "Version \(AppVersion.current.text)")
+                                    .font(.caption).foregroundStyle(attention ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                            }
+                        } icon: { Image(systemName: "sparkles") }
+                    }
                         .accessibilityIdentifier("settings-whats-new")
                 }
                 Section {

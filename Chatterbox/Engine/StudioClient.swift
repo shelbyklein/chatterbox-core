@@ -48,6 +48,14 @@ final class StudioClient {
         }
     }
 
+    /// The other Mac's version when it was last reached (AppVersion.text), kept across launches.
+    private(set) var peerVersion: String?
+    private func noteVersion(_ version: String?) {
+        guard let version, version != peerVersion else { return }
+        peerVersion = version
+        defaults.set(version, forKey: namespace + "version")
+    }
+
     func refreshDirectory() async {
         guard !active, !loadingDirectory else { return }
         loadingDirectory = true
@@ -58,6 +66,7 @@ final class StudioClient {
         do {
             let snapshot = try await connection.snapshot(selected:nil, knownRevision:nil, limit:40)
             guard visit == generation && !active && !Task.isCancelled else { return }
+            noteVersion(snapshot.version)
             await updateDirectory(snapshot.threads)
         } catch {
             guard visit == generation && !active && !Task.isCancelled else { return }
@@ -130,6 +139,7 @@ final class StudioClient {
             directoryError = "Checking connection…"
         }
         self.makeLink = makeLink
+        peerVersion = defaults.string(forKey: namespace + "version")
     }
     private var namespace: String { "\(Flavor.current.appBundleID).studio.\(Flavor.studioDestination)." }
     var selectedTitle: String? { current?.title ?? directory.first { $0.chat == selected }?.title }
@@ -257,6 +267,7 @@ final class StudioClient {
             let result = try await link.snapshot(selected: selected, knownRevision: force ? nil : detail?.revision, limit: limit)
             guard active, visit == generation, refreshing == ticket, !Task.isCancelled else { return }
             if threads != result.threads { threads = result.threads }
+            noteVersion(result.version)
             await updateDirectory(result.threads)
             if catalog != result.catalog { catalog = result.catalog }
             if pressure != result.pressure { pressure = result.pressure }

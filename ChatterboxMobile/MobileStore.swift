@@ -2266,6 +2266,7 @@ final class MobileStore {
             : (body?.count ?? 0) > 5_000_000 ? 180
             : path.hasSuffix("/restart") || path.contains("/files/") ? 60 : (body?.count ?? 0) > 200_000 ? 60 : 6
         if let token { request.setValue(token, forHTTPHeaderField: Companion.tokenHeader) }
+        request.setValue(AppVersion.current.text, forHTTPHeaderField: AppVersion.header)
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
         return request
     }

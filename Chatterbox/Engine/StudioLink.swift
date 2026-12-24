@@ -154,6 +154,8 @@ struct StudioSnapshot {
     let detail: StudioThread?
     let pressure: StudioReading?
     var catalog: StudioCatalog? = nil
+    /// The other Mac's version (AppVersion.text; "0": from before versions).
+    var version: String? = nil
 }
 
 enum StudioLinkError: LocalizedError {
@@ -218,6 +220,7 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
     private var buffer = Data()
     private var closed = false
     private var catalog: StudioCatalog?
+    private var version: String?
     private var connectedAt: Date = .distantPast
     private let decoder: JSONDecoder = {
         let d = JSONDecoder()
@@ -225,7 +228,7 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
         return d
     }()
 
-    private struct Hello: Decodable { let version: Int; let role: String; let navigationSummaries: Bool?; let computer: String? }
+    private struct Hello: Decodable { let version: Int; let role: String; let navigationSummaries: Bool?; let computer: String?; let appVersion: String? }
     private struct Health: Decodable { let state: String }
     private struct Receipt: Decodable { let ok: Bool }
     private struct Response<T: Decodable>: Decodable {
@@ -267,6 +270,7 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
             let hello: Hello = try call("hello", ["role":"agent"])
             guard hello.version == 1, hello.role == "agent", hello.computer == "MacBook",
                   hello.navigationSummaries == true else { throw StudioLinkError.wrongHost }
+            version = hello.appVersion ?? "0"
             let health: Health = try call("health")
             guard health.state == "ready" else { throw StudioLinkError.disconnected }
             return
@@ -310,12 +314,14 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
         connectedAt = Date()
         if let hello: Hello = try? call("hello", ["role":"agents-ui"]),
            hello.role == "agents-ui", hello.version == 1, hello.navigationSummaries == true {
+            version = hello.appVersion ?? "0"
             // Authenticated MacBook StudioLink peer with scoped Desk management permission.
         } else {
             let hello: Hello = try call("hello", ["role":"agent"])
             guard hello.role == "agent", hello.version == 1, hello.navigationSummaries == true else {
                 throw StudioLinkError.incompatible
             }
+            version = hello.appVersion ?? "0"
         }
         let health: Health = try call("health")
         guard health.state == "ready" else { throw StudioLinkError.disconnected }
@@ -379,7 +385,7 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
                         detail = try self.call("get", ["chatID":selected.uuidString, "limit":min(500,max(40,limit))])
                         guard detail?.id == selected else { throw StudioLinkError.incompatible }
                     }
-                    continuation.resume(returning: StudioSnapshot(threads: threads, detail: detail, pressure: pressure, catalog: self.catalog))
+                    continuation.resume(returning: StudioSnapshot(threads: threads, detail: detail, pressure: pressure, catalog: self.catalog, version: self.version))
                 } catch {
                     self.disconnect()
                     continuation.resume(throwing: error)

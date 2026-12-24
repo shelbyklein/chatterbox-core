@@ -257,7 +257,7 @@ struct ChatListView: View {
                 MobileAppearanceSettings()
             case .whatsNew:
                 NavigationStack {
-                    ChangelogList()
+                    MobileWhatsNew().environment(store)
                         .navigationTitle("What's New")
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { menuSheet = nil } } }

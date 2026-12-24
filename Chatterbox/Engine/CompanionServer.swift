@@ -28,6 +28,14 @@ final class CompanionServer {
         // valid only after the gateway verifies the client certificate.
         var encrypted: Bool? = nil
         var replacing: UUID? = nil
+        /// What it last said it runs (AppVersion.text; "0": from before versions).
+        var version: String? = nil
+    }
+
+    /// The version each open Chatterbox window said it runs, by its connection (RuntimeServer).
+    @ObservationIgnored var windowVersions: [UUID: String] = [:]
+    private var windowVersion: String? {
+        windowVersions.values.compactMap { AppVersion($0) }.min()?.text
     }
 
     static let enabledKey = "companionEnabled"
@@ -44,7 +52,7 @@ final class CompanionServer {
     @ObservationIgnored private var listener: NWListener?
     @ObservationIgnored private var failedPairings = 0
     @ObservationIgnored private let mutations = CompanionMutationLedger()
-    @ObservationIgnored private var chatListCache: (listRevision: Int, modelRevision: Int, pinned: [String], viewIcons: [String: String], colors: Companion.ModelColors?, pressure: Companion.Pressure?, at: Date, response: HTTPResponse)?
+    @ObservationIgnored private var chatListCache: (listRevision: Int, modelRevision: Int, pinned: [String], viewIcons: [String: String], colors: Companion.ModelColors?, pressure: Companion.Pressure?, window: String?, at: Date, response: HTTPResponse)?
     @ObservationIgnored private var chatListVersion = 0
 
     private final class CachedThumbnail: NSObject {
@@ -467,6 +475,10 @@ final class CompanionServer {
         guard let device = authorize(request) else { return .error(401, "This iPhone isn't paired. Pair it again in the app.") }
         if let index = devices.firstIndex(where: { $0.id == device.id }) {
             devices[index].lastSeen = Date()
+            if request.method == "GET", parts == ["v1", "chats"] {
+                let version = AppVersion(request.headers[AppVersion.header.lowercased()]) ?? .unversioned
+                if devices[index].version != version.text { devices[index].version = version.text; saveDevices() }
+            }
         }
         if parts == ["v1", "push"] {
             if request.method == "DELETE" {
@@ -512,7 +524,7 @@ final class CompanionServer {
                cached.modelRevision == modelRev,
                cached.pinned == pinned,
                cached.viewIcons == viewIcons, cached.colors == colors,
-               samePressure(cached.pressure, pressure),
+               samePressure(cached.pressure, pressure), cached.window == windowVersion,
                now.timeIntervalSince(cached.at) < 60 {
                 if let since, since == cached.listRevision {
                     return .json(Companion.Unchanged(revision: cached.listRevision))
@@ -524,9 +536,11 @@ final class CompanionServer {
             let nextRev = chatListCache.map { max(baseRev, $0.listRevision + 1) } ?? max(1, baseRev)
             var list = CompanionMapper.chatList(model, viewIcons: viewIcons)
             list.modelColors = colors
+            list.version = AppVersion.current.text
+            list.windowVersion = windowVersion
             list.revision = nextRev
             let response = HTTPResponse.json(list)
-            chatListCache = (nextRev, modelRev, pinned, viewIcons, colors, pressure, now, response)
+            chatListCache = (nextRev, modelRev, pinned, viewIcons, colors, pressure, windowVersion, now, response)
             return response
         case ("GET", 2) where parts[1] == "archived":
             // The phone's Archived list: newest archived first, with ?q= words to search by.

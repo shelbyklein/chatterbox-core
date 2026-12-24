@@ -144,6 +144,10 @@ enum Companion {
         var viewIcons: [String: String]? = nil
         /// Absent on earlier Macs. An empty palette still supports synchronization.
         var modelColors: ModelColors? = nil
+        /// The Mac's version (AppVersion.text), and its open window's ("0": from before versions;
+        /// absent: none open). Absent on earlier Macs.
+        var version: String? = nil
+        var windowVersion: String? = nil
     }
 
     /// GET /v1/pressure (socket: operation "pressure"; event "pressure.changed"): how hard the
@@ -1426,6 +1430,8 @@ extension Companion.ChatList {
         viewIcons = try? c.decodeIfPresent([String: String].self, forKey: .viewIcons)
         modelColors = try? c.decodeIfPresent(Companion.ModelColors.self, forKey: .modelColors)
         if modelColors?.isValid == false { modelColors = nil }
+        version = try? c.decodeIfPresent(String.self, forKey: .version)
+        windowVersion = try? c.decodeIfPresent(String.self, forKey: .windowVersion)
     }
 }
 
