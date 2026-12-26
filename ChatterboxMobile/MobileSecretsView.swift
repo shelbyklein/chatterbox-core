@@ -42,9 +42,11 @@ struct MobileSecretsView: View {
                         }
                         .tint(.primary)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(role: .destructive) { removing = item } label: {
+                            // Not .destructive, which slides the row away before you've confirmed.
+                            Button { removing = item } label: {
                                 Label("Delete", systemImage: "trash")
                             }
+                            .tint(.red)
                         }
                     }
                 } footer: {
@@ -83,8 +85,8 @@ struct MobileSecretsView: View {
             }
             .environment(store)
         }
-        .alert("Remove \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
-            Button("Remove", role: .destructive) {
+        .alert("Delete \(removing?.name ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
+            Button("Delete", role: .destructive) {
                 if let item = removing { delete(item) }
             }
             Button("Cancel", role: .cancel) {}
@@ -183,6 +185,7 @@ private struct MobileSecretEditorSheet: View {
     @State private var selectedStudios: Set<UUID> = []
     @State private var variableEdited = false
     @State private var saving = false
+    @State private var confirmingDelete = false
     @State private var error: String?
 
     private var isNew: Bool { existing == nil }
@@ -277,6 +280,21 @@ private struct MobileSecretEditorSheet: View {
                         Text(error).font(.footnote).foregroundStyle(.orange)
                     }
                 }
+
+                if existing != nil {
+                    Section {
+                        Button("Delete Secret", role: .destructive) { confirmingDelete = true }
+                            .frame(maxWidth: .infinity)
+                            .disabled(saving)
+                            .accessibilityIdentifier("secret-delete")
+                    }
+                }
+            }
+            .alert("Delete \(existing?.name ?? "")?", isPresented: $confirmingDelete) {
+                Button("Delete", role: .destructive) { delete() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Deletes $\(existing?.variable ?? "") from your Mac's Keychain. Sessions lose it with their next message.")
             }
             .navigationTitle(isNew ? "Add Secret" : "Edit Secret")
             .navigationBarTitleDisplayMode(.inline)
@@ -302,6 +320,21 @@ private struct MobileSecretEditorSheet: View {
                     selectedStudios = Set(existing.studios)
                     variableEdited = true
                 }
+            }
+        }
+    }
+
+    private func delete() {
+        guard let existing, !saving else { return }
+        saving = true
+        error = nil
+        Task {
+            defer { saving = false }
+            do {
+                onSaved(try await store.deleteSecret(existing.id))
+                dismiss()
+            } catch {
+                self.error = error.localizedDescription
             }
         }
     }
