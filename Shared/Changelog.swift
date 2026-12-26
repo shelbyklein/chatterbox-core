@@ -20,6 +20,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-26", changes: [
+            "Your iPhone and Duo can now get alerts from every Mac they're paired with, not just the first one. With more than one Mac, each alert says which Mac it came from, and tapping it opens the chat on that Mac. Settings → Notifications lists your Macs and says which ones still need setting up to send.",
+        ]),
         Day(id: "2026-12-24", changes: [
             "Replies you've already read on the Mac no longer show as new on the iPhone and Duo. Each phone clears them the next time it checks in with that Mac.",
         ]),

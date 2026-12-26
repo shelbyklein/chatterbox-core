@@ -55,6 +55,12 @@ struct UsageWarning: Equatable {
     /// The share left that was crossed: 0.5, 0.2 or 0.05.
     var left: Double
 
+    /// The same on every Mac signed in to the account, so a phone paired with two shows one.
+    var pushIdentity: String {
+        let period = window.resetsAt.map { String(Int(($0.timeIntervalSince1970 / 1800).rounded())) } ?? "none"
+        return String("usage-\(backend.rawValue)-\(window.id)-\(Int((left * 100).rounded()))-\(period)".prefix(64))
+    }
+
     var title: String { "\(backend.label): \(Int((left * 100).rounded()))% of your \(window.label) limit left" }
     var body: String {
         var parts: [String] = []

@@ -151,7 +151,7 @@ actor APNsProvider {
         do {
             let defaults = AppPreferences.defaults
             let data = try Self.payload(event, previews: defaults.object(forKey: "mobilePushPreviews") as? Bool ?? true,
-                                        sound: defaults.object(forKey: "mobilePushSound") as? Bool ?? true)
+                                        sound: defaults.object(forKey: "mobilePushSound") as? Bool ?? true, host: push.host, label: push.label)
             let code = try await APNsProvider.shared.send(token: push.token, environment: push.environment, payload: data, collapse: identity)
             guard code == 200 else {
                 CompanionServer.shared.clearPush(device.id, token: push.token)
@@ -199,16 +199,35 @@ actor APNsProvider {
         status = "Key saved. Enable notifications on each phone or iPad."
     }
     func removeKey() { PushCredentials.remove(); AppPreferences.defaults.set(false, forKey: "mobilePushConfigured"); status = "Key removed." }
-    static func payload(_ event: Event, previews: Bool, sound: Bool) throws -> Data {
+    /// One alert per phone, even when it's paired twice: the pairing it used last.
+    static func targets(_ devices: [CompanionServer.Device], for event: Event) -> [CompanionServer.Device] {
+        var tokens = Set<String>()
+        return devices.filter { $0.push?.enabled == true && (event.target == nil || $0.id == event.target) }
+            .sorted { ($0.lastSeen ?? $0.pairedAt) > ($1.lastSeen ?? $1.pairedAt) }
+            .filter { tokens.insert($0.push!.token).inserted }
+    }
+    /// An alert with the same id replaces the one before it on the phone. Each Mac counts its
+    /// events from 1, so theirs are told apart by Mac; a usage limit is the account's, so every
+    /// Mac's warning about it is the same one.
+    static func collapseID(_ event: Event, host: String?) -> String {
+        guard let host, event.kind != "usage" else { return event.id }
+        return SHA256.hash(data: Data("\(host)|\(event.id)".utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+    static func payload(_ event: Event, previews: Bool, sound: Bool, host: String? = nil, label: String? = nil) throws -> Data {
         let mediaItems = previews ? Array((event.media ?? []).prefix(4)) : []
         func build(bodyLimit: Int, mediaCount: Int) throws -> Data {
             var aps: [String: Any] = ["alert": ["title": previews ? String(event.title.prefix(120)) : "Chatterbox",
                 "body": previews ? String(event.body.prefix(bodyLimit)) : "Open Chatterbox to see your update."],
                 "thread-id": event.chat?.uuidString ?? "chatterbox"]
+            if let label, !label.isEmpty, var alert = aps["alert"] as? [String: Any] {
+                alert["subtitle"] = label
+                aps["alert"] = alert
+            }
             if sound { aps["sound"] = "default" }
             if mediaCount > 0 { aps["mutable-content"] = 1 }
             var body: [String: Any] = ["aps": aps, "kind": event.kind, "event": event.id]
             if let chat = event.chat { body["chat"] = chat.uuidString }
+            if let host { body["host"] = host }
             if mediaCount > 0 { body["media"] = mediaItems.prefix(mediaCount).map(\.dictionary) }
             return try JSONSerialization.data(withJSONObject: body)
         }
@@ -274,16 +293,16 @@ actor APNsProvider {
             let event = queue.removeFirst()
             guard enabled else { continue }
             let defaults = AppPreferences.defaults
-            let payload: Data
-            do { payload = try Self.payload(event, previews: defaults.object(forKey: "mobilePushPreviews") as? Bool ?? true,
-                sound: defaults.object(forKey: "mobilePushSound") as? Bool ?? true) }
-            catch { status = error.localizedDescription; continue }
-            let targets = CompanionServer.shared.devices.filter { $0.push?.enabled == true && (event.target == nil || $0.id == event.target) }
+            let targets = Self.targets(CompanionServer.shared.devices, for: event)
             if targets.isEmpty { recordDelivery("No paired device has enabled notifications yet.") }
             for device in targets {
                 guard let push = device.push else { continue }
                 do {
-                    let code = try await APNsProvider.shared.send(token: push.token, environment: push.environment, payload: payload, collapse: event.id)
+                    let payload = try Self.payload(event, previews: defaults.object(forKey: "mobilePushPreviews") as? Bool ?? true,
+                                                   sound: defaults.object(forKey: "mobilePushSound") as? Bool ?? true,
+                                                   host: push.host, label: push.label)
+                    let code = try await APNsProvider.shared.send(token: push.token, environment: push.environment, payload: payload,
+                                                                  collapse: Self.collapseID(event, host: push.host))
                     let deviceTag = "\(device.name) (\(push.environment), \(device.id.uuidString.prefix(8)))"
                     if code == 410 {
                         CompanionServer.shared.clearPush(device.id, token: push.token)

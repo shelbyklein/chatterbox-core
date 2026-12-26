@@ -31,6 +31,8 @@ final class NotificationService: UNNotificationServiceExtension {
         guard let chatString = userInfo["chat"] as? String,
               let chatID = UUID(uuidString: chatString),
               let rawMedia = userInfo["media"] as? [[String: Any]],
+              // The saved address is the first Mac's; another Mac's pictures aren't there.
+              (userInfo["host"] as? String ?? "primary") == "primary",
               let access = MobileSharedMedia.loadAccess(),
               !access.hosts.isEmpty else {
             finish(with: mutable)

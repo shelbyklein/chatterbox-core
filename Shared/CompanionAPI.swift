@@ -42,9 +42,22 @@ enum Companion {
         /// sandbox for development installs, production for TestFlight/App Store.
         var environment: String
         var enabled: Bool
+        /// The phone's own key for this Mac. It comes back in each alert ("host"), so a tap opens
+        /// the chat on the Mac that sent it. Missing from older phones.
+        var host: String? = nil
+        /// What the phone calls this Mac, shown on its alerts; only with more than one paired.
+        var label: String? = nil
         var valid: Bool {
             ["sandbox", "production"].contains(environment) && token.range(of: "^[0-9a-fA-F]{64,512}$", options: .regularExpression) != nil
+                && host.map { $0.range(of: "^[0-9a-zA-Z-]{1,64}$", options: .regularExpression) != nil } ?? true
         }
+    }
+
+    /// POST /v1/push's answer. `sends` is whether this Mac has a push key and alerts turned on;
+    /// older Macs leave it out.
+    struct PushReply: Codable {
+        var ok: Bool
+        var sends: Bool? = nil
     }
 
     struct PairRequest: Codable {

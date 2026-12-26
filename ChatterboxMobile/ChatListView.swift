@@ -1534,7 +1534,10 @@ struct ChatListView: View {
                 .id("\(owner.computerKey)-\(chat.id.uuidString)")
                 .environment(owner)
                 .onAppear {
-                    if owner.hostID == nil && isSelected && isAppActive { MobilePushNotifications.shared.readingChat = chat.id }
+                    if isSelected && isAppActive {
+                        MobilePushNotifications.shared.readingChat = chat.id
+                        MobilePushNotifications.shared.readingHost = owner.computerKey
+                    }
                 }
                 .onDisappear {
                     if MobilePushNotifications.shared.readingChat == chat.id { MobilePushNotifications.shared.readingChat = nil }

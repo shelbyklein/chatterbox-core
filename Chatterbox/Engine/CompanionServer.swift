@@ -490,10 +490,11 @@ final class CompanionServer {
                     return .error(400, "Invalid push registration.")
                 }
                 registration.token = registration.token.lowercased()
+                registration.label = registration.label.map { String($0.prefix(60)) }
                 guard let index = devices.firstIndex(where: { $0.id == device.id }) else { return .error(401, "Device revoked.") }
                 devices[index].push = registration
                 saveDevices()
-                return .json(["ok": true])
+                return .json(Companion.PushReply(ok: true, sends: MobilePush.shared.enabled))
             }
         }
         guard let model else { return .error(503, "Chatterbox is starting.") }

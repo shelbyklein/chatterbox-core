@@ -143,6 +143,20 @@ final class MobileHosts {
         return paired.first { $0.directoryChats.contains(where: { $0.id == chatID }) }
     }
 
+    /// Opens a tapped alert's chat on the Mac that sent it. An older Mac's alert doesn't say
+    /// which Mac that is: whichever has the chat, else the first one paired.
+    func openAlert(_ chat: UUID, from host: String?) async {
+        var target = paired.first { $0.computerKey == host }
+        if target == nil, paired.count > 1 {
+            if hostOwning(chatID: chat) == nil { await refreshAll() }
+            target = hostOwning(chatID: chat)
+        }
+        guard let target = target ?? primary ?? paired.first else { return }
+        select(target)
+        target.pendingChatOwnerKey = target.computerKey
+        target.pendingChat = chat
+    }
+
     init() {
         let defaults = AppPreferences.defaults
         let first = MobileStore()
@@ -1242,26 +1256,39 @@ final class MobileStore {
         return try? await raw("/v1/hubs/space-icon?folder=\(encoded)")
     }
 
+    private(set) var pushState = MobilePushState.waiting
     @ObservationIgnored private var syncedPush: Companion.PushRegistration?
     @ObservationIgnored private var lastAttemptedPush: Companion.PushRegistration?
     @ObservationIgnored private var pushSyncing = false
+    @ObservationIgnored private var pushSyncAgain = false
     @ObservationIgnored private var pushChecked = Date.distantPast
     func syncPushRegistration(force: Bool = false) async {
-        guard hostID == nil, isPaired, !pushSyncing else { return }
+        guard isPaired else { return }
+        // Something changed while the last one was on its way: send again after it.
+        guard !pushSyncing else { if force { pushSyncAgain = true }; return }
         let service = MobilePushNotifications.shared
-        guard let registration = service.registration else { return }
+        guard let registration = service.registration(for: self) else { return }
         // A changed token or setting syncs immediately; only retries of the same failed payload back off 30s.
         let changedSinceSync = registration != syncedPush
         let changedSinceAttempt = registration != lastAttemptedPush
         guard force || (changedSinceSync && (changedSinceAttempt || Date().timeIntervalSince(pushChecked) > 30)) else { return }
         pushSyncing = true; pushChecked = Date(); lastAttemptedPush = registration
-        defer { pushSyncing = false }
+        defer {
+            pushSyncing = false
+            if pushSyncAgain {
+                pushSyncAgain = false
+                if service.registration(for: self) != registration { Task { await syncPushRegistration(force: true) } }
+            }
+        }
         do {
             let body = try JSONEncoder().encode(registration)
-            _ = try await raw("/v1/push", method: "POST", body: body)
+            let data = try await raw("/v1/push", method: "POST", body: body)
+            let reply = try? Companion.decoder.decode(Companion.PushReply.self, from: data)
             syncedPush = registration
+            pushState = reply?.sends == false ? .noKey : .connected
             service.synced()
-        } catch { service.syncFailed(error) }
+        } catch is CancellationError {
+        } catch { pushState = .failed(error.localizedDescription) }
     }
 
     @ObservationIgnored private var addressesChecked = Date.distantPast
