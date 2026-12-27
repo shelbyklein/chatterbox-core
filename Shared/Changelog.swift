@@ -21,6 +21,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-27", changes: [
+            "Agent Browser can tick a site's \"Remember me\" box when it signs in for you, so you stay signed in longer. It's a choice for each site and off until you ask an agent to turn it on.",
             "Agents using a website can tell icon-only buttons apart, like a bell, a trash can or a view switch. When they read several pages at once, closed menus and dialogs are left out, so more of what you asked about fits.",
             "Agents get web chores done in fewer steps and with less of your usage. They read a short list of a page's buttons and fields instead of the whole page, see what each click changed, and say what's in the way when something covers a button. They can also use pick-lists, checkboxes, one-time codes and embedded forms.",
             "Agents can do several browser steps in one go, read up to 20 web pages at once, and turn forms and tables into tidy lists. They also keep short tips about each site, so later chats on that Mac don't have to figure out the same quirks again. Passwords and codes are never kept in the tips.",
