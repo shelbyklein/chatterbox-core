@@ -303,6 +303,10 @@ struct ChatView: View {
             if retainedTranscript == nil { model.retainTranscript(session); retainedTranscript = session.id }
             becameShown()
         }
+        // Another chat and straight back can bring this view back without a second onAppear.
+        .onChange(of: switchCoordinator?.generation) {
+            if mainWindow && switchCoordinator?.displayedID == session.id { becameShown() }
+        }
         // The window sizes its sidebar around this chat's right panel (see ChatColumns).
         .preference(key: MainInspectorKey.self, value: mainWindow && inspectorOpen ? inspectorSize : nil)
         .onChange(of: session.id) { _, id in

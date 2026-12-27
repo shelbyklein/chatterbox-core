@@ -9,7 +9,10 @@ final class ChatSwitchTransition {
     private(set) var opacity = 1.0
     private(set) var offset = 0.0
     private(set) var switching = false
-    private var generation = 0
+    /// Counts the switches. The chat on screen watches it, to report itself for each one (ChatView).
+    private(set) var generation = 0
+    /// The chat last put on screen. Kept across switches: going to another chat and straight back,
+    /// before the window redraws, leaves this one on screen, and it doesn't mount a second time.
     private var mountedID: UUID?
 
     func didMount(_ id: UUID) { mountedID = id }
@@ -27,7 +30,6 @@ final class ChatSwitchTransition {
         // Old and new transcripts are still never mounted together. Input waits for the new
         // chat to mount, so a keystroke can't land in the old composer.
         switching = true
-        mountedID = nil
         displayedID = id
         opacity = 1; offset = 0
         do {

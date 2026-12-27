@@ -20,6 +20,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-27", changes: [
+            "On the Mac, clicking another chat and quickly going back no longer leaves the chat locked so you can't type in it.",
+        ]),
         Day(id: "2026-12-26", changes: [
             "Chats on the Mac lists only your independent chats again, and Hubs shows threads from both Macs, each with its computer's icon. The machine filter in the toolbar works in Hubs too. Activity still lists everything.",
             "Chats on iPhone and Duo lists only your independent chats again. Hubs shows threads from both Macs in their Hub and Space, and tapping an alert for a Hub thread opens it in Hubs.",
