@@ -21,6 +21,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-27", changes: [
+            "Agents get web chores done in fewer steps and with less of your usage. They read a short list of a page's buttons and fields instead of the whole page, see what each click changed, and say what's in the way when something covers a button. They can also use pick-lists, checkboxes, one-time codes and embedded forms.",
             "You can attach any type of file from your iPhone or Duo: PDFs, Word and Excel files, zips and more, in a chat or a new one. Tap + → Files. Files you've sent show under your message, and tapping one opens it. Both the phone and the Mac need this update.",
             "Starting a new chat on your iPhone or Duo with only a photo or file, and nothing typed, now sends it. Before, it stayed in the message box.",
             "On the Mac, clicking another chat and quickly going back no longer leaves the chat locked so you can't type in it.",
