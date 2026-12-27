@@ -55,6 +55,30 @@ enum MacChatEntry: Identifiable {
     }
 }
 
+/// The other Mac's threads in a Hub, by the place its service gives them. Hubs are the same on
+/// both Macs (same IDs); Spaces match by their folder under the home folder.
+enum PeerHubThreads {
+    struct Entry: Identifiable {
+        let row: ThreadListing
+        /// The Space's key, or "hub" for the Hub itself.
+        let space: String
+        var id: ThreadListing.ID { row.id }
+    }
+
+    static func entries(_ directory: [ThreadListing], in hub: Hub, spaces: [(key: String, folder: String)]) -> [Entry] {
+        let spaces = spaces.map { ($0.key, RuntimePaths.normalize($0.folder)) }
+        return directory.compactMap { row in
+            guard row.agentID == nil, let place = row.place, place.nested != true else { return nil }
+            let folder = place.localFolder.map(RuntimePaths.normalize)
+            let space = folder.flatMap { folder in
+                spaces.first { $0.1 == folder } ?? spaces.first { folder.hasPrefix($0.1 + "/") }
+            }?.0
+            guard let key = space ?? (place.hubID == hub.id ? "hub" : nil) else { return nil }
+            return Entry(row: row, space: key)
+        }
+    }
+}
+
 /// The other Mac supplies only sidebar metadata. Use the same grid, sizes, model colors,
 /// selection and working indicators as native chats, without resolving local files by UUID.
 struct PeerChatCell: View {

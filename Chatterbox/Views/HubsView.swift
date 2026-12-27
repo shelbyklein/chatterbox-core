@@ -11,8 +11,14 @@ struct HubsSidebarView: View {
     var clearSearch: () -> Void = {}
     var menu: (ChatSession) -> AnyView = { _ in AnyView(EmptyView()) }
     var onDeleteSession: ((ChatSession) -> Void)? = nil
+    /// The other Mac's threads; nil reads them from the live connection.
+    var peers: [ThreadListing]? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.readerStyle) private var readerStyle
+    private var showsLocal: Bool { !Flavor.studioConfigured || MacMachineFilter.shared.showsLocal }
+    private var peerDirectory: [ThreadListing] {
+        peers ?? (MacMachineFilter.shared.showsPeer ? StudioClient.shared.directory : [])
+    }
     private var agentModel: AgentModel { .shared }
     @State private var tagRegistry = ContextTags.load()
     @State private var agentsWidth: CGFloat = 0
@@ -172,6 +178,9 @@ struct HubsSidebarView: View {
             showAllThreads = false
             let spokes = resolvedSpokes(for: hub)
             let threads = allHubThreads(for: hub, spokes: spokes)
+            let client = StudioClient.shared
+            if client.active, client.inChats, model.selectedID == nil,
+               peerThreads(for: hub, spokes: spokes).contains(where: { $0.row.chat == client.selected }) { return }
             if let current = model.selectedID, threads.contains(where: { $0.session.id == current }) {
                 return
             }
@@ -188,7 +197,8 @@ struct HubsSidebarView: View {
                     .font(.callout)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                HubRailBadge(hub: hub, tagRegistry: tagRegistry)
+                HubRailBadge(hub: hub, tagRegistry: tagRegistry, showsLocal: showsLocal,
+                             peersWaiting: peersWaiting(in: hub))
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
             .background(selected ? SessionMarks.selectedFill : .clear, in: RoundedRectangle(cornerRadius: 6))
@@ -245,21 +255,30 @@ struct HubsSidebarView: View {
         let spokes = resolvedSpokes(for: hub)
         let agents = matchingAgents(for: hub, spokes: spokes)
         let threads = allHubThreads(for: hub, spokes: spokes).filter { !model.chatterboxFamilyIDs.contains($0.session.id) }
-        let spaceCounts = Dictionary(grouping: threads, by: \.sourceKey).mapValues(\.count)
+        let items = hubItems(threads, peerThreads(for: hub, spokes: spokes))
+        let spaceCounts = Dictionary(grouping: items, by: \.sourceKey).mapValues(\.count)
         let spaceRows = spacesExpanded ? chunkPairs(spokes, columns: 2) : []
 
         let activeFilter = selectedSpaceFilter.flatMap { key in
             (key == "hub" || spokes.contains(where: { $0.id == key })) ? key : nil
         }
-        let filtered = activeFilter.map { key in threads.filter { $0.sourceKey == key } } ?? threads
+        let filtered = activeFilter.map { key in items.filter { $0.sourceKey == key } } ?? items
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        let searched = query.isEmpty ? filtered : filtered.filter { entry in
-            entry.session.title.localizedCaseInsensitiveContains(query)
-                || entry.sourceName.localizedCaseInsensitiveContains(query)
-                || StudioSessionSummary.note(entry.session, limit: 120).localizedCaseInsensitiveContains(query)
+        let searched = query.isEmpty ? filtered : filtered.filter { item in
+            switch item {
+            case .local(let entry):
+                entry.session.title.localizedCaseInsensitiveContains(query)
+                    || entry.sourceName.localizedCaseInsensitiveContains(query)
+                    || StudioSessionSummary.note(entry.session, limit: 120).localizedCaseInsensitiveContains(query)
+            case .peer(let peer):
+                peer.row.title.localizedCaseInsensitiveContains(query)
+                    || peer.row.label.localizedCaseInsensitiveContains(query)
+                    || (spokes.first { $0.id == peer.space }?.displayLabel.localizedCaseInsensitiveContains(query) ?? false)
+            }
         }
-        let pinnedThreads = searched.filter { model.isPinnedThread($0.session) }
-        let unpinnedThreads = searched.filter { !model.isPinnedThread($0.session) }
+        // Pins are each Mac's own: only this Mac's threads can be pinned here.
+        let pinnedThreads = searched.filter { $0.session.map(model.isPinnedThread) ?? false }
+        let unpinnedThreads = searched.filter { !($0.session.map(model.isPinnedThread) ?? false) }
         let pinnedRows = chunkPairs(pinnedThreads, columns: 2)
         let limit = 20
         let visible = showAllThreads ? unpinnedThreads : Array(unpinnedThreads.prefix(limit))
@@ -299,8 +318,8 @@ struct HubsSidebarView: View {
 
                         ForEach(pinnedRows) { row in
                             HStack(alignment: .top, spacing: 8) {
-                                ForEach(row.items) { entry in
-                                    threadCardItem(entry, in: hub, hubSubfolders: hubSubfolders)
+                                ForEach(row.items) { item in
+                                    hubItem(item, card: true, in: hub, hubSubfolders: hubSubfolders)
                                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                                 }
                                 ForEach(0..<(2 - row.items.count), id: \.self) { _ in
@@ -361,8 +380,8 @@ struct HubsSidebarView: View {
                     } else if threadsAsCards {
                         ForEach(threadRows) { row in
                             HStack(alignment: .top, spacing: 8) {
-                                ForEach(row.items) { entry in
-                                    threadCardItem(entry, in: hub, hubSubfolders: hubSubfolders)
+                                ForEach(row.items) { item in
+                                    hubItem(item, card: true, in: hub, hubSubfolders: hubSubfolders)
                                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                                 }
                                 ForEach(0..<(2 - row.items.count), id: \.self) { _ in
@@ -384,8 +403,8 @@ struct HubsSidebarView: View {
                         }
                     } else {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(visible) { entry in
-                                threadListItem(entry, in: hub, hubSubfolders: hubSubfolders)
+                            ForEach(visible) { item in
+                                hubItem(item, card: false, in: hub, hubSubfolders: hubSubfolders)
                             }
                         }
                         if unpinnedThreads.count > limit {
@@ -414,10 +433,10 @@ struct HubsSidebarView: View {
             // Scroll to the outer row in the lazy stack, including the second
             // card of a pair. Pinned threads always use the card layout.
             let pinned = threads.contains { $0.id == move.threadID && model.isPinnedThread($0.session) }
-            let group = threads.filter { $0.sourceKey == move.spaceID && model.isPinnedThread($0.session) == pinned }
-            guard let index = group.firstIndex(where: { $0.id == move.threadID }) else { return }
+            let group = items.filter { $0.sourceKey == move.spaceID && ($0.session.map(model.isPinnedThread) ?? false) == pinned }
+            guard let index = group.firstIndex(where: { $0.session?.id == move.threadID }) else { return }
             showAllThreads = !pinned && index >= limit
-            let row = pinned || threadsAsCards ? group[index - index % 2].id : move.threadID
+            let row = pinned || threadsAsCards ? group[index - index % 2].id : group[index].id
             DispatchQueue.main.async {
                 guard model.selectedID == move.threadID, selectedSpaceFilter == move.spaceID else { return }
                 proxy.scrollTo(row)
@@ -891,6 +910,61 @@ struct HubsSidebarView: View {
         var sourceIcon: String
     }
 
+    /// A row in the Hub: this Mac's thread, or the other Mac's. Both Macs can have the same chat ID.
+    private enum HubItem: Identifiable {
+        case local(HubThreadEntry)
+        case peer(PeerHubThreads.Entry)
+
+        var id: ThreadListing.ID {
+            switch self {
+            case .local(let entry): .init(computer: Flavor.localComputer, chat: entry.id)
+            case .peer(let peer): peer.id
+            }
+        }
+        var sourceKey: String {
+            switch self {
+            case .local(let entry): entry.sourceKey
+            case .peer(let peer): peer.space
+            }
+        }
+        var session: ChatSession? {
+            if case .local(let entry) = self { return entry.session }
+            return nil
+        }
+    }
+
+    private func peerThreads(for hub: Hub, spokes: [DisplaySpoke]) -> [PeerHubThreads.Entry] {
+        let directory = peerDirectory
+        guard !directory.isEmpty else { return [] }
+        return PeerHubThreads.entries(directory, in: hub, spaces: spokes.compactMap { spoke in
+            spoke.projectFolder.map { (spoke.id, $0) }
+        })
+    }
+
+    /// For the rail's badge. Works out the Hub's Spaces only when something there is waiting.
+    private func peersWaiting(in hub: Hub) -> Int {
+        guard peerDirectory.contains(where: \.waiting) else { return 0 }
+        return peerThreads(for: hub, spokes: resolvedSpokes(for: hub)).count { $0.row.waiting }
+    }
+
+    /// Both Macs' threads in one order: needs you, working, unread, then newest.
+    private func hubItems(_ local: [HubThreadEntry], _ peers: [PeerHubThreads.Entry]) -> [HubItem] {
+        guard !peers.isEmpty else { return local.map(HubItem.local) }
+        let ranked = local.map { (HubItem.local($0), statusRank(for: $0.session), $0.session.lastActivity) }
+            + peers.map { (HubItem.peer($0), $0.row.waiting ? 0 : $0.row.running ? 1 : 3, $0.row.date) }
+        return ranked.sorted { $0.1 != $1.1 ? $0.1 < $1.1 : $0.2 > $1.2 }.map(\.0)
+    }
+
+    @ViewBuilder
+    private func hubItem(_ item: HubItem, card: Bool, in hub: Hub, hubSubfolders: [(name: String, path: String)]) -> some View {
+        switch item {
+        case .local(let entry):
+            if card { threadCardItem(entry, in: hub, hubSubfolders: hubSubfolders) }
+            else { threadListItem(entry, in: hub, hubSubfolders: hubSubfolders) }
+        case .peer(let peer): PeerChatCell(row: peer.row, card: card)
+        }
+    }
+
     private func threadsHeader(count: Int, activeFilterLabel: String?, activeSpoke: DisplaySpoke?, in hub: Hub) -> some View {
         HStack(spacing: 6) {
             Text("Threads")
@@ -1205,6 +1279,7 @@ struct HubsSidebarView: View {
     }
 
     private func allHubThreads(for hub: Hub, spokes: [DisplaySpoke]) -> [HubThreadEntry] {
+        guard showsLocal else { return [] }
         var seen = Set<UUID>()
         var entries: [HubThreadEntry] = []
 
@@ -1495,8 +1570,11 @@ private struct HubRailBadge: View {
     @Environment(AppModel.self) private var model
     let hub: Hub
     let tagRegistry: ContextTagRegistry
+    var showsLocal = true
+    var peersWaiting = 0
 
     private var count: Int {
+        guard showsLocal else { return peersWaiting }
         let agentSessionIDs = Set(AgentModel.shared.agents.map(\.sessionID))
         var seen = Set<UUID>()
         var total = 0
@@ -1541,7 +1619,7 @@ private struct HubRailBadge: View {
                 }
             }
         }
-        return total
+        return total + peersWaiting
     }
 
     var body: some View {

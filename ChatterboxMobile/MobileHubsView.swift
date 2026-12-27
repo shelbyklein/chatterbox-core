@@ -12,13 +12,12 @@ struct MobileHubsView: View {
     let search: String
     let listSearchField: AnyView?
     let listMode: Bool
-    let selectedChatID: UUID?
-    let allChats: [Companion.ChatSummary]
-    let isNewReply: (Companion.ChatSummary) -> Bool
-    let open: (Companion.ChatSummary) -> Void
+    let selectedChat: ThreadListing.ID?
+    let isNewReply: (Companion.ChatSummary, MobileStore) -> Bool
+    let open: (Companion.ChatSummary, MobileStore) -> Void
     let openAgentChat: (UUID) -> Void
     let startNewThread: (_ hubID: UUID, _ spaceFolder: String?) -> Void
-    let chatActions: (Companion.ChatSummary) -> AnyView
+    let chatActions: (Companion.ChatSummary, MobileStore) -> AnyView
 
     @State private var spacesExpanded = true
     @AppStorage("mobileHubSpacesAsPills") private var spacesAsPills = true
@@ -31,23 +30,19 @@ struct MobileHubsView: View {
     private struct NewSpaceTarget: Identifiable {
         let id: UUID
         let name: String
+        let owner: MobileStore
     }
 
     private struct ContextTarget: Identifiable {
         let id = UUID()
         let hubID: UUID
         let spaceFolder: String?
+        let owner: MobileStore
     }
 
-    private var hubs: [Companion.HubSummary] { store.hubList?.hubs ?? [] }
-    private var verticalHubs: [Companion.HubSummary] { hubs.filter { !$0.isPlaybookView } }
-    private var playbookHubs: [Companion.HubSummary] { hubs.filter(\.isPlaybookView) }
-    private var selectedHub: Companion.HubSummary? {
-        selectedHubID.flatMap { id in hubs.first { $0.id == id } }
-    }
-    private var chatByID: [UUID: Companion.ChatSummary] {
-        Dictionary(allChats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    }
+    /// The Mac in use, then the other paired ones.
+    private var stores: [MobileStore] { [store] + otherStores }
+    private var otherStores: [MobileStore] { (store.hosts?.paired ?? []).filter { $0 !== store } }
     private var cardColumns: [GridItem] {
         [GridItem(.adaptive(minimum: sizeClass == .regular ? 175 : 155), spacing: 10, alignment: .top)]
     }
@@ -57,7 +52,8 @@ struct MobileHubsView: View {
     private var needle: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        ScrollView {
+        let hubs = HostedHub.merge(stores)
+        return ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 if let listSearchField { listSearchField }
                 if let problem = store.problem {
@@ -66,9 +62,15 @@ struct MobileHubsView: View {
                         await store.loadHubs(force: true)
                     }
                 }
+                ForEach(otherStores, id: \.computerKey) { mac in
+                    if mac.problem != nil {
+                        Label(mac.computerLabel + " offline · Last known threads", systemImage: "wifi.slash")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if !needle.isEmpty {
-                    searchResults
-                } else if let hub = selectedHub {
+                    searchResults(hubs)
+                } else if let hub = selectedHubID.flatMap({ id in hubs.first { $0.id == id } }) {
                     hubDetail(hub)
                 } else if hubs.isEmpty {
                     if store.hasRefreshedChats {
@@ -82,7 +84,7 @@ struct MobileHubsView: View {
                         ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
                     }
                 } else {
-                    hubIndex
+                    hubIndex(hubs)
                 }
             }
             .padding(16)
@@ -95,6 +97,10 @@ struct MobileHubsView: View {
             if agentHost.latestAgents == nil { _ = try? await agentHost.loadAgents() }
             if agentHost !== store, store.latestAgents == nil { _ = try? await store.loadAgents() }
         }
+        // The Mac in use loads its Hubs with its sessions; the others' come from here.
+        .task(id: otherStores.map { "\($0.computerKey)|\($0.chatListRevision)" }) {
+            for mac in otherStores { await mac.loadHubs() }
+        }
         .onChange(of: selectedHubID) { _, _ in
             selectedSpaceID = pendingSpaceID
             pendingSpaceID = nil
@@ -102,7 +108,7 @@ struct MobileHubsView: View {
         }
         .sheet(item: $viewingContext) { target in
             MobileHubContextSheet(hubID: target.hubID, spaceFolder: target.spaceFolder)
-                .environment(store)
+                .environment(target.owner)
         }
         .sheet(item: $newSpaceHub) { target in
             MobileNewSpaceSheet(hubID: target.id, hubName: target.name) { space in
@@ -114,14 +120,15 @@ struct MobileHubsView: View {
                     withAnimation(.easeOut(duration: 0.2)) { selectedHubID = target.id }
                 }
             }
-            .environment(store)
+            .environment(target.owner)
         }
     }
 
     // MARK: - Hub Index
 
-    private var hubIndex: some View {
-        let byID = chatByID
+    private func hubIndex(_ hubs: [HostedHub]) -> some View {
+        let verticalHubs = hubs.filter { !$0.hub.isPlaybookView }
+        let playbookHubs = hubs.filter(\.hub.isPlaybookView)
         return VStack(alignment: .leading, spacing: 20) {
             if !verticalHubs.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -131,7 +138,7 @@ struct MobileHubsView: View {
                         .padding(.horizontal, 4)
                     LazyVGrid(columns: cardColumns, spacing: 10) {
                         ForEach(verticalHubs) { hub in
-                            hubIndexCard(hub, byID: byID)
+                            hubIndexCard(hub)
                         }
                     }
                 }
@@ -144,7 +151,7 @@ struct MobileHubsView: View {
                         .padding(.horizontal, 4)
                     LazyVGrid(columns: cardColumns, spacing: 10) {
                         ForEach(playbookHubs) { hub in
-                            hubIndexCard(hub, byID: byID)
+                            hubIndexCard(hub)
                         }
                     }
                 }
@@ -152,11 +159,11 @@ struct MobileHubsView: View {
         }
     }
 
-    private func hubIndexCard(_ hub: Companion.HubSummary, byID: [UUID: Companion.ChatSummary]) -> some View {
-        let threads = resolvedThreads(for: hub, byID: byID)
-        let waiting = threads.filter(\.isWaitingOnYou).count
-        let working = threads.filter(\.isRunning).count
-        let newCount = threads.filter(isNewReply).count
+    private func hubIndexCard(_ hosted: HostedHub) -> some View {
+        let hub = hosted.hub, threads = hosted.threads
+        let waiting = threads.filter(\.chat.isWaitingOnYou).count
+        let working = threads.filter { $0.chat.isRunning && !$0.owner.isStale }.count
+        let newCount = threads.filter { isNewReply($0.chat, $0.owner) }.count
         let badge = waiting > 0 ? waiting : newCount
         return Button {
             withAnimation(.easeOut(duration: 0.2)) { selectedHubID = hub.id }
@@ -207,7 +214,7 @@ struct MobileHubsView: View {
         .contextMenu {
             if !hub.isPlaybookView {
                 Button {
-                    newSpaceHub = NewSpaceTarget(id: hub.id, name: hub.name)
+                    newSpaceHub = NewSpaceTarget(id: hub.id, name: hub.name, owner: hosted.owner)
                 } label: {
                     Label("New Space\u{2026}", systemImage: "folder.badge.plus")
                 }
@@ -218,7 +225,7 @@ struct MobileHubsView: View {
                 }
             }
             Button {
-                viewingContext = ContextTarget(hubID: hub.id, spaceFolder: nil)
+                viewingContext = ContextTarget(hubID: hub.id, spaceFolder: nil, owner: hosted.owner)
             } label: {
                 Label("View CONTEXT.md", systemImage: "doc.text")
             }
@@ -227,17 +234,13 @@ struct MobileHubsView: View {
 
     // MARK: - Hub Detail
 
-    private func hubDetail(_ hub: Companion.HubSummary) -> some View {
-        let allHubThreads = resolvedThreads(for: hub)
+    private func hubDetail(_ hosted: HostedHub) -> some View {
+        let hub = hosted.hub
         let activeSpace = selectedSpaceID.flatMap { sid in hub.spaces.first { $0.id == sid } }
-        let displayedThreads: [Companion.ChatSummary] = {
-            if let space = activeSpace {
-                let ids = Set(space.threadIDs)
-                return allHubThreads.filter { ids.contains($0.id) }
-            }
-            return allHubThreads
-        }()
-        let families = ChatListView.families(displayedThreads)
+        let families = HostedHub.families(activeSpace.map { space in
+            let ids = Set(hosted.threads(in: space).map(\.id))
+            return hosted.threads.filter { ids.contains($0.id) }
+        } ?? hosted.threads)
         let visibleFamilies = showAllThreads ? families : Array(families.prefix(20))
         let hubAgents = resolvedAgents(for: hub)
 
@@ -259,7 +262,7 @@ struct MobileHubsView: View {
                 Spacer()
 
                 Button {
-                    viewingContext = ContextTarget(hubID: hub.id, spaceFolder: nil)
+                    viewingContext = ContextTarget(hubID: hub.id, spaceFolder: nil, owner: hosted.owner)
                 } label: {
                     Image(systemName: "doc.text")
                         .font(.body)
@@ -313,7 +316,7 @@ struct MobileHubsView: View {
 
             if !hub.spaces.isEmpty || !hub.isPlaybookView {
                 VStack(alignment: .leading, spacing: 6) {
-                    spacesHeader(hub, filtered: activeSpace != nil)
+                    spacesHeader(hosted, filtered: activeSpace != nil)
                     if spacesExpanded && hub.spaces.isEmpty {
                         Text("No Spaces yet. Add one for each area of work, like Website or Marketing.")
                             .font(.footnote)
@@ -321,9 +324,9 @@ struct MobileHubsView: View {
                             .padding(.horizontal, 2)
                     } else if spacesExpanded {
                         if spacesAsPills {
-                            AboutFlow(spacing: 6) { spaceButtons(in: hub) }
+                            AboutFlow(spacing: 6) { spaceButtons(in: hosted) }
                         } else {
-                            LazyVGrid(columns: spaceColumns, spacing: 10) { spaceButtons(in: hub) }
+                            LazyVGrid(columns: spaceColumns, spacing: 10) { spaceButtons(in: hosted) }
                         }
                     }
                 }
@@ -343,7 +346,7 @@ struct MobileHubsView: View {
                     Spacer(minLength: 0)
                     if let activeSpace, let folder = activeSpace.folder {
                         Button {
-                            viewingContext = ContextTarget(hubID: hub.id, spaceFolder: folder)
+                            viewingContext = ContextTarget(hubID: hub.id, spaceFolder: folder, owner: hosted.owner(of: activeSpace))
                         } label: {
                             Image(systemName: "doc.text")
                                 .font(.body)
@@ -354,7 +357,7 @@ struct MobileHubsView: View {
                         .accessibilityLabel("View guide for \(activeSpace.name)")
                         .accessibilityIdentifier("space-guide")
 
-                        if !hub.isPlaybookView {
+                        if !hub.isPlaybookView, hosted.owner(of: activeSpace) === store {
                             Button {
                                 startNewThread(hub.id, folder)
                             } label: {
@@ -413,7 +416,8 @@ struct MobileHubsView: View {
         }
     }
 
-    private func spacesHeader(_ hub: Companion.HubSummary, filtered: Bool) -> some View {
+    private func spacesHeader(_ hosted: HostedHub, filtered: Bool) -> some View {
+        let hub = hosted.hub
         let count = hub.spaces.count
         return HStack(spacing: 8) {
             Button {
@@ -447,7 +451,7 @@ struct MobileHubsView: View {
             }
             if !hub.isPlaybookView {
                 Button {
-                    newSpaceHub = NewSpaceTarget(id: hub.id, name: hub.name)
+                    newSpaceHub = NewSpaceTarget(id: hub.id, name: hub.name, owner: hosted.owner)
                 } label: {
                     Image(systemName: "plus")
                         .font(.subheadline.weight(.semibold))
@@ -486,18 +490,18 @@ struct MobileHubsView: View {
         }
     }
 
-    private func spaceButtons(in hub: Companion.HubSummary) -> some View {
-        let byID = chatByID
+    private func spaceButtons(in hosted: HostedHub) -> some View {
+        let hub = hosted.hub
         return ForEach(hub.spaces) { space in
-            let threads = space.threadIDs.compactMap { byID[$0] }
+            let threads = hosted.threads(in: space), owner = hosted.owner(of: space)
             let selected = selectedSpaceID == space.id
             Button {
                 filterSpace(selected ? nil : space.id)
             } label: {
                 if spacesAsPills {
-                    spacePill(space, count: threads.count, selected: selected)
+                    spacePill(space, count: threads.count, selected: selected).environment(owner)
                 } else {
-                    spaceCard(space, threads: threads, isSelected: selected)
+                    spaceCard(space, threads: threads, isSelected: selected, owner: owner)
                 }
             }
             .buttonStyle(.plain)
@@ -505,7 +509,7 @@ struct MobileHubsView: View {
             .accessibilityIdentifier("hub-space-\(space.id)")
             .contextMenu {
                 if let folder = space.folder {
-                    if !hub.isPlaybookView {
+                    if !hub.isPlaybookView, owner === store {
                         Button {
                             startNewThread(hub.id, folder)
                         } label: {
@@ -513,7 +517,7 @@ struct MobileHubsView: View {
                         }
                     }
                     Button {
-                        viewingContext = ContextTarget(hubID: hub.id, spaceFolder: folder)
+                        viewingContext = ContextTarget(hubID: hub.id, spaceFolder: folder, owner: owner)
                     } label: {
                         Label("View CONTEXT.md", systemImage: "doc.text")
                     }
@@ -539,13 +543,13 @@ struct MobileHubsView: View {
         .contentShape(Capsule())
     }
 
-    private func spaceCard(_ space: Companion.HubSpaceSummary, threads: [Companion.ChatSummary], isSelected: Bool) -> some View {
-        let waiting = threads.filter(\.isWaitingOnYou).count
-        let working = threads.filter(\.isRunning).count
+    private func spaceCard(_ space: Companion.HubSpaceSummary, threads: [HostedThread], isSelected: Bool, owner: MobileStore) -> some View {
+        let waiting = threads.filter(\.chat.isWaitingOnYou).count
+        let working = threads.filter { $0.chat.isRunning && !$0.owner.isStale }.count
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 MobileHubSpaceIcon(folder: space.folder, iconSymbol: space.iconSymbol, iconRevision: space.iconRevision)
-                    .environment(store)
+                    .environment(owner)
                 Spacer(minLength: 2)
                 if working > 0 {
                     Circle().fill(Color.green).frame(width: 6, height: 6)
@@ -597,10 +601,11 @@ struct MobileHubsView: View {
     // MARK: - Threads List / Cards
 
     @ViewBuilder
-    private func threadsList(_ families: [ChatListView.Family], showSpacePill: Bool) -> some View {
+    private func threadsList(_ families: [HostedChatFamily], showSpacePill: Bool) -> some View {
         if listMode {
             LazyVStack(spacing: 0) {
-                ForEach(families) { family in
+                ForEach(families) { item in
+                    let family = item.family, owner = item.owner
                     VStack(alignment: .leading, spacing: 6) {
                         if showSpacePill, let space = family.parent.spaceName, !space.isEmpty {
                             Text(space)
@@ -611,16 +616,17 @@ struct MobileHubsView: View {
                                 .background(Capsule().fill(Color.primary.opacity(0.06)))
                                 .padding(.leading, 26)
                         }
-                        ChatRow(chat: family.parent) { open(family.parent) }
-                            .contextMenu { chatActions(family.parent) }
+                        ChatRow(chat: family.parent) { open(family.parent, owner) }
+                            .contextMenu { chatActions(family.parent, owner) }
                         if !family.children.isEmpty {
-                            MobileSidequestIcons(quests: family.children, open: open)
-                                .opacity(store.isStale ? 0.3 : 1)
+                            MobileSidequestIcons(quests: family.children) { open($0, owner) }
+                                .opacity(owner.isStale ? 0.3 : 1)
                                 .padding(.leading, 26)
                         }
                     }
                     .padding(12)
-                    if family.id != families.last?.id {
+                    .environment(owner)
+                    if item.id != families.last?.id {
                         Divider().padding(.leading, 38)
                     }
                 }
@@ -632,15 +638,16 @@ struct MobileHubsView: View {
                 items: families,
                 columns: cardColumns,
                 spacing: 10,
-                isFullWidth: { family in
-                    !family.children.isEmpty && cardExpansion.isExpanded(family.parent.id, host: store.computerKey)
+                isFullWidth: { item in
+                    !item.family.children.isEmpty && cardExpansion.isExpanded(item.family.parent.id, host: item.owner.computerKey)
                 }
-            ) { family in
+            ) { item in
+                let family = item.family, owner = item.owner
                 let chat = family.parent
-                let selected = sizeClass == .regular && selectedChatID == chat.id
+                let selected = sizeClass == .regular && selectedChat == item.id
                 let childWaiting = family.children.contains(where: \.isWaitingOnYou)
-                let childWorking = !store.isStale && family.children.contains(where: \.isRunning)
-                let childUnread = family.children.contains(where: isNewReply)
+                let childWorking = !owner.isStale && family.children.contains(where: \.isRunning)
+                let childUnread = family.children.contains { isNewReply($0, owner) }
                 let workingTint = family.children.first(where: \.isRunning).map { MobileConversationStyle.accent(for: $0.displayBackend) } ?? .secondary
                 let displayChat: Companion.ChatSummary = {
                     var copy = chat
@@ -654,10 +661,11 @@ struct MobileHubsView: View {
                 let spaceLabel = showSpacePill ? chat.spaceName : nil
                 if family.children.isEmpty {
                     ChatCard(chat: displayChat, showsThumbnail: false, selected: selected,
-                             isNew: isNewReply(chat), status: spaceLabel) { open(chat) }
-                        .contextMenu { chatActions(chat) }
+                             isNew: isNewReply(chat, owner), status: spaceLabel) { open(chat, owner) }
+                        .contextMenu { chatActions(chat, owner) }
+                        .environment(owner)
                 } else {
-                    let expanded = cardExpansion.isExpanded(chat.id, host: store.computerKey)
+                    let expanded = cardExpansion.isExpanded(chat.id, host: owner.computerKey)
                     MobileFamilyCard(
                         parentID: chat.id,
                         childCount: family.children.count,
@@ -670,14 +678,15 @@ struct MobileHubsView: View {
                         hasUnreadChild: childUnread,
                         workingTint: workingTint,
                         accessibilityID: "family-\(chat.id.uuidString)",
-                        onToggle: { cardExpansion.toggle(chat.id, host: store.computerKey) }
+                        onToggle: { cardExpansion.toggle(chat.id, host: owner.computerKey) }
                     ) {
                         ChatCard(chat: displayChat, showsThumbnail: false, selected: selected,
-                                 isNew: isNewReply(chat), status: spaceLabel, embedded: true) { open(chat) }
-                            .contextMenu { chatActions(chat) }
+                                 isNew: isNewReply(chat, owner), status: spaceLabel, embedded: true) { open(chat, owner) }
+                            .contextMenu { chatActions(chat, owner) }
                     } nested: {
-                        MobileSidequestIcons(quests: family.children, fullWidth: true, open: open)
+                        MobileSidequestIcons(quests: family.children, fullWidth: true) { open($0, owner) }
                     }
+                    .environment(owner)
                 }
             }
         }
@@ -685,34 +694,35 @@ struct MobileHubsView: View {
 
     // MARK: - Search across Hubs, Spaces, and Threads
 
-    private var searchResults: some View {
+    private func searchResults(_ hubs: [HostedHub]) -> some View {
         let words = needle.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        let matchedHubs = hubs.filter { hub in
+        let matchedHubs = hubs.filter { hosted in
+            let hub = hosted.hub
             let hay = ([hub.name, hub.summary ?? ""] + hub.spaces.map(\.name)).joined(separator: " ").lowercased()
             return words.allSatisfy(hay.contains)
         }
-        let hubThreadIDs = Set(hubs.flatMap(\.threadIDs))
-        let matchedThreads = allChats.filter { chat in
-            guard hubThreadIDs.contains(chat.id) || chat.hubID != nil else { return false }
+        var seen: Set<ThreadListing.ID> = []
+        let matchedThreads = hubs.flatMap(\.threads).filter { thread in
+            guard seen.insert(thread.id).inserted else { return false }
+            let chat = thread.chat
             let hay = [chat.title, chat.hubName ?? "", chat.spaceName ?? "", chat.project ?? "", chat.subtitle ?? ""]
                 .joined(separator: " ").lowercased()
             return words.allSatisfy(hay.contains)
-        }.sorted { $0.updatedAt > $1.updatedAt }
+        }.sorted { $0.chat.updatedAt > $1.chat.updatedAt }
 
-        let byID = chatByID
         return VStack(alignment: .leading, spacing: 16) {
             if !matchedHubs.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("HUBS").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 4)
                     LazyVGrid(columns: cardColumns, spacing: 10) {
-                        ForEach(matchedHubs) { hub in hubIndexCard(hub, byID: byID) }
+                        ForEach(matchedHubs) { hub in hubIndexCard(hub) }
                     }
                 }
             }
             if !matchedThreads.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("THREADS").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.horizontal, 4)
-                    threadsList(ChatListView.families(matchedThreads), showSpacePill: true)
+                    threadsList(HostedHub.families(matchedThreads), showSpacePill: true)
                 }
             }
             if matchedHubs.isEmpty && matchedThreads.isEmpty {
@@ -723,22 +733,6 @@ struct MobileHubsView: View {
     }
 
     // MARK: - Helpers
-
-    private func resolvedThreads(for hub: Companion.HubSummary, byID: [UUID: Companion.ChatSummary]? = nil) -> [Companion.ChatSummary] {
-        let lookup = byID ?? chatByID
-        var result: [Companion.ChatSummary] = []
-        var seen: Set<UUID> = []
-        for id in hub.threadIDs where seen.insert(id).inserted {
-            if let chat = lookup[id] { result.append(chat) }
-        }
-        // Also catch any newly created threads whose hubID matches before /v1/hubs catches up.
-        if !hub.isPlaybookView {
-            for chat in allChats where chat.hubID == hub.id && chat.agentID == nil && seen.insert(chat.id).inserted {
-                result.append(chat)
-            }
-        }
-        return result
-    }
 
     private func resolvedAgents(for hub: Companion.HubSummary) -> [Companion.Agent] {
         guard let ids = hub.agentIDs, !ids.isEmpty else { return [] }

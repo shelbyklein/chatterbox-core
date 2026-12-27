@@ -284,8 +284,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         model.showingAutomations = false
         model.showingArchive = false
         if !model.showingActivity {
-            model.showingAgentsSidebar = session.record.agentID != nil
-            model.showingChatsSidebar = session.record.agentID == nil && session.record.projectFolder == nil && session.record.studioID == nil
+            model.showSidebar(listing: session)
         }
         model.selectedID = session.id
         markSeen(session.id)

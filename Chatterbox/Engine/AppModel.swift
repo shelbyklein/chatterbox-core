@@ -106,8 +106,10 @@ final class AppModel {
         showingAgentBrowser = false
         issueBoardFolder = nil
         showingSettings = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; showingHubs = false
+        let independent = view == .chats ? Set(independentChats.map(\.id)) : []
         let candidates = activeSessions.filter { session in
             Self.view(of: session) == view &&
+            (view != .chats || independent.contains(session.id)) &&
             (view != .studios || activeStudios.contains(where: { $0.id == session.record.studioID })) &&
             (view != .agents || session.record.automationID == nil)
         }
@@ -568,6 +570,26 @@ final class AppModel {
                 && !(session.record.hubID.map(hubIDs.contains) ?? false)
         }
         return ordered(chats, by: ProjectSort.currentForChats, name: \.title)
+    }
+
+    /// What the Chats sidebar lists: `sidebarChats`, less the sidequests filed there whose
+    /// thread is in a Hub, project or Agent. A nested thread goes where its parent is.
+    var independentChats: [ChatSession] {
+        let chats = sidebarChats
+        let ids = Set(chats.map(\.id))
+        return chats.filter { chat in nestingRoot(of: chat).map { ids.contains($0.id) } ?? true }
+    }
+
+    /// Opens the sidebar `session` is listed in, for the places that jump straight to a thread
+    /// (the menu bar, an alert).
+    func showSidebar(listing session: ChatSession) {
+        let root = nestingRoot(of: session) ?? session
+        if root.record.agentID == nil, let hub = root.record.hubID, activeHubs.contains(where: { $0.id == hub }) {
+            showHubs(selecting: hub)
+            return
+        }
+        showingAgentsSidebar = session.record.agentID != nil
+        showingChatsSidebar = session.record.agentID == nil && session.record.projectFolder == nil && session.record.studioID == nil
     }
 
     var orderedChatCategories: [ChatCategory] { chatCategories.orderedCategories }

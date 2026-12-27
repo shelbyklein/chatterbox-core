@@ -20,6 +20,9 @@ struct ThreadListing: Codable, Identifiable, Equatable {
     var tags: [String]? = nil
     /// Non-nil when this peer thread is an Agent's main conversation (excluded from Chats sidebar).
     var agentID: UUID? = nil
+    /// Nil until the other Mac says (an older service, or a list saved before this).
+    var place: ThreadPlace? = nil
+    var isIndependentChat: Bool { agentID == nil && place?.chat == true }
     var id: ID { ID(computer: computer, chat: chat) }
 
     static func sorted(_ lists: [[Self]], matching query: String) -> [Self] {

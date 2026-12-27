@@ -21,6 +21,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-26", changes: [
+            "Chats on the Mac lists only your independent chats again, and Hubs shows threads from both Macs, each with its computer's icon. The machine filter in the toolbar works in Hubs too. Activity still lists everything.",
+            "Chats on iPhone and Duo lists only your independent chats again. Hubs shows threads from both Macs in their Hub and Space, and tapping an alert for a Hub thread opens it in Hubs.",
             "Setting up phone alerts on a Mac no longer needs a separate Keychain approval for the background service. Importing the push key, or clicking Authorize Keychain Access, gives access to Chatterbox and its background service only.",
             "You can delete a secret from your iPhone or Duo: open it in Settings → Secrets and tap Delete Secret at the bottom. Swiping left on it still works too.",
             "Your iPhone and Duo can now get alerts from every Mac they're paired with, not just the first one. With more than one Mac, each alert says which Mac it came from, and tapping it opens the chat on that Mac. Settings → Notifications lists your Macs and says which ones still need setting up to send.",

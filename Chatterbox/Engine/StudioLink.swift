@@ -39,6 +39,7 @@ struct StudioThread: Decodable, Identifiable, Equatable {
     let summary: Summary?
     let totalCount: Int?
     let pendingItems: [Message]?
+    var place: ThreadPlace? = nil
     var id: UUID { record.id }
     var title: String {
         if let title = record.title, !title.isEmpty { return title }
@@ -377,7 +378,7 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
                     // Re-read the verified catalog on the sync cadence, between RPCs.
                     if !Flavor.onStudio && Date().timeIntervalSince(self.connectedAt) >= 300 { self.disconnect() }
                     try self.connect()
-                    let all: [StudioThread] = try self.call("list", ["summaryOnly":true])
+                    let all: [StudioThread] = try self.call("list", ["summaryOnly":true, "places":true])
                     let threads = all.filter { $0.record.archivedAt == nil }.sorted { $0.record.updatedAt > $1.record.updatedAt }
                     let pressure: StudioReading? = Flavor.onStudio ? nil : try self.optionalCall("pressure", [:], id: UUID())
                     var detail: StudioThread?

@@ -22,7 +22,7 @@ final class StudioClient {
             ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer,
                           chat: row.id, title: row.title, backend: row.backend, date: row.record.updatedAt,
                           running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags,
-                          agentID: row.record.assistantID)
+                          agentID: row.record.assistantID, place: row.place)
         }
         await saveDirectory(entries)
     }
@@ -319,7 +319,7 @@ final class StudioClient {
         let entry = ThreadListing(computer: Flavor.otherComputer, label: Flavor.otherComputer, chat: row.id,
                                   title: row.title, backend: row.backend, date: row.record.updatedAt,
                                   running: row.running, waiting: row.waiting, category: row.record.chatCategoryID, tags: row.record.tags,
-                                  agentID: row.record.assistantID)
+                                  agentID: row.record.assistantID, place: row.place)
         await saveDirectory([entry] + directory.filter { $0.chat != row.id })
         directoryError = nil
         select(row.id)

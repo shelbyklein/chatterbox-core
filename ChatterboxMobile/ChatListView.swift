@@ -517,8 +517,8 @@ struct ChatListView: View {
 
     /// On a closed Duo the system moves bar items into its side rail. Keep the menu
     /// there and give the title and actions the full width above the list.
-    private var allComputers: Bool { (page == .all || page == .projects) && multiHost }
-    private var showsComputerFilter: Bool { (page == .all || page == .activity) && multiHost }
+    private var allComputers: Bool { (page == .all || page == .chats || page == .projects) && multiHost }
+    private var showsComputerFilter: Bool { (page == .all || page == .chats || page == .activity) && multiHost }
 
     private func configuredSidebar(railWidth: CGFloat? = nil) -> some View {
         let searchPrompt = selectedComputerLabel.map { "Search \($0)" }
@@ -597,10 +597,9 @@ struct ChatListView: View {
                 search: search,
                 listSearchField: listSearchField,
                 listMode: studioListMode,
-                selectedChatID: selection,
-                allChats: allChats,
-                isNewReply: isNewReply,
-                open: open,
+                selectedChat: selection.map { .init(computer: detailOwner.computerKey, chat: $0) },
+                isNewReply: { isNewReply($0, on: $1) },
+                open: { open($0, on: $1) },
                 openAgentChat: { sessionID in
                     if let chat = allChats.first(where: { $0.id == sessionID }) {
                         open(chat)
@@ -615,7 +614,7 @@ struct ChatListView: View {
                 startNewThread: { hubID, spaceFolder in
                     if !creatingChat { newChatDestination = MobileChatDestination(hub: hubID, spaceFolder: spaceFolder) }
                 },
-                chatActions: { chat in AnyView(chatActions(chat)) }
+                chatActions: { chat, owner in AnyView(chatActions(chat, on: owner)) }
             )
             .environment(store)
         } else if showingChatterbox, let target = chatterboxTarget {
@@ -875,7 +874,7 @@ struct ChatListView: View {
         let computers = projectsOnly
             ? hosts.paired
             : hosts.paired.filter { hosts.chatComputerFilter.isEmpty || $0.computerKey == hosts.chatComputerFilter }
-        let sections = HostedChatFamily.groups(computers, search: search, sort: sort, projectsOnly: projectsOnly)
+        let sections = HostedChatFamily.groups(computers, search: search, sort: sort, kind: page == .all ? nil : page.kind)
         ForEach(computers, id: \.computerKey) { mac in
             if mac.problem != nil {
                 Label(mac.computerLabel + " offline · Last known threads", systemImage: "wifi.slash")
@@ -889,7 +888,8 @@ struct ChatListView: View {
                 ContentUnavailableView(
                     projectsOnly ? "No Projects" : "No Chats",
                     systemImage: projectsOnly ? page.icon(in: store) : "bubble.left.and.bubble.right",
-                    description: projectsOnly ? Text("Projects you open on your Macs show up here.") : nil
+                    description: Text(projectsOnly ? "Projects you open on your Macs show up here."
+                                      : "Chats outside a Hub or project show up here.")
                 )
             } else {
                 ContentUnavailableView.search(text: search)
@@ -1315,8 +1315,9 @@ struct ChatListView: View {
         }
     }
 
-    private func isNewReply(_ chat: Companion.ChatSummary) -> Bool {
-        (store.chatList?.activity ?? []).contains { $0.chatID == chat.id && store.seenReplies.isNew($0) }
+    private func isNewReply(_ chat: Companion.ChatSummary) -> Bool { isNewReply(chat, on: store) }
+    private func isNewReply(_ chat: Companion.ChatSummary, on owner: MobileStore) -> Bool {
+        (owner.chatList?.activity ?? []).contains { $0.chatID == chat.id && owner.seenReplies.isNew($0) }
     }
 
     private func header(_ group: Companion.ChatGroup) -> some View {

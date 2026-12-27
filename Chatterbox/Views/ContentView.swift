@@ -149,7 +149,7 @@ struct ContentView: View {
                 .padding(.horizontal, 12).padding(.bottom, 8)
                 .accessibilityIdentifier("session-loading-status")
             }
-            if (model.showingActivity || model.showingChatsSidebar) && Flavor.studioConfigured && machineFilter.showsPeer,
+            if (model.showingActivity || model.showingChatsSidebar || model.showingHubs) && Flavor.studioConfigured && machineFilter.showsPeer,
                let problem = StudioClient.shared.directoryError {
                 Label(ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer) + " offline · Last known threads", systemImage: "wifi.slash")
                     .font(.caption).foregroundStyle(.secondary).help(problem).padding(.bottom, 6)
@@ -1047,18 +1047,14 @@ extension ContentView {
     // MARK: Lists
 
     private var chatRoots: [ChatSession] {
-        guard Flavor.studioConfigured else { return model.sidebarChats }
-        guard computerFilter != Flavor.otherComputer else { return [] }
-        let roots = model.activeSessions.filter {
-            !model.chatterboxFamilyIDs.contains($0.id) && !model.hasVisibleSidechatParent($0) && $0.record.worktreeOf == nil
-        }
-        return model.ordered(roots, by: chatSort, name: \.title)
+        guard !Flavor.studioConfigured || computerFilter != Flavor.otherComputer else { return [] }
+        return model.independentChats
     }
 
     private var peerChats: [ThreadListing] {
         guard Flavor.studioConfigured, computerFilter != Flavor.localComputer else { return [] }
         return StudioClient.shared.directory.filter { row in
-            guard row.agentID == nil else { return false }
+            guard row.isIndependentChat else { return false }
             let tags = row.tags ?? []
             if !activeTags.isEmpty && !tags.contains(where: isActive) { return false }
             let age = Date().timeIntervalSince(row.date)
