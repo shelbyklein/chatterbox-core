@@ -1330,7 +1330,7 @@ enum Companion {
 
     struct SendRequest: Codable {
         var text: String
-        /// Images sent with the message, such as a sketch (PNG or JPEG).
+        /// Files sent with the message, of any type: pictures, a sketch, videos, documents.
         var images: [Upload]? = nil
         /// Stop the agent and send this right away ("Send Now"), rather than adding it to
         /// the reply in progress.

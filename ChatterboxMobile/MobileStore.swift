@@ -1477,10 +1477,7 @@ final class MobileStore {
         let state = composer(for: item.chatID)
         state.text = SendDelayPreference.combine(item.text, with: state.text)
         if !item.images.isEmpty {
-            let restored: [PendingImage] = item.images.compactMap { upload in
-                let preview = UIImage(data: upload.data) ?? UIImage(systemName: "doc.fill") ?? UIImage()
-                return PendingImage(preview: preview, upload: upload)
-            }
+            let restored = item.images.map { PendingImage.picked(from: $0.data, name: $0.name) }
             if !restored.isEmpty { state.images.insert(contentsOf: restored, at: 0) }
         }
     }

@@ -4,13 +4,16 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// An image or video waiting to go with the next message.
+/// An image, video or other file waiting to go with the next message.
 struct PendingImage: Identifiable {
     let id = UUID()
     var preview: UIImage
     var upload: Companion.Upload
     var isVideo = false
     var durationText: String? = nil
+    /// Neither a picture nor a video (MobileFiles.swift): shown by a symbol, or a PDF's first page.
+    var fileSymbol: String? = nil
+    var isFile = false
 
     static func make(from data: Data, name: String) -> PendingImage? {
         let options: [CFString: Any] = [
@@ -757,27 +760,9 @@ struct ChatDetailView: View {
             guard !picks.isEmpty else { return }
             Task { await addPhotos(picks) }
         }
-        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.image, .movie], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
-            for url in urls {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                   exceedsFileLimit(size, name: url.lastPathComponent) { continue }
-                let ext = url.pathExtension.lowercased()
-                let utType = UTType(filenameExtension: ext)
-                let isVideo = MediaKind.videoExtensions.contains(ext) || utType?.conforms(to: .movie) == true || utType?.conforms(to: .video) == true
-                if isVideo {
-                    let temp = FileManager.default.temporaryDirectory.appendingPathComponent("file-\(UUID().uuidString).\(ext.isEmpty ? "mp4" : ext)")
-                    let copied = (try? FileManager.default.copyItem(at: url, to: temp)) != nil
-                    if copied { Task { await addVideo(at: temp, name: url.lastPathComponent) } }
-                    else { attachmentProblem = "Couldn't read \(url.lastPathComponent)." }
-                } else {
-                    let data = try? Data(contentsOf: url)
-                    if let data { addImage(data, name: url.lastPathComponent) }
-                    else { attachmentProblem = "Couldn't read \(url.lastPathComponent)." }
-                }
-            }
+            addFiles(urls)
         }
         // Images dragged in from Photos or Files (Split View on iPad).
         .dropDestination(for: Data.self) { items, _ in
@@ -2108,6 +2093,35 @@ struct ChatDetailView: View {
         photoPicks = []
     }
 
+    /// Anything picked in the Files app. Access to the files is asked for right away, while the
+    /// picker's grant is fresh, and given back once they're read.
+    private func addFiles(_ urls: [URL]) {
+        let picked = urls.map { (url: $0, scoped: $0.startAccessingSecurityScopedResource()) }
+        preparingVideos += 1
+        Task {
+            defer { preparingVideos -= 1 }
+            for (url, scoped) in picked {
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let name = url.lastPathComponent
+                do {
+                    if PendingImage.isVideo(name) {
+                        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, exceedsFileLimit(size, name: name) { continue }
+                        let ext = url.pathExtension.lowercased()
+                        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("file-\(UUID().uuidString).\(ext.isEmpty ? "mp4" : ext)")
+                        guard (try? FileManager.default.copyItem(at: url, to: temp)) != nil else {
+                            throw MobileError(message: "Couldn't read \(name).")
+                        }
+                        await addVideo(at: temp, name: name)
+                    } else {
+                        let file = try await PendingImage.load(url)
+                        guard !exceedsFileLimit(file.upload.data.count, name: file.upload.name) else { continue }
+                        pendingImages.append(file)
+                    }
+                } catch { attachmentProblem = error.localizedDescription }
+            }
+        }
+    }
+
     /// Only the preview is scaled. The upload keeps the original container, tracks and bytes.
     private func addVideo(at url: URL, name: String) async {
         preparingVideos += 1
@@ -2318,7 +2332,7 @@ struct ChatDetailView: View {
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(uiColor: .secondarySystemBackground)))
     }
 
-    /// Images and videos waiting to be sent, mirroring desktop's compact horizontal AttachmentChip
+    /// Images, videos and files waiting to be sent, mirroring desktop's compact horizontal AttachmentChip
     /// (`[28×28 thumb | name | ✎ | ⊗]`): tap an image chip to add notes/markup, tap × to drop one.
     private var pendingTray: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -2343,6 +2357,8 @@ struct ChatDetailView: View {
                                     .truncationMode(.middle)
                                     .frame(maxWidth: 160, alignment: .leading)
                             }
+                        } else if pending.isFile {
+                            PendingFileLabel(pending: pending)
                         } else {
                             Button { annotatingPending = pending } label: {
                                 HStack(spacing: 6) {

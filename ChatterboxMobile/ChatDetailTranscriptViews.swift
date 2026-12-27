@@ -415,10 +415,13 @@ struct ItemRow: View, Equatable {
             }
             .frame(maxWidth: .infinity, alignment: item.kind == .user ? .trailing : .leading)
         }
-        // Videos you sent from the Mac.
+        // Videos you sent, and files of any other type.
         if item.kind == .user {
-            ForEach(item.attachments.filter { !$0.isImage && RemoteMedia.isMedia($0) }) { file in
+            ForEach(item.attachments.filter { !$0.isImage && RemoteMedia.isMedia($0) && !MobileFileButton.shows($0) }) { file in
                 RemoteMedia(file: file, chat: chat)
+            }
+            ForEach(item.attachments.filter(MobileFileButton.shows)) { file in
+                MobileFileButton(file: file, chat: chat)
             }
         }
     }

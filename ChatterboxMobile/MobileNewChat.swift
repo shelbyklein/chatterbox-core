@@ -470,27 +470,9 @@ struct MobileNewChatSheet: View {
                 guard !picks.isEmpty else { return }
                 Task { await addPhotos(picks) }
             }
-            .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.image, .movie], allowsMultipleSelection: true) { result in
+            .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
                 guard case .success(let urls) = result else { return }
-                for url in urls {
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-                       exceedsFileLimit(size, name: url.lastPathComponent) { continue }
-                    let ext = url.pathExtension.lowercased()
-                    let utType = UTType(filenameExtension: ext)
-                    let isVideo = MediaKind.videoExtensions.contains(ext) || utType?.conforms(to: .movie) == true || utType?.conforms(to: .video) == true
-                    if isVideo {
-                        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("file-\(UUID().uuidString).\(ext.isEmpty ? "mp4" : ext)")
-                        let copied = (try? FileManager.default.copyItem(at: url, to: temp)) != nil
-                        if copied { Task { await addVideo(at: temp, name: url.lastPathComponent) } }
-                        else { attachmentProblem = "Couldn't read \(url.lastPathComponent)." }
-                    } else {
-                        let data = try? Data(contentsOf: url)
-                        if let data { addImage(data, name: url.lastPathComponent) }
-                        else { attachmentProblem = "Couldn't read \(url.lastPathComponent)." }
-                    }
-                }
+                addFiles(urls)
             }
             .dropDestination(for: Data.self) { items, _ in
                 let before = pendingImages.count
@@ -636,6 +618,8 @@ struct MobileNewChatSheet: View {
                                     .truncationMode(.middle)
                                     .frame(maxWidth: 160, alignment: .leading)
                             }
+                        } else if pending.isFile {
+                            PendingFileLabel(pending: pending)
                         } else {
                             Button { typing = false; annotatingPending = pending } label: {
                                 HStack(spacing: 6) {
@@ -807,8 +791,9 @@ struct MobileNewChatSheet: View {
                         // Creation succeeded. Don't offer another Send into a different chat.
                         if hasContent {
                             let draft = store.composer(for: detail.summary.id)
-                            draft.text = message
+                            // Attachments first: a draft emptied of text with nothing attached is let go.
                             draft.images = pendingImages
+                            draft.text = message
                         }
                         problem = error.localizedDescription
                         unpromotedChat = detail
@@ -818,8 +803,9 @@ struct MobileNewChatSheet: View {
                 }
                 if hasContent {
                     let draft = store.composer(for: detail.summary.id)
-                    draft.text = message
+                    // Attachments first: a draft emptied of text with nothing attached is let go.
                     draft.images = pendingImages
+                    draft.text = message
                     draft.sendPending = true
                 }
                 openCreated(detail)
@@ -877,6 +863,35 @@ struct MobileNewChatSheet: View {
             }
         }
         photoPicks = []
+    }
+
+    /// Anything picked in the Files app. Access to the files is asked for right away, while the
+    /// picker's grant is fresh, and given back once they're read.
+    private func addFiles(_ urls: [URL]) {
+        let picked = urls.map { (url: $0, scoped: $0.startAccessingSecurityScopedResource()) }
+        preparingVideos += 1
+        Task {
+            defer { preparingVideos -= 1 }
+            for (url, scoped) in picked {
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let name = url.lastPathComponent
+                do {
+                    if PendingImage.isVideo(name) {
+                        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, exceedsFileLimit(size, name: name) { continue }
+                        let ext = url.pathExtension.lowercased()
+                        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("file-\(UUID().uuidString).\(ext.isEmpty ? "mp4" : ext)")
+                        guard (try? FileManager.default.copyItem(at: url, to: temp)) != nil else {
+                            throw MobileError(message: "Couldn't read \(name).")
+                        }
+                        await addVideo(at: temp, name: name)
+                    } else {
+                        let file = try await PendingImage.load(url)
+                        guard !exceedsFileLimit(file.upload.data.count, name: file.upload.name) else { continue }
+                        pendingImages.append(file)
+                    }
+                } catch { attachmentProblem = error.localizedDescription }
+            }
+        }
     }
 
     private func addVideo(at url: URL, name: String) async {

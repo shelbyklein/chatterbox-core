@@ -21,6 +21,8 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-27", changes: [
+            "You can attach any type of file from your iPhone or Duo: PDFs, Word and Excel files, zips and more, in a chat or a new one. Tap + → Files. Files you've sent show under your message, and tapping one opens it. Both the phone and the Mac need this update.",
+            "Starting a new chat on your iPhone or Duo with only a photo or file, and nothing typed, now sends it. Before, it stayed in the message box.",
             "On the Mac, clicking another chat and quickly going back no longer leaves the chat locked so you can't type in it.",
         ]),
         Day(id: "2026-12-26", changes: [

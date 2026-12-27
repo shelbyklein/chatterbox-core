@@ -84,20 +84,27 @@ enum Attachments {
         return try importImage(at: temp, name: name)
     }
 
-    /// Imports an upload from the phone: videos keep their extensions and images are identified by content.
+    /// Imports an upload from the phone, any type of file: pictures are identified by content, and
+    /// everything else is kept as sent under its own name.
     static func importUploadData(_ data: Data, name: String) throws -> Attachment {
         let ext = (name as NSString).pathExtension.lowercased()
         let type = ext.isEmpty ? nil : UTType(filenameExtension: ext)
+        if isPicture(data, named: type) { return try importImageData(data, name: name) }
         let isVideo = MediaKind.videoExtensions.contains(ext) || type?.conforms(to: .movie) == true || type?.conforms(to: .video) == true
-        if isVideo {
-            let finalExt = ext.isEmpty ? "mp4" : ext
-            let finalName = ext.isEmpty ? "\(name).\(finalExt)" : name
-            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).\(finalExt)")
-            try data.write(to: temp)
-            defer { try? FileManager.default.removeItem(at: temp) }
-            return try importFile(temp, name: finalName, type: type ?? .mpeg4Movie)
-        }
-        return try importImageData(data, name: name)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + (ext.isEmpty ? "" : "." + safeName(ext)))
+        try data.write(to: temp)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        return try importFile(temp, name: name, type: type ?? (isVideo ? .mpeg4Movie : .data))
+    }
+
+    /// Whether an upload is a picture. A photo or paste comes with a plain name ("Photo") or one
+    /// that only looks like it has an extension ("Proof v1.2"), so its bytes say; a name that
+    /// says it's something else is believed, unless the bytes are plainly a photo's.
+    private static func isPicture(_ data: Data, named type: UTType?) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+              let actual = (CGImageSourceGetType(source) as String?).flatMap(UTType.init), actual.conforms(to: .image) else { return false }
+        if rasterTypes.contains(where: actual.conforms(to:)) { return true }
+        return type.map { $0.isDynamic || $0.conforms(to: .image) } ?? true
     }
 
     private static func importImage(at source: URL, name: String) throws -> Attachment {
