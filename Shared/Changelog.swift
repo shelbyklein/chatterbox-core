@@ -21,6 +21,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-26", changes: [
+            "Setting up phone alerts on a Mac no longer needs a separate Keychain approval for the background service. Importing the push key, or clicking Authorize Keychain Access, gives access to Chatterbox and its background service only.",
             "You can delete a secret from your iPhone or Duo: open it in Settings → Secrets and tap Delete Secret at the bottom. Swiping left on it still works too.",
             "Your iPhone and Duo can now get alerts from every Mac they're paired with, not just the first one. With more than one Mac, each alert says which Mac it came from, and tapping it opens the chat on that Mac. Settings → Notifications lists your Macs and says which ones still need setting up to send.",
         ]),

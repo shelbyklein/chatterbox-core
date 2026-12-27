@@ -16,14 +16,16 @@ struct MobilePushSettings: View {
     @State private var authorizing = false
     private var push: MobilePush { .shared }
     /// Pushes are signed by whichever process sends them. With the background service that's
-    /// chatterboxd, whose Keychain access is its own, so it asks (and shows the prompt) itself.
+    /// chatterboxd, whose Keychain access is its own. The window can already read the key, so it
+    /// saves it again for both of them; then the service reads it, to be sure.
     private func authorizeKeychain() {
         guard RuntimeClient.usesDaemon else { push.authorizeKeychain(); return }
         authorizing = true
-        serviceStatus = "macOS may ask for your login password for \u{201C}chatterboxd\u{201D}. Choose Always Allow."
+        serviceStatus = "Giving Chatterbox and its background service access\u{2026}"
         Task {
             defer { authorizing = false }
             do {
+                try await Task.detached { try PushCredentials.read(allowInteraction: true).save() }.value
                 let reply = try await RuntimeClient.shared.request("authorizePush", timeout: .seconds(180))
                 serviceStatus = reply["status"]?.string ?? "The background service didn't say."
             } catch {

@@ -7,8 +7,9 @@ struct PushCredentials: Codable, Sendable {
     var keyID: String
     var teamID: String
     var pem: String
-    // The app creates this entry, so its stable signing identity owns the ACL.
-    // The original entry may have been created by a one-off setup helper.
+    // The entry's access list names the two programs that read it (`readers`), by signing
+    // identity, so it carries over updates. An older entry may name only the app, or anyone:
+    // saving it again (Authorize Keychain Access) puts that right.
     static let service = Flavor.current.keychainPrefix + ".apns.app"
     static func read(allowInteraction: Bool = false) throws -> PushCredentials {
         // This item lives in the login keychain, so a quiet read needs the classic Keychain
@@ -41,15 +42,50 @@ struct PushCredentials: Codable, Sendable {
         _ = try P256.Signing.PrivateKey(pemRepresentation: pem)
         guard Self.validID(keyID), Self.validID(teamID) else { throw PushFailure.message("Key ID and Team ID must each be 10 letters or digits.") }
         let data = try JSONEncoder().encode(self)
-        let query = [kSecClass: kSecClassGenericPassword, kSecAttrService: Self.service, kSecAttrAccount: "provider"] as CFDictionary
-        var status = SecItemUpdate(query, [kSecValueData: data] as CFDictionary)
-        if status == errSecItemNotFound {
-            status = SecItemAdd([kSecClass: kSecClassGenericPassword, kSecAttrService: Self.service,
-                kSecAttrAccount: "provider", kSecValueData: data,
-                kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly] as CFDictionary, nil)
-        }
-        guard status == errSecSuccess else { throw PushFailure.message("Couldn’t store the APNs key in Keychain (\(status)).") }
+        try Self.store(data, readers: Self.readers(executable: Bundle.main.executableURL))
         Task { await APNsProvider.shared.invalidateCache() }
+    }
+    /// Chatterbox's window and its background service, whichever of them is running. Empty
+    /// outside an installed app (a test): then only the program that saves it can read it.
+    static func readers(executable: URL?) -> [String] {
+        guard let folder = executable?.deletingLastPathComponent() else { return [] }
+        let app = folder.deletingLastPathComponent().deletingLastPathComponent()
+        let daemon = folder.appendingPathComponent(Flavor.current.daemonName)
+        guard app.pathExtension == "app", FileManager.default.isExecutableFile(atPath: daemon.path) else { return [] }
+        return [app.path, daemon.path]
+    }
+    /// Replaces the entry instead of updating it: an update keeps the old access list, and macOS
+    /// asks for a password to change one, but not to make a new entry with the right list.
+    static func store(_ data: Data, readers: [String], in keychain: SecKeychain? = nil) throws {
+        func failure(_ status: OSStatus) -> PushFailure { .message("Couldn’t store the APNs key in Keychain (\(status)).") }
+        // Everything that can fail beforehand comes before the old entry goes.
+        var programs: [SecTrustedApplication] = []
+        for path in readers {
+            var program: SecTrustedApplication?
+            let status = SecTrustedApplicationCreateFromPath(path, &program)
+            guard status == errSecSuccess, let program else { throw failure(status) }
+            programs.append(program)
+        }
+        var access: SecAccess?
+        // A nil list means just the program that's saving.
+        let made = SecAccessCreate(service as CFString, programs.isEmpty ? nil : programs as CFArray, &access)
+        guard made == errSecSuccess, let access else { throw failure(made) }
+        let entry: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "provider"]
+        var find = entry, add = entry
+        if let keychain { find[kSecMatchSearchList] = [keychain]; add[kSecUseKeychain] = keychain }
+        add[kSecAttrAccess] = access
+        var read = find, old: CFTypeRef?
+        read[kSecReturnData] = true
+        read[kSecUseAuthenticationUI] = kSecUseAuthenticationUIFail
+        _ = KeychainQuietly.run { SecItemCopyMatching(read as CFDictionary, &old) }
+        let removed = SecItemDelete(find as CFDictionary)
+        guard removed == errSecSuccess || removed == errSecItemNotFound else { throw failure(removed) }
+        add[kSecValueData] = data
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            if let old = old as? Data { add[kSecValueData] = old; add[kSecAttrAccess] = nil; SecItemAdd(add as CFDictionary, nil) }
+            throw failure(status)
+        }
     }
     static func remove() {
         SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "provider"] as CFDictionary)
@@ -278,8 +314,8 @@ actor APNsProvider {
     /// Only a deliberate Settings action may bring up a system authorization dialog.
     func authorizeKeychain() {
         do {
-            _ = try PushCredentials.read(allowInteraction: true)
-            status = "Keychain access verified. Choose Always Allow in the system prompt to keep future sends automatic."
+            try PushCredentials.read(allowInteraction: true).save()
+            status = "Keychain access verified."
         } catch { status = error.localizedDescription }
     }
     private func enqueue(_ event: Event) {
