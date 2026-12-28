@@ -20,6 +20,11 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-28", changes: [
+            "Each Space can now have a main thread: the one that keeps track of its work. Opening the Space goes straight to it, with the Space's other threads listed below. Spaces without one work as before until you choose: use the suggestion in the Space, or Make Main Thread in a thread's menu. The first chat in an empty Space becomes its main thread.",
+            "A main thread keeps a STATUS.md file in its Space with what's happening now, what's next and what it's waiting on. When the conversation gets long, Start Fresh brings that file up to date, opens a new main thread that picks up from it, and archives the old one.",
+            "Hub agents can send news about a Space straight to its main thread, when that thread is on the same Mac as the agent.",
+        ]),
         Day(id: "2026-12-27", changes: [
             "Agent Browser can tick a site's \"Remember me\" box when it signs in for you, so you stay signed in longer. It's a choice for each site and off until you ask an agent to turn it on.",
             "Agents using a website can tell icon-only buttons apart, like a bell, a trash can or a view switch. When they read several pages at once, closed menus and dialogs are left out, so more of what you asked about fits.",
