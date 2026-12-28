@@ -96,7 +96,7 @@ struct FreshStart: Codable, Equatable {
             throw RuntimeFailure("Only an open thread of its own can be a Space\u{2019}s main thread, not a Sidechat, worktree, work thread or Agent.")
         }
         guard let space = space(of: session.record, hubs: hubs) else { throw RuntimeFailure("This thread isn\u{2019}t in a Space.") }
-        var since = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down))
+        var since = wholeSecond()
         if let peer, peer >= since { since = peer.addingTimeInterval(1) }
         for other in sessions where other.id != session.id && markedSpace(of: other.record, hubs: hubs)?.folder == space.folder {
             if let old = other.record.mainSince, old >= since { since = old.addingTimeInterval(1) }
@@ -110,6 +110,9 @@ struct FreshStart: Codable, Equatable {
         session.record.statusSeen = SpaceStatus.fingerprint(in: space.folder)
         session.onChange?(session)
     }
+
+    /// Now, as it survives being saved or sent.
+    static func wholeSecond() -> Date { Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)) }
 
     /// What `session` is to its Space: the main thread, or another one told where the Space keeps
     /// its status. Nil when it's in no Space, or the Space has no main thread on this Mac.
@@ -136,9 +139,18 @@ struct FreshStart: Codable, Equatable {
         return custom.isEmpty ? URL(fileURLWithPath: spoke.normalizedTarget).lastPathComponent : custom
     }
 
-    /// The other Mac's main thread of the Space at `folder`, from the list of its threads this
-    /// Mac's window last saved. It may be out of date while that Mac is away.
-    static func peerMain(of folder: String, hubs: [Hub]) -> (title: String, computer: String, since: Date)? {
+    /// The main threads the other Mac last told this Mac's service about (MainNews.swift). Nil
+    /// when it doesn't tell: the MacBook hears of the Studio's from its window's list only.
+    @MainActor static var reported: () -> [MainThreadReport]? = { nil }
+
+    /// The other Mac's main thread of the Space at `folder`: what that Mac's service said, or else
+    /// the list of its threads this Mac's window last saved. It may be out of date while that Mac
+    /// is away.
+    @MainActor static func peerMain(of folder: String, hubs: [Hub]) -> (title: String, computer: String, since: Date)? {
+        if let reported = reported() {
+            return reported.filter { RuntimePaths.normalize(($0.folder as NSString).expandingTildeInPath) == folder }
+                .max { $0.since < $1.since }.map { ($0.title, Flavor.otherComputer, $0.since) }
+        }
         struct Row: Decodable { var computer: String; var title: String; var place: ThreadPlace? }
         let file = RuntimePaths.data.appendingPathComponent(Flavor.current.directoryCache.lastPathComponent)
         guard let data = try? Data(contentsOf: file), let rows = try? JSONDecoder().decode([Row].self, from: data) else { return nil }
@@ -239,7 +251,9 @@ enum SpaceStatus {
 extension ChatSession {
     /// For a main thread whose STATUS.md something else changed since its last reply: a note with
     /// the next message, once. It never starts a reply by itself.
+    /// An Agent hears here of news that never reached a main thread.
     func takeSpaceStatusUpdate() -> String? {
+        if let agent = record.agentID { return RuntimeHooks.agentNews(agent) }
         guard record.mainSince != nil, let space = SpaceMain.markedSpace(of: record, hubs: Hubs.currentHubs()),
               let now = SpaceStatus.fingerprint(in: space.folder), now != record.statusSeen else { return nil }
         let first = record.statusSeen == nil

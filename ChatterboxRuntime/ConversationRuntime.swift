@@ -777,6 +777,9 @@ struct CommandReceipt: Codable {
     private func finishFlush() {
         for codex in CodexAppServer.all where codex.isRunning { codex.saveResumeState() }
     }
+    /// Main threads news from the other Mac went to since this service started (DaemonContext.newsBusy).
+    var newsChats = Set<UUID>()
+
     func execute(id: String, operation: String, fingerprint: String, body: () throws -> JSON) throws -> JSON {
         guard !id.isEmpty, id.count <= 128 else { throw RuntimeFailure("A bounded request ID is required") }
         if let prior=state.commands[id] {

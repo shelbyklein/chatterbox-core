@@ -798,6 +798,9 @@ final class AgentStore {
         }
     }
 
+    /// News it sent to a main thread on the other Mac counts like any other message it hands on.
+    func noteDelegation(_ agentID: UUID) { agentRunDelegations[agentID, default: 0] += 1 }
+
     func prepareAgentDelegation(agentID: UUID, to target: ChatSession) throws -> (name: String, sessionID: UUID)? {
         guard let targetAgent = agents.first(where: { $0.id == agentID }) else { return nil }
         guard target.id != targetAgent.sessionID else {

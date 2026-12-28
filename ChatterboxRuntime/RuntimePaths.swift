@@ -80,6 +80,8 @@ enum RuntimePaths {
     /// A thread waiting to become its Space's main one (`mainPending`) got its first message.
     static var firstMessage: (ChatSession) -> Void = { $0.record.mainPending = nil }
     static var note: (String) -> Void = { _ in }
+    /// What an Agent should know with its next message: news of its that didn't arrive.
+    static var agentNews: (UUID) -> String? = { _ in nil }
     static var clearSuggestions: (ChatSession) -> Void = { _ in }
     static var turnEnded: (ChatSession) -> Void = { $0.automaticTurn = false }
 }
