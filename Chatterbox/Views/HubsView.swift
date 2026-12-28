@@ -13,12 +13,17 @@ struct HubsSidebarView: View {
     var onDeleteSession: ((ChatSession) -> Void)? = nil
     /// The other Mac's threads; nil reads them from the live connection.
     var peers: [ThreadListing]? = nil
+    /// Tests: the Space to choose once the page is up, as clicking its pill does.
+    var opens: String? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.readerStyle) private var readerStyle
     private var showsLocal: Bool { !Flavor.studioConfigured || MacMachineFilter.shared.showsLocal }
     private var peerDirectory: [ThreadListing] {
         peers ?? (MacMachineFilter.shared.showsPeer ? StudioClient.shared.directory : [])
     }
+    /// The other Mac's threads whatever the machine filter shows: where a Space's main thread is
+    /// doesn't depend on it.
+    private var allPeers: [ThreadListing] { peers ?? (Flavor.studioConfigured ? StudioClient.shared.directory : []) }
     private var agentModel: AgentModel { .shared }
     @State private var tagRegistry = ContextTags.load()
     @State private var agentsWidth: CGFloat = 0
@@ -262,8 +267,11 @@ struct HubsSidebarView: View {
         let activeFilter = selectedSpaceFilter.flatMap { key in
             (key == "hub" || spokes.contains(where: { $0.id == key })) ? key : nil
         }
-        let filtered = activeFilter.map { key in items.filter { $0.sourceKey == key } } ?? items
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        let openSpoke = activeFilter.flatMap { key in spokes.first { $0.id == key } }
+        // The open Space's main thread has its own section, above the others.
+        let mainThread = query.isEmpty ? openSpoke?.projectFolder.flatMap { model.spaceMain(of: $0, peers: allPeers) } : nil
+        let filtered = activeFilter.map { key in items.filter { $0.sourceKey == key && $0.id.chat != mainThread?.id } } ?? items
         let searched = query.isEmpty ? filtered : filtered.filter { item in
             switch item {
             case .local(let entry):
@@ -370,9 +378,12 @@ struct HubsSidebarView: View {
 
                     Divider().opacity(0.45).padding(.vertical, 6)
 
-                    threadsHeader(count: unpinnedThreads.count, activeFilterLabel: activeFilterLabel, activeSpoke: activeFilterSpoke, in: hub)
+                    if let openSpoke, query.isEmpty {
+                        mainThreadSection(mainThread, of: openSpoke, items: filtered, in: hub, hubSubfolders: hubSubfolders)
+                    }
+                    threadsHeader(title: mainThread == nil ? "Threads" : "Other threads", count: unpinnedThreads.count, activeFilterLabel: activeFilterLabel, activeSpoke: activeFilterSpoke, in: hub)
                     if unpinnedThreads.isEmpty {
-                        Text(query.isEmpty ? (pinnedThreads.isEmpty ? "No active threads yet." : "All active threads are pinned above.") : "No matching threads.")
+                        Text(query.isEmpty ? (pinnedThreads.isEmpty ? (mainThread == nil ? "No active threads yet." : "None.") : "All active threads are pinned above.") : "No matching threads.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 6)
@@ -445,6 +456,7 @@ struct HubsSidebarView: View {
         .task(id: hub.folder) {
             await refreshSubfoldersCache(for: hub.folder)
         }
+        .onAppear { if let opens, let spoke = spokes.first(where: { $0.id == opens }) { selectSpace(spoke, in: hub) } }
     }
 
     private func refreshSubfoldersCache(for folder: String) async {
@@ -826,8 +838,7 @@ struct HubsSidebarView: View {
             threadCount: count,
             selected: selectedSpaceFilter == spoke.id,
             onSelect: {
-                selectedSpaceFilter = selectedSpaceFilter == spoke.id ? nil : spoke.id
-                showAllThreads = false
+                selectSpace(spoke, in: hub)
             },
             onOpenContext: { openSpaceContext(spoke, in: hub) },
             onNewThread: { startThreadInSpoke(spoke, in: hub) }
@@ -846,8 +857,7 @@ struct HubsSidebarView: View {
             threadCount: count,
             selected: selectedSpaceFilter == spoke.id,
             onSelect: {
-                selectedSpaceFilter = selectedSpaceFilter == spoke.id ? nil : spoke.id
-                showAllThreads = false
+                selectSpace(spoke, in: hub)
             }
         )
         .contextMenu { spaceContextMenu(spoke, in: hub, iconKey: iconKey, iconFolder: iconFolder) }
@@ -898,6 +908,116 @@ struct HubsSidebarView: View {
             Divider()
             Button("Remove from Hub", role: .destructive) { removeSpoke(raw, from: hub.id) }
         }
+    }
+
+    // MARK: - Main thread (SpaceMain, plans/space-main-thread.md)
+
+    /// Choosing a Space shows it and opens its main thread; choosing it again goes back to the
+    /// whole Hub and leaves the open chat alone.
+    private func selectSpace(_ spoke: DisplaySpoke, in hub: Hub) {
+        showAllThreads = false
+        guard selectedSpaceFilter != spoke.id else { selectedSpaceFilter = nil; return }
+        selectedSpaceFilter = spoke.id
+        guard let folder = spoke.projectFolder else { return }
+        let peers = PeerHubThreads.entries(allPeers, in: hub, spaces: [(spoke.id, folder)]).contains { $0.space == spoke.id }
+        let hasThreads = peers || threadEntries(for: hub, spokes: resolvedSpokes(for: hub)).contains { $0.sourceKey == spoke.id }
+        switch model.opening(folder, hasThreads: hasThreads, peers: allPeers) {
+        case .main(let id):
+            Attention.shared.markSeen(id)
+            model.selectedID = id
+        case .otherMac(let id):
+            // Away: its last-known card shows, marked offline, and the open chat stays.
+            let client = StudioClient.shared
+            guard client.directoryError == nil else { return }
+            client.openFromDirectory(id)
+            if client.active { model.selectedID = nil }
+        case .new:
+            guard let owner = hub.kind == .vertical ? hub : owningVerticalHub(forProjectFolder: folder) else { return }
+            model.newMainChat(in: owner, folder: folder, name: spoke.name)
+        case .choose, .list: break
+        }
+    }
+
+    @ViewBuilder
+    private func mainThreadSection(_ main: AppModel.SpaceMainThread?, of spoke: DisplaySpoke, items: [HubItem], in hub: Hub,
+                                   hubSubfolders: [(name: String, path: String)]) -> some View {
+        if let main {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Main thread")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, 4)
+                switch main {
+                case .here(let session):
+                    threadCardItem(HubThreadEntry(session: session, sourceKey: spoke.id, sourceName: spoke.displayLabel, sourceIcon: "folder"),
+                                   in: hub, hubSubfolders: hubSubfolders)
+                    let latest = StudioSessionSummary.note(session, limit: 140)
+                    if !latest.isEmpty {
+                        Text(latest).font(.caption).foregroundStyle(.secondary).lineLimit(2).padding(.horizontal, 6)
+                    }
+                    if session.record.mainSince != nil, let folder = spoke.projectFolder {
+                        HStack(spacing: 6) {
+                            compactPillButton(icon: "list.bullet.clipboard", label: SpaceStatus.fileName) {
+                                SpaceStatus.ensure(in: RuntimePaths.normalize(folder), name: spoke.name)
+                                editingMarkdownFile = EditableMarkdownFile(title: "\(spoke.name) \u{00B7} \(SpaceStatus.fileName)",
+                                                                           subtitle: "Where the work stands. The main thread keeps it current.",
+                                                                           path: SpaceStatus.file(in: folder))
+                            }
+                            if session.record.freshStart == nil {
+                                compactPillButton(icon: "arrow.counterclockwise", label: "Start Fresh\u{2026}") { model.startingFresh = session }
+                                    .disabled(session.isRunning)
+                            }
+                        }
+                        .padding(.horizontal, 4)
+                        FreshStartNotice(session: session).clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                case .otherMac(let row):
+                    PeerChatCell(row: row, card: true)
+                    if StudioClient.shared.directoryError != nil {
+                        Text("On \(ComputerNames.shared.displayName(for: row.label, fallback: row.label)), which is offline. This is how it last looked.")
+                            .font(.caption).foregroundStyle(.secondary).padding(.horizontal, 6)
+                    }
+                }
+            }
+            .padding(.bottom, 10)
+        } else if spoke.projectFolder.map({ SpaceMain.space(containing: $0, hubs: model.activeHubs) != nil }) == true, !items.isEmpty {
+            chooseMainRow(items, of: spoke).padding(.bottom, 10)
+        }
+    }
+
+    /// Threads, none of them main: suggests the most recent. Nothing is chosen on its own.
+    private func chooseMainRow(_ items: [HubItem], of spoke: DisplaySpoke) -> some View {
+        let candidates = items.compactMap(\.session).filter(model.canBeMain).sorted { $0.lastActivity > $1.lastActivity }
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Choose a main thread").font(.callout.weight(.semibold))
+            if let suggested = candidates.first {
+                Text("Opening \(spoke.name) will go to it. Suggested: \u{201C}\(suggested.title)\u{201D}, the most recent.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Button("Use It") { model.setMain(suggested, true); model.selectedID = suggested.id }
+                        .accessibilityLabel("Make \(suggested.title) the main thread")
+                    if candidates.count > 1 {
+                        Menu("Another\u{2026}") {
+                            ForEach(candidates.dropFirst()) { session in
+                                Button(session.title) { model.setMain(session, true); model.selectedID = session.id }
+                            }
+                        }
+                        .fixedSize()
+                    }
+                }
+                .controlSize(.small)
+            } else {
+                Text("Its threads are on the other Mac. Choose one there, or on your iPhone: right-click or hold a thread, then Make Main Thread.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.16), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("choose-main-thread")
     }
 
     // MARK: - Threads Section (reuses ThreadCard matching Activity/Projects/Studios)
@@ -965,9 +1085,9 @@ struct HubsSidebarView: View {
         }
     }
 
-    private func threadsHeader(count: Int, activeFilterLabel: String?, activeSpoke: DisplaySpoke?, in hub: Hub) -> some View {
+    private func threadsHeader(title: String, count: Int, activeFilterLabel: String?, activeSpoke: DisplaySpoke?, in hub: Hub) -> some View {
         HStack(spacing: 6) {
-            Text("Threads")
+            Text(title)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .accessibilityAddTraits(.isHeader)
@@ -1279,7 +1399,10 @@ struct HubsSidebarView: View {
     }
 
     private func allHubThreads(for hub: Hub, spokes: [DisplaySpoke]) -> [HubThreadEntry] {
-        guard showsLocal else { return [] }
+        showsLocal ? threadEntries(for: hub, spokes: spokes) : []
+    }
+
+    private func threadEntries(for hub: Hub, spokes: [DisplaySpoke]) -> [HubThreadEntry] {
         var seen = Set<UUID>()
         var entries: [HubThreadEntry] = []
 

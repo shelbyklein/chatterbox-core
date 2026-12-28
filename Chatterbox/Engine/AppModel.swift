@@ -163,6 +163,12 @@ final class AppModel {
         let threadID: UUID
     }
     var pendingSpaceMove: SpaceMove?
+    /// Questions about a Space's main thread (SpaceMainDialogs), and why one couldn't be done.
+    var startingFresh: ChatSession?
+    var archivingMain: ChatSession?
+    var spaceProblem: String?
+    /// The new thread of a Start Fresh, to open once it's in the list (followHandOver).
+    @ObservationIgnored var followWhenListed: UUID?
     var showingActivity = false { didSet { if showingActivity { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil; studioSidebarID = nil; showingChatsSidebar = false; showingAgentsSidebar = false } } }
     var showingCommandCenter = false { didSet { if showingCommandCenter { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
     var showingAutomations = false { didSet { if showingAutomations { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
@@ -1904,7 +1910,11 @@ final class AppModel {
         }
         projecting = true; defer { projecting = false }
         let session: ChatSession
-        if let existing = sessions.first(where: { $0.id == id }) { session = existing }
+        var handedOverTo: UUID?
+        if let existing = sessions.first(where: { $0.id == id }) {
+            session = existing
+            if existing.record.continuedIn == nil, selectedID == id { handedOverTo = state.record.continuedIn }
+        }
         else {
             session = ChatSession(record: state.record.navigationMetadata())
             session.transcriptLoaded = false
@@ -1951,6 +1961,8 @@ final class AppModel {
         if state.summaryOnly != true { session.keepSentEchoes() }
         if let draft = state.draft, !session.draftUnsynced { session.draft = draft.text; session.draftAttachments = draft.attachments }
         session.applyingRemoteState = false
+        if let handedOverTo { followHandOver(to: handedOverTo) }
+        else if followWhenListed == id { followHandOver(to: id) }
         if updateAttention { Attention.shared.update(session, model: self, updatesBadge: !restoringNavigation) }
         if !restoringNavigation { saveNavigationSoon() }
     }

@@ -105,6 +105,7 @@ struct ContentView: View {
         .sheet(item: Binding(get: { model.namingNewSession }, set: { model.namingNewSession = $0 })) { request in
             NewSessionSheet(request: request).environment(model)
         }
+        .modifier(SpaceMainDialogs(model: model))
         .alert("Background service",isPresented:Binding(get:{RuntimeClient.usesDaemon && RuntimeClient.shared.connected && RuntimeClient.shared.problem != nil},set:{if !$0{RuntimeClient.shared.clearProblem()}})){
             Button("OK"){RuntimeClient.shared.clearProblem()}
         } message:{Text(RuntimeClient.shared.problem ?? "")}
@@ -439,7 +440,7 @@ struct ContentView: View {
                             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
                             presenting: pendingDelete) { session in
             Button("Delete Session", role: .destructive) { model.delete(session) }
-            Button("Archive Instead") { model.archive(session) }
+            Button("Archive Instead") { Task { model.askArchive(session) } }
         } message: { _ in
             Text("The conversation and its attachments are removed permanently. Archiving keeps them out of the way instead.")
         }
@@ -760,6 +761,7 @@ extension ContentView {
             Button("Move to Space\u{2026}", systemImage: "arrow.right.square") { movingToSpace = session }
                 .disabled(session.isRunning)
         }
+        MainThreadMenu(session: session, model: model)
         if session.record.projectFolder == nil, session.hasMessages {
             Button("Fork Session", systemImage: "arrow.triangle.branch") { model.fork(session) }
                 .disabled(!model.canFork(session))
@@ -841,7 +843,7 @@ extension ContentView {
             if !session.record.isMainChatterboxThread {
                 Button(session.record.automationID != nil ? "End Automation Thread" : session.record.sidechatOf != nil ? "End Sidechat" : "Archive Session",
                        systemImage: "archivebox") {
-                    model.archive(session)
+                    model.askArchive(session)
                 }
             }
         } else {

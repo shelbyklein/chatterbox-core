@@ -147,6 +147,7 @@ struct ChatView: View {
             // wrong one (the window title alone was easy to miss).
             if tileContext == nil && !compact { titleHeader }
             if session.record.archivedAt != nil { archivedBanner }
+            if session.record.freshStart != nil { FreshStartNotice(session: session) }
             if session.isSidequest { SidequestBanner(session: session) }
             // A work thread says whom it works for; a front thread shows one-tap pills for its open work threads.
             if session.isWorkThread && !model.isAgentWork(session) { WorkThreadBanner(session: session) }
@@ -1298,6 +1299,7 @@ struct ChatView: View {
                     .accessibilityIdentifier("chat-title-header")
                     .accessibilityAction(named: "Rename") { beginTitleEdit() }
             }
+            if let space = model.mainSpace(of: session) { MainThreadLabel(space: space.name) }
             if let place = titlePlace, place != session.title {
                 Text(place)
                     .font(.callout)
@@ -1487,8 +1489,14 @@ struct ChatView: View {
     private var archivedBanner: some View {
         HStack {
             Image(systemName: "archivebox")
-            Text("This session is archived. Sending a message brings it back.")
-            Spacer()
+            if let next = session.record.continuedIn, model.session(id: next) != nil {
+                Text("This thread was started fresh. A new one took over.")
+                Spacer()
+                Button("Open the New Thread") { model.selectedID = next }
+            } else {
+                Text("This session is archived. Sending a message brings it back.")
+                Spacer()
+            }
             Button("Unarchive") { model.unarchive(session) }
         }
         .font(.callout)
