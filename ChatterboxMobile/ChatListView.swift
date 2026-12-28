@@ -163,6 +163,8 @@ struct ChatListView: View {
     @State private var promoting: OwnedPromotion?
     @State private var newTitle = ""
     @State private var managementError: String?
+    @State private var mainRequest: MobileMainRequest?
+    @State private var mainProblem: String?
     @State private var browsingProjects = false
     @State private var askingSidechat = false
     @State private var creatingSidechat = false
@@ -235,6 +237,7 @@ struct ChatListView: View {
         .modifier(MobileNewChatPrompt(destination: $newChatDestination, creating: $creatingChat) { detail in
             showChat(detail.summary, initial: detail)
         })
+        .modifier(mainDialogs)
         .sheet(item: $chatOptionsDestination) { destination in
             MobileNewChatSheet(start: { open($0.summary) },
                                studio: destination.studio, hub: destination.hub,
@@ -614,6 +617,10 @@ struct ChatListView: View {
                 startNewThread: { hubID, spaceFolder in
                     if !creatingChat { newChatDestination = MobileChatDestination(hub: hubID, spaceFolder: spaceFolder) }
                 },
+                openByID: { openChatByID($0, on: $1) },
+                startMain: startMain,
+                setMain: setMain,
+                askMain: { mainRequest = $0 },
                 chatActions: { chat, owner in AnyView(chatActions(chat, on: owner)) }
             )
             .environment(store)
@@ -1600,9 +1607,37 @@ struct ChatListView: View {
         }
     }
 
-    private func archive(_ chat: Companion.ChatSummary, on owner: MobileStore? = nil) {
+    private var mainDialogs: MobileMainDialogs {
+        MobileMainDialogs(request: $mainRequest, archive: { archive($0, on: $1, asked: true) }, problem: $mainProblem)
+    }
+
+    private func setMain(_ chat: Companion.ChatSummary, on owner: MobileStore, _ main: Bool) {
+        Task {
+            do { try await owner.setSpaceMain(chat.id, main) } catch { mainProblem = error.localizedDescription }
+        }
+    }
+
+    private func startMain(in hub: UUID, _ space: Companion.HubSpaceSummary, on owner: MobileStore) {
+        guard !creatingChat else { return }
+        creatingChat = true
+        Task {
+            defer { creatingChat = false }
+            do {
+                let detail = try await owner.newChat(in: nil, hub: hub, spaceFolder: space.folder, backend: nil, title: space.name, main: true)
+                owner.pendingComposerFocus = detail.summary.id
+                // Another Space or page may have been opened meanwhile.
+                if page == .hubs, selectedSpaceID == space.id { showChat(detail.summary, initial: detail, on: owner) }
+                await owner.loadChats(force: true)
+                await owner.loadHubs(force: true)
+            } catch { mainProblem = error.localizedDescription }
+        }
+    }
+
+    /// `asked`: a main thread's question was already answered.
+    private func archive(_ chat: Companion.ChatSummary, on owner: MobileStore? = nil, asked: Bool = false) {
         guard !chat.isMainChatterboxThread else { return }
         let target = owner ?? store
+        if chat.isSpaceMain, !asked { mainRequest = .init(kind: .archive, chat: chat, owner: target); return }
         Task {
             _ = try? await target.setArchived(true, chat: chat.id)
             if selection == chat.id && detailOwner === target { closeChat() }
@@ -1704,6 +1739,7 @@ struct ChatListView: View {
             Button { promoting = OwnedPromotion(owner: target, target: .init(chat: chat, kind: .project)) } label: { Label("Make Project…", systemImage: "folder.badge.plus") }
                 .disabled(chat.isRunning)
         }
+        MobileMainMenu(chat: chat, owner: target, ask: { mainRequest = $0 }, set: { setMain(chat, on: target, $0) })
         if !chat.isMainChatterboxThread {
             Button(role: .destructive) { archive(chat, on: target) } label: { Label("Archive", systemImage: "archivebox") }
         }

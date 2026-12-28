@@ -17,6 +17,12 @@ struct MobileHubsView: View {
     let open: (Companion.ChatSummary, MobileStore) -> Void
     let openAgentChat: (UUID) -> Void
     let startNewThread: (_ hubID: UUID, _ spaceFolder: String?) -> Void
+    /// A thread by ID, even one its Mac doesn't list yet.
+    let openByID: (UUID, MobileStore) -> Void
+    /// A chat in a Space without any, main from its first message.
+    let startMain: (_ hubID: UUID, _ space: Companion.HubSpaceSummary, MobileStore) -> Void
+    let setMain: (Companion.ChatSummary, MobileStore, Bool) -> Void
+    let askMain: (MobileMainRequest) -> Void
     let chatActions: (Companion.ChatSummary, MobileStore) -> AnyView
 
     @State private var spacesExpanded = true
@@ -71,7 +77,7 @@ struct MobileHubsView: View {
                 if !needle.isEmpty {
                     searchResults(hubs)
                 } else if let hub = selectedHubID.flatMap({ id in hubs.first { $0.id == id } }) {
-                    hubDetail(hub)
+                    hubDetail(hub, among: hubs)
                 } else if hubs.isEmpty {
                     if store.hasRefreshedChats {
                         ContentUnavailableView(
@@ -234,13 +240,17 @@ struct MobileHubsView: View {
 
     // MARK: - Hub Detail
 
-    private func hubDetail(_ hosted: HostedHub) -> some View {
+    private func hubDetail(_ hosted: HostedHub, among hubs: [HostedHub]) -> some View {
         let hub = hosted.hub
         let activeSpace = selectedSpaceID.flatMap { sid in hub.spaces.first { $0.id == sid } }
-        let families = HostedHub.families(activeSpace.map { space in
+        let allFamilies = HostedHub.families(activeSpace.map { space in
             let ids = Set(hosted.threads(in: space).map(\.id))
             return hosted.threads.filter { ids.contains($0.id) }
         } ?? hosted.threads)
+        // The open Space's main thread has its own section, above the others.
+        let main = activeSpace.flatMap { hosted.mains[$0.id] }
+        let mainFamily = main.flatMap { main in allFamilies.first { $0.id == main.threadID } }
+        let families = allFamilies.filter { $0.id != main?.threadID }
         let visibleFamilies = showAllThreads ? families : Array(families.prefix(20))
         let hubAgents = resolvedAgents(for: hub)
 
@@ -324,18 +334,23 @@ struct MobileHubsView: View {
                             .padding(.horizontal, 2)
                     } else if spacesExpanded {
                         if spacesAsPills {
-                            AboutFlow(spacing: 6) { spaceButtons(in: hosted) }
+                            AboutFlow(spacing: 6) { spaceButtons(in: hosted, among: hubs) }
                         } else {
-                            LazyVGrid(columns: spaceColumns, spacing: 10) { spaceButtons(in: hosted) }
+                            LazyVGrid(columns: spaceColumns, spacing: 10) { spaceButtons(in: hosted, among: hubs) }
                         }
                     }
                 }
             }
 
+            if let activeSpace {
+                if let main { mainSection(main, family: mainFamily) }
+                else if hosted.mainSpaces.contains(activeSpace.id), !families.isEmpty { chooseMain(families, for: activeSpace) }
+            }
+
             // Keep the selected Space's actions beside its thread count even when Spaces is closed.
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    Text(activeSpace.map { "\($0.name) Threads" } ?? "Threads")
+                    Text(main != nil ? "Other threads" : activeSpace.map { "\($0.name) Threads" } ?? "Threads")
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .accessibilityAddTraits(.isHeader)
@@ -376,7 +391,7 @@ struct MobileHubsView: View {
                 .padding(.horizontal, 2)
 
                 if families.isEmpty {
-                    Text(activeSpace != nil ? "No active threads in this Space yet." : "No active threads in this Hub yet.")
+                    Text(main != nil ? "No other threads in this Space." : activeSpace != nil ? "No active threads in this Space yet." : "No active threads in this Hub yet.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
@@ -483,6 +498,99 @@ struct MobileHubsView: View {
         .accessibilityIdentifier(pills ? "hub-spaces-pills" : "hub-spaces-cards")
     }
 
+    // MARK: - Main thread
+
+    /// Opening a Space shows it and goes to its main thread, or to a new chat in one without
+    /// threads. Back returns here, with the Space's other threads showing.
+    private func choose(_ space: Companion.HubSpaceSummary, in hosted: HostedHub, among hubs: [HostedHub]) {
+        filterSpace(space.id)
+        if let main = hosted.mains[space.id] {
+            if let chat = main.chat { open(chat, main.owner) } else { openByID(main.id, main.owner) }
+            return
+        }
+        let owner = hosted.owner(of: space), key = HostedHub.spaceKey(space)
+        // Only when every paired Mac's threads are known: one that isn't could have the main thread.
+        guard hosted.mainSpaces.contains(space.id), hosted.threads(in: space).isEmpty, !owner.isStale,
+              stores.allSatisfy({ $0.hubList != nil && $0.chatList != nil }), space.folder != nil,
+              let home = hubs.first(where: { !$0.hub.isPlaybookView && $0.hub.spaces.contains { HostedHub.spaceKey($0) == key } }) else { return }
+        startMain(home.id, space, owner)
+    }
+
+    private func mainSection(_ main: HostedMain, family: HostedChatFamily?) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Main thread")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("space-main-heading")
+                .padding(.horizontal, 2)
+            if let family {
+                threadsList([family], showSpacePill: false, wide: true)
+                if let chat = main.chat, chat.isSpaceMain {
+                    if let fresh = chat.freshStart {
+                        Text(fresh.failed.map { "Start Fresh stopped. " + $0 } ?? "Starting fresh: bringing STATUS.md up to date\u{2026}")
+                            .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 2)
+                    } else {
+                        Button { askMain(.init(kind: .fresh, chat: chat, owner: main.owner)) } label: {
+                            Label("Start Fresh\u{2026}", systemImage: "arrow.counterclockwise")
+                                .font(.footnote.weight(.medium))
+                                .padding(.horizontal, 12).frame(minHeight: 32)
+                                .background(Capsule().fill(Color(uiColor: .secondarySystemGroupedBackground)))
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .disabled(chat.isRunning)
+                        .accessibilityIdentifier("space-start-fresh")
+                    }
+                }
+            } else {
+                // Made for this Space, nothing written in it yet.
+                Button { openByID(main.id, main.owner) } label: {
+                    Label("New chat. Your first message makes it the main thread.", systemImage: "square.and.pencil")
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("space-main-empty")
+            }
+        }
+    }
+
+    /// Threads, none of them main: suggests the most recent. Nothing is chosen on its own.
+    @ViewBuilder
+    private func chooseMain(_ families: [HostedChatFamily], for space: Companion.HubSpaceSummary) -> some View {
+        let candidates = families.filter { $0.family.parent.canBeMain == true }.sorted { $0.family.parent.updatedAt > $1.family.parent.updatedAt }
+        if let suggested = candidates.first {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Choose a main thread").font(.subheadline.weight(.semibold))
+                Text("Opening \(space.name) will go to it. Suggested: \u{201C}\(suggested.family.parent.title)\u{201D}, the most recent.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 10) {
+                    Button("Use It") { setMain(suggested.family.parent, suggested.owner, true) }
+                        .accessibilityLabel("Make \(suggested.family.parent.title) the main thread")
+                        .accessibilityIdentifier("choose-main-suggested")
+                    if candidates.count > 1 {
+                        Menu("Another\u{2026}") {
+                            ForEach(candidates.dropFirst()) { item in
+                                Button(item.family.parent.title) { setMain(item.family.parent, item.owner, true) }
+                            }
+                        }
+                        .accessibilityIdentifier("choose-main-another")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .font(.footnote.weight(.medium))
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.22), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+        }
+    }
+
     private func filterSpace(_ id: String?) {
         withAnimation(.easeOut(duration: 0.16)) {
             selectedSpaceID = id
@@ -490,13 +598,13 @@ struct MobileHubsView: View {
         }
     }
 
-    private func spaceButtons(in hosted: HostedHub) -> some View {
+    private func spaceButtons(in hosted: HostedHub, among hubs: [HostedHub]) -> some View {
         let hub = hosted.hub
         return ForEach(hub.spaces) { space in
             let threads = hosted.threads(in: space), owner = hosted.owner(of: space)
             let selected = selectedSpaceID == space.id
             Button {
-                filterSpace(selected ? nil : space.id)
+                if selected { filterSpace(nil) } else { choose(space, in: hosted, among: hubs) }
             } label: {
                 if spacesAsPills {
                     spacePill(space, count: threads.count, selected: selected).environment(owner)
@@ -601,7 +709,7 @@ struct MobileHubsView: View {
     // MARK: - Threads List / Cards
 
     @ViewBuilder
-    private func threadsList(_ families: [HostedChatFamily], showSpacePill: Bool) -> some View {
+    private func threadsList(_ families: [HostedChatFamily], showSpacePill: Bool, wide: Bool = false) -> some View {
         if listMode {
             LazyVStack(spacing: 0) {
                 ForEach(families) { item in
@@ -636,7 +744,7 @@ struct MobileHubsView: View {
             let cardExpansion = MobileCardFamilyExpansion.shared
             MobileAdaptiveCardGrid(
                 items: families,
-                columns: cardColumns,
+                columns: wide ? [GridItem(.flexible(), alignment: .top)] : cardColumns,
                 spacing: 10,
                 isFullWidth: { item in
                     !item.family.children.isEmpty && cardExpansion.isExpanded(item.family.parent.id, host: item.owner.computerKey)

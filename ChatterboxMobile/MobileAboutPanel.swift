@@ -18,6 +18,8 @@ enum MobileAboutAction: Equatable {
     case open(Companion.ChatSummary)
     /// The session's own actions, from About's Actions menu (wide, where the chat has no ⋯).
     case refresh, stopReply, restart, togglePin, rename, moveToStudio, makeProject, fork, archive, unarchive
+    /// A Space's main thread (MobileSpaceMain).
+    case setMain(Bool), startFresh
 
     static func == (a: Self, b: Self) -> Bool { String(describing: a) == String(describing: b) }
 }
@@ -384,6 +386,12 @@ struct MobileAboutPanel: View {
                     if summary.canPromote == true, detail?.isArchived != true, !summary.isRunning {
                         actionChip("To Studio", "Move to Studio", "paintpalette", "about-move-studio") { perform(.moveToStudio) }
                         actionChip("Make Project", "Make Project", "folder.badge.plus", "about-make-project") { perform(.makeProject) }
+                    }
+                    if detail?.isArchived != true, summary.isSpaceMain {
+                        if !summary.isRunning { actionChip("Start Fresh", "Start Fresh", "arrow.counterclockwise", "about-start-fresh") { perform(.startFresh) } }
+                        actionChip("Not Main", "Stop Being Main Thread", "star.slash", "about-stop-main") { perform(.setMain(false)) }
+                    } else if detail?.isArchived != true, summary.canBeMain == true {
+                        actionChip("Make Main", "Make Main Thread", "star", "about-make-main") { perform(.setMain(true)) }
                     }
                     if detail?.isArchived == true {
                         actionChip("Unarchive", "Unarchive", "tray.and.arrow.up", "about-unarchive") { perform(.unarchive) }

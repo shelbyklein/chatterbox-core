@@ -457,6 +457,8 @@ struct ChatDetailView: View {
     /// The Next Steps set you opened; a new set arrives folded to one line.
     @State private var expandedSteps: [String]?
     @State private var confirmingRestart = false
+    @State private var mainRequest: MobileMainRequest?
+    @State private var mainProblem: String?
     /// The chat's width, so the narrow bar's title row can span it (a principal toolbar item
     /// only takes the width it's given).
     @State private var barWidth: CGFloat = 0
@@ -617,6 +619,14 @@ struct ChatDetailView: View {
                 let allChats = store.chatList?.groups.flatMap(\.chats) ?? []
                 MobileWorkHeader(summary: summary, detail: detail, chats: allChats, open: open)
                 MobileFrontWorkStrip(summary: summary, detail: detail, chats: allChats, open: open)
+                if let fresh = summary.freshStart {
+                    MobileFreshNotice(fresh: fresh) { anyway, cancel in
+                        Task {
+                            do { try await store.startFresh(chat.id, anyway: anyway, cancel: cancel); history.refresh(in: store, force: true) }
+                            catch { self.error = error.localizedDescription }
+                        }
+                    }
+                }
             }
         }
         // Opening/viewing/leaving a chat clears it from New replies on both phone and Mac.
@@ -789,6 +799,15 @@ struct ChatDetailView: View {
                 if summary.isRunning { stopTurnButton }
             }
         })
+        .modifier(mainDialogs)
+        // Started fresh while it's open: go on in the thread that took over.
+        .onChange(of: summary.continuedIn) { old, next in
+            guard old == nil, let next else { return }
+            Task {
+                if case .detail(let detail)? = try? await store.detail(next, since: nil) { open(detail.summary) }
+                await store.loadHubs(force: true)
+            }
+        }
         .alert("Restart Thread?", isPresented: $confirmingRestart) {
             Button("Restart Thread") { controlSession(restart: true) }
             Button("Cancel", role: .cancel) {}
@@ -1572,10 +1591,16 @@ struct ChatDetailView: View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     Text(summary.project ?? summary.title).font(.headline).lineLimit(1).foregroundStyle(.primary)
-                    if (store.hosts?.paired.count ?? 0) > 1 {
-                        Text(store.computerLabel).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
-                            .accessibilityIdentifier("thread-computer")
+                    HStack(spacing: 4) {
+                        if summary.isSpaceMain {
+                            Text("Main thread").accessibilityIdentifier("main-thread-label")
+                        }
+                        if (store.hosts?.paired.count ?? 0) > 1 {
+                            if summary.isSpaceMain { Text("\u{00B7}") }
+                            Text(store.computerLabel).accessibilityIdentifier("thread-computer")
+                        }
                     }
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
                 MobileWorkingPill(count: workingCount)
                 Image(systemName: aboutShown ? "chevron.up" : "chevron.down")
@@ -1584,7 +1609,7 @@ struct ChatDetailView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(summary.project ?? summary.title), About this session")
+        .accessibilityLabel("\(summary.project ?? summary.title), \(summary.isSpaceMain ? "main thread, " : "")About this session")
         .accessibilityValue((store.hosts?.paired.count ?? 0) > 1 ? store.computerLabel : "")
         .accessibilityHint(workingCount > 0 ? "\(workingCount) work threads working" : "")
         .accessibilityIdentifier("chat-title")
@@ -1680,6 +1705,9 @@ struct ChatDetailView: View {
                 Button { promoting = .init(chat: summary, kind: .project) } label: { Label("Make Project…", systemImage: "folder.badge.plus") }
                     .disabled(summary.isRunning || controllingSession)
             }
+            if detail?.isArchived != true {
+                MobileMainMenu(chat: summary, owner: store, ask: { mainRequest = $0 }, set: setMain)
+            }
             if detail?.canFork == true {
                 Button { forkChat() } label: { Label("Fork", systemImage: "arrow.triangle.branch") }
             }
@@ -1690,15 +1718,33 @@ struct ChatDetailView: View {
                 }
             } else if !summary.isMainChatterboxThread {
                 Divider()
-                Button(role: .destructive) {
-                    Task {
-                        do { _ = try await store.setArchived(true, chat: chat.id); closeChat(); await store.loadChats() }
-                        catch { self.error = error.localizedDescription }
-                    }
-                } label: {
+                Button(role: .destructive) { archive() } label: {
                     Label("Archive", systemImage: "archivebox")
                 }
             }
+    }
+
+    private func archive() {
+        if summary.isSpaceMain { mainRequest = .init(kind: .archive, chat: summary, owner: store) } else { archiveNow() }
+    }
+
+    private var mainDialogs: MobileMainDialogs {
+        MobileMainDialogs(request: $mainRequest, archive: { _, _ in archiveNow() },
+                          changed: { history.refresh(in: store, force: true) }, problem: $mainProblem)
+    }
+
+    private func archiveNow() {
+        Task {
+            do { _ = try await store.setArchived(true, chat: chat.id); closeChat(); await store.loadChats() }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func setMain(_ main: Bool) {
+        Task {
+            do { try await store.setSpaceMain(chat.id, main); history.refresh(in: store, force: true) }
+            catch { self.error = error.localizedDescription }
+        }
     }
 
     private var chatMenu: some View {
@@ -1755,10 +1801,9 @@ struct ChatDetailView: View {
         case .unarchive: perform { try await store.setArchived(false, chat: chat.id) }
         case .archive:
             guard !summary.isMainChatterboxThread else { return }
-            Task {
-                do { _ = try await store.setArchived(true, chat: chat.id); closeChat(); await store.loadChats() }
-                catch { self.error = error.localizedDescription }
-            }
+            archive()
+        case .setMain(let main): setMain(main)
+        case .startFresh: mainRequest = .init(kind: .fresh, chat: summary, owner: store)
         case .open(let other):
             // Wide, a work thread or sidechat of this session peeks in the right-hand column
             // (as on the Mac); anything else, or on a narrow phone, opens in its place.

@@ -1578,8 +1578,8 @@ final class MobileStore {
 
     // MARK: Chat settings and management
 
-    func newChat(in studio: UUID?, hub: UUID? = nil, spaceFolder: String? = nil, backend: String?, preset: UUID? = nil, settings: Companion.SettingsRequest? = nil, title: String? = nil) async throws -> Companion.ChatDetail {
-        let body = try JSONEncoder().encode(Companion.NewChatRequest(studio: studio, hub: hub, spaceFolder: spaceFolder, backend: backend, preset: preset, settings: settings, title: title))
+    func newChat(in studio: UUID?, hub: UUID? = nil, spaceFolder: String? = nil, backend: String?, preset: UUID? = nil, settings: Companion.SettingsRequest? = nil, title: String? = nil, main: Bool? = nil) async throws -> Companion.ChatDetail {
+        let body = try JSONEncoder().encode(Companion.NewChatRequest(studio: studio, hub: hub, spaceFolder: spaceFolder, backend: backend, preset: preset, settings: settings, title: title, main: main))
         return try await call("/v1/chats", method: "POST", body: body)
     }
 
@@ -2189,7 +2189,7 @@ final class MobileStore {
 
     // MARK: - Plumbing
 
-    private func call<T: Decodable & Sendable>(_ path: String, method: String = "GET", body: Data? = nil) async throws -> T {
+    func call<T: Decodable & Sendable>(_ path: String, method: String = "GET", body: Data? = nil) async throws -> T {
         let data = try await raw(path, method: method, body: body)
         return try await CompanionRetry.decodeOffMain(T.self, data: data, method: method)
     }

@@ -180,6 +180,7 @@ struct MobileNewReplies: View {
     @Environment(MobileStore.self) private var store
     @AppStorage("mobileActivityExpanded") private var expanded = true
     @State private var pending: ManagementAction?
+    @State private var mainRequest: MobileMainRequest?
     @State private var problem: String?
     @State private var busy = Set<String>()
     @State private var shownPressure: Companion.Pressure?
@@ -601,6 +602,7 @@ struct MobileNewReplies: View {
         .sheet(isPresented: Binding(get: { shownPressure != nil }, set: { if !$0 { shownPressure = nil } })) {
             if let pressure = shownPressure { MobilePressureSheet(pressure: pressure) }
         }
+        .modifier(MobileMainDialogs(request: $mainRequest, archive: { perform(ManagementAction(owner: $1, chat: $0, deleting: false)) }, problem: $problem))
         .alert(pending?.deleting == true ? "Delete this session?" : "Archive this working session?",
                isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending) { action in
             Button(action.deleting ? "Delete Session" : "Archive and Stop Reply", role: .destructive) { perform(action) }
@@ -1357,6 +1359,7 @@ struct MobileNewReplies: View {
     }
 
     private func manage(_ chat: Companion.ChatSummary, on owner: MobileStore, deleting: Bool) {
+        if !deleting, chat.isSpaceMain { mainRequest = .init(kind: .archive, chat: chat, owner: owner); return }
         let action = ManagementAction(owner: owner, chat: chat, deleting: deleting)
         if deleting || chat.isRunning { pending = action }
         else { perform(action) }

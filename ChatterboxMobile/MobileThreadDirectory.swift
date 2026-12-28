@@ -108,6 +108,10 @@ struct HostedHub: Identifiable {
     var spaceThreads: [String: [HostedThread]]
     /// Spaces only another Mac has so far.
     var spaceOwners: [String: MobileStore]
+    /// Each Space's main thread, by the Space's ID: of several Macs' marks, the newest.
+    var mains: [String: HostedMain] = [:]
+    /// Spaces on a Mac that knows about main threads.
+    var mainSpaces: Set<String> = []
     var id: UUID { hub.id }
 
     func threads(in space: Companion.HubSpaceSummary) -> [HostedThread] { spaceThreads[space.id] ?? [] }
@@ -153,6 +157,13 @@ struct HostedHub: Identifiable {
                     }
                     merged[index].spaceThreads[(match ?? space).id, default: []] += space.threadIDs
                         .compactMap { byID[$0] }.map { HostedThread(owner: owner, chat: $0) }
+                    let id = (match ?? space).id
+                    if space.hasMainThreads == true { merged[index].mainSpaces.insert(id) }
+                    if let main = space.mainID {
+                        let found = HostedMain(owner: owner, id: main, since: space.mainSince, chat: byID[main])
+                        if let known = merged[index].mains[id], known.since ?? .distantPast >= found.since ?? .distantPast { continue }
+                        merged[index].mains[id] = found
+                    }
                 }
             }
         }
