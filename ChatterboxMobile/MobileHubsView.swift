@@ -441,7 +441,7 @@ struct MobileHubsView: View {
                 HStack(spacing: 5) {
                     Image(systemName: spacesExpanded ? "chevron.down" : "chevron.right")
                         .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                    Text("Spaces").font(.subheadline.weight(.semibold))
+                    Text("Spaces").font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
                     Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
                 .frame(minHeight: 44)
