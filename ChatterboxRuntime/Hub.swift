@@ -397,6 +397,8 @@ enum Hubs {
         var primary: Hub?
         var all: [Hub]
         var isHubRoot: Bool
+        /// What the thread is to its Space, when that has a main thread (SpaceMain).
+        var space: SpaceMain.Role? = nil
         var isEmpty: Bool { all.isEmpty }
     }
 
@@ -411,6 +413,12 @@ enum Hubs {
     ) -> ResolvedContext {
         let allHubs = (hubs ?? currentHubs()).filter { $0.archivedAt == nil }
         guard !allHubs.isEmpty else { return ResolvedContext(primary: nil, all: [], isHubRoot: false) }
+        var context = matching(session, among: allHubs, tagRegistry: tagRegistry)
+        if !context.isEmpty, !context.isHubRoot { context.space = SpaceMain.role(of: session, hubs: allHubs) }
+        return context
+    }
+
+    @MainActor private static func matching(_ session: ChatSession, among allHubs: [Hub], tagRegistry: ContextTagRegistry?) -> ResolvedContext {
         if let hubID = session.record.hubID, let rootHub = allHubs.first(where: { $0.id == hubID }) {
             if let spaceFolder = session.record.threadFolder {
                 let reg = tagRegistry ?? ContextTags.load()
@@ -435,7 +443,8 @@ enum Hubs {
             let spokeList = hub.spokes.map { "\($0.id):\($0.role ?? "")" }.sorted().joined(separator: ",")
             return "\(hub.id.uuidString)\u{1F}\(hub.name)\u{1F}\(hub.folder)\u{1F}\(hub.trimmedSummary)\u{1F}\(spokeList)"
         }.joined(separator: "\u{1E}")
-        return "\(mode)\u{1D}\(items)"
+        let space = context.space.map { "\u{1D}\($0.isMain ? "main" : "other")\u{1F}\($0.name)\u{1F}\($0.folder)" } ?? ""
+        return "\(mode)\u{1D}\(items)\(space)"
     }
 
     /// Extra directories mounted for Claude (`--add-dir`) and Gemini (`addDirs`).

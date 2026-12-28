@@ -124,6 +124,7 @@ extension ChatSession {
         }
         if let studioUpdate = takeStudioInstructionsUpdate() { preamble.append(studioUpdate) }
         if let hubUpdate = takeHubContextUpdate() { preamble.append(hubUpdate) }
+        if let status = takeSpaceStatusUpdate() { preamble.append(status) }
         if let tagsUpdate = takeContextTagsUpdate() { preamble.append(tagsUpdate) }
         if let profile = takeAgentProfileUpdate() { preamble.append(profile) }
         if let brief = takeBriefUpdate() { preamble.append(brief) }

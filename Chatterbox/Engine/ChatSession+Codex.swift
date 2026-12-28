@@ -235,6 +235,7 @@ extension ChatSession {
             }
             if let studioUpdate = takeStudioInstructionsUpdate() { input.append(Self.textInput(studioUpdate)) }
             if let hubUpdate = takeHubContextUpdate() { input.append(Self.textInput(hubUpdate)) }
+            if let status = takeSpaceStatusUpdate() { input.append(Self.textInput(status)) }
             if let tagsUpdate = takeContextTagsUpdate() { input.append(Self.textInput(tagsUpdate)) }
             if let profile = takeAgentProfileUpdate() { input.append(Self.textInput(profile)) }
             if let brief = takeBriefUpdate() { input.append(Self.textInput(brief)) }

@@ -1067,6 +1067,7 @@ final class AppModel {
         // Chats look their Studio and Hubs up when they talk to their agent.
         ChatSession.studioLookup = { [weak self] id in self?.studio(id) }
         Hubs.lookup = { [weak self] in self?.hubs ?? [] }
+        SpaceMain.sessions = { [weak self] in self?.sessions ?? [] }
         RuntimeHooks.clearSuggestions = { NextSteps.shared.clear($0) }
         RuntimeHooks.turnEnded = { session in
             NextSteps.shared.turnEnded(session, commands: session.availableSlashCommands)

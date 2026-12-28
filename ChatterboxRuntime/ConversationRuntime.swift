@@ -301,6 +301,7 @@ struct CommandReceipt: Codable {
         if indexChanged { indexStore.saveNow() }
         ChatSession.studioLookup = { [weak self] id in self?.studios.first { $0.id == id } }
         Hubs.lookup = { [weak self] in self?.hubs ?? [] }
+        SpaceMain.sessions = { [weak self] in self?.sessions ?? [] }
         for session in sessions {
             attach(session)
             wasRunning[session.id] = session.isRunning
@@ -899,6 +900,7 @@ struct CommandReceipt: Codable {
         }
     }
     private func changed(_ s: ChatSession, streamed: Bool) {
+        if !streamed, s.record.mainPending == true, s.items.contains(where: { $0.kind == .user }) { RuntimeHooks.firstMessage(s) }
         s.lastHistoryAccessAt = Date()
         agentIdleSince[s.id] = nil
         if let thread = s.record.codex?.threadId { codexThreadIdleSince[thread] = nil }

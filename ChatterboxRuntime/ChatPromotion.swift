@@ -96,6 +96,8 @@ extension ConversationRuntime {
                 }
                 chat.bindProject(path)
             }
+            if chat.record.mainSince != nil { chat.record.mainSince = nil; chat.record.freshStart = nil }
+            chat.record.mainPending = nil
             try flush()
             addedStudio?.ensureDesignFile()
         } catch {

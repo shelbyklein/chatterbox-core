@@ -289,6 +289,16 @@ struct ConversationRecord: Codable {
     var chatFolder: String?
     /// Superficial sidebar category ID for grouping standalone Chats visually (nil = Uncategorized).
     var chatCategoryID: UUID?
+    /// Set on a Space's main thread (SpaceMain): when it was made that. The newest one counts.
+    var mainSince: Date?
+    /// A thread opened in a Space without any: its first message makes it the main one.
+    var mainPending: Bool?
+    /// STATUS.md as this main thread's last reply left it, so a change by something else is noticed.
+    var statusSeen: String?
+    /// Start Fresh, in progress or failed, on a main thread.
+    var freshStart: FreshStart?
+    /// The thread that took over from this one (Start Fresh).
+    var continuedIn: UUID?
     /// "owner/name" of the GitHub repo the project folder's remote points to. Read from
     /// git, not set by hand; kept here so the sidebar and "From GitHub" can find it.
     var githubRepo: String?
@@ -437,7 +447,9 @@ struct ConversationRecord: Codable {
         case workOf, workReported, workReportedAt, workTurnEndedAt, workPendingSince
         case pressureHold, pendingAutomaticMessages, autoResumeQueued, autoResumePausedReason
         case sidechatFolder, sidechatProjectFolder, convertedProjectFolder
-        case studioID, studioFolder, studioWorkingFolder, hubID, hubFolder, chatFolder, chatCategoryID, githubRepo, gitRemote, currentIssue
+        case studioID, studioFolder, studioWorkingFolder, hubID, hubFolder, chatFolder, chatCategoryID
+        case mainSince, mainPending, statusSeen, freshStart, continuedIn
+        case githubRepo, gitRemote, currentIssue
         case projectNickname, tags, claudeCanEdit, claudeMode
         case claudeSeenThrough, codexSeenThrough, geminiSeenThrough, pendingHandoff
         case turnStartedAt, turnDates, turnCompletions, savedContext

@@ -232,7 +232,7 @@ extension ChatSession {
     static let tellMaxHops = 2
 
     /// The user row that started the current turn (one still queued behind it hasn't yet).
-    private var turnStart: DisplayItem? { record.items.last { $0.kind == .user && $0.queued != true } }
+    var turnStart: DisplayItem? { record.items.last { $0.kind == .user && $0.queued != true } }
 
     /// The hops of the message that started this session's current turn: 0 when the user (or
     /// anything other than a session message) started it.

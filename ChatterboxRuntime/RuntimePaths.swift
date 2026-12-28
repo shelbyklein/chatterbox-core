@@ -77,6 +77,8 @@ enum RuntimePaths {
     static var applyScopeApproval: (JSON) throws -> String = { _ in
         throw RuntimeFailure("Scope approvals run in Chatterbox's background service.")
     }
+    /// A thread waiting to become its Space's main one (`mainPending`) got its first message.
+    static var firstMessage: (ChatSession) -> Void = { $0.record.mainPending = nil }
     static var note: (String) -> Void = { _ in }
     static var clearSuggestions: (ChatSession) -> Void = { _ in }
     static var turnEnded: (ChatSession) -> Void = { $0.automaticTurn = false }

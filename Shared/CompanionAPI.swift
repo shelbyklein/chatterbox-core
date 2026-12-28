@@ -397,6 +397,14 @@ enum Companion {
         var hubName: String? = nil
         var spaceName: String? = nil
         var threadFolder: String? = nil
+        /// Its Space's main thread (plans/space-main-thread.md), whether it could be made one, and
+        /// Start Fresh on it. Older Macs omit them.
+        var mainSince: Date? = nil
+        var canBeMain: Bool? = nil
+        var freshStart: FreshStartState? = nil
+        /// The thread that took over from this one (Start Fresh).
+        var continuedIn: UUID? = nil
+        var isSpaceMain: Bool { mainSince != nil }
 
         /// Effective provider identity for colors and icons ("bedrock" when on Bedrock).
         var displayBackend: String { bedrockModel != nil ? "bedrock" : backend }
@@ -407,6 +415,20 @@ enum Companion {
             }
             return project?.caseInsensitiveCompare("Chatterbox") == .orderedSame
         }
+    }
+
+    /// Start Fresh on a main thread: bringing STATUS.md up to date, or why that failed.
+    struct FreshStartState: Codable, Hashable {
+        var failed: String? = nil
+    }
+
+    /// POST /v1/chats/<id>/main: make it its Space's main thread, or stop it being that.
+    struct MainThreadRequest: Codable { var main: Bool }
+    /// POST /v1/chats/<id>/fresh: Start Fresh; `anyway` skips updating STATUS.md first, `cancel`
+    /// drops one that failed.
+    struct FreshStartRequest: Codable {
+        var anyway: Bool? = nil
+        var cancel: Bool? = nil
     }
 
     /// One chat, with its recent transcript.
@@ -600,6 +622,8 @@ enum Companion {
         var settings: SettingsRequest? = nil
         /// The name you gave it; empty or missing: named from the first message, as before.
         var title: String? = nil
+        /// In a Space without threads: the first message makes it the Space's main thread.
+        var main: Bool? = nil
     }
 
     /// A model preset, for agents: its nickname and what it switches to.
@@ -661,6 +685,14 @@ enum Companion {
         var playbooks: [String]? = nil
         /// Active thread IDs inside this Space.
         var threadIDs: [UUID]
+        /// The Space's main thread on this Mac and when it was made that (across Macs, the newest
+        /// is the main one). With none: the thread to suggest, the most recent that could be.
+        /// Older Macs omit all three, and the phone shows the Space as before.
+        var mainID: UUID? = nil
+        var mainSince: Date? = nil
+        var suggestedMainID: UUID? = nil
+        /// Set by Macs that know about main threads, so an empty Space opens a new one only there.
+        var hasMainThreads: Bool? = nil
     }
 
     /// GET / POST /v1/hubs/<id>/context: read or update a Hub or Space CONTEXT.md guide.

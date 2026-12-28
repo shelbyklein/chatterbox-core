@@ -620,6 +620,10 @@ final class CompanionServer {
             }
             if let settings = body.settings { CompanionMapper.apply(settings, to: session) }
             if let title = body.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty { session.setTitle(title) }
+            if body.main == true, body.spaceFolder != nil {
+                session.record.mainPending = true
+                session.onChange?(session)
+            }
             return .json(CompanionMapper.detail(session, model: model))
         case ("GET", 2) where parts[1] == "hubs":
             return .json(CompanionMapper.hubList(model))
@@ -881,6 +885,22 @@ final class CompanionServer {
             if parts[3] == "archive" { model.archive(session) } else { session.setArchived(false) }
             if let shown, shown != session.id, model.sessions.contains(where: { $0.id == shown }) { model.selectedID = shown }
             return .json(CompanionMapper.detail(session, model: model))
+        case ("POST", 4) where parts[1] == "chats" && (parts[3] == "main" || parts[3] == "fresh"):
+            guard let session = session(parts[2]) else { return .error(404, "That session is gone.") }
+            #if CHATTERBOX_HEADLESS
+            do {
+                if parts[3] == "main" {
+                    guard let body = try? Companion.decoder.decode(Companion.MainThreadRequest.self, from: request.body) else { return .error(400, "Bad request.") }
+                    try model.setMain(session, body.main)
+                } else {
+                    let body = (try? Companion.decoder.decode(Companion.FreshStartRequest.self, from: request.body)) ?? .init()
+                    if body.cancel == true { model.cancelFresh(session) } else { try model.startFresh(session, anyway: body.anyway == true) }
+                }
+            } catch { return .error(409, error.localizedDescription) }
+            return .json(CompanionMapper.detail(session, model: model))
+            #else
+            return .error(503, "Main threads need the updated Chatterbox background service.")
+            #endif
         case ("POST", 4) where parts[1] == "chats" && parts[3] == "sidequest":
             guard let session = session(parts[2]), !session.isSidequest, session.record.archivedAt == nil else { return .error(404, "That session is gone.") }
             guard let body = try? Companion.decoder.decode(Companion.SidequestRequest.self, from: request.body),
@@ -1658,11 +1678,16 @@ enum CompanionMapper {
         }
         summary.worktreeOf = worktreeOf
         summary.hubID = session.record.hubID
+        summary.continuedIn = session.record.continuedIn
+        summary.freshStart = session.record.freshStart.map { .init(failed: $0.failed) }
         let threadFolder = session.record.threadFolder
         summary.threadFolder = threadFolder
         summary.hubName = nil
         summary.spaceName = nil
         let activeHubs = hubs ?? (Hubs.lookup?() ?? Hubs.load()).filter { $0.archivedAt == nil }
+        let space = SpaceMain.space(of: session.record, hubs: activeHubs)
+        summary.canBeMain = space == nil ? nil : true
+        summary.mainSince = space == nil ? nil : session.record.mainSince
         let matchedHub: Hub? = if let hid = session.record.hubID {
             activeHubs.first(where: { $0.id == hid })
         } else if let pf = session.record.projectFolder {
@@ -1790,6 +1815,9 @@ enum CompanionMapper {
             let slugs = registry.slugs(forProject: norm)
             let playbooks = slugs.compactMap { registry.tag(for: $0)?.name }
             let threads = spaceThreads(forNormalizedFolder: norm)
+            // One opened for an empty Space, not written in yet, is the one to go back to.
+            let main = SpaceMain.main(of: norm, in: threads, hubs: verticalHubs)
+                ?? threads.first { $0.record.mainPending == true && SpaceMain.space(of: $0.record, hubs: verticalHubs)?.folder == norm }
             return Companion.HubSpaceSummary(
                 id: id,
                 name: name,
@@ -1798,7 +1826,11 @@ enum CompanionMapper {
                 iconSymbol: symbol,
                 iconRevision: iconRev,
                 playbooks: playbooks.isEmpty ? nil : playbooks,
-                threadIDs: threads.map(\.id)
+                threadIDs: threads.map(\.id),
+                mainID: main?.id,
+                mainSince: main?.record.mainSince,
+                suggestedMainID: main == nil ? threads.first { SpaceMain.space(of: $0.record, hubs: verticalHubs)?.folder == norm }?.id : nil,
+                hasMainThreads: true
             )
         }
 

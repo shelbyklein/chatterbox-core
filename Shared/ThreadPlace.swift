@@ -11,6 +11,8 @@ struct ThreadPlace: Codable, Equatable {
     var hubID: UUID? = nil
     /// Its Space or project folder, from the home folder ("~/…"): the Macs' homes differ.
     var folder: String? = nil
+    /// When it became its Space's main thread; nil when it isn't one, or from an older service.
+    var mainSince: Date? = nil
     /// The same folder on this Mac.
     var localFolder: String? { folder.map { ($0 as NSString).expandingTildeInPath } }
 }

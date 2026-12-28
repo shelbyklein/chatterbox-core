@@ -33,6 +33,8 @@ final class ChatSession: Identifiable {
     /// Messages this session's current turn sent to other sessions (`tell`), by the user row
     /// that started the turn: a turn may send a few, not a stream.
     @ObservationIgnored var tellsThisTurn: (turn: UUID?, count: Int) = (nil, 0)
+    /// The Spaces whose main thread this turn already sent news to (`tell --main`).
+    @ObservationIgnored var mainTellsThisTurn: (turn: UUID?, spaces: Set<String>) = (nil, [])
     @ObservationIgnored var contextEdits = ContextEditTracker()
     var isRunning = false {
         didSet {
@@ -183,6 +185,7 @@ final class ChatSession: Identifiable {
     func turnEnded() {
         RuntimeHooks.note("Reply ended in \u{201C}\(title)\u{201D} (\(record.items.count) rows)")
         record.updatedAt = Date()
+        noteSpaceStatusSeen()
         if isRestartingThread {
             automaticTurn = false
             skipFinishedAlert = true
@@ -1652,6 +1655,8 @@ final class ChatSession: Identifiable {
             return
         }
         record.archivedAt = archived ? Date() : nil
+        // Archiving a Space's main thread ends that; bringing it back doesn't undo it.
+        if archived { record.mainSince = nil; record.mainPending = nil; record.freshStart = nil }
         onChange?(self)
     }
 
