@@ -20,6 +20,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2026-12-30", changes: [
+            "PDFs and other files open on the phone when you're away from home on Wi-Fi. They could sit at \u{201C}Downloading Zero KB\u{201D} for minutes, waiting on the Mac's home addresses; now the phone finds the one that answers in about a second.",
+        ]),
         Day(id: "2026-12-28", changes: [
             "News from your Hub agents on the Mac Studio now reaches main threads on the MacBook too. If the MacBook is asleep, the news waits up to a week and arrives when it's back, as one message for each Space. A line in the agent's chat says whether it's waiting, delivered, or couldn't be delivered and why.",
             "Each Space can now have a main thread: the one that keeps track of its work. Opening the Space goes straight to it, with the Space's other threads listed below. Spaces without one work as before until you choose: use the suggestion in the Space, or Make Main Thread in a thread's menu. The first chat in an empty Space becomes its main thread.",

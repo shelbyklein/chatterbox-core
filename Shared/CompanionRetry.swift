@@ -105,6 +105,33 @@ enum CompanionRetry {
         throw lastError
     }
 
+    /// The first address to answer a quick check, for a download that then waits on it alone.
+    /// Each is asked a moment after the one before, not after it gives up: away from home on
+    /// Wi-Fi, a phone may hold eight home addresses that will never answer ahead of the one that
+    /// will. The head start keeps the home network ahead of the internet when both work.
+    nonisolated static func firstAnswering(_ hosts: [String], headStart: Duration = .milliseconds(150),
+                                           check: @escaping @Sendable (String) async throws -> Void) async throws -> String {
+        try await withThrowingTaskGroup(of: Result<String, any Error>.self) { group in
+            for (index, host) in hosts.enumerated() {
+                group.addTask {
+                    try await Task.sleep(for: headStart * index)
+                    do { try await check(host); return .success(host) }
+                    catch { return .failure(error) }
+                }
+            }
+            defer { group.cancelAll() }
+            var lastError: any Error = Failure(message: "No saved Mac address is available.")
+            while let answer = try await group.next() {
+                switch answer {
+                case .success(let host): return host
+                case .failure(let error): lastError = error
+                }
+            }
+            try Task.checkCancellation()
+            throw lastError
+        }
+    }
+
     /// A phone's saved Mac addresses after the Mac says which it has now: its new ones join,
     /// and old home-network numbers it no longer has go (a phone that only ever added them
     /// waited on each dead one). Kept whatever the Mac says: Tailscale addresses (the way back

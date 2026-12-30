@@ -2021,13 +2021,22 @@ final class MobileStore {
                      progress: @escaping @MainActor @Sendable (Int64, Int64) -> Void,
                      consume: @escaping @Sendable (URL) throws -> Result) async throws -> Result {
         guard let connection, let token else { throw MobileError(message: "Pair this device with your Mac to download the file.") }
+        // A file may take minutes, so first find an address that answers; a dead one (the home
+        // network's, when away) would hold the download at nothing for as long as a file may take.
+        let checks = Dictionary(routes(connection).map { ($0, request(host: $0, path: "/v1/addresses", method: "GET", body: nil, token: token)) },
+                                uniquingKeysWith: { first, _ in first })
+        let session = companionSession
         var lastError: Error = MobileError(message: "Couldn't reach \(connection.macName).")
-        for host in routes(connection) {
+        // Twice: the address that answered can still go away before the file has come.
+        for _ in 0..<2 {
             try Task.checkCancellation()
             do {
-                var req = request(host: host, path: "/v1/chats/\(chat.uuidString)/files/\(file.id.uuidString)", method: "GET", body: nil, token: token)
-                req.timeoutInterval = 120
-                let (temporary, response) = try await companionSession.download(for: req, delegate: PDFDownloadProgress(update: progress))
+                let host = try await CompanionRetry.firstAnswering(routes(connection)) { host in
+                    guard let check = checks[host] else { throw URLError(.cannotFindHost) }
+                    _ = try await session.data(for: check)
+                }
+                let req = request(host: host, path: "/v1/chats/\(chat.uuidString)/files/\(file.id.uuidString)", method: "GET", body: nil, token: token)
+                let (temporary, response) = try await session.download(for: req, delegate: PDFDownloadProgress(update: progress))
                 defer { try? FileManager.default.removeItem(at: temporary) }
                 if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                     if http.statusCode == 401, self.token == token { forget() }
@@ -2037,6 +2046,7 @@ final class MobileStore {
                     try checkStatus(data, response)
                 }
                 try Task.checkCancellation()
+                lastAnswered = (host, Date())
                 let entry = try await Task.detached { try consume(temporary) }.value
                 if host != connection.hosts.first { moveToFront(host) }
                 return entry
