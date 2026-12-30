@@ -12,6 +12,8 @@ import UIKit
 /// top half = browser window with live pointer, bottom half = full multi-touch Mac keyboard
 /// and trackpad.
 struct MobileAgentBrowserView: View {
+    /// In the open session's place, beside the list and the rail, not over the whole screen.
+    var beside = false
     @Environment(MobileStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -113,7 +115,7 @@ struct MobileAgentBrowserView: View {
             let totalW = outer.size.width
             let totalH = outer.size.height
             let fold = horizontalDivision(in: outer.size)
-            let isPortraitDuo = fold != nil || (sizeClass == .regular && totalH > totalW)
+            let isPortraitDuo = !beside && (fold != nil || (sizeClass == .regular && totalH > totalW))
             let showDeck = isPortraitDuo && deckEnabled && !urlFocused && !showingSystemInput
             let regularFullBleed = sizeClass == .regular
             // `outer` is already shorter by the keyboard, and `insets.bottom` is then its height:
@@ -132,7 +134,7 @@ struct MobileAgentBrowserView: View {
             let headerCamera = Self.clearance(of: cameras, from: topPad, to: headerHeight, width: totalW)
             let bottomCamera = Self.clearance(of: cameras, from: totalH - bottomInset - Self.bottomBarHeight, to: totalH, width: totalW)
             let leadingPad: CGFloat = max(regularFullBleed ? 14 : 8, insets.leading, headerCamera.leading)
-            let trailingPad: CGFloat = max(regularFullBleed
+            let trailingPad: CGFloat = beside ? 14 : max(regularFullBleed
                 ? max(insets.top >= 40 ? 64 : 14, insets.trailing)
                 : max(10, insets.trailing), headerCamera.trailing)
             let titleSidePad = min(max(leadingPad, trailingPad), totalW * 0.22)
@@ -207,8 +209,8 @@ struct MobileAgentBrowserView: View {
             .offset(y: dismissDragY)
             .background(Color.black.opacity(max(0, 1 - Double(dismissDragY / 420))).ignoresSafeArea())
         }
-        .ignoresSafeArea(.container, edges: .all)
-        .statusBarHidden(true)
+        .ignoresSafeArea(.container, edges: beside ? .vertical : .all)
+        .statusBarHidden(!beside)
         .task(id: scenePhase == .active) {
             guard scenePhase == .active else {
                 lastSentViewport = nil
@@ -222,6 +224,8 @@ struct MobileAgentBrowserView: View {
             viewportSyncTask?.cancel()
             viewportSyncTask = nil
             lastSentViewport = nil
+            // Still open, only at its other size (or in another tab): that one carries on.
+            if let hosts = store.hosts, hosts.agentBrowserPresentation?.store === store { return }
             store.agentBrowserChatID = nil
             store.agentBrowserPendingURL = nil
             Task { await store.browserDetach() }
@@ -292,6 +296,10 @@ struct MobileAgentBrowserView: View {
         }
     }
 
+    private func close() {
+        if beside { store.hosts?.dismissAgentBrowser() } else { dismiss() }
+    }
+
     private static let bottomBarHeight: CGFloat = 46
 
     /// Where iOS says the camera is. Its safe area leaves the closed Duo's camera out.
@@ -345,7 +353,7 @@ struct MobileAgentBrowserView: View {
                 }
                 .onEnded { value in
                     if value.translation.height > 75 || value.predictedEndTranslation.height > 140 {
-                        dismiss()
+                        close()
                     } else {
                         withAnimation(.snappy(duration: 0.22)) { dismissDragY = 0 }
                     }
@@ -356,7 +364,7 @@ struct MobileAgentBrowserView: View {
     private func topBar(laptopMode: Bool, deckShown: Bool, leadingPadding: CGFloat, trailingPadding: CGFloat) -> some View {
         HStack(spacing: laptopMode ? 5 : 8) {
             Button {
-                dismiss()
+                close()
             } label: {
                 Image(systemName: "xmark")
                     .font(.body.weight(.semibold))
@@ -364,6 +372,17 @@ struct MobileAgentBrowserView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Close Agent Browser")
+
+            if let hosts = store.hosts, hosts.browserFitsBeside {
+                Button { hosts.browserBeside = !beside } label: {
+                    Image(systemName: beside ? "arrow.up.left.and.arrow.down.right" : "sidebar.left")
+                        .font(.body)
+                        .frame(width: 28, height: 30)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel(beside ? "Full Screen" : "Show Beside Sessions")
+                .accessibilityIdentifier("browser-size")
+            }
 
             if laptopMode {
                 Button { sendAction(.init(kind: "back", tabID: activeTabID)) } label: {
@@ -2419,5 +2438,30 @@ private struct MobileBrowserSaveSecretSheet: View {
                 saving = false
             }
         }
+    }
+}
+
+/// Agent Browser over the open session's pane, leaving the list and the rail. It watches the
+/// browser's state itself, so opening it never re-evaluates the list or the session under it.
+struct BrowserBesidePane: ViewModifier {
+    let hosts: MobileHosts?
+    /// The tab on screen: the browser shows in one tab at a time.
+    let isSelected: Bool
+
+    func body(content: Content) -> some View {
+        let target = isSelected ? hosts?.browserBesidePresentation : nil
+        content
+            .accessibilityHidden(target != nil)
+            .overlay {
+                if let target {
+                    MobileAgentBrowserView(beside: true)
+                        .id(target.id)
+                        .environment(target.store)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("browser-beside")
+                        // The session's message box may still have the keyboard.
+                        .onAppear { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+                }
+            }
     }
 }

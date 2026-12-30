@@ -96,10 +96,12 @@ struct MobileRailColumn: View {
     @ViewBuilder private var column: some View {
         let session = rail.sessions[tab]
         let page = rail.pageMenus[tab]
+        // Agent Browser in the session's place: Back and the globe put it away.
+        let browser = store.hosts?.browserBesidePresentation != nil ? store.hosts : nil
         if session != nil || page != nil {
             VStack(spacing: 6) {
                 if let session {
-                    railButton("chevron.left", label: "Back", id: "rail-back", action: session.back)
+                    railButton("chevron.left", label: "Back", id: "rail-back", action: browser.map { hosts in { hosts.dismissAgentBrowser() } } ?? session.back)
                     railButton("sidebar.right", label: "Session Sidebar", id: "header-sidebar", action: session.about)
                 }
                 // One ⋯: the session's items, then the page's (Settings, Archived, layout…).
@@ -115,7 +117,9 @@ struct MobileRailColumn: View {
                 .accessibilityLabel(session == nil ? "Menu" : "Session Menu")
                 .accessibilityIdentifier("rail-menu")
                 railButton("globe", label: "Agent Browser", id: "rail-browser") {
-                    if let session {
+                    if let browser {
+                        browser.dismissAgentBrowser()
+                    } else if let session {
                         session.openBrowser()
                     } else if tab == ChatListView.Page.agents.rawValue {
                         (store.hosts?.primaryStudioHost ?? store).openAgentBrowser()
@@ -123,6 +127,7 @@ struct MobileRailColumn: View {
                         store.openAgentBrowser()
                     }
                 }
+                .foregroundStyle(browser == nil ? Color.primary : Color.accentColor)
             }
             .foregroundStyle(.primary)
             .padding(.vertical, 8)

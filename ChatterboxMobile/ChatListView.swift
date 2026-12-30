@@ -424,6 +424,7 @@ struct ChatListView: View {
             NavigationStack { detail.environment(aboutColumn) }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .accessibilityIdentifier("session-detail-pane")
+                .modifier(BrowserBesidePane(hosts: store.hosts, isSelected: isSelected && !aboutColumn.listShelf))
             if let chat, docked {
                 Divider()
                 rightColumn(chat).frame(width: columnWidth)
@@ -1757,6 +1758,8 @@ struct ChatListView: View {
 
     private func showChat(_ chat: Companion.ChatSummary, initial: Companion.ChatDetail?, on owner: MobileStore? = nil) {
         let target = owner ?? store
+        // The browser is in the session's place: opening a session shows it.
+        if let hosts = store.hosts, hosts.browserBesidePresentation != nil { hosts.dismissAgentBrowser() }
         if aboutColumn.listShown { withAnimation(.snappy(duration: 0.25)) { aboutColumn.listShown = false } }
         selectedOwner = target
         opened = chat

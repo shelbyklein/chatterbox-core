@@ -66,6 +66,26 @@ final class MobileHosts {
             s.showingAgentBrowser = false
         }
     }
+    /// Agent Browser in the open session's place, with the list and the rail still showing, or over
+    /// the whole screen. Remembered; only a wide window (the open Duo on its side) has room for it.
+    var browserBeside = AppPreferences.defaults.object(forKey: "mobileAgentBrowserBeside") as? Bool ?? true {
+        didSet { AppPreferences.defaults.set(browserBeside, forKey: "mobileAgentBrowserBeside") }
+    }
+    private(set) var browserFitsBeside = false
+    /// The window as last measured, whatever covers it.
+    @ObservationIgnored var windowSize: CGSize? {
+        didSet {
+            guard let size = windowSize else { return }
+            let fits = min(size.width, size.height) >= 600 && size.width > size.height
+            if fits != browserFitsBeside { browserFitsBeside = fits }
+        }
+    }
+    var browserBesidePresentation: AgentBrowserPresentation? {
+        browserBeside && browserFitsBeside ? agentBrowserPresentation : nil
+    }
+    var browserCoverPresentation: AgentBrowserPresentation? {
+        browserBeside && browserFitsBeside ? nil : agentBrowserPresentation
+    }
     var primary: MobileStore? { stores.first { $0.hostID == nil && $0.isPaired } }
     var paired: [MobileStore] { stores.filter(\.isPaired) }
     var visiblePaired: [MobileStore] {
@@ -547,7 +567,7 @@ final class MobileStore {
             feedbackProblem = "Couldn’t capture this window. Try again."
             return
         }
-        let hadModal = showingAgentBrowser || hosts?.agentBrowserPresentation != nil || showingUsage || window.rootViewController?.presentedViewController != nil
+        let hadModal = (hosts.map { $0.browserCoverPresentation != nil } ?? showingAgentBrowser) || showingUsage || window.rootViewController?.presentedViewController != nil
         if hadModal {
             showingAgentBrowser = false
             hosts?.dismissAgentBrowser()
