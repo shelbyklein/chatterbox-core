@@ -29,6 +29,9 @@ struct DoodlesView: View {
 }
 
 extension Doodles {
+    /// A web link clicked in a page: the browser (tests listen instead).
+    static var openLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
     /// The Mac's nickname, when it has one.
     static func name(_ computer: String) -> String { ComputerNames.shared.displayName(for: computer, fallback: computer) }
 
@@ -548,7 +551,7 @@ private struct DoodlePage: NSViewRepresentable {
         }
 
         private static func openOutside(_ url: URL) {
-            if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
+            if ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { Doodles.openLink(url) }
         }
     }
 }
