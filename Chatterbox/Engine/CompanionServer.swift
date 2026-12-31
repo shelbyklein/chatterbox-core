@@ -639,12 +639,12 @@ final class CompanionServer {
             guard let id = UUID(uuidString: parts[2]), let change = try? Companion.decoder.decode(Companion.ReportChange.self, from: request.body) else {
                 return .error(400, "Bad request.")
             }
-            guard ReportLibrary.shared.set(id, pinned: change.pinned, removed: change.removed) else { return .error(404, "That report is gone.") }
+            guard ReportLibrary.shared.set(id, pinned: change.pinned, removed: change.removed) else { return .error(404, "That doodle is gone.") }
             return .json(CompanionMapper.reports(model))
         case ("GET", 4) where parts[1] == "reports" && parts[3] == "page":
             let version = request.query["version"].map { Int($0) ?? -1 }
             guard let id = UUID(uuidString: parts[2]), let page = ReportLibrary.shared.page(id, version: version) else {
-                return .error(404, "That report is gone.")
+                return .error(404, "That doodle is gone.")
             }
             return HTTPResponse(status: 200, contentType: "text/html; charset=utf-8", body: Data(), fileURL: page)
         case ("GET", 2) where parts[1] == "hubs":

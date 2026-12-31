@@ -51,7 +51,7 @@ import Foundation
         } else {
             // Set aside, not written over: the pins and versions in it may be recoverable.
             try? FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("index.unreadable-\(Int(Date().timeIntervalSince1970)).json"))
-            RuntimeHooks.note("The list of reports couldn\u{2019}t be read and was set aside")
+            RuntimeHooks.note("The list of doodles couldn\u{2019}t be read and was set aside")
         }
         reindex()
     }
@@ -62,7 +62,7 @@ import Foundation
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try encoder.encode(state).write(to: folder.appendingPathComponent("index.json"), options: .atomic)
-        } catch { RuntimeHooks.note("The list of reports couldn\u{2019}t be saved: \(error.localizedDescription)") }
+        } catch { RuntimeHooks.note("The list of doodles couldn\u{2019}t be saved: \(error.localizedDescription)") }
     }
 
     // MARK: Reading
@@ -157,7 +157,7 @@ import Foundation
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try data.write(to: url, options: .atomic)
         } catch {
-            RuntimeHooks.note("\(title) couldn\u{2019}t be kept in Reports: \(error.localizedDescription)")
+            RuntimeHooks.note("\(title) couldn\u{2019}t be kept in Doodles: \(error.localizedDescription)")
             return
         }
         report.title = title; report.chat = chat

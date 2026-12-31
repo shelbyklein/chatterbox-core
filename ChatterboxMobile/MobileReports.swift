@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import WebKit
 
-// Reports on the phone (plans/reports.md): pages agents made, listed by Space, opened full
+// Doodles on the phone, called reports in the code (plans/reports.md): pages agents made, listed by Space, opened full
 // screen, and kept on the device once opened. The Mac keeps the pages and their versions
 // (ReportLibrary) and sends each one packed, with its pictures inside.
 
@@ -184,7 +184,7 @@ struct MobileReportsView: View {
         NavigationStack {
             List {
                 if !unreachable.isEmpty {
-                    Label("Can't reach \(unreachable.joined(separator: " and ")) right now. Reports you've opened still work.", systemImage: "wifi.slash")
+                    Label("Can't reach \(unreachable.joined(separator: " and ")) right now. Doodles you've opened still work.", systemImage: "wifi.slash")
                         .font(.footnote).foregroundStyle(.secondary)
                         .accessibilityIdentifier("reports-offline")
                 }
@@ -196,8 +196,8 @@ struct MobileReportsView: View {
             }
             .listStyle(.insetGrouped)
             .overlay { if entries.isEmpty { empty } }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search reports")
-            .navigationTitle("Reports")
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search doodles")
+            .navigationTitle("Doodles")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
@@ -221,11 +221,11 @@ struct MobileReportsView: View {
                 }, changed: { lists[entry.owner.computerKey] = $0 })
                 .environment(entry.owner)
             }
-            .confirmationDialog("Remove “\(removing?.report.title ?? "")” from Reports?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            .confirmationDialog("Remove “\(removing?.report.title ?? "")” from Doodles?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
                                 titleVisibility: .visible, presenting: removing) { entry in
-                Button("Remove from Reports", role: .destructive) { change(entry, .init(removed: true)) }
+                Button("Remove from Doodles", role: .destructive) { change(entry, .init(removed: true)) }
             } message: { _ in Text("Its saved versions go too. The file itself stays on your Mac.") }
-            .alert("Couldn't change the report", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            .alert("Couldn't change the doodle", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(problem ?? "") }
         }
@@ -237,8 +237,8 @@ struct MobileReportsView: View {
         } else if !loaded {
             ProgressView()
         } else {
-            ContentUnavailableView("No Reports Yet", systemImage: "doc.richtext",
-                                   description: Text("When an agent makes a page for you, like a report or a mockup, it shows up here."))
+            ContentUnavailableView("No Doodles Yet", systemImage: "scribble.variable",
+                                   description: Text("When an agent makes a page for you, like a report, a mockup or a little game, it shows up here."))
         }
     }
 
@@ -250,7 +250,7 @@ struct MobileReportsView: View {
                     if let picture = pictures[report.id] {
                         Image(uiImage: picture).resizable().aspectRatio(contentMode: .fill)
                     } else {
-                        Image(systemName: "doc.richtext").font(.title3).foregroundStyle(.secondary)
+                        Image(systemName: "scribble.variable").font(.title3).foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Color(uiColor: .tertiarySystemFill))
                     }
@@ -291,7 +291,7 @@ struct MobileReportsView: View {
                     Label("Open Chat", systemImage: "text.bubble")
                 }
             }
-            Button(role: .destructive) { removing = entry } label: { Label("Remove from Reports", systemImage: "trash") }
+            Button(role: .destructive) { removing = entry } label: { Label("Remove from Doodles", systemImage: "trash") }
         }
     }
 
@@ -401,7 +401,7 @@ struct MobileReportViewer: View {
                 } else {
                     VStack(spacing: 12) {
                         ProgressView(value: progress)
-                        Text("Getting the report from your Mac…").foregroundStyle(.secondary)
+                        Text("Getting the doodle from your Mac…").foregroundStyle(.secondary)
                     }.padding().frame(maxWidth: 360, maxHeight: .infinity)
                 }
             }
@@ -452,7 +452,7 @@ struct MobileReportViewer: View {
             let all = try await store.reports()
             changed(all)
             guard let now = all.first(where: { $0.id == id }) else {
-                if shown == nil { problem = "This report is no longer in Reports. Its file may still be on your Mac." }
+                if shown == nil { problem = "This one is no longer in Doodles. Its file may still be on your Mac." }
                 return
             }
             report = now
@@ -594,10 +594,10 @@ struct MobileReportCard: View {
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
                 HStack(spacing: 10) {
-                    Image(systemName: "doc.richtext").font(.title3).foregroundStyle(Color.accentColor)
+                    Image(systemName: "scribble.variable").font(.title3).foregroundStyle(Color.accentColor)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(file.name).lineLimit(1)
-                        Text("Report · Tap to open").font(.caption).foregroundStyle(.secondary)
+                        Text("Doodle · Tap to open").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "arrow.up.left.and.arrow.down.right").font(.caption).foregroundStyle(.secondary)
@@ -612,7 +612,7 @@ struct MobileReportCard: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("Open report: " + file.name)
+        .accessibilityLabel("Open doodle: " + file.name)
         .accessibilityIdentifier("report-card")
         .fullScreenCover(isPresented: $opening) { MobileLinkedFileViewer(file: file, chat: chat) }
     }

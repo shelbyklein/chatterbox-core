@@ -1478,7 +1478,7 @@ struct ChatListView: View {
             } label: { Label("Agent Browser", systemImage: "globe") }
                 .accessibilityIdentifier("menu-browser")
         }
-        Button { showingReports = true } label: { Label("Reports", systemImage: "doc.richtext") }
+        Button { showingReports = true } label: { Label("Doodles", systemImage: "scribble.variable") }
             .accessibilityIdentifier("menu-reports")
         if enabled.contains(.automations) {
             Button { showingAutomations = true } label: { Label("Automations", systemImage: "clock.arrow.circlepath") }
