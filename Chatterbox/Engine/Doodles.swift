@@ -76,9 +76,11 @@ final class Doodles {
         pictures.page = { [weak self] entry, version in try? await self?.page(entry, version) }
     }
 
-    /// From AppModel.runtimeEvent: this Mac's list changed, or the service is back.
+    /// From AppModel.runtimeEvent. As the window starts (or its service is back) both Macs are
+    /// asked, so the page is complete, and its pinned ones are here, before it's first opened.
     func runtimeEvent(_ event: RuntimeEvent) {
-        if event.kind == "doodles.changed" || event.kind == "runtime.resync" { Task { await refreshHere() } }
+        if event.kind == "doodles.changed" { Task { await refreshHere() } }
+        if event.kind == "runtime.resync" { Task { await refresh() } }
     }
 
     // MARK: The list
