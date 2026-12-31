@@ -67,6 +67,8 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         static let threadSidebar = NSToolbarItem.Identifier("chatterbox.threadSidebar")
         static let automations = NSToolbarItem.Identifier("chatterbox.automations")
         static let browser = NSToolbarItem.Identifier("chatterbox.browser")
+        /// The pages agents made (DoodlesView.swift).
+        static let doodles = NSToolbarItem.Identifier("chatterbox.doodles")
         static let feedback = NSToolbarItem.Identifier("chatterbox.feedback")
         /// How hard the Mac is working (MacPressureViews.swift): a dot, "Mac busy" under pressure.
         static let pressure = NSToolbarItem.Identifier("chatterbox.pressure")
@@ -74,7 +76,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         /// terminal; Settings, then New Chat (+) by itself at the far right. The thread sidebar
         /// toggle lives inside the session header.
         static let all: [NSToolbarItem.Identifier] = [title, views, .flexibleSpace,
-                                                       pressure, browser, automations, usage, terminal, feedback, .space, settings, .space, newChat]
+                                                       pressure, doodles, browser, automations, usage, terminal, feedback, .space, settings, .space, newChat]
         static let chat: [NSToolbarItem.Identifier] = [usage, images, terminal]
     }
 
@@ -261,9 +263,9 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             window?.title = name + " — " + otherName
             return
         }
-        let overview = model.showingArchive || model.showingAgentBrowser || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
+        let overview = model.showingArchive || model.showingAgentBrowser || model.showingDoodles || model.showingSettings || model.showingAutomations || model.showingCommandCenter || model.showingHome
         let session = overview || client.active ? nil : bridge.session
-        let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
+        let title = model.showingArchive ? "Archived" : model.showingAgentBrowser ? "Agent Browser" : model.showingDoodles ? Doodles.shared.opened?.report.title ?? "Doodles" : model.showingSettings ? "Settings" : model.showingAutomations ? "Automations" : model.showingCommandCenter ? "Command Center"
             : model.showingHome ? "Studios"
             : client.active ? client.selectedTitle ?? ComputerNames.shared.displayName(for: Flavor.otherComputer, fallback: Flavor.otherComputer)
             : model.selected?.title ?? session?.title ?? (model.showingHubs ? (model.hub(model.selectedHubID)?.name ?? "Hubs") : model.showingAgentsSidebar ? "Agents" : Flavor.current.appName)
@@ -303,7 +305,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
                 }
             }
         }
-        let selected = model.showingSettings ? ID.settings : model.showingAutomations ? ID.automations : model.showingAgentBrowser ? ID.browser : nil
+        let selected = model.showingSettings ? ID.settings : model.showingAutomations ? ID.automations : model.showingAgentBrowser ? ID.browser : model.showingDoodles ? ID.doodles : nil
         if toolbar.selectedItemIdentifier != selected { toolbar.selectedItemIdentifier = selected }
 
         let browserRunning = AgentBrowserClient.shared.isRunning
@@ -329,7 +331,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { defaultItems }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { defaultItems }
     /// The view buttons mark the view that's showing.
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [ID.settings, ID.automations, ID.browser] }
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [ID.settings, ID.automations, ID.browser, ID.doodles] }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -386,6 +388,8 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
             item.isBordered = false
         case ID.automations:
             item = button(id, "clock.arrow.circlepath", "Automations", "All project automations", #selector(toggleAutomations))
+        case ID.doodles:
+            item = button(id, "scribble.variable", "Doodles", "Doodles (\u{2318}5): the pages your agents made", #selector(toggleDoodles))
         case ID.browser:
             item = button(id, "globe", "Browser", "Agent Browser (⌥⌘B) — View and control the persistent headless browser", #selector(toggleAgentBrowser))
             item.image = Self.browserImage(running: AgentBrowserClient.shared.isRunning)
@@ -427,6 +431,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         AppPreferences.defaults.set(false, forKey: "sidebarChatsCollapsed")
         model.showingAutomations = false
         model.showingAgentBrowser = false
+        model.showingDoodles = false
         model.showingHome = false
         model.showingHubs = false
         model.showingActivity = false
@@ -462,8 +467,8 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
         model.studioSidebarID = nil
         model.showingChatsSidebar = false
         model.showingAgentsSidebar = false
-        if model.showingArchive || model.showingAgentBrowser || model.showingAutomations || model.showingHome || model.showingHubs || model.showingActivity || model.showingCommandCenter || model.showingSettings {
-            model.showingArchive = false; model.showingAgentBrowser = false; model.showingAutomations = false
+        if model.showingArchive || model.showingAgentBrowser || model.showingDoodles || model.showingAutomations || model.showingHome || model.showingHubs || model.showingActivity || model.showingCommandCenter || model.showingSettings {
+            model.showingArchive = false; model.showingAgentBrowser = false; model.showingDoodles = false; model.showingAutomations = false
             model.showingHome = false; model.showingHubs = false; model.showingActivity = false; model.showingCommandCenter = false; model.showingSettings = false
         } else if !wasChats {
             model.sidebarToggleRequest += 1
@@ -483,6 +488,7 @@ final class WindowToolbar: NSObject, NSToolbarDelegate {
     @objc private func toggleSettings() { model.showingSettings.toggle() }
     @objc private func sendFeedback() { model.startFeedback(from: toolbar.items.first?.view?.window ?? NSApp.keyWindow ?? NSApp.mainWindow) }
     @objc private func toggleAutomations() { model.showingAutomations.toggle(); apply() }
+    @objc private func toggleDoodles() { model.showingDoodles.toggle(); apply() }
     @objc private func toggleAgentBrowser() {
         if !model.showingAgentBrowser, let sid = model.selected?.id {
             AgentBrowserClient.shared.selectSessionTab(sid)

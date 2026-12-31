@@ -40,6 +40,8 @@ import Foundation
     private var state = State()
     private var byID: [UUID: Int] = [:]
     private(set) var work: Task<Void, Never>?
+    /// The list changed: the Mac's window reads it again.
+    var onChange: (() -> Void)?
 
     init(root: URL) {
         folder = root.appendingPathComponent("Reports", isDirectory: true)
@@ -63,6 +65,7 @@ import Foundation
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try encoder.encode(state).write(to: folder.appendingPathComponent("index.json"), options: .atomic)
         } catch { RuntimeHooks.note("The list of doodles couldn\u{2019}t be saved: \(error.localizedDescription)") }
+        onChange?()
     }
 
     // MARK: Reading
@@ -257,6 +260,45 @@ import Foundation
         }
         return Dictionary(grouping: latest.sorted { $0.value.at < $1.value.at }, by: \.value.chat).map { chat, pages in
             (chat, pages.map { ($0.key, $0.value.at) })
+        }
+    }
+}
+
+/// What the Mac windows ask for ("doodles"): this Mac's own over the service's socket, the other
+/// Mac's over the link between them. Only ever by a doodle's id, never a path.
+extension ReportLibrary {
+    /// A page goes in pieces, so no reply is ever large.
+    static let piece = 1 << 20
+
+    /// `paths`: where each file is, for this Mac's own window only.
+    static func answer(_ body: JSON, model: AppModel, paths: Bool) throws -> JSON {
+        func id() throws -> UUID {
+            guard let id = body["id"]?.string.flatMap(UUID.init(uuidString:)) else { throw RuntimeFailure("invalid_request") }
+            return id
+        }
+        func list() throws -> JSON {
+            var fields = try JSON.value(CompanionMapper.reports(model)).object ?? [:]
+            if paths {
+                fields["paths"] = .object(Dictionary(uniqueKeysWithValues: shared.reports.map { ($0.id.uuidString, .string($0.path)) }))
+            }
+            return .object(fields)
+        }
+        switch body["action"]?.string {
+        case "list":
+            return try list()
+        case "page":
+            guard let url = try shared.page(id(), version: body["version"]?.int) else { throw RuntimeFailure("doodle_not_found") }
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            let size = try file.seekToEnd()
+            let offset = UInt64(max(0, body["offset"]?.int ?? 0))
+            try file.seek(toOffset: min(offset, size))
+            let data = try file.read(upToCount: piece) ?? Data()
+            return ["data": .string(data.base64EncodedString()), "size": .number(Double(size))]
+        case "change":
+            guard try shared.set(id(), pinned: body["pinned"]?.bool, removed: body["removed"]?.bool) else { throw RuntimeFailure("doodle_not_found") }
+            return try list()
+        default: throw RuntimeFailure("invalid_request")
         }
     }
 }

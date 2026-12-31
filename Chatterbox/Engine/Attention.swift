@@ -79,6 +79,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         return NSApp.isActive && model?.selectedID == session.id
             && model?.showingHome != true && model?.showingSettings != true
             && model?.showingAutomations != true && model?.showingCommandCenter != true
+            && model?.showingDoodles != true
     }
 
     func markSeen(_ id: UUID?, syncToRuntime: Bool = true, at date: Date = Date()) {
@@ -283,6 +284,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         model.showingCommandCenter = false
         model.showingAutomations = false
         model.showingArchive = false
+        model.showingDoodles = false
         if !model.showingActivity {
             model.showSidebar(listing: session)
         }

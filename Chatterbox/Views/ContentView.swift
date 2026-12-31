@@ -179,6 +179,8 @@ struct ContentView: View {
                 SettingsPage()
             } else if model.showingArchive {
                 ArchivedThreadsView(search: $archiveSearch) { AnyView(threadMenu($0)) }
+            } else if model.showingDoodles {
+                DoodlesView()
             } else if model.showingAgentBrowser {
                 ZStack(alignment: .bottomTrailing) {
                     AgentBrowserView(
@@ -259,11 +261,11 @@ struct ContentView: View {
         StudioClient.shared.active && StudioClient.shared.inChats &&
         (model.showingActivity || model.showingHubs || model.showingChatsSidebar || model.showingAgentsSidebar) &&
         model.selectedID == nil && !model.showingArchive && !model.showingSettings && !model.showingHome &&
-        !model.showingAgentBrowser && !model.showingAutomations && !model.showingCommandCenter && model.webPage == nil
+        !model.showingAgentBrowser && !model.showingDoodles && !model.showingAutomations && !model.showingCommandCenter && model.webPage == nil
     }
 
     private var mainChatID: UUID? {
-        guard !model.showingArchive, !model.showingAgentBrowser, !model.showingAutomations, !model.showingCommandCenter, !model.showingHome, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
+        guard !model.showingArchive, !model.showingAgentBrowser, !model.showingDoodles, !model.showingAutomations, !model.showingCommandCenter, !model.showingHome, !model.showingSettings, model.webPage == nil, let session = model.selected else { return nil }
         return session.id
     }
 

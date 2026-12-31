@@ -200,11 +200,16 @@ protocol StudioTransport: Sendable {
     func snapshot(selected: UUID?, knownRevision: Int?, limit: Int) async throws -> StudioSnapshot
     func send(_ text: String, to id: UUID, operation: UUID) async throws
     func agents(_ body: JSON, timeout: Duration) async throws -> JSON
+    /// The other Mac's doodles (ReportLibrary.answer): its list, a piece of a page, a pin or removal.
+    func doodles(_ body: JSON) async throws -> JSON
     func close() async
 }
 
 extension StudioTransport {
     func agents(_ body: JSON, timeout: Duration) async throws -> JSON {
+        throw StudioLinkError.incompatible
+    }
+    func doodles(_ body: JSON) async throws -> JSON {
         throw StudioLinkError.incompatible
     }
 }
@@ -448,6 +453,14 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
     }
 
     func agents(_ body: JSON, timeout: Duration) async throws -> JSON {
+        try await request("agents", body, timeout: timeout)
+    }
+
+    func doodles(_ body: JSON) async throws -> JSON {
+        try await request("doodles", body, timeout: .seconds(20))
+    }
+
+    private func request(_ operation: String, _ body: JSON, timeout: Duration) async throws -> JSON {
         try Task.checkCancellation()
         let comps = timeout.components
         let timeoutSeconds = max(5, TimeInterval(comps.seconds) + TimeInterval(comps.attoseconds) / 1e18)
@@ -461,7 +474,7 @@ final class StudioLink: StudioTransport, @unchecked Sendable {
                     let req = JSON.object([
                         "version": .number(1),
                         "id": .string(id),
-                        "operation": .string("agents"),
+                        "operation": .string(operation),
                         "body": body
                     ])
                     var data = try req.encoded()

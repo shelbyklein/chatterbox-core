@@ -26,7 +26,7 @@ final class AppModel {
         didSet {
             if selectedID != nil { selectionClearedByArchive = false }
             showingArchive = false
-            showingAgentBrowser = false
+            showingAgentBrowser = false; showingDoodles = false
             issueBoardFolder = nil
             showingHome = false
             showingAutomations = false
@@ -103,7 +103,7 @@ final class AppModel {
     /// session was archived or moved. They never leave another section's chat selected.
     func showView(_ view: MainView) {
         showingArchive = false
-        showingAgentBrowser = false
+        showingAgentBrowser = false; showingDoodles = false
         issueBoardFolder = nil
         showingSettings = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; showingHubs = false
         let independent = view == .chats ? Set(independentChats.map(\.id)) : []
@@ -129,7 +129,7 @@ final class AppModel {
     /// Shows the Activity card sidebar on the left while keeping the open session on the right.
     func showActivity() {
         showingArchive = false
-        showingAgentBrowser = false
+        showingAgentBrowser = false; showingDoodles = false
         issueBoardFolder = nil
         showingSettings = false
         showingHome = false
@@ -153,8 +153,8 @@ final class AppModel {
     var studioSidebarID: UUID?
     var sidebarStudio: Studio? { studio(studioSidebarID) }
     /// Settings, shown in the main window in place of the chat.
-    var showingHome = false { didSet { if showingHome { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
-    var showingHubs = false { didSet { if showingHubs { showingHome = false; showingArchive = false; showingAgentBrowser = false; showingActivity = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
+    var showingHome = false { didSet { if showingHome { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingDoodles = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
+    var showingHubs = false { didSet { if showingHubs { showingHome = false; showingArchive = false; showingAgentBrowser = false; showingDoodles = false; showingActivity = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil } } }
     var selectedHubID: UUID?
     /// The destination sidebar can mount after the move sheet closes.
     struct SpaceMove: Equatable {
@@ -169,15 +169,26 @@ final class AppModel {
     var spaceProblem: String?
     /// The new thread of a Start Fresh, to open once it's in the list (followHandOver).
     @ObservationIgnored var followWhenListed: UUID?
-    var showingActivity = false { didSet { if showingActivity { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil; studioSidebarID = nil; showingChatsSidebar = false; showingAgentsSidebar = false } } }
-    var showingCommandCenter = false { didSet { if showingCommandCenter { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
-    var showingAutomations = false { didSet { if showingAutomations { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
+    var showingActivity = false { didSet { if showingActivity { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingDoodles = false; showingHome = false; showingSettings = false; showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil; studioSidebarID = nil; showingChatsSidebar = false; showingAgentsSidebar = false } } }
+    var showingCommandCenter = false { didSet { if showingCommandCenter { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingDoodles = false; showingHome = false; showingActivity = false; showingSettings = false; showingAutomations = false; issueBoardFolder = nil } } }
+    var showingAutomations = false { didSet { if showingAutomations { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingDoodles = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingSettings = false; issueBoardFolder = nil } } }
     /// Embedded interactive viewer for persistent headless `agent-browser` (CDP) in the center pane.
     var showingAgentBrowser = false {
         didSet {
             if showingAgentBrowser {
                 showingHubs = false; showingArchive = false; issueBoardFolder = nil; showingHome = false; showingActivity = false
                 showingSettings = false; showingCommandCenter = false; showingAutomations = false; webPage = nil
+                showingDoodles = false
+            }
+        }
+    }
+    /// The pages agents made, in the center pane (DoodlesView.swift). The sidebar stays as it was,
+    /// Hubs and Activity included, and so does the chat, or its pinned page, underneath.
+    var showingDoodles = false {
+        didSet {
+            if showingDoodles {
+                showingArchive = false; showingAgentBrowser = false; showingHome = false; showingSettings = false
+                showingCommandCenter = false; showingAutomations = false; issueBoardFolder = nil
             }
         }
     }
@@ -186,7 +197,7 @@ final class AppModel {
     var issueBoardFolder: String? {
         didSet {
             if issueBoardFolder != nil {
-                showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingSettings = false
+                showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingDoodles = false; showingHome = false; showingActivity = false; showingSettings = false
                 showingCommandCenter = false; showingAutomations = false; webPage = nil
             }
         }
@@ -195,7 +206,7 @@ final class AppModel {
     var showingArchive = false {
         didSet {
             if showingArchive {
-                showingHubs = false; showingAgentBrowser = false
+                showingHubs = false; showingAgentBrowser = false; showingDoodles = false
                 issueBoardFolder = nil
                 showingHome = false; showingActivity = false; showingSettings = false
                 showingCommandCenter = false; showingAutomations = false; webPage = nil
@@ -206,7 +217,7 @@ final class AppModel {
     /// Chatterbox session's message box.
     var feedbackShot: Attachment?
     var composerInsertion: ComposerInsertion?
-    var showingSettings = false { didSet { if showingSettings { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false } } }
+    var showingSettings = false { didSet { if showingSettings { showingHubs = false; showingArchive = false; showingAgentBrowser = false; showingDoodles = false; showingHome = false; showingActivity = false; showingCommandCenter = false; showingAutomations = false } } }
 
     func showHubs(selecting id: UUID? = nil) {
         if let id { selectedHubID = id }
@@ -246,7 +257,7 @@ final class AppModel {
     /// Shows a page in place of the chat; another page replaces the one that's open.
     func openPage(_ url: URL) {
         showingArchive = false
-        showingAgentBrowser = false
+        showingAgentBrowser = false; showingDoodles = false
         webPage = WebPage(url: url)
     }
 
@@ -2098,6 +2109,9 @@ final class AppModel {
         // How hard the Mac is working (MacPressureViews.swift).
         MacPressureModel.shared.runtimeEvent(event)
         if event.kind=="pressure.changed" {return}
+        // The pages agents made (Doodles.swift).
+        Doodles.shared.runtimeEvent(event)
+        if event.kind=="doodles.changed" {return}
         // A provider's usage limit is running low (Usage.swift, in the service).
         if event.kind=="usage.warning",let title=event.payload?["title"]?.string {Attention.shared.notifyUsage(title:title,body:event.payload?["body"]?.string ?? "");return}
         if event.kind=="pin.open",let raw=event.payload,let pin=try? raw.decode(Pin.self){PinStore.shared.open(pin);return}

@@ -123,45 +123,49 @@ struct SnippetResult {
     var link: URL?
 }
 
-extension WebPaneView {
+extension SnippetResult {
     /// Runs the bundled `snippet` command (bin/snippet), the same one chats' agents use.
-    private func publish(privately: Bool) {
-        let file = page.url.path
-        publishing = true
-        Task.detached {
+    @MainActor static func publish(_ page: URL, privately: Bool) async -> SnippetResult {
+        let result = await Task.detached { () -> SnippetResult in
             let process = Process()
             process.executableURL = Bundle.main.url(forResource: "snippet", withExtension: nil, subdirectory: "bin")
                 ?? URL(fileURLWithPath: NSHomeDirectory() + "/.local/bin/snippet")
-            process.arguments = ["publish", file] + (privately ? ["--private"] : [])
+            process.arguments = ["publish", page.path] + (privately ? ["--private"] : [])
             let output = Pipe(), errors = Pipe()
             process.standardOutput = output
             process.standardError = errors
-            var result: SnippetResult
             do {
                 try process.run()
                 process.waitUntilExit()
                 let out = String(data: output.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                 let err = String(data: errors.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
                 let lines = out.split(separator: "\n").map(String.init)
-                if process.terminationStatus == 0, let first = lines.first, let link = URL(string: first) {
-                    result = SnippetResult(title: privately ? "Published privately" : "Published",
-                                           message: ([first] + lines.dropFirst().map { $0.trimmingCharacters(in: .whitespaces) } + ["The link is copied."]).joined(separator: "\n"),
-                                           link: link)
-                } else {
-                    result = SnippetResult(title: "Couldn't publish",
-                                           message: err.replacingOccurrences(of: "snippet: ", with: "").trimmingCharacters(in: .whitespacesAndNewlines))
+                guard process.terminationStatus == 0, let first = lines.first, let link = URL(string: first) else {
+                    return SnippetResult(title: "Couldn't publish",
+                                         message: err.replacingOccurrences(of: "snippet: ", with: "").trimmingCharacters(in: .whitespacesAndNewlines))
                 }
+                return SnippetResult(title: privately ? "Published privately" : "Published",
+                                     message: ([first] + lines.dropFirst().map { $0.trimmingCharacters(in: .whitespaces) } + ["The link is copied."]).joined(separator: "\n"),
+                                     link: link)
             } catch {
-                result = SnippetResult(title: "Couldn't publish", message: error.localizedDescription)
+                return SnippetResult(title: "Couldn't publish", message: error.localizedDescription)
             }
-            await MainActor.run {
-                if let link = result.link {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(link.absoluteString, forType: .string)
-                }
-                publishing = false
-                published = result
-            }
+        }.value
+        if let link = result.link {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(link.absoluteString, forType: .string)
+        }
+        return result
+    }
+}
+
+extension WebPaneView {
+    private func publish(privately: Bool) {
+        let file = page.url
+        publishing = true
+        Task {
+            published = await SnippetResult.publish(file, privately: privately)
+            publishing = false
         }
     }
 }

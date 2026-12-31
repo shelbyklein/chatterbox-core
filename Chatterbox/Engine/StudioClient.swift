@@ -102,6 +102,13 @@ final class StudioClient {
         link = connection
         return try await connection.agents(body, timeout: timeout)
     }
+
+    /// The other Mac's doodles, over the same connection (Doodles.swift).
+    func doodles(_ body: JSON) async throws -> JSON {
+        let connection = link ?? makeLink()
+        link = connection
+        return try await connection.doodles(body)
+    }
     struct Draft: Codable, Equatable {
         var text = ""
         var pending: UUID?

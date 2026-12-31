@@ -206,6 +206,7 @@ struct HTMLPreview: View {
     let source: PreviewSource
     var maxHeight: CGFloat = 640
     @Environment(\.reviewImage) private var review
+    @Environment(AppModel.self) private var model: AppModel?
     @State private var height: CGFloat
     @State private var width: CGFloat = 640
     @State private var snapshotter = Snapshotter()
@@ -291,6 +292,13 @@ struct HTMLPreview: View {
                     Button { capture() } label: { Label("Review", systemImage: "pencil.and.scribble") }
                         .help("Capture this preview and mark it up")
                     if case .file(let url) = source {
+                        if let model, let doodle = Doodles.shared.entry(at: url) {
+                            Button {
+                                Doodles.shared.open = .init(id: doodle.id)
+                                model.showingDoodles = true
+                            } label: { Label("Open in Doodles", systemImage: "scribble.variable") }
+                                .help("Open it full size in Doodles, with its versions")
+                        }
                         Button { NSWorkspace.shared.open(url) } label: { Label("Open", systemImage: "safari") }
                             .help("Open \(url.lastPathComponent) in your browser")
                     }

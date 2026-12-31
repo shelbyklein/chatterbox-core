@@ -21,6 +21,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-30", changes: [
+            "Doodles are on the Mac now: the squiggle button at the top of the window, or \u{2318}5. Every page your agents made on either Mac shows as a picture, by Space, with search and pins. One opens in the window with its earlier versions, and the chat that made it waits in the corner, so you can ask for a change and watch the page update. A page in a reply has an Open in Doodles button too.",
             "Reports on the phone is now called Doodles, since it holds any page your agents make: reports, mockups, games, animations. Everything in it stays where it was, pins and versions included.",
             "Reports, a new page on the phone: open it from the \u{22EF} menu to see the pages your agents made, by Space, with search and pins. A report opens full screen with scrolling and zoom, keeps its earlier versions, and stays on the phone once opened, so it works when the Mac is asleep. Share sends it as one file with its pictures. In a chat, a report is now a card; tap it to open.",
             "Agent Browser can sit beside your sessions on the open Duo held wide: it takes the chat's place, and the list and the buttons on the right stay. The button next to its X switches to the whole screen and back, and your choice is remembered. Opening a session, Back or the globe puts it away.",
