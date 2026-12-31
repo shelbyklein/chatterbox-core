@@ -338,7 +338,8 @@ struct ItemRow: View, Equatable {
             VStack(alignment: .leading, spacing: 6) {
                 images
                 ForEach(item.attachments.filter(RemotePreview.isPreviewable)) { file in
-                    RemotePreview(file: file, chat: chat)
+                    if MobileReportCard.shows(file) { MobileReportCard(file: file, chat: chat) }
+                    else { RemotePreview(file: file, chat: chat) }
                 }
                 ForEach(item.attachments.filter { !$0.isImage && RemoteMedia.isMedia($0) }) { file in
                     RemoteMedia(file: file, chat: chat)

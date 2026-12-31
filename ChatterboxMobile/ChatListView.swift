@@ -125,6 +125,9 @@ struct ChatListView: View {
     @State private var showingSettings = false
     @State private var menuSheet: MobileMenuOption?
     @State private var showingAutomations = false
+    @State private var showingReports = false
+    /// A report's session, opened once Reports has closed.
+    @State private var reportPick: MobileReportPick?
     /// A run's session picked in Automations: opened once the sheet has closed.
     @State private var automationPick: UUID?
     @State private var newChatDestination: MobileChatDestination?
@@ -231,6 +234,9 @@ struct ChatListView: View {
                 .navigationSplitViewStyle(.balanced)
             }
         }
+        .sheet(isPresented: $showingReports, onDismiss: {
+            if let pick = reportPick { reportPick = nil; store.pendingChatOwnerKey = pick.ownerKey; store.pendingChat = pick.chat }
+        }) { MobileReportsView { reportPick = $0 }.environment(store) }
         .sheet(isPresented: $showingAutomations, onDismiss: {
             if let id = automationPick { automationPick = nil; store.pendingChat = id }
         }) { MobileAutomationsView { automationPick = $0 }.environment(store) }
@@ -271,6 +277,7 @@ struct ChatListView: View {
         }
         .onChange(of: store.dismissSheetsToken) {
             showingSettings = false
+            showingReports = false
             showingAutomations = false
             showingArchive = false
             newChatDestination = nil
@@ -1471,6 +1478,8 @@ struct ChatListView: View {
             } label: { Label("Agent Browser", systemImage: "globe") }
                 .accessibilityIdentifier("menu-browser")
         }
+        Button { showingReports = true } label: { Label("Reports", systemImage: "doc.richtext") }
+            .accessibilityIdentifier("menu-reports")
         if enabled.contains(.automations) {
             Button { showingAutomations = true } label: { Label("Automations", systemImage: "clock.arrow.circlepath") }
                 .accessibilityIdentifier("menu-automations")

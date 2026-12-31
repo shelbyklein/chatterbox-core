@@ -83,5 +83,7 @@ enum RuntimePaths {
     /// What an Agent should know with its next message: news of its that didn't arrive.
     static var agentNews: (UUID) -> String? = { _ in nil }
     static var clearSuggestions: (ChatSession) -> Void = { _ in }
+    /// A turn that began then has ended: the pages it made are kept for Reports (ReportLibrary).
+    static var turnMade: (ChatSession, Date?) -> Void = { _, _ in }
     static var turnEnded: (ChatSession) -> Void = { $0.automaticTurn = false }
 }

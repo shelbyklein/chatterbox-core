@@ -633,6 +633,20 @@ final class CompanionServer {
                 session.onChange?(session)
             }
             return .json(CompanionMapper.detail(session, model: model))
+        case ("GET", 2) where parts[1] == "reports":
+            return .json(CompanionMapper.reports(model))
+        case ("POST", 3) where parts[1] == "reports":
+            guard let id = UUID(uuidString: parts[2]), let change = try? Companion.decoder.decode(Companion.ReportChange.self, from: request.body) else {
+                return .error(400, "Bad request.")
+            }
+            guard ReportLibrary.shared.set(id, pinned: change.pinned, removed: change.removed) else { return .error(404, "That report is gone.") }
+            return .json(CompanionMapper.reports(model))
+        case ("GET", 4) where parts[1] == "reports" && parts[3] == "page":
+            let version = request.query["version"].map { Int($0) ?? -1 }
+            guard let id = UUID(uuidString: parts[2]), let page = ReportLibrary.shared.page(id, version: version) else {
+                return .error(404, "That report is gone.")
+            }
+            return HTTPResponse(status: 200, contentType: "text/html; charset=utf-8", body: Data(), fileURL: page)
         case ("GET", 2) where parts[1] == "hubs":
             return .json(CompanionMapper.hubList(model))
         case ("GET", 3) where parts[1] == "hubs" && parts[2] == "space-icon":
@@ -2418,12 +2432,27 @@ enum CompanionMapper {
         } else {
             mapped.text = CompanionDocuments.rewrite(mapped.text, folder: folder, documents: documents)
         }
+        // The pages Reports has open from there, with their versions.
+        for (index, file) in mapped.attachments.enumerated() where ["html", "htm"].contains((file.name as NSString).pathExtension.lowercased()) {
+            let path = item.attachments?.first(where: { $0.id == file.id })?.path ?? documents.first(where: { $0.1 == file.id })?.0.path
+            mapped.attachments[index].report = path.flatMap { ReportLibrary.shared.id(of: $0) }
+        }
         if let cacheKey {
             if mappedItemCache.count > 1000 { mappedItemCache.removeAll(keepingCapacity: true) }
             let hasFiles = !mapped.attachments.isEmpty || !documents.isEmpty
             mappedItemCache[cacheKey] = (mapped, Date(), hasFiles)
         }
         return mapped
+    }
+
+    static func reports(_ model: AppModel) -> Companion.Reports {
+        let hubs = model.activeHubs
+        return .init(reports: ReportLibrary.shared.reports.map { report in
+            let chat = model.sessions.first { $0.id == report.chat }.map { summary($0, hubs: hubs) }
+            return .init(id: report.id, title: report.title, name: (report.path as NSString).lastPathComponent,
+                         chat: chat?.id, chatTitle: chat?.title, hub: chat?.hubName, space: chat?.spaceName, created: report.created,
+                         versions: report.versions.map { .init(number: $0.number, at: $0.at, bytes: $0.bytes) }, pinned: report.pinned != nil)
+        })
     }
 
     private static func plainItem(_ item: DisplayItem) -> Companion.Item {

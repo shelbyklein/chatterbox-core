@@ -50,7 +50,7 @@ struct HTMLPreview: View {
     }
 }
 
-private struct PreviewWebView: UIViewRepresentable {
+struct PreviewWebView: UIViewRepresentable {
     let source: PreviewSource
     @Binding var height: CGFloat
 
@@ -99,7 +99,7 @@ private struct PreviewWebView: UIViewRepresentable {
 
     /// Without a viewport, iOS lays a page out at desktop width and shrinks it to fit, so a
     /// snippet comes out tiny in a tall blank frame. This lays it out at the phone's width.
-    static func fittingPhone(_ html: String) -> String {
+    nonisolated static func fittingPhone(_ html: String) -> String {
         guard html.range(of: "name=\"viewport\"", options: .caseInsensitive) == nil,
               html.range(of: "name='viewport'", options: .caseInsensitive) == nil else { return html }
         let meta = "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"

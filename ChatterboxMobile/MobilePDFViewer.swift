@@ -251,7 +251,7 @@ private struct FileExportPicker: UIViewControllerRepresentable {
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finished() }
     }
 }
-private struct FileShareSheet: UIViewControllerRepresentable {
+struct FileShareSheet: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
@@ -265,6 +265,8 @@ struct MobileLinkedFileViewer: View {
     var body: some View {
         if file.mediaType == "application/pdf" || (file.name as NSString).pathExtension.lowercased() == "pdf" {
             MobilePDFViewer(file: file, chat: chat)
+        } else if let report = file.report {
+            MobileReportViewer(id: report, title: file.name)
         } else {
             LinkedFileDownload(file: file, chat: chat)
         }

@@ -21,6 +21,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2026-12-30", changes: [
+            "Reports, a new page on the phone: open it from the \u{22EF} menu to see the pages your agents made, by Space, with search and pins. A report opens full screen with scrolling and zoom, keeps its earlier versions, and stays on the phone once opened, so it works when the Mac is asleep. Share sends it as one file with its pictures. In a chat, a report is now a card; tap it to open.",
             "Agent Browser can sit beside your sessions on the open Duo held wide: it takes the chat's place, and the list and the buttons on the right stay. The button next to its X switches to the whole screen and back, and your choice is remembered. Opening a session, Back or the globe puts it away.",
             "PDFs and other files open on the phone when you're away from home on Wi-Fi. They could sit at \u{201C}Downloading Zero KB\u{201D} for minutes, waiting on the Mac's home addresses; now the phone finds the one that answers in about a second.",
             "Reports and web pages your agents make show their pictures on the phone, along with their styles and fonts. The Mac now packs them into the page before sending it, at a size that suits a phone. Older reports work too, as long as their files are still on the Mac.",

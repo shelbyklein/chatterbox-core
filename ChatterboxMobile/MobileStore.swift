@@ -1064,6 +1064,7 @@ final class MobileStore {
         hasRefreshedChats = false
         transcripts.clear()
         imageCache.clear()
+        MobileReportCache(hostID: hostID).clear()
         clearOfflineQueue()
         ComputerNames.shared.clear(for: computerKey)
         prefetched = [:]
@@ -2022,6 +2023,26 @@ final class MobileStore {
         return await imageCache.store(try await raw("/v1/issues/attachment?path=" + path), as: key)
     }
 
+    // Reports (MobileReports.swift).
+    func reports() async throws -> [Companion.Report] {
+        let list: Companion.Reports = try await call("/v1/reports")
+        MobileReportCache(hostID: hostID).save(list.reports)
+        return list.reports
+    }
+    func changeReport(_ id: UUID, _ change: Companion.ReportChange) async throws -> [Companion.Report] {
+        let list: Companion.Reports = try await call("/v1/reports/\(id.uuidString)", method: "POST", body: try Companion.encoder.encode(change))
+        MobileReportCache(hostID: hostID).save(list.reports)
+        return list.reports
+    }
+    /// One version of a report: the copy on this device, or from the Mac and then kept here.
+    func reportPage(_ id: UUID, version: Int, progress: (@MainActor @Sendable (Int64, Int64) -> Void)? = nil) async throws -> Data {
+        let cache = MobileReportCache(hostID: hostID)
+        if let saved = await Task.detached(operation: { cache.page(id, version: version) }).value { return saved }
+        let data = try await raw("/v1/reports/\(id.uuidString)/page?version=\(version)", progress: progress)
+        await Task.detached { cache.save(data, for: id, version: version) }.value
+        return data
+    }
+
     func file(_ file: Companion.File, in chat: UUID) async throws -> Data {
         try await raw("/v1/chats/\(chat.uuidString)/files/\(file.id.uuidString)")
     }
@@ -2285,7 +2306,7 @@ final class MobileStore {
 
     /// Reads that may take a minute: images, thumbnails, files, an issue's picture.
     static func isSlowRead(_ path: String, method: String) -> Bool {
-        method == "GET" && (path.contains("/files/") || path.contains("/thumbnail/") || path.hasPrefix("/v1/issues/attachment"))
+        method == "GET" && (path.contains("/files/") || path.hasPrefix("/v1/reports/") || path.contains("/thumbnail/") || path.hasPrefix("/v1/issues/attachment"))
     }
 
     private func request(host: String, path: String, method: String, body: Data?, token: String?, secure: Bool = false) -> URLRequest {

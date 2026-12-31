@@ -67,6 +67,7 @@ final class ChatSession: Identifiable {
                     if !isPCErrand { mirrorPCWorkspace(changedSince: record.turnStartedAt) }
                     // What the turn made, shown under its reply (TurnOutputs).
                     noteTurnOutputs(since: record.turnStartedAt)
+                    RuntimeHooks.turnMade(self, record.turnStartedAt)
                 }
                 noteTurnDuration()
             }

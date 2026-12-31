@@ -1349,7 +1349,36 @@ enum Companion {
         /// Still image dimensions in pixels (orientation-adjusted), so placeholders match exact aspect ratio.
         var width: Int? = nil
         var height: Int? = nil
+        /// The report this page is, once Reports has it (older Macs send none).
+        var report: UUID? = nil
     }
+
+    /// GET /v1/reports: the pages agents made, newest first. POST /v1/reports/<id> changes one and
+    /// answers with the list; GET /v1/reports/<id>/page?version=2 is a copy that needs no other file.
+    struct Reports: Codable, Equatable { var reports: [Report] }
+    struct Report: Codable, Identifiable, Hashable {
+        struct Version: Codable, Hashable, Identifiable {
+            var number: Int
+            var at: Date
+            var bytes: Int
+            var id: Int { number }
+        }
+        var id: UUID
+        var title: String
+        var name: String
+        /// The chat that last changed it, while it's still there, and where that belongs.
+        var chat: UUID? = nil
+        var chatTitle: String? = nil
+        var hub: String? = nil
+        var space: String? = nil
+        var created: Date
+        /// Oldest first; never empty.
+        var versions: [Version]
+        var pinned: Bool = false
+        var latest: Version? { versions.last }
+        var updated: Date { latest?.at ?? created }
+    }
+    struct ReportChange: Codable { var pinned: Bool? = nil; var removed: Bool? = nil }
 
     /// POST /v1/chats/<id>/files/batch: fetches multiple display-sized files in one HTTP round-trip.
     struct BatchFilesRequest: Codable {
