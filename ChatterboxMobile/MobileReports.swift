@@ -27,8 +27,17 @@ struct MobileReportCache: Sendable {
 
     /// Saves the list, and lets go of copies of reports that are no longer in it.
     func save(_ reports: [Companion.Report]) {
+        let fm = FileManager.default
+        // A Mac whose list started over counts from version 1 again: a copy of another version 1 goes.
+        let before = Dictionary(list().map { ($0.id, $0.versions) }, uniquingKeysWith: { first, _ in first })
+        for report in reports {
+            for old in before[report.id] ?? [] {
+                if let now = report.versions.first(where: { $0.number == old.number }), abs(now.at.timeIntervalSince(old.at)) < 2 { continue }
+                try? fm.removeItem(at: pageURL(report.id, old.number))
+            }
+        }
         write((try? Companion.encoder.encode(reports)) ?? Data("[]".utf8), to: listURL)
-        let kept = Set(reports.map(\.id.uuidString)), fm = FileManager.default
+        let kept = Set(reports.map(\.id.uuidString))
         for name in (try? fm.contentsOfDirectory(atPath: folder.path)) ?? [] where UUID(uuidString: name) != nil && !kept.contains(name) {
             try? fm.removeItem(at: folder.appendingPathComponent(name))
         }
