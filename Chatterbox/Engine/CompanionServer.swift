@@ -442,6 +442,14 @@ final class CompanionServer {
             }
         }
         let response = respond(to:request)
+        if response.packsPage, let page = response.fileURL {
+            let packed = await Task.detached(priority: .userInitiated) { PagePacker.pack(page) }.value
+            guard let packed else { return .error(404, "That file is gone.") }
+            var result = response
+            result.fileURL = nil
+            result.body = packed
+            return result
+        }
         guard let source = response.thumbnailSource else { return response }
         let side = response.thumbnailSize
         let fallback = response.fallbackFile
@@ -1052,7 +1060,7 @@ final class CompanionServer {
                 if let maxSide, MediaKind.isStillImage(url.path) {
                     return HTTPResponse(status: 200, contentType: type, body: Data(), thumbnailSource: url, thumbnailSize: maxSide, fallbackFile: true)
                 }
-                return HTTPResponse(status: 200, contentType: type, body: Data(), fileURL: url)
+                return HTTPResponse(status: 200, contentType: type, body: Data(), fileURL: url, packsPage: PagePacker.isPage(url))
             }
             if let file = session.allAttachments.first(where: { $0.id == fileID }) { return send(file.url, type: file.mediaType) }
             // A file a reply points to: found once, then remembered (see referencedFile).
@@ -2561,6 +2569,8 @@ struct HTTPResponse {
     var thumbnailSize = 320
     /// When resizing isn't needed (or fails), send the original file instead of an error.
     var fallbackFile = false
+    /// `fileURL` is a page: it goes with its pictures, styles, fonts and scripts folded in (PagePacker).
+    var packsPage = false
     var headers: [String: String] = [:]
 
     static func json<T: Encodable>(_ value: T) -> HTTPResponse {

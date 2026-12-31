@@ -23,6 +23,7 @@ enum Changelog {
         Day(id: "2026-12-30", changes: [
             "Agent Browser can sit beside your sessions on the open Duo held wide: it takes the chat's place, and the list and the buttons on the right stay. The button next to its X switches to the whole screen and back, and your choice is remembered. Opening a session, Back or the globe puts it away.",
             "PDFs and other files open on the phone when you're away from home on Wi-Fi. They could sit at \u{201C}Downloading Zero KB\u{201D} for minutes, waiting on the Mac's home addresses; now the phone finds the one that answers in about a second.",
+            "Reports and web pages your agents make show their pictures on the phone, along with their styles and fonts. The Mac now packs them into the page before sending it, at a size that suits a phone. Older reports work too, as long as their files are still on the Mac.",
         ]),
         Day(id: "2026-12-28", changes: [
             "News from your Hub agents on the Mac Studio now reaches main threads on the MacBook too. If the MacBook is asleep, the news waits up to a week and arrives when it's back, as one message for each Space. A line in the agent's chat says whether it's waiting, delivered, or couldn't be delivered and why.",
