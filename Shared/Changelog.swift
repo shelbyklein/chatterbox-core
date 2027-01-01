@@ -20,6 +20,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2027-01-01", changes: [
+            "Save to Photos works for every picture on the phone. WebP pictures, which many agents and websites use, failed with \u{201C}error 3302\u{201D}; they're now saved as PNGs at full quality.",
+        ]),
         Day(id: "2026-12-30", changes: [
             "Doodles are on the Mac now: the squiggle button at the top of the window, or \u{2318}5. Every page your agents made on either Mac shows as a picture, by Space, with search and pins. One opens in the window with its earlier versions, and the chat that made it waits in the corner, so you can ask for a change and watch the page update. A page in a reply has an Open in Doodles button too.",
             "Reports on the phone is now called Doodles, since it holds any page your agents make: reports, mockups, games, animations. Everything in it stays where it was, pins and versions included.",

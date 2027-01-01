@@ -1,6 +1,7 @@
 import Photos
 import SafariServices
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Pins as small pills. A website opens inside the app; an app, file, or Shortcut opens on the Mac.
 struct MobilePinPills: View {
@@ -250,12 +251,31 @@ enum MobilePhotos {
                     done("Chatterbox can't add to Photos. Allow it in Settings → Chatterbox → Photos.")
                     return
                 }
+                let png = await Task.detached(priority: .userInitiated) { pngIfNeeded(image) }.value
                 PHPhotoLibrary.shared().performChanges {
-                    PHAssetChangeRequest.creationRequestForAsset(from: image)
+                    if let png {
+                        PHAssetCreationRequest.forAsset().addResource(with: .photo, data: png, options: nil)
+                    } else {
+                        PHAssetChangeRequest.creationRequestForAsset(from: image)
+                    }
                 } completionHandler: { ok, error in
-                    Task { @MainActor in done(ok ? "Saved to Photos." : (error?.localizedDescription ?? "Couldn't save.")) }
+                    Task { @MainActor in
+                        done(ok ? "Saved to Photos." : "Couldn't save this picture to Photos. \(error?.localizedDescription ?? "")")
+                    }
                 }
             }
         }
+    }
+
+    /// Photos writes an image in the format it came in, and refuses one it can't write: a WebP
+    /// fails with PHPhotosErrorDomain 3302. Anything but a JPEG, HEIC or PNG goes in as a PNG.
+    nonisolated static func pngIfNeeded(_ image: UIImage) -> Data? {
+        guard let type = image.cgImage?.utType as String?,
+              ![UTType.jpeg, .heic, .png].map(\.identifier).contains(type) else { return nil }
+        guard image.imageOrientation != .up else { return image.pngData() }
+        // A PNG has no rotation of its own: draw the picture the right way up first.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        return UIGraphicsImageRenderer(size: image.size, format: format).pngData { _ in image.draw(at: .zero) }
     }
 }
