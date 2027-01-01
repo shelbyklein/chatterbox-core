@@ -140,6 +140,8 @@ struct ChatListView: View {
     @State private var selectedOwner: MobileStore?
     /// The chat that's open, kept if it drops out of the list (archived on the Mac).
     @State private var opened: Companion.ChatSummary?
+    /// The chat brought back at launch (MobileOpenChat).
+    @State private var reopened: UUID?
     /// Requests outlive transient detail views during split-view navigation.
     @State private var history: MobileChatHistory?
     @State private var historyOwnerKey: String?
@@ -354,6 +356,19 @@ struct ChatListView: View {
             } else if let selection, MobilePushNotifications.shared.readingChat == selection {
                 MobilePushNotifications.shared.readingChat = nil
             }
+        }
+        // iOS may close the app while it's away: the next launch goes back to this chat.
+        .onChange(of: openPlace) { _, place in
+            MobileOpenChat.shared.note(place, in: railTab)
+        }
+        .task(id: "\(MobileAppState.shared.isBackground)|\(isSelected)") {
+            guard !MobileAppState.shared.isBackground, fixedPage == nil || isSelected,
+                  let place = MobileOpenChat.shared.take() else { return }
+            await reopen(place)
+        }
+        // Deleted on the Mac meanwhile: the list, not an error.
+        .onChange(of: history?.problem) { _, problem in
+            if problem == "That session is gone.", let reopened, selection == reopened { closeChat() }
         }
         .onChange(of: isSelected) { _, selected in
             // Leave the thread on its way out. A notification or Desk link can then
@@ -1653,6 +1668,40 @@ struct ChatListView: View {
             if selection == chat.id && detailOwner === target { closeChat() }
             await target.loadChats()
         }
+    }
+
+    private var openPlace: MobileOpenChat.Place? {
+        guard let selection else { return nil }
+        return .init(tab: railTab, computer: detailOwner.computerKey, chat: selection,
+                     hub: page == .hubs ? selectedHubID : nil, space: page == .hubs ? selectedSpaceID : nil)
+    }
+
+    /// The chat that was open when iOS closed the app, from the copy on the phone until the Mac
+    /// answers. Anything asked for meanwhile (an alert, a tap) comes first.
+    private func reopen(_ place: MobileOpenChat.Place) async {
+        func free() -> Bool {
+            !Task.isCancelled && selection == nil && store.pendingChat == nil && MobilePushNotifications.shared.pendingChat == nil
+        }
+        guard place.tab == railTab, free(),
+              let owner = store.hosts?.paired.first(where: { $0.computerKey == place.computer }) else { return }
+        if page == .hubs, let hub = place.hub {
+            selectedHubID = hub
+            // Changing Hubs clears the Space.
+            if let space = place.space {
+                Task {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    if selectedHubID == hub, selectedSpaceID == nil { selectedSpaceID = space }
+                }
+            }
+        }
+        var summary = (owner.chatList?.groups.flatMap(\.chats) ?? []).first { $0.id == place.chat }
+            ?? owner.transcripts.load(place.chat)?.summary
+        if summary == nil, case .detail(let detail)? = try? await owner.detail(place.chat, since: nil) { summary = detail.summary }
+        guard let summary, free() else { return }
+        var still = Transaction()
+        still.disablesAnimations = true
+        reopened = place.chat
+        withTransaction(still) { showChat(summary, initial: nil, on: owner) }
     }
 
     /// Nothing open beside the list (on iPhone, back to the list), on the same page.

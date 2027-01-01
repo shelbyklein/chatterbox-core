@@ -21,6 +21,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2027-01-01", changes: [
+            "The phone goes back to the chat you had open, even when iOS closed Chatterbox while you were away. It used to start on the tab's list. Tapping an alert still opens that alert's chat.",
             "Links and buttons can open a particular Agent Browser tab. When an agent works on several pages, each button goes to its own one, as you left it, on the Mac and the phone. If the tab was closed or the browser restarted, its page opens again in a tab of its own, and a link never replaces a page you have open.",
             "Agent Browser tabs that come back after a restart open the whole address. Anything after the first \u{201C}&\u{201D} used to be cut off, so some pages reopened at the wrong place.",
             "Marking up pictures is easier on the phone. In the notes lists, Done stays on screen while you type and the keyboard no longer covers what you're writing; on the closed Duo both could go missing. On a regular iPhone, Comment and Pen are in the bar below the picture, so Pen and Send no longer hide in a \u{22EF} menu.",
