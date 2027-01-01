@@ -657,16 +657,15 @@ extension EnvironmentValues {
 
 /// One-tap next steps an agent offers under its reply, from an ```actions block: one per line,
 /// `Label | the message it sends` (just `ship` is both). A button only sends its message into
-/// the same thread, as if Shelby typed it, except `chatterbox://browser` / `open:browser` which
-/// opens the Agent Browser directly without sending a chat message.
+/// the same thread, as if Shelby typed it, except an Agent Browser link (BrowserLink:
+/// `chatterbox://browser`, with a tab or a page after it or not), which opens there directly
+/// without sending a chat message.
 struct ReplyAction: Hashable {
     var label: String
     var message: String
 
-    var isOpenBrowserAction: Bool {
-        let m = message.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return m == "chatterbox://browser" || m.hasPrefix("chatterbox://browser?") || m == "open:browser"
-    }
+    /// The tab or page it opens in Agent Browser, for a button that does that.
+    var browserLink: BrowserLink? { BrowserLink(message) }
 }
 
 enum ReplyActions {
@@ -689,7 +688,9 @@ enum ReplyActions {
             let label = String((parts.first ?? "").prefix(60))
             let message = parts.count > 1 && !parts[1].isEmpty ? parts[1] : label
             guard !label.isEmpty, !message.isEmpty else { continue }
-            actions.append(ReplyAction(label: label, message: String(message.prefix(2_000))))
+            // A cut link would open the wrong page.
+            let whole = BrowserLink(message) != nil
+            actions.append(ReplyAction(label: label, message: whole ? message : String(message.prefix(2_000))))
             if actions.count == limit { break }
         }
         return actions
@@ -734,7 +735,7 @@ struct ReplyActionContext {
 }
 
 private struct ReplyActionsKey: EnvironmentKey { static let defaultValue: ReplyActionContext? = nil }
-private struct OpenAgentBrowserKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+private struct OpenAgentBrowserKey: EnvironmentKey { static let defaultValue: ((BrowserLink) -> Void)? = nil }
 extension EnvironmentValues {
     /// Set on a reply in a chat; without it (a document, a preview) the buttons only show.
     var replyActions: ReplyActionContext? {
@@ -742,7 +743,7 @@ extension EnvironmentValues {
         set { self[ReplyActionsKey.self] = newValue }
     }
     /// Opens the embedded/remote Agent Browser directly from a reply button (`chatterbox://browser`).
-    var openAgentBrowser: (() -> Void)? {
+    var openAgentBrowser: ((BrowserLink) -> Void)? {
         get { self[OpenAgentBrowserKey.self] }
         set { self[OpenAgentBrowserKey.self] = newValue }
     }
@@ -806,7 +807,8 @@ struct ActionButtons: View {
     @ViewBuilder
     private func buttons(state: ReplyActions.State) -> some View {
         ForEach(Array(actions.enumerated()), id: \.offset) { index, action in
-            let isBrowser = action.isOpenBrowserAction
+            let browserLink = action.browserLink
+            let isBrowser = browserLink != nil
             let active = isBrowser ? (closed && openAgentBrowser != nil) : (state == .live)
             let canCopy = !isBrowser && closed && context?.copyToPrompt != nil
             let isCopied = copiedIndex == index
@@ -816,8 +818,8 @@ struct ActionButtons: View {
                 return false
             }()
             Button {
-                if isBrowser {
-                    openAgentBrowser?()
+                if let browserLink {
+                    openAgentBrowser?(browserLink)
                     return
                 }
                 guard state == .live, let context else { return }

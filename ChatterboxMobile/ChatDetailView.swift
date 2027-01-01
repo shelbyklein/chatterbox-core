@@ -655,14 +655,11 @@ struct ChatDetailView: View {
         .onChange(of: aboutColumn?.request?.number) {
             if let action = aboutColumn?.request?.action { handleAbout(action) }
         }
-        .environment(\.openAgentBrowser) { store.openAgentBrowser(for: chat.id) }
+        .environment(\.openAgentBrowser) { store.openAgentBrowser(for: chat.id, link: $0) }
         .environment(\.openURL, OpenURLAction { url in
             let scheme = url.scheme?.lowercased() ?? ""
-            if (scheme == "chatterbox" || scheme == Flavor.current.urlScheme),
-               url.host?.lowercased() == "browser" {
-                let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                    .queryItems?.first(where: { $0.name == "url" })?.value
-                store.openAgentBrowser(for: chat.id, url: target)
+            if let link = BrowserLink(url.absoluteString) {
+                store.openAgentBrowser(for: chat.id, link: link)
                 return .handled
             }
             if scheme == "chatterbox-document" {
@@ -680,7 +677,7 @@ struct ChatDetailView: View {
             }
             if scheme == "file" || scheme == "chatterbox-path" {
                 let target = scheme == "file" ? url.absoluteString : URL(fileURLWithPath: url.path).absoluteString
-                store.openAgentBrowser(for: chat.id, url: target)
+                store.openAgentBrowser(for: chat.id, link: BrowserLink(url: target))
                 return .handled
             }
             if scheme == "http" || scheme == "https" {
@@ -701,7 +698,7 @@ struct ChatDetailView: View {
                     let chatID = chat.id
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(150))
-                        store.openAgentBrowser(for: chatID, url: target)
+                        store.openAgentBrowser(for: chatID, link: BrowserLink(url: target))
                     }
                 }
                 Button("Open in Safari") {

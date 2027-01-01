@@ -418,14 +418,16 @@ final class MobileStore {
     var showingAgentBrowser = false
     /// Session that opened Agent Browser, so it jumps straight to that session's dedicated tab.
     var agentBrowserChatID: UUID? = nil
-    /// Optional URL to open immediately once Agent Browser attaches (web URL or local Mac file:// URL).
-    var agentBrowserPendingURL: String? = nil
+    /// The tab or page a link asks for, until Agent Browser has opened it.
+    var agentBrowserLink: BrowserLink? = nil
+    /// The tab a link opened: it may be outside the chat's own tabs, so the browser stays on it
+    /// rather than going back to the chat's usual one.
+    var agentBrowserLinkedTab: String? = nil
 
-    func openAgentBrowser(for chatID: UUID? = nil, url: String? = nil) {
+    func openAgentBrowser(for chatID: UUID? = nil, link: BrowserLink = BrowserLink()) {
         agentBrowserChatID = chatID
-        if let url, !url.isEmpty {
-            agentBrowserPendingURL = url
-        }
+        agentBrowserLinkedTab = nil
+        agentBrowserLink = link.isPlain ? nil : link
         showingAgentBrowser = true
         hosts?.presentAgentBrowser(on: self)
     }

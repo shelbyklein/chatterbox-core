@@ -353,15 +353,8 @@ struct ChatView: View {
             withAnimation(.smooth(duration: 0.25)) { showingTerminal = true }
         }
         .environment(\.openURL, OpenURLAction { url in
-            if let scheme = url.scheme?.lowercased(),
-               (scheme == "chatterbox" || scheme == Flavor.current.urlScheme),
-               url.host?.lowercased() == "browser" {
-                if let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                    .queryItems?.first(where: { $0.name == "url" })?.value, !target.isEmpty {
-                    AgentBrowserClient.shared.openURL(target, forSession: session.id)
-                } else {
-                    AgentBrowserClient.shared.selectSessionTab(session.id)
-                }
+            if let link = BrowserLink(url.absoluteString) {
+                AgentBrowserClient.shared.open(link, forSession: session.id)
                 model.showingAgentBrowser = true
                 return .handled
             }
@@ -734,8 +727,8 @@ struct ChatView: View {
                 .environment(\.bubbleTint, session.usesPC ? ReaderStyle.pcColor : session.record.bedrockModel != nil ? appearance.style.bedrockColor : nil)
                 .environment(\.reviewImage, ImageReviewAction { reviewing = $0 })
                 .environment(\.replyActionResolver, replyResolver)
-                .environment(\.openAgentBrowser) {
-                    AgentBrowserClient.shared.selectSessionTab(session.id)
+                .environment(\.openAgentBrowser) { link in
+                    AgentBrowserClient.shared.open(link, forSession: session.id)
                     model.showingAgentBrowser = true
                 }
                 .environment(\.pinMessage, PinMessageAction(chat: showsPins ? session.record.id : nil))
@@ -1524,7 +1517,7 @@ struct ChatView: View {
         selectedPreview = nil
         switch destination {
         case .agentBrowser:
-            AgentBrowserClient.shared.openURL(url.absoluteString, forSession: session.id)
+            AgentBrowserClient.shared.open(BrowserLink(url: url.absoluteString), forSession: session.id)
             model.showingAgentBrowser = true
         case .chrome, .chromium, .safari:
             guard let application = destination.application else {

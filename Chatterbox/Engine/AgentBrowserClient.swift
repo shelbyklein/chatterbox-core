@@ -106,6 +106,7 @@ final class AgentBrowserClient {
     private(set) var busyAction: String?
     private(set) var pendingSecretPrompt: Companion.BrowserPendingLogin? = nil
     private(set) var savedSecretBanner: String? = nil
+    private(set) var savedBannerIsGood = true
     var fitWindow = true {
         didSet {
             guard fitWindow != oldValue else { return }
@@ -217,6 +218,7 @@ final class AgentBrowserClient {
     /// Selects the active tab in `chatID`'s group (or schedules on-demand restore of its saved
     /// tabs if Chrome restarted since it was last used) before/while showing the browser.
     func selectSessionTab(_ chatID: UUID) {
+        linkOpensView = false
         let store = groupStore
         let loaded = store.loadGroups()
         let sid = chatID.uuidString
@@ -237,25 +239,110 @@ final class AgentBrowserClient {
         }
     }
 
-    @ObservationIgnored private var pendingNavigationURL: String?
+    private struct PendingLink { var link: BrowserLink; var chat: UUID?; var number: Int }
+    /// A link waiting for the browser to be running and shown.
+    @ObservationIgnored private var pendingLink: PendingLink?
+    @ObservationIgnored private var linkNumber = 0
+    /// A link was opened and the browser it shows in hasn't appeared yet.
+    @ObservationIgnored private var linkOpensView = false
 
-    /// Opens a web or local `file://` URL in Agent Browser (starting it automatically if stopped).
-    func openURL(_ urlString: String, forSession chatID: UUID? = nil) {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if let chatID { selectSessionTab(chatID) }
-        refreshLocalStatus()
-        if !isRunning {
-            pendingNavigationURL = trimmed
-            startBrowser(url: trimmed)
+    /// Opens what an Agent Browser link asks for (BrowserLink): its tab as it is, or its page in a
+    /// tab of its own. Starts the browser if it's stopped. Without a tab or page, the chat's usual tab.
+    func open(_ link: BrowserLink, forSession chatID: UUID? = nil) {
+        linkNumber += 1
+        guard !link.isPlain else {
+            pendingLink = nil
+            if let chatID { selectSessionTab(chatID) }
             return
         }
-        if isAttached, connectedTabID != nil, wsTask != nil {
-            pendingNavigationURL = nil
-            navigate(to: trimmed)
-        } else {
-            pendingNavigationURL = trimmed
+        pendingLink = PendingLink(link: link, chat: chatID, number: linkNumber)
+        linkOpensView = true
+        refreshLocalStatus()
+        if !isRunning {
+            startBrowser()
+        } else if isAttached {
+            Task { await refreshTabs(autoConnect: true) }
         }
+    }
+
+    /// The browser appeared for this chat: its usual tab, unless a link opened it.
+    func showSessionTab(_ chatID: UUID) {
+        if linkOpensView { linkOpensView = false; return }
+        selectSessionTab(chatID)
+    }
+
+    private func follow(_ pending: PendingLink) async {
+        let store = groupStore
+        var canRestore = true
+        for _ in 0..<3 {
+            let pages = tabs.map { BrowserLink.Page(id: $0.id, url: $0.url) }
+            switch pending.link.step(tabs: pages, groups: groups, chat: pending.chat?.uuidString, canRestore: canRestore) {
+            case .select(let id, let byAddress):
+                await show(id, for: pending)
+                if byAddress, selectedTabID == id { await reloadIfFileChanged() }
+                return
+            case .restore(let group, let showing):
+                canRestore = false
+                let shown = await performRestoreGroup(group, showing: showing)
+                guard pending.number == linkNumber else { return }
+                if showing != nil, let shown { await show(shown, for: pending); return }
+            case .open(let url, let home, let empty):
+                var id = empty
+                if let empty, let tab = tabs.first(where: { $0.id == empty }) {
+                    selectedTabID = empty
+                    await connectToTab(tab)
+                    if (try? await sendCDP("Page.navigate", params: ["url": url])) == nil { id = nil }
+                }
+                if id == nil { id = await createChromeTab(url: url) }
+                guard let id else {
+                    showLinkBanner("That page couldn’t be opened.")
+                    await refreshTabs(autoConnect: true)
+                    return
+                }
+                let live = BrowserTabGroupStore.LiveTab(id: id, title: "", url: url)
+                switch home {
+                case .group(let group): groups = store.assignTab(live, toGroup: group)
+                case .newGroup(let chat):
+                    let title = pending.chat.flatMap { sessionTitleLookup?($0) }
+                    _ = store.createGroup(name: title ?? "Session", sessionID: chat, initialTab: live)
+                case .ungrouped: break
+                }
+                guard pending.number == linkNumber else { return }
+                await show(id, for: pending)
+                return
+            case .usual(let closed):
+                if closed { showLinkBanner("That tab was closed.") }
+                if let chat = pending.chat { selectSessionTab(chat) }
+                await refreshTabs(autoConnect: true)
+                return
+            }
+        }
+    }
+
+    /// Shows a tab a link led to. The list read meanwhile may be from before the tab was there, and
+    /// then another one gets chosen: looked at again, once.
+    private func show(_ id: String, for pending: PendingLink) async {
+        let store = groupStore
+        store.setActiveTab(id)
+        if let group = store.loadGroups().first(where: { $0.tabIDs.contains(id) }), group.collapsed {
+            _ = store.setCollapsed(false, forGroup: group.id)
+        }
+        for _ in 0..<2 {
+            selectedTabID = id
+            await refreshTabs(autoConnect: true)
+            guard pending.number == linkNumber, selectedTabID != id else { return }
+            try? await Task.sleep(for: .milliseconds(200))
+            guard pending.number == linkNumber else { return }
+        }
+        if !tabs.contains(where: { $0.id == id }) { showLinkBanner("That tab was closed.") }
+    }
+
+    private func reloadIfFileChanged() async {
+        guard currentURL.lowercased().hasPrefix("file:"),
+              let reply = try? await sendCDP("Runtime.evaluate", params: ["expression": "performance.timeOrigin", "returnByValue": true]),
+              let loaded = (reply["result"] as? [String: Any])?["value"] as? Double,
+              BrowserLink.fileChanged(currentURL, since: loaded) else { return }
+        reload()
     }
 
     var activePort: UInt16 {
@@ -411,7 +498,15 @@ final class AgentBrowserClient {
             if Date().timeIntervalSince(lastViewReport) > 10 { noteViewedTab() }
             let live = pages.map { BrowserTabGroupStore.LiveTab(id: $0.id, title: $0.title, url: $0.url) }
             groups = groupStore.reconcile(liveTabs: live, sessionTitleLookup: sessionTitleLookup)
-            if let restoreID = pendingRestoreGroupID {
+            // A link waits until the browser shows, and decides itself what to reopen.
+            if let pending = pendingLink {
+                if isAttached {
+                    pendingLink = nil
+                    pendingRestoreGroupID = nil
+                    await follow(pending)
+                    return
+                }
+            } else if let restoreID = pendingRestoreGroupID {
                 pendingRestoreGroupID = nil
                 if let g = groups.first(where: { $0.id == restoreID }), g.isRestorable {
                     await performRestoreGroup(restoreID)
@@ -493,10 +588,6 @@ final class AgentBrowserClient {
             await refreshNavigationHistory()
             if isAttached, connectedTabID == tab.id {
                 state = .connected
-                if let pending = pendingNavigationURL {
-                    pendingNavigationURL = nil
-                    navigate(to: pending)
-                }
                 // Seed an immediate lossless frame for static background tabs so switching tabs never stalls.
                 if let res = await captureStill(),
                    isAttached, connectedTabID == tab.id,
@@ -830,7 +921,8 @@ final class AgentBrowserClient {
     }
 
     private func createChromeTab(url initialURL: String) async -> String? {
-        let encoded = initialURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "about:blank"
+        // Everything encoded: Chrome takes the address to end at a bare "&" or "#".
+        let encoded = initialURL.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "about:blank"
         if let endpoint = URL(string: "\(baseHTTPURL)/json/new?\(encoded)") {
             var req = URLRequest(url: endpoint)
             req.httpMethod = "PUT"
@@ -921,8 +1013,11 @@ final class AgentBrowserClient {
         Task { await performRestoreGroup(groupID) }
     }
 
-    private func performRestoreGroup(_ groupID: String) async {
-        guard let g = groupStore.loadGroups().first(where: { $0.id == groupID }), !g.savedTabs.isEmpty else { return }
+    /// `showing` is the saved tab to show (the first one without it); returns the tab it became.
+    @discardableResult
+    private func performRestoreGroup(_ groupID: String, showing: Int? = nil) async -> String? {
+        guard let g = groupStore.loadGroups().first(where: { $0.id == groupID }), !g.savedTabs.isEmpty else { return nil }
+        var shown: String?
         let claimed = Set(groupStore.loadGroups().flatMap(\.tabIDs))
         let reusableBlank = tabs.first { !claimed.contains($0.id) && BrowserTabGroupStore.isBlankURL($0.url) }
         var created: [BrowserTabGroupStore.LiveTab] = []
@@ -932,15 +1027,18 @@ final class AgentBrowserClient {
                 await connectToTab(blank)
                 _ = try? await sendCDP("Page.navigate", params: ["url": saved.url])
                 created.append(.init(id: blank.id, title: saved.title, url: saved.url))
+                if idx == showing { shown = blank.id }
             } else if let newID = await createChromeTab(url: saved.url) {
                 created.append(.init(id: newID, title: saved.title, url: saved.url))
+                if idx == showing { shown = newID }
             }
         }
-        guard !created.isEmpty else { return }
+        guard !created.isEmpty else { return nil }
         groups = groupStore.markRestored(groupID: groupID, createdTabs: created)
-        selectedTabID = created.first?.id
+        selectedTabID = shown ?? created.first?.id
         try? await Task.sleep(for: .milliseconds(200))
         await refreshTabs(autoConnect: true)
+        return shown
     }
 
     func openSavedSite(_ site: SavedSite, newTab openInNewTab: Bool = false) {
@@ -1228,8 +1326,14 @@ final class AgentBrowserClient {
         return daemonAuthorized
     }
 
-    private func showSavedSecretBanner(_ text: String) {
+    /// The same note, without the tick.
+    private func showLinkBanner(_ text: String) {
+        showSavedSecretBanner(text, good: false)
+    }
+
+    private func showSavedSecretBanner(_ text: String, good: Bool = true) {
         savedBannerTask?.cancel()
+        savedBannerIsGood = good
         savedSecretBanner = text
         savedBannerTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))

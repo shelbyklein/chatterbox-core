@@ -122,7 +122,7 @@ struct AgentBrowserView: View {
             client.sessionTitleLookup = sessionTitleLookup
             urlDraft = client.currentURL
             if let sid = activeSessionID {
-                client.selectSessionTab(sid)
+                client.showSessionTab(sid)
             }
             client.attach()
         }
@@ -411,8 +411,8 @@ struct AgentBrowserView: View {
                     .transition(.move(edge: .top).combined(with: .opacity))
                 } else if let banner = client.savedSecretBanner {
                     HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                        Image(systemName: client.savedBannerIsGood ? "checkmark.circle.fill" : "info.circle.fill")
+                            .foregroundStyle(client.savedBannerIsGood ? Color.green : Color.secondary)
                         Text(banner)
                             .font(.caption.weight(.medium))
                             .lineLimit(2)

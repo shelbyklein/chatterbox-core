@@ -30,6 +30,11 @@ struct MobileAgentBrowserView: View {
     /// Optimistic tab selection while a `selectTab` / `newTab` round-trip is in flight, preventing
     /// the background frame poll or 3s status sync from snapping back to the previous tab.
     @State private var pendingTabID: String?
+    /// A link is being opened: nothing else sets the page's size meanwhile.
+    @State private var followingLink = false
+    @State private var linkNumber = 0
+    /// The tab a link opened stays as it was left: fitting it to the phone doesn't reload it.
+    @State private var keepsPage = false
     @State private var viewportSize = CGSize(width: 1440, height: 960)
     @State private var urlDraft = ""
     @FocusState private var urlFocused: Bool
@@ -227,13 +232,14 @@ struct MobileAgentBrowserView: View {
             // Still open, only at its other size (or in another tab): that one carries on.
             if let hosts = store.hosts, hosts.agentBrowserPresentation?.store === store { return }
             store.agentBrowserChatID = nil
-            store.agentBrowserPendingURL = nil
+            store.agentBrowserLink = nil
+            store.agentBrowserLinkedTab = nil
             Task { await store.browserDetach() }
         }
-        .onChange(of: store.agentBrowserPendingURL) { _, target in
-            guard let target, !target.isEmpty else { return }
-            store.agentBrowserPendingURL = nil
-            Task { await openPendingURL(target) }
+        .onChange(of: store.agentBrowserLink) { _, link in
+            guard let link, scenePhase == .active else { return }
+            store.agentBrowserLink = nil
+            Task { await follow(link) }
         }
         .onChange(of: urlFocused) { _, focused in
             if focused { canvas.shift = nil; canvas.focusY = nil }
@@ -428,6 +434,7 @@ struct MobileAgentBrowserView: View {
 
             Button {
                 mobileSiteMode.toggle()
+                keepsPage = false   // The other site only comes with a reload.
                 showToast(mobileSiteMode ? "Mobile site" : "Desktop site")
                 scheduleViewportSync(immediate: true)
             } label: {
@@ -1002,7 +1009,7 @@ struct MobileAgentBrowserView: View {
     }
 
     private func scheduleViewportSync(immediate: Bool = false) {
-        guard isRunning, let spec = targetViewportSpec(for: viewportContainerSize, mobile: mobileSiteMode) else { return }
+        guard isRunning, !followingLink, var spec = targetViewportSpec(for: viewportContainerSize, mobile: mobileSiteMode) else { return }
         let dprKey = Int(((spec.deviceScaleFactor ?? 2.0) * 10).rounded())
         let key = "\(spec.width)x\(spec.height)@\(dprKey)\(spec.mobile ? "m" : "d")"
         guard key != lastSentViewport else { return }
@@ -1011,8 +1018,10 @@ struct MobileAgentBrowserView: View {
             if !immediate {
                 try? await Task.sleep(for: .milliseconds(120))
             }
-            guard !Task.isCancelled, isRunning else { return }
+            guard !Task.isCancelled, isRunning, !followingLink else { return }
             lastSentViewport = key
+            let linked = activeTabID != nil && activeTabID == store.agentBrowserLinkedTab
+            if linked, keepsPage { spec.reloadIfModeChanged = false }
             viewportSize = CGSize(width: spec.width, height: spec.height)
             canvas.cursorCDP = CGPoint(
                 x: min(max(0, canvas.cursorCDP.x), viewportSize.width),
@@ -1020,7 +1029,8 @@ struct MobileAgentBrowserView: View {
             )
             do {
                 let resp = try await store.browserSetViewport(spec)
-                if let next = resp.status, next != status { status = next }
+                if let next = resp.status, next != status, !followingLink { status = next }
+                if linked { keepsPage = true }
             } catch {
                 lastSentViewport = nil
             }
@@ -1821,12 +1831,8 @@ struct MobileAgentBrowserView: View {
     // MARK: - Networking & Loops
 
     private func runSessionLoop() async {
-        await loadStatus(preferredChat: store.agentBrowserChatID)
+        await showFirstTab()
         if isRunning { scheduleViewportSync(immediate: true) }
-        if let target = store.agentBrowserPendingURL, !target.isEmpty {
-            store.agentBrowserPendingURL = nil
-            await openPendingURL(target)
-        }
         await withTaskGroup(of: Void.self) { group in
             // Frame long-poll stream
             group.addTask { @MainActor in
@@ -1893,34 +1899,127 @@ struct MobileAgentBrowserView: View {
         }
     }
 
-    private func openPendingURL(_ targetURL: String) async {
-        urlDraft = targetURL
-        if !isRunning {
-            starting = true
-            defer { starting = false }
-            do {
-                let next = try await store.browserStart(chat: store.agentBrowserChatID)
-                status = next
+    /// Opens what a link asks for (BrowserLink): its tab as it was left, or its page in a tab of its own.
+    private func follow(_ link: BrowserLink) async {
+        linkNumber += 1
+        let number = linkNumber
+        viewportSyncTask?.cancel()
+        followingLink = true
+        pendingTabID = "__new__"
+        canvas.frameImage = nil
+        frameSeq = 0
+        if let url = link.url { urlDraft = url }
+        defer {
+            if number == linkNumber {
+                followingLink = false
+                starting = false
+                if pendingTabID == "__new__" { pendingTabID = nil }
                 frameSeq = 0
-            } catch {
-                errorMessage = error.localizedDescription
-                return
+                lastSentViewport = nil
+                scheduleViewportSync(immediate: true)
             }
         }
-        guard isRunning else { return }
-        let action: Companion.BrowserActionRequest
-        if let tabID = status?.selectedTabID, !tabID.isEmpty {
-            action = .init(kind: "navigate", tabID: tabID, url: targetURL)
-        } else {
-            action = .init(kind: "newTab", url: targetURL)
-        }
         do {
-            let resp = try await store.browserAction(action)
-            if let next = resp.status { status = next }
-            frameSeq = 0
+            // Without the chat: asking with it would switch to (and reopen) its usual tab.
+            var now = try await store.browserStatus()
+            if !now.isRunning {
+                starting = true
+                now = try await store.browserStart()
+                starting = false
+            }
+            let chat = store.agentBrowserChatID
+            var canRestore = true
+            for _ in 0..<3 {
+                guard number == linkNumber else { return }
+                let pages = now.tabs.map { BrowserLink.Page(id: $0.id, url: $0.url) }
+                switch link.step(tabs: pages, groups: now.groups ?? [], chat: chat?.uuidString, canRestore: canRestore) {
+                case .select(let id, let byAddress):
+                    // Let go of the tab that was showing first: with its phone size still set, the
+                    // service would reload this one to fit, and lose what's typed in it.
+                    await store.browserDetach()
+                    let reply = try await store.browserAction(.init(kind: "selectTab", tabID: id, url: byAddress ? link.url : nil))
+                    guard number == linkNumber else { return }
+                    if let next = reply.status { now = next }
+                    guard now.selectedTabID == id else { continue }   // Closed just now.
+                    finish(now, keepsPage: true)
+                    return
+                case .restore(let group, let showing):
+                    canRestore = false
+                    let saved = now.groups?.first { $0.id == group }?.savedTabs.count
+                    if let next = try await store.browserAction(.init(kind: "restoreGroup", groupID: group)).status { now = next }
+                    guard let showing, let tabs = now.groups?.first(where: { $0.id == group })?.tabIDs,
+                          tabs.count == saved, tabs.indices.contains(showing) else { continue }
+                    if let next = try await store.browserAction(.init(kind: "selectTab", tabID: tabs[showing])).status { now = next }
+                    guard number == linkNumber else { return }
+                    finish(now, keepsPage: false)
+                    return
+                case .open(let url, let home, let empty):
+                    var group: String?, session: String?
+                    switch home {
+                    case .group(let id): group = id
+                    case .newGroup(let chat): session = chat
+                    case .ungrouped: break
+                    }
+                    let name = session == nil ? nil : sessionTitle
+                    let before = Set(pages.map(\.id))
+                    if let empty {
+                        _ = try await store.browserAction(.init(kind: "navigate", tabID: empty, url: url))
+                        if group != nil || session != nil {
+                            _ = try await store.browserAction(.init(kind: "assignTabToGroup", tabID: empty, groupID: group, sessionID: session, name: name))
+                        }
+                        if let next = try await store.browserAction(.init(kind: "selectTab", tabID: empty)).status { now = next }
+                    } else if let next = try await store.browserAction(.init(kind: "newTab", url: url, groupID: group, sessionID: session, name: name)).status {
+                        now = next
+                    }
+                    guard number == linkNumber else { return }
+                    if empty == nil, now.selectedTabID.map(before.contains) ?? true { showToast("That page couldn’t be opened.", seconds: 4) }
+                    finish(now, keepsPage: false)
+                    return
+                case .usual(let closed):
+                    now = try await store.browserStatus(chat: chat)
+                    guard number == linkNumber else { return }
+                    status = now
+                    if closed { showToast("That tab was closed.", seconds: 4) }
+                    return
+                }
+            }
+            status = now
+            showToast("That tab was closed.", seconds: 4)
         } catch {
-            showToast(error.localizedDescription)
+            guard number == linkNumber else { return }
+            // Left the app before it was done: opened on the way back.
+            if Task.isCancelled || error is CancellationError { store.agentBrowserLink = link; return }
+            if isRunning { showToast(error.localizedDescription) } else { errorMessage = error.localizedDescription }
         }
+    }
+
+    private func finish(_ next: Companion.BrowserStatus, keepsPage keep: Bool) {
+        status = next
+        store.agentBrowserLinkedTab = next.selectedTabID
+        keepsPage = keep
+    }
+
+    /// The browser shows (again): what a link asks for, the tab one opened before, or the chat's usual tab.
+    private func showFirstTab() async {
+        if let link = store.agentBrowserLink {
+            store.agentBrowserLink = nil
+            await follow(link)
+            return
+        }
+        guard let linked = store.agentBrowserLinkedTab else {
+            await loadStatus(preferredChat: store.agentBrowserChatID)
+            return
+        }
+        keepsPage = true
+        await loadStatus()
+        guard isRunning, status?.tabs.contains(where: { $0.id == linked }) == true else {
+            store.agentBrowserLinkedTab = nil
+            await loadStatus(preferredChat: store.agentBrowserChatID)
+            return
+        }
+        // Connected before the phone's size is set, or setting it would reload the page.
+        if status?.selectedTabID == linked,
+           let next = try? await store.browserAction(.init(kind: "selectTab", tabID: linked)).status { status = next }
     }
 
     private func startBrowser() {
@@ -1963,10 +2062,10 @@ struct MobileAgentBrowserView: View {
         }
     }
 
-    private func showToast(_ text: String) {
+    private func showToast(_ text: String, seconds: Double = 1.6) {
         toastText = text
         Task {
-            try? await Task.sleep(for: .seconds(1.6))
+            try? await Task.sleep(for: .seconds(seconds))
             if toastText == text { toastText = nil }
         }
     }

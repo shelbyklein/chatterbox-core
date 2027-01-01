@@ -3040,7 +3040,8 @@ final class DaemonBrowserBridge {
     }
 
     func createChromeTab(url targetURL: String) async -> String? {
-        let encoded = targetURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "about:blank"
+        // Everything encoded: Chrome takes the address to end at a bare "&" or "#".
+        let encoded = targetURL.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "about:blank"
         if let endpoint = URL(string: "\(baseHTTPURL)/json/new?\(encoded)") {
             var req = URLRequest(url: endpoint)
             req.httpMethod = "PUT"
@@ -3675,7 +3676,13 @@ final class DaemonBrowserBridge {
         case "selectTab":
             guard let id = action.tabID else { return .error(400, "Missing tabID") }
             groupStore.setActiveTab(id)
-            _ = await ensureConnected(preferredTabID: id)
+            // With an address: a link found this tab by its page. A report whose file changed since is loaded again.
+            if await ensureConnected(preferredTabID: id), connectedTabID == id, action.url != nil, currentURL.lowercased().hasPrefix("file:"),
+               let reply = try? await sendCDP("Runtime.evaluate", params: ["expression": "performance.timeOrigin", "returnByValue": true]),
+               let loaded = (reply["result"] as? [String: Any])?["value"] as? Double,
+               BrowserLink.fileChanged(currentURL, since: loaded) {
+                _ = try? await sendCDP("Page.reload", params: ["ignoreCache": false])
+            }
             return .json(Companion.BrowserActionResponse(ok: true, status: await buildStatus()))
 
         case "newTab":
