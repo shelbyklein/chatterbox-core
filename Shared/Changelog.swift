@@ -21,6 +21,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2027-01-01", changes: [
+            "Marking up pictures is easier on the phone. In the notes lists, Done stays on screen while you type and the keyboard no longer covers what you're writing; on the closed Duo both could go missing. On a regular iPhone, Comment and Pen are in the bar below the picture, so Pen and Send no longer hide in a \u{22EF} menu.",
             "Save to Photos works for every picture on the phone. WebP pictures, which many agents and websites use, failed with \u{201C}error 3302\u{201D}; they're now saved as PNGs at full quality.",
         ]),
         Day(id: "2026-12-30", changes: [

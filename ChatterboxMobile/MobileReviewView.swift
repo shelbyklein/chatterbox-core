@@ -161,7 +161,7 @@ struct MobileReviewView: View {
         case addedStroke(ReviewStroke, at: Int)
         case removedStroke(UUID)
     }
-    private enum Field: Hashable { case mark(UUID), overall }
+    private enum Field: Hashable { case mark(UUID) }
 
     @Environment(\.dismiss) private var dismiss
     @State private var tool: ReviewToolMode
@@ -253,8 +253,17 @@ struct MobileReviewView: View {
     }
 
     var body: some View {
+        GeometryReader { space in
+            // An iPhone held upright has no room up top for every button: iOS put Pen and Send away
+            // in a "…" menu. Comment and Pen go in the bottom bar there; the closed Duo (466 points)
+            // has its side strip for them.
+            editor(toolsBelow: space.size.width + space.safeAreaInsets.leading + space.safeAreaInsets.trailing < 450)
+        }
+    }
+
+    private func editor(toolsBelow: Bool) -> some View {
         NavigationStack {
-            canvasArea
+            canvasArea(toolsBelow: toolsBelow)
             .navigationTitle(name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -291,13 +300,17 @@ struct MobileReviewView: View {
                         .accessibilityIdentifier("reviewNextImage")
                     }
                 }
-                if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
-                ToolbarItem(placement: .primaryAction) {
-                    commentToggleButton
-                }
-                if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
-                ToolbarItem(placement: .primaryAction) {
-                    penToggleButton
+                if !toolsBelow {
+                    if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+                    ToolbarItem(placement: .primaryAction) {
+                        commentToggleButton
+                    }
+                    if #available(iOS 26, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+                    ToolbarItem(placement: .primaryAction) {
+                        penToggleButton
+                    }
+                } else if #available(iOS 26, *) {
+                    ToolbarSpacer(.fixed, placement: .primaryAction) // or Next and Send share one pill
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(submitTitle) { add() }
@@ -329,7 +342,7 @@ struct MobileReviewView: View {
 
     // MARK: - Picture
 
-    private var canvasArea: some View {
+    private func canvasArea(toolsBelow: Bool) -> some View {
         VStack(spacing: 0) {
             ZStack {
                 Color(uiColor: .systemGray6)
@@ -380,7 +393,7 @@ struct MobileReviewView: View {
                 penPaletteBar
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
-            canvasBar
+            canvasBar(toolsBelow: toolsBelow)
         }
         .animation(.easeInOut(duration: 0.18), value: tool)
         .animation(.easeInOut(duration: 0.18), value: pageUniqueColors.count)
@@ -485,8 +498,9 @@ struct MobileReviewView: View {
         .overlay(alignment: .top) { Divider() }
     }
 
-    /// Undo & Redo, page/series indicator, and share/save actions.
-    private var canvasBar: some View {
+    /// Undo & Redo, page/series indicator, Comment & Pen where the top has no room, and
+    /// share/save actions.
+    private func canvasBar(toolsBelow: Bool) -> some View {
         let currentImage = picture ?? extras?.image
         return HStack(spacing: 2) {
             Button(action: undo) {
@@ -533,6 +547,10 @@ struct MobileReviewView: View {
                     .accessibilityIdentifier("reviewSeriesLabel")
             }
             Spacer(minLength: 4)
+            if toolsBelow {
+                commentToggleButton.frame(width: 34, height: 44)
+                penToggleButton.frame(width: 34, height: 44)
+            }
             if extras != nil, let activeImage = currentImage {
                 barButton("square.and.arrow.down", "Save to Photos") { MobilePhotos.save(activeImage) { extrasNote = $0 } }
                 ShareLink(item: Image(uiImage: activeImage), preview: SharePreview(name, image: Image(uiImage: activeImage))) {
@@ -848,6 +866,7 @@ struct MobileReviewView: View {
     private var markupColorNotesSheet: some View {
         let colors = pageUniqueColors
         return NavigationStack {
+            ScrollViewReader { scroll in
             List {
                 Section {
                     ForEach(colors) { swatch in
@@ -876,6 +895,7 @@ struct MobileReviewView: View {
                                 .lineLimit(1...4)
                                 .accessibilityLabel("\(swatch.name) markup comment")
                                 .accessibilityIdentifier("reviewColorNote-\(swatch.id)")
+                                .modifier(AboveKeyboard(id: swatch.id, scroll: scroll))
                         }
                         .padding(.vertical, 4)
                     }
@@ -887,6 +907,7 @@ struct MobileReviewView: View {
                     Text("Each color's note is sent along with your marked-up image so there's clear context for every color you drew with.")
                 }
             }
+            }
             .navigationTitle("Markup Notes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -896,6 +917,7 @@ struct MobileReviewView: View {
                         .accessibilityIdentifier("reviewMarkupNotesDone")
                 }
             }
+            .keepsBarWhileTyping()
         }
         .presentationDetents([.medium, .large])
     }
@@ -964,10 +986,11 @@ struct MobileReviewView: View {
     private var reviewList: some View {
         let pages = allAnnotatedPages
         return NavigationStack {
+            ScrollViewReader { scroll in
             List {
                 if marks.isEmpty && strokes.isEmpty {
-                    Text(document == nil ? "No notes or markup yet. Turn on Comment or Pen at the bottom to mark up this image."
-                                         : "No notes or markup yet. Turn on Comment or Pen at the bottom to mark up a page.")
+                    Text(document == nil ? "No notes or markup yet. Turn on Comment or Pen to mark up this image."
+                                         : "No notes or markup yet. Turn on Comment or Pen to mark up a page.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(pages, id: \.self) { targetPage in
@@ -1039,11 +1062,12 @@ struct MobileReviewView: View {
                 Section("Overall note") {
                     TextField("Optional", text: $overall, axis: .vertical)
                         .lineLimit(1...5)
-                        .focused($focus, equals: .overall)
                         .accessibilityLabel("Overall note")
                         .accessibilityIdentifier("reviewOverallNote")
+                        .modifier(AboveKeyboard(id: "overall", scroll: scroll))
                     if let problem { Text(problem).font(.caption).foregroundStyle(.red) }
                 }
+            }
             }
             .navigationTitle(totalNotesCount == 0 ? "Notes" : "Notes (\(totalNotesCount))")
             .navigationBarTitleDisplayMode(.inline)
@@ -1052,6 +1076,7 @@ struct MobileReviewView: View {
                     Button("Done") { showingReview = false }.accessibilityIdentifier("reviewListDone")
                 }
             }
+            .keepsBarWhileTyping()
         }
         .presentationDetents([.medium, .large])
     }
@@ -2085,3 +2110,31 @@ extension UIImage {
     }
 }
 
+private extension View {
+    /// On the closed Duo, iOS 27 puts a sheet's title bar away as the keyboard comes up, Done with it.
+    @ViewBuilder func keepsBarWhileTyping() -> some View {
+        if #available(iOS 27, *) { toolbarMinimizationBehavior(.never, for: .navigationBar) } else { self }
+    }
+}
+
+/// Keeps the field being typed in above the keyboard, in a sheet that starts half height: iOS grows
+/// the sheet for the keyboard but leaves a field near the bottom behind it on the closed Duo.
+/// The focus is its own: a sheet's fields don't reach the focus of the view presenting it.
+private struct AboveKeyboard: ViewModifier {
+    let id: String
+    let scroll: ScrollViewProxy
+    @FocusState private var typing: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($typing)
+            .id(id)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                guard typing else { return }
+                Task { // once the sheet has grown
+                    try? await Task.sleep(for: .milliseconds(400))
+                    if typing { withAnimation { scroll.scrollTo(id, anchor: .bottom) } }
+                }
+            }
+    }
+}
