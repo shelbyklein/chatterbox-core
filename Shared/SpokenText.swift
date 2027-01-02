@@ -1,41 +1,28 @@
 import Foundation
 
-/// What was heard since the microphone button went down. The voice helper hands over a piece each time
-/// you pause, guessing at it as you speak and then settling it; a pause isn't the end of the message.
-struct HeardWords {
-    private var order: [String] = []
-    private var words: [String: String] = [:]
-    private var open: Set<String> = []
-
-    var text: String {
-        order.compactMap { words[$0]?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: " ")
-    }
-    /// Something was heard that isn't settled yet.
-    var unsettled: Bool { !open.isEmpty }
-    var started: Bool { !order.isEmpty }
-
-    /// True when the words changed.
-    mutating func take(_ event: JSON) -> Bool {
-        guard let type = event["type"]?.string, let item = event["item_id"]?.string else { return false }
-        func begin() { if !order.contains(item) { order.append(item) } }
-        switch type {
-        case "input_audio_buffer.speech_started":
-            begin(); open.insert(item)
-            return false
-        case "conversation.item.input_audio_transcription.delta":
-            begin()
-            words[item, default: ""] += event["delta"]?.string ?? ""
-            return true
-        case "conversation.item.input_audio_transcription.completed":
-            begin(); open.remove(item)
-            words[item] = event["transcript"]?.string ?? ""
-            return true
-        case "conversation.item.input_audio_transcription.failed":
-            open.remove(item)
-            return false
-        default:
-            return false
+/// A reply as you'd read it out: no Markdown, no code, and names a voice can say.
+enum SpokenText {
+    /// In order, each short enough that Stop is never far off. `first` is the length of the first one,
+    /// where it has to be made whole before it can be heard.
+    static func pieces(_ markdown: String, limit most: Int = 450, first: Int? = nil) -> [String] {
+        var pieces: [String] = []
+        /// For the piece being put together now, after `finished` whole ones.
+        func limit(_ finished: Int) -> Int { finished == 0 ? first ?? most : most }
+        for paragraph in paragraphs(markdown) {
+            if var last = pieces.last, last.count + paragraph.count < limit(pieces.count - 1) {
+                last += " " + paragraph
+                pieces[pieces.count - 1] = last
+                continue
+            }
+            var current = ""
+            paragraph.enumerateSubstrings(in: paragraph.startIndex..., options: .bySentences) { sentence, _, _, _ in
+                guard let sentence else { return }
+                if !current.isEmpty, current.count + sentence.count > limit(pieces.count) { pieces.append(current.trimmingCharacters(in: .whitespaces)); current = "" }
+                current += sentence
+            }
+            if !current.isEmpty { pieces.append(current.trimmingCharacters(in: .whitespaces)) }
         }
+        return pieces.filter { $0.contains(where: \.isLetter) || $0.contains(where: \.isNumber) }
     }
 
     /// The message box with these words after what was in it. Spoken words are only ever words: at the
@@ -49,29 +36,6 @@ struct HeardWords {
         if spoken.isEmpty { return draft }
         if draftIsEmpty { return spoken }
         return draft + (draft.last?.isWhitespace == true ? "" : " ") + spoken
-    }
-}
-
-/// A reply as you'd read it out: no Markdown, no code, and names a voice can say.
-enum SpokenText {
-    /// In order, each short enough that Stop is never far off.
-    static func pieces(_ markdown: String, limit: Int = 450) -> [String] {
-        var pieces: [String] = []
-        for paragraph in paragraphs(markdown) {
-            if var last = pieces.last, last.count + paragraph.count < limit {
-                last += " " + paragraph
-                pieces[pieces.count - 1] = last
-                continue
-            }
-            var current = ""
-            paragraph.enumerateSubstrings(in: paragraph.startIndex..., options: .bySentences) { sentence, _, _, _ in
-                guard let sentence else { return }
-                if !current.isEmpty, current.count + sentence.count > limit { pieces.append(current.trimmingCharacters(in: .whitespaces)); current = "" }
-                current += sentence
-            }
-            if !current.isEmpty { pieces.append(current.trimmingCharacters(in: .whitespaces)) }
-        }
-        return pieces.filter { $0.contains(where: \.isLetter) || $0.contains(where: \.isNumber) }
     }
 
     private static func paragraphs(_ markdown: String) -> [String] {

@@ -1380,6 +1380,9 @@ enum Companion {
     }
     struct ReportChange: Codable { var pinned: Bool? = nil; var removed: Bool? = nil }
 
+    /// A few sentences of a reply, already as they'd be said (SpokenText), for the Mac's voice to read.
+    struct SpeechRequest: Codable, Sendable { var text: String }
+
     /// POST /v1/chats/<id>/files/batch: fetches multiple display-sized files in one HTTP round-trip.
     struct BatchFilesRequest: Codable {
         struct Entry: Codable, Hashable {

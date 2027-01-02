@@ -21,6 +21,7 @@ enum Changelog {
 
     static let days: [Day] = [
         Day(id: "2027-01-02", changes: [
+            "Voice on the phone. Hold the microphone in the message box and talk, or tap it to start and again to stop: your words go in the box for you to send, and what you say stays on the phone. Read aloud, under each reply, uses your Mac's voice and carries on with the phone locked; without the Mac's voice, the iPhone's reads it. Turn both off in Settings \u{2192} Voice.",
             "Voice on the Mac, off until you turn it on in Settings \u{2192} Voice. Hold the microphone button in the message box and talk: your words go in the box for you to read over and send, and a quick click still starts Apple Dictation. Read aloud, under each reply, reads it to you. Everything you say stays on your Mac.",
         ]),
         Day(id: "2027-01-01", changes: [

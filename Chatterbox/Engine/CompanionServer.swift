@@ -350,6 +350,14 @@ final class CompanionServer {
                 }
             }
         }
+        // A piece of a reply, read in the Mac's voice. Changes nothing, so it isn't kept with the mutations.
+        if request.method == "POST", request.path == "/v1/voice/speech" {
+            guard authorize(request) != nil else { return .error(401, "Pair this device again.") }
+            guard let words = (try? Companion.decoder.decode(Companion.SpeechRequest.self, from: request.body))?.text,
+                  (1...2000).contains(words.count) else { return .error(400, "Nothing to read.") }
+            do { return HTTPResponse(status: 200, contentType: "audio/mp4", body: try await RuntimeHooks.speech(words)) }
+            catch { return .error(409, error.localizedDescription) }
+        }
         if request.method == "GET", request.path == "/v1/project-folders" {
             guard authorize(request) != nil else { return .error(401, "Pair this device again.") }
             let path = request.query["path"]

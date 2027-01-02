@@ -67,10 +67,10 @@ struct HoldToTalkButton: View {
             try voice.begin(chat) { words, final in
                 // Typed in the meantime: that stays, and the words go after it once they're final.
                 if draft == last {
-                    draft = HeardWords.adding(words, to: before)
+                    draft = SpokenText.adding(words, to: before)
                     last = draft
                 } else if final {
-                    draft = HeardWords.adding(words, to: draft)
+                    draft = SpokenText.adding(words, to: draft)
                 }
             }
         } catch {

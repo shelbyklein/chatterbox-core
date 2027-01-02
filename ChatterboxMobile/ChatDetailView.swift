@@ -2019,6 +2019,8 @@ struct ChatDetailView: View {
     /// `sendNext`: when queuing while running, arm this message to auto-send right after the active turn ends.
     private func send(now: Bool = false, queue: Bool = false, sendNext: Bool = false, bypassQueuePrompt: Bool = false) async {
         guard !retryingRateLimit else { return }
+        // Still talking: what's in the box is the message, and later words don't refill it.
+        if MobileTalk.shared.holder == chat.id { MobileTalk.shared.cancel() }
         ActiveDraftEditors.commitAll()
         let state = composerState
         let rawText = state.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2635,6 +2637,7 @@ struct ChatDetailView: View {
                 Divider().opacity(0.55)
             }
             VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .bottom, spacing: 0) {
                 TextField(store.delayedPrompts[chat.id] != nil
                             ? "Add to pending prompt\u{2026}"
                             : summary.isRunning ? "Queue a message while it works\u{2026}" : "Message",
@@ -2654,8 +2657,12 @@ struct ChatDetailView: View {
                         store.pendingComposerFocus = nil
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
+                    .padding(.leading, 14)
                     .padding(.top, 10)
+                    .padding(.bottom, 2)
+                    MobileTalkButton(chat: chat.id, draft: Binding(get: { draft }, set: { draft = $0 }), problem: $error)
+                }
+                .padding(.trailing, 4)
 
             HStack(alignment: .center, spacing: 8) {
                 // The pickers open from the chat, not from inside the menu, where iOS doesn't

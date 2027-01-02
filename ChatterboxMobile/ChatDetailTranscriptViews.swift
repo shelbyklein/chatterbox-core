@@ -316,8 +316,9 @@ struct ItemRow: View, Equatable {
                         // Selecting stops at each paragraph; this copies the whole reply.
                         Button { UIPasteboard.general.string = item.text } label: { Label("Copy", systemImage: "doc.on.doc") }
                             .buttonStyle(.borderless)
+                        if !item.isStreaming { MobileReadAloudButton(id: item.id, text: item.text, title: "Reply from \(Backend.label(backend))") }
                     }
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }

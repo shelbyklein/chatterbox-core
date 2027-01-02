@@ -1019,6 +1019,7 @@ struct MobileSettingsSheet: View {
     @AppStorage(MobileAppearance.keyboardButtonKey, store: AppPreferences.defaults)
     private var keyboardButton: MobileAppearance.KeyboardButtonPosition = .right
     @State private var confirmingUnpair = false
+    @AppStorage(MobileTalk.enabledKey, store: AppPreferences.defaults) private var voiceEnabled = true
     @AppStorage(SendDelayPreference.enabledKey) private var sendDelayEnabled = false
     @AppStorage(SendDelayPreference.secondsKey) private var sendDelaySeconds = SendDelayPreference.defaultSeconds
     @AppStorage(SendDelayPreference.styleKey) private var sendDelayStyleRaw = SendDelayPreference.defaultStyle.rawValue
@@ -1132,6 +1133,13 @@ struct MobileSettingsSheet: View {
                     Text("Hide Keyboard Button")
                 } footer: {
                     Text("You can also scroll the conversation to dismiss the keyboard.")
+                }
+                Section {
+                    Toggle("Talk and Read aloud", isOn: $voiceEnabled).accessibilityIdentifier("settings-voice")
+                } header: {
+                    Text("Voice")
+                } footer: {
+                    Text("Hold the microphone in the message box to talk, or tap it to start and stop. Your words go in the box for you to send, and what you say stays on this phone. Read aloud, under each reply, uses your Mac's voice when voice is installed there, and the iPhone's when it isn't or the Mac is out of reach.")
                 }
                 Section {
                     Toggle("Delay sending prompts", isOn: $sendDelayEnabled)

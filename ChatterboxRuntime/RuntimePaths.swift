@@ -80,6 +80,8 @@ enum RuntimePaths {
     /// A thread waiting to become its Space's main one (`mainPending`) got its first message.
     static var firstMessage: (ChatSession) -> Void = { $0.record.mainPending = nil }
     static var note: (String) -> Void = { _ in }
+    /// A few sentences in the Mac's voice, as a sound file, for a reply read on the phone.
+    static var speech: (String) async throws -> Data = { _ in throw RuntimeFailure("This Mac has no voice.") }
     /// What an Agent should know with its next message: news of its that didn't arrive.
     static var agentNews: (UUID) -> String? = { _ in nil }
     static var clearSuggestions: (ChatSession) -> Void = { _ in }

@@ -1030,7 +1030,8 @@ final class MobileStore {
     }
 
     /// Sends a read-only POST batch fetch without mutation preflight overhead.
-    private func rawReadBatch(_ path: String, body: Data) async throws -> Data {
+    /// A POST that only reads: no second try's worth of care, and the next address when one doesn't answer.
+    func rawReadBatch(_ path: String, body: Data) async throws -> Data {
         guard let connection, let token else { throw MobileError(message: "This device isn't paired.") }
         var lastError: Error = MobileError(message: "No saved Mac address is available.")
         for host in routes(connection) {
@@ -1041,7 +1042,7 @@ final class MobileStore {
                 let (data, response) = try await companionSession.data(for: req)
                 if let http = response as? HTTPURLResponse {
                     if http.statusCode == 401 { if self.token == token { forget() }; throw MobileError(message: "Pair again.") }
-                    if http.statusCode != 200 { throw MobileError(message: "Batch failed (\(http.statusCode))") }
+                    try checkStatus(data, response)
                 }
                 lastAnswered = (host, Date())
                 if host != connection.hosts.first { moveToFront(host) }
