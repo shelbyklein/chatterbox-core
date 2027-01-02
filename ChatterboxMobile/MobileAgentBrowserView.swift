@@ -56,8 +56,7 @@ struct MobileAgentBrowserView: View {
     @State private var lastSentViewport: String?
     @State private var viewportSyncTask: Task<Void, Never>?
     @State private var showingKeyboardBar = false
-    @State private var textInput = ""
-    @FocusState private var inputFocused: Bool
+    @State private var pageTyping = BrowserPageTyping()
 
     // Portrait Duo laptop deck state (division comes from the single root-window probe)
     @Environment(\.foldDivision) private var division
@@ -149,7 +148,7 @@ struct MobileAgentBrowserView: View {
                 ? viewportContainerSize.height
                 : totalH + (keyboardUp ? insets.bottom : 0) - headerHeight - 2 - Self.bottomBarHeight
             let deckBottomPad = max(10, insets.bottom * 0.45)
-            // A phone on its side has no room for the address too: typing gets one row, the page the rest.
+            // A phone on its side has no room for the address too.
             let short = keyboardUp && !urlFocused && !isPortraitDuo && totalH - headerHeight < 240
 
             VStack(spacing: 0) {
@@ -198,7 +197,7 @@ struct MobileAgentBrowserView: View {
                     tabbedViewport(alignTop: false, leadingInset: insets.leading, pageHeight: typing && !isPortraitDuo ? restingPage : nil)
                     if showingSystemInput || showingKeyboardBar {
                         Divider()
-                        keyboardInputBar(oneRow: short)
+                        keyboardInputBar
                     }
                     if isPortraitDuo {
                         Color.clear.frame(height: bottomInset)
@@ -245,6 +244,7 @@ struct MobileAgentBrowserView: View {
             if focused { canvas.shift = nil; canvas.focusY = nil }
         }
         .onChange(of: "\(activeTabID ?? "") \(status?.currentURL ?? "")") { canvas.lastTap = nil }
+        .onChange(of: activeTabID) { pageTyping.forget() }
         .onChange(of: status?.currentURL ?? "") { _, next in
             if !urlFocused, !next.isEmpty { urlDraft = next }
         }
@@ -501,7 +501,6 @@ struct MobileAgentBrowserView: View {
                 Button {
                     urlFocused = false
                     showingSystemInput = false
-                    inputFocused = false
                     withAnimation(.snappy(duration: 0.2)) {
                         deckEnabled.toggle()
                     }
@@ -644,7 +643,7 @@ struct MobileAgentBrowserView: View {
                         .foregroundStyle(.secondary)
                         Button("Save…") {
                             urlFocused = false
-                            inputFocused = false
+                            showingKeyboardBar = false
                             showingSystemInput = false
                             savingLoginPrompt = pendingLogin
                         }
@@ -702,10 +701,7 @@ struct MobileAgentBrowserView: View {
                 MultiTouchKeyboardView(
                     enabled: isRunning,
                     onKey: { event in handleDeckKey(event) },
-                    onDictate: {
-                        showingSystemInput = true
-                        inputFocused = true
-                    }
+                    onDictate: { showingSystemInput = true }
                 )
                 .frame(maxWidth: .infinity)
                 .frame(height: keyboardH)
@@ -792,64 +788,59 @@ struct MobileAgentBrowserView: View {
 
     // MARK: - Keyboard & Quick Keys Bar (Compact / System AutoFill Fallback)
 
-    private func keyboardInputBar(oneRow: Bool) -> some View {
-        let layout = oneRow ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 8))
-        return layout {
-            HStack(spacing: 8) {
-                TextField("Type, dictate, or AutoFill to page…", text: $textInput)
-                    .font(.subheadline)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .submitLabel(.send)
-                    .focused($inputFocused)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                    .onSubmit { sendTypedText(pressEnter: true) }
-
-                Button {
-                    sendTypedText(pressEnter: false)
-                } label: {
-                    Text("Send")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                        .foregroundStyle(.white)
+    /// Goes with iOS's keyboard: the field it types into, and the keys it hasn't got.
+    private var keyboardInputBar: some View {
+        HStack(spacing: 8) {
+            BrowserTypingField(typing: pageTyping, onPaste: pasteToPage)
+                .frame(height: 30)
+                .overlay(alignment: .leading) {
+                    HStack(spacing: 5) {
+                        Image(systemName: pageTyping.preview == nil ? "keyboard" : "waveform").font(.caption)
+                        Text(pageTyping.preview ?? "Types on the page")
+                            .font(.caption)
+                            .lineLimit(1)
+                            .truncationMode(pageTyping.preview == nil ? .tail : .head)
+                    }
+                    .foregroundStyle(pageTyping.preview == nil ? .secondary : .primary)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
-                .disabled(textInput.isEmpty)
-
-                Button("Done") {
-                    inputFocused = false
-                    showingSystemInput = false
-                    showingKeyboardBar = false
+                .padding(.horizontal, 10)
+                .frame(maxWidth: pageTyping.preview == nil ? 150 : .infinity)
+                .background(Color(uiColor: .secondarySystemFill), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .onAppear {
+                    pageTyping.send = { typeOnPage($0) }
                 }
-                .font(.subheadline.weight(.medium))
-                .accessibilityIdentifier("browser-typing-done")
+                .onDisappear { pageTyping.reset() }
+
+            if pageTyping.preview == nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        quickKeyButton("Paste", icon: "doc.on.clipboard") { pasteToPage() }
+                        quickKeyButton("Tab", icon: "arrow.right.to.line") {
+                            sendAction(.init(kind: "key", tabID: activeTabID, key: "Tab", code: "Tab", vk: 9))
+                        }
+                        quickKeyButton("Esc", icon: nil) {
+                            sendAction(.init(kind: "key", tabID: activeTabID, key: "Escape", code: "Escape", vk: 27))
+                        }
+                        quickKeyButton("Select All", icon: nil) {
+                            sendAction(.init(kind: "selectAll", tabID: activeTabID))
+                        }
+                        quickKeyButton("Copy", icon: "doc.on.doc") { copyFromPage() }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .clipped() // on the Duo it would run on under Done
             }
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    quickKeyButton("Paste", icon: "doc.on.clipboard") { pasteToPage() }
-                    quickKeyButton("Enter", icon: "return") {
-                        sendAction(.init(kind: "key", tabID: activeTabID, key: "Enter", code: "Enter", vk: 13))
-                    }
-                    quickKeyButton("Backspace", icon: "delete.left") {
-                        sendAction(.init(kind: "key", tabID: activeTabID, key: "Backspace", code: "Backspace", vk: 8))
-                    }
-                    quickKeyButton("Tab", icon: "arrow.right.to.line") {
-                        sendAction(.init(kind: "key", tabID: activeTabID, key: "Tab", code: "Tab", vk: 9))
-                    }
-                    quickKeyButton("Esc", icon: nil) {
-                        sendAction(.init(kind: "key", tabID: activeTabID, key: "Escape", code: "Escape", vk: 27))
-                    }
-                    quickKeyButton("Select All", icon: nil) {
-                        sendAction(.init(kind: "selectAll", tabID: activeTabID))
-                    }
-                    quickKeyButton("Copy", icon: "doc.on.doc") { copyFromPage() }
-                }
+            Button("Done") {
+                pageTyping.reset()
+                showingSystemInput = false
+                showingKeyboardBar = false
             }
-            .frame(maxWidth: oneRow ? 230 : .infinity)
+            .font(.subheadline.weight(.medium))
+            .fixedSize()
+            .accessibilityIdentifier("browser-typing-done")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -889,7 +880,6 @@ struct MobileAgentBrowserView: View {
                 if !showingKeyboardBar { showWhereTyping() }
                 withAnimation(.snappy(duration: 0.2)) {
                     showingKeyboardBar.toggle()
-                    if showingKeyboardBar { inputFocused = true } else { inputFocused = false }
                 }
             } label: {
                 HStack(spacing: 5) {
@@ -2038,20 +2028,24 @@ struct MobileAgentBrowserView: View {
         }
     }
 
-    private func sendTypedText(pressEnter: Bool) {
-        let text = textInput
-        textInput = ""
-        Task {
-            if !text.isEmpty {
-                _ = try? await store.browserAction(.init(kind: "insertText", tabID: activeTabID, text: text))
-            }
-            if pressEnter {
-                _ = try? await store.browserAction(.init(kind: "key", tabID: activeTabID, key: "Enter", code: "Enter", vk: 13))
-            }
+    /// Typed on iOS's keyboard (BrowserPageTyping).
+    private func typeOnPage(_ stroke: PageStroke) {
+        guard isRunning else { return }
+        switch stroke {
+        case let .key(key, code, vk, text, shift):
+            enqueue(.init(kind: "key", tabID: activeTabID, text: text, key: key, code: code, vk: vk, modifiers: shift ? 8 : 0))
+        case let .text(text):
+            enqueue(.init(kind: "insertText", tabID: activeTabID, text: text))
         }
     }
 
     private func sendAction(_ action: Companion.BrowserActionRequest) {
+        // A tap, a paste, another tab…: what's typed next starts afresh, after all that was typed before.
+        if action.kind != "move", action.kind != "scroll" { pageTyping.reset() }
+        enqueue(action)
+    }
+
+    private func enqueue(_ action: Companion.BrowserActionRequest) {
         gestureScratch.enqueue(action) { [store] req in
             do {
                 let resp = try await store.browserAction(req)
@@ -2159,7 +2153,7 @@ private final class BrowserGestureScratch {
             while let self {
                 let next: Companion.BrowserActionRequest?
                 if !self.queue.isEmpty {
-                    next = self.queue.removeFirst()
+                    next = self.takeNext()
                 } else if let scroll = self.pendingScroll {
                     self.pendingScroll = nil
                     next = scroll
@@ -2173,6 +2167,27 @@ private final class BrowserGestureScratch {
                 await perform(req)
             }
         }
+    }
+
+    /// Each key goes by itself, in turn. On a slow connection, letters that piled up behind the last
+    /// one catch up in one go, so typing never falls further and further behind.
+    private func takeNext() -> Companion.BrowserActionRequest {
+        let first = queue.removeFirst()
+        guard var text = Self.typed(first) else { return first }
+        var joined = 0
+        while joined < queue.count, queue[joined].tabID == first.tabID, let more = Self.typed(queue[joined]) {
+            text += more; joined += 1
+        }
+        guard joined >= 3 else { return first }
+        queue.removeFirst(joined)
+        return .init(kind: "insertText", tabID: first.tabID, text: text)
+    }
+
+    private static func typed(_ action: Companion.BrowserActionRequest) -> String? {
+        if action.kind == "insertText" { return action.text }
+        guard action.kind == "key", let text = action.text, text == action.key, text.count == 1,
+              action.commands == nil, [0, 8].contains(action.modifiers ?? 0) else { return nil }
+        return text
     }
 }
 
