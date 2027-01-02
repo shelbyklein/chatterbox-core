@@ -144,6 +144,7 @@ struct ItemView: View {
                             Label("Worked for \(ChatSession.durationText(seconds))", systemImage: "clock")
                         }
                         CopyMessageButton(text: item.text)
+                        ReadAloudButton(id: item.id, text: item.text)
                         PinMessageButton(item: item)
                     }
                     .font(.caption)

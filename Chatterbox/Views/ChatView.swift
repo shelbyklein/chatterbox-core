@@ -1829,6 +1829,7 @@ private final class ChatComposerState {
 
 private struct ChatComposerPanel<ModeMenu: View, ModelPicker: View, ModelStatus: View, WaitingTray: View>: View {
     @Environment(AppModel.self) private var model
+    @AppStorage(VoiceMode.enabledKey) private var voiceEnabled = false
     let session: ChatSession
     @Bindable var composer: ChatComposerState
     let compact: Bool
@@ -2271,17 +2272,22 @@ private struct ChatComposerPanel<ModeMenu: View, ModelPicker: View, ModelStatus:
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
-                        Button(action: startDictation) {
-                            Image(systemName: "mic")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(.secondary)
-                                .frame(width: 26, height: 26)
-                                .background(Circle().fill(Color.primary.opacity(0.07)))
-                                .contentShape(Circle())
+                        if voiceEnabled {
+                            HoldToTalkButton(chat: session.id, draft: $composer.draft, problem: $composer.attachError,
+                                             dictate: startDictation, finished: { composer.focused = true })
+                        } else {
+                            Button(action: startDictation) {
+                                Image(systemName: "mic")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 26, height: 26)
+                                    .background(Circle().fill(Color.primary.opacity(0.07)))
+                                    .contentShape(Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Dictate with Apple Dictation (or press Fn twice)")
+                            .accessibilityLabel("Dictate")
                         }
-                        .buttonStyle(.plain)
-                        .help("Dictate with Apple Dictation (or press Fn twice)")
-                        .accessibilityLabel("Dictate")
 
                         composerActionButtons
                     }

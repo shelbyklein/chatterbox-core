@@ -8,3 +8,9 @@ Copyright 2025 OpenAI
 
 Chatterbox's prompts are rewritten and its mechanics are reimplemented in
 Swift; no Codex source files are included.
+
+Voice mode downloads these when it's installed; they aren't part of Chatterbox:
+speech-to-speech (https://github.com/huggingface/speech-to-speech), Apache-2.0
+Parakeet TDT 0.6B v3 by NVIDIA, converted by mlx-community, CC BY 4.0
+Pocket TTS by Kyutai (https://github.com/kyutai-labs/pocket-tts), MIT; its voice model, CC BY 4.0
+Silero VAD (https://github.com/snakers4/silero-vad), MIT

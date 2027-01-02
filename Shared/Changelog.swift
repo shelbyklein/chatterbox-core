@@ -20,6 +20,9 @@ enum Changelog {
     }
 
     static let days: [Day] = [
+        Day(id: "2027-01-02", changes: [
+            "Voice on the Mac, off until you turn it on in Settings \u{2192} Voice. Hold the microphone button in the message box and talk: your words go in the box for you to read over and send, and a quick click still starts Apple Dictation. Read aloud, under each reply, reads it to you. Everything you say stays on your Mac.",
+        ]),
         Day(id: "2027-01-01", changes: [
             "Typing in Agent Browser on the phone goes straight to the page. Letters, Delete and Return land as you press them, with no Send; dictated words follow once you pause, and passwords still fill in. Sliding on the space bar moves the page's cursor.",
             "The phone goes back to the chat you had open, even when iOS closed Chatterbox while you were away. It used to start on the tab's list. Tapping an alert still opens that alert's chat.",

@@ -40,7 +40,7 @@ struct SettingsView: View {
 
     /// Settings' pages, listed down the left of the window.
     enum Page: String, CaseIterable, Identifiable {
-        case notifications, pins, models, newChats, behavior, appearance, instructions, contextTags, skills, mcpServers, connectors, secrets, plugins, agentBrowser, iPhone, usage, diagnostics, agents, whatsNew
+        case notifications, pins, models, newChats, behavior, voice, appearance, instructions, contextTags, skills, mcpServers, connectors, secrets, plugins, agentBrowser, iPhone, usage, diagnostics, agents, whatsNew
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -49,6 +49,7 @@ struct SettingsView: View {
             case .models: "Models"
             case .newChats: "New Sessions"
             case .behavior: "Behavior"
+            case .voice: "Voice"
             case .appearance: "Appearance"
             case .instructions: "Instructions"
             case .contextTags: "Playbooks"
@@ -72,6 +73,7 @@ struct SettingsView: View {
             case .models: "cpu"
             case .newChats: "square.and.pencil"
             case .behavior: "switch.2"
+            case .voice: "waveform"
             case .appearance: "textformat.size"
             case .instructions: "text.book.closed"
             case .contextTags: "books.vertical"
@@ -90,7 +92,7 @@ struct SettingsView: View {
         }
         /// Grouped in the list: everyday settings, then integrations, then the technical ones.
         static var groups: [(String?, [Page])] {
-            let everyday: [Page] = [.notifications, .models, .newChats, .behavior, .appearance, .instructions]
+            let everyday: [Page] = [.notifications, .models, .newChats, .behavior, .voice, .appearance, .instructions]
             return [(nil, everyday), ("Connections", [.contextTags, .skills, .mcpServers, .connectors, .secrets, .plugins, .agentBrowser, .iPhone]), ("Advanced", [.usage, .agents, .diagnostics]), (nil, [.whatsNew])]
         }
     }
@@ -151,6 +153,7 @@ struct SettingsView: View {
         case .models: modelsPane
         case .newChats: newChatsPane
         case .behavior: behaviorPane
+        case .voice: VoiceSettingsView()
         case .appearance: AppearanceSettingsView()
         case .instructions: InstructionsSettingsView()
         case .contextTags: ContextTagsSettingsView()
